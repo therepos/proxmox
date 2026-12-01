@@ -21,6 +21,7 @@ NAMES = {
     'backup': 'Backup',
     'claudeubuntu': 'Claude Ubuntu',
     'cloudflared': 'Cloudflared',
+    'cpupower': 'CPU Power',
     'create': 'Create',
     'disk': 'Disk',
     'docker': 'Docker',
