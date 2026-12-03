@@ -1210,7 +1210,7 @@ action_status() {
         st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."
     elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         st_warn "Telegram not paired" "Telegram: choose Telegram to finish pairing."
-    elif hx "$id" gateway status 2>/dev/null | grep -qi 'is running'; then
+    elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then
         st_ok "Telegram connected"
     else
         st_fail "Telegram gateway not running" "Telegram: choose Logs to see why, then Update to restart Hermes."
