@@ -625,7 +625,7 @@ print_connect() {
     echo ""
     banner "Connect Hermes"
     echo "  On the Proxmox host:"
-    echo "    - setup-hermes.sh, choose Local LLM"
+    echo "    - setup-hermes.sh, choose Models > Local model"
     echo ""
     echo "  Other clients:"
     echo "    - URL      http://${ip:-<VM-IP>}:${PORT}/v1"
@@ -729,7 +729,7 @@ action_uninstall() {
     fi
     rmdir "$APP_DIR" 2>/dev/null || true
     echo ""
-    echo "  Hermes: on the Proxmox host run setup-hermes.sh and choose AI provider to go back to Claude."
+    echo "  Hermes: on the Proxmox host run setup-hermes.sh and choose Models > Main model to go back to Claude."
 }
 
 # Replace the API key. The server restarts with the new key; Hermes keeps the old

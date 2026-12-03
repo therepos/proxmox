@@ -788,7 +788,7 @@ action_guide() {
     echo "       It takes about 5 minutes; the sandbox holds nothing worth keeping."
     echo ""
     info "Hermes dashboard password"
-    echo "       Run setup-hermes.sh and choose Dashboard login."
+    echo "       Run setup-hermes.sh and choose Web dashboard."
     echo ""
 }
 
