@@ -1148,61 +1148,177 @@ action_dashboard() {
     fi
 }
 
+# Status: one check per line (status only), a count, then "To fix:" steps.
+ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
+st_ok()   { ok "$1"; ST_PASS=$((ST_PASS + 1)); }
+st_warn() { warn "$1"; ST_WARN=$((ST_WARN + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
+st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
+
+# Prints "provider<TAB>model<TAB>base_url" from the model: block of config.yaml.
+cfg_model() {
+    pct exec "$1" -- awk '
+        /^model:/ { f = 1; next }
+        f && /^[^[:space:]]/ { exit }
+        f && $1 == "provider:" { p = $2 }
+        f && $1 == "default:"  { d = $2 }
+        f && $1 == "base_url:" { b = $2 }
+        END { gsub(/["\047]/, "", p); gsub(/["\047]/, "", d); gsub(/["\047]/, "", b); print p "\t" d "\t" b }' \
+        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+}
+
+provider_name() {
+    case "${1,,}" in
+        anthropic) echo "Anthropic" ;; openrouter) echo "OpenRouter" ;; openai) echo "OpenAI" ;;
+        nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;; *) echo "$1" ;;
+    esac
+}
+
+# Hermes doctor as "section<TAB>v|x<TAB>text" lines (v = passed, x = failed).
+doctor_lines() {
+    hx "$1" doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g; s/\r//g; s/[[:space:]]*$//' | awk '
+        /◆/ { s = $0; sub(/^.*◆[[:space:]]*/, "", s); sec = s; next }
+        /✗/ { t = $0; sub(/^.*✗[[:space:]]*/, "", t); print sec "\tx\t" t; next }
+        /✓/ { t = $0; sub(/^.*✓[[:space:]]*/, "", t); print sec "\tv\t" t }' || true
+}
+
 action_status() {
-    if [[ -z "$EXISTING_CTID" ]]; then
-        info "Hermes is not installed."
-        return
+    [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
+    local id="$EXISTING_CTID" ip up doc line prov model base host pname fb fbname api mark text n f
+    local -A apis=()
+    ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
+    banner "Hermes Status"
+    ip="$(ct_ip "$id")"
+
+    if [[ "$(pct status "$id" 2>/dev/null)" != "status: running" ]]; then
+        st_fail "Container stopped (CT ${id})" "Container: start it with: pct start ${id}"
+        status_summary; return
     fi
-    local state ip
-    state=$(pct status "$EXISTING_CTID" | awk '{print $2}')
-    ip="$(ct_ip "$EXISTING_CTID")"
+    st_ok "Container running (CT ${id}${ip:+, ${ip}})"
 
-    echo ""
-    echo "  Container : CTID $EXISTING_CTID  ${ip:-(no ip)}  [$state]"
-    echo -n "  Image     : "
-    pct exec "$EXISTING_CTID" -- docker ps --filter name=hermes \
-        --format '{{.Image}}  ({{.Status}})' 2>/dev/null || echo "not running"
+    up="$(pct exec "$id" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | head -n 1 || true)"
+    if [[ "$up" == Up* ]]; then st_ok "Hermes running (${up/Up /up })"
+    else st_fail "Hermes not running" "Hermes: choose Logs to see why, then Update to restart it."; status_summary; return; fi
 
-    echo ""
-    echo "  Health check:"
-    hx "$EXISTING_CTID" doctor 2>/dev/null \
-        | sed 's/^/    /' || warn "    health check unavailable"
+    [[ -n "${FORCE_COLOR:-}" ]] && printf '  Checking (about 20 seconds)...\r'
+    doc="$(doctor_lines "$id")"
+    [[ -n "${FORCE_COLOR:-}" ]] && printf '\033[2K'
+    while IFS=$'\t' read -r _ mark text; do
+        api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
+    done < <(grep -P '^API Connectivity\t' <<<"$doc" | grep -v 'IPv6' || true)
 
-    echo ""
-    echo "  Messaging:"
-    hx "$EXISTING_CTID" gateway status 2>/dev/null \
-        | sed 's/^/    /' || warn "    gateway not responding"
-
-    echo ""
-    if pct exec "$EXISTING_CTID" -- grep -q '^HERMES_DASHBOARD=1' "${DATA_DIR}/dashboard.env" 2>/dev/null; then
-        echo "  Dashboard : http://${ip:-<container-ip>}:${DASH_PORT}"
+    if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."
+    elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        st_warn "Telegram not paired" "Telegram: choose Telegram to finish pairing."
+    elif hx "$id" gateway status 2>/dev/null | grep -qi 'is running'; then
+        st_ok "Telegram connected"
     else
-        echo "  Dashboard : off (choose Web dashboard to enable)"
+        st_fail "Telegram gateway not running" "Telegram: choose Logs to see why, then Update to restart Hermes."
     fi
-    echo ""
-    echo "  Google    : $(google_status "$EXISTING_CTID")"
-    echo ""
-    echo "  Scheduled jobs (last result):"
-    hx "$EXISTING_CTID" cron list 2>/dev/null | awk '
+
+    IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
+    fb="$(backup_model_get "$id")"
+    if [[ "$prov" == custom && -n "$base" ]]; then
+        if curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
+            host="${base#*://}"; st_ok "Main model answers (${model}, local at ${host%%[:/]*})"
+        elif [[ -n "$fb" ]]; then
+            st_warn "Main model not answering (${model}, local); replies use the fallback" \
+                "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
+        else
+            st_fail "Main model not answering (${model}, local)" \
+                "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
+        fi
+    else
+        pname="$(provider_name "$prov")"
+        line="${apis[${pname,,}]:-}"
+        if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
+        elif [[ "$line" == x\|* ]]; then
+            st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main model."
+        else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
+        [[ -n "$pname" ]] && unset "apis[${pname,,}]"
+    fi
+
+    if [[ -n "$fb" ]]; then
+        fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
+        line="${apis[${fbname,,}]:-}"
+        if [[ "$line" == x\|* ]]; then
+            st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback model."
+        else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
+        unset "apis[${fbname,,}]"
+    elif [[ "$prov" == custom ]]; then
+        st_warn "No fallback model" "Fallback model: add one in Models > Fallback model, so replies work while the local model is off."
+    fi
+
+    for api in "${!apis[@]}"; do
+        line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
+        text="${line#x|}"; pname="${text%% API*}"
+        st_fail "${pname} API key rejected" \
+            "${pname} API key: replace it in Models > Main model"$'\n'"(skip if you no longer use ${pname} directly)."
+    done
+
+    line="$(google_status "$id")"
+    if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
+    elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
+        st_fail "Google sign-in expired" "Google: sign in again in Gmail & Calendar > Connect account."
+    fi
+
+    local jobs=0 bad=()
+    while IFS=$'\t' read -r n f; do
+        jobs=$((jobs + 1))
+        [[ -z "$f" || "${f,,}" == ok* || "${f,,}" == never* ]] || bad+=("$n")
+    done < <(hx "$id" cron list 2>/dev/null | awk '
         /Name:/     { sub(/^.*Name: */, ""); name = $0 }
-        /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  ")
-                      printf "    %-34s %s\n", substr(name, 1, 34), substr(a[2], 1, 40) }' \
-        || echo "    (unavailable)"
-    echo ""
-    if pct exec "$EXISTING_CTID" -- test -f "$GHB_CRON" 2>/dev/null; then
-        echo "  GitHub    : nightly backup to $(ghb_conf_get "$EXISTING_CTID" HERMES_BACKUP_REPO)"
-        pct exec "$EXISTING_CTID" -- tail -n 1 "$GHB_LOG" 2>/dev/null | sed 's/^/              last: /' || true
+        /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  "); print name "\t" a[2] }' || true)
+    if (( ${#bad[@]} )); then
+        st_warn "Scheduled jobs: ${jobs}, ${#bad[@]} failed (${bad[*]})" "Scheduled jobs: choose Logs to see why they failed."
+    elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
+
+    local size cfgbad
+    size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data" 2>/dev/null | awk '{print $1}' || true)"
+    cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$doc" | cut -f3 | head -n 1 || true)"
+    if [[ -n "$cfgbad" ]]; then
+        st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Full health report; Update often repairs it."
+    else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
+
+    if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
+        line="$(pct exec "$id" -- tail -n 1 "$GHB_LOG" 2>/dev/null || true)"
+        if [[ "${line,,}" == *fail* || "${line,,}" == *error* ]]; then
+            st_warn "Nightly backup failing" "Backup: check it in Backups > Nightly to GitHub."
+        else st_ok "Nightly backup to GitHub${line:+ (last: ${line:0:40})}"; fi
     else
-        echo "  GitHub    : no backup (choose Backups > Nightly to GitHub)"
+        st_warn "No backup" "Backup: turn one on in Backups > Nightly to GitHub."
     fi
-    local bm; bm="$(backup_model_get "$EXISTING_CTID")"
-    echo "  Fallback  : ${bm:-none (choose Models > Fallback model)}"
-    local sb; sb="$(sandbox_vmid)"
-    if [[ -n "$sb" ]]; then echo "  Sandbox   : VM $sb (choose Browser sandbox for its self-test)"
-    else echo "  Sandbox   : none (choose Browser sandbox to add one)"; fi
-    echo -n "  Data size : "
-    pct exec "$EXISTING_CTID" -- du -sh "${DATA_DIR}/data" 2>/dev/null | awk '{print $1}' || echo "unknown"
+
+    local dash="off" sb
+    pct exec "$id" -- grep -q '^HERMES_DASHBOARD=1' "${DATA_DIR}/dashboard.env" 2>/dev/null \
+        && dash="http://${ip:-<container-ip>}:${DASH_PORT}"
+    sb="$(sandbox_vmid)"
+    info "Dashboard ${dash} · Sandbox ${sb:+VM }${sb:-none}"
+    status_summary
+
+    menu "Full health report" "Back"
+    case "$CHOICE" in
+        "Full health report") hx "$id" doctor 2>&1 | sed 's/^/  /' || true ;;
+        Back)                 main_menu ;;
+    esac
+}
+
+status_summary() {
+    local parts=() i=1 fx
+    (( ST_PASS )) && parts+=("${ST_PASS} passed")
+    local pl=""; (( ST_WARN > 1 )) && pl="s"
+    (( ST_WARN )) && parts+=("${ST_WARN} warning${pl}")
+    (( ST_FAIL )) && parts+=("${ST_FAIL} failed")
     echo ""
+    local IFS=','; echo "  ${parts[*]}" | sed 's/,/, /g'
+    (( ${#ST_FIX[@]} )) || return 0
+    echo ""
+    echo "  To fix:"
+    for fx in "${ST_FIX[@]}"; do
+        printf '    %d. %s\n' "$i" "${fx%%$'\n'*}"
+        [[ "$fx" == *$'\n'* ]] && printf '       %s\n' "${fx#*$'\n'}"
+        i=$((i + 1))
+    done
 }
 
 action_consent_pages() {
