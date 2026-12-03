@@ -96,6 +96,8 @@ PAGES_DIR="/opt/hermes-pages"
 LLM_ENV="${LLM_ENV:-/mnt/sec/apps/llama/env}"
 LLM_SONNET="claude-sonnet-5-5"
 LLM_OPUS="claude-opus-5-5"
+# Backup model: OpenRouter takes over a reply when the main model fails.
+BACKUP_MODEL="anthropic/claude-sonnet-5.5"
 
 PROVIDER_LABEL=""
 PROVIDER_ENVVAR=""
@@ -1189,6 +1191,8 @@ action_status() {
     else
         echo "  GitHub    : no backup (choose Backup to GitHub)"
     fi
+    local bm; bm="$(backup_model_get "$EXISTING_CTID")"
+    echo "  Backup    : ${bm:-none (choose Backup model)}"
     local sb; sb="$(sandbox_vmid)"
     if [[ -n "$sb" ]]; then echo "  Sandbox   : VM $sb (choose Sandbox for its self-test)"
     else echo "  Sandbox   : none (choose Sandbox to add one)"; fi
@@ -1570,7 +1574,8 @@ action_local_llm() {
         ok "Claude shortcuts set: /model sonnet --once (judgement), /model opus --once (hard analysis)."
         ok "Safety net: if the VM is down, the turn goes to Claude Sonnet instead of failing."
     else
-        warn "No Anthropic key in Hermes, so no Claude shortcuts or safety net. Add one later: choose AI provider."
+        warn "No Anthropic key in Hermes, so no Claude shortcuts. Add one later: choose AI provider."
+        [[ -n "$(backup_model_get "$ctid")" ]] || warn "No safety net if the VM is down: choose Backup model to add one."
     fi
 
     pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
@@ -1580,6 +1585,116 @@ action_local_llm() {
     echo "    /model sonnet --once   or   /model opus --once"
     echo "  before a question that needs Claude. To go back to Claude for everything: choose AI provider."
     echo ""
+}
+
+# --- Backup model ------------------------------------------------------------
+# Prints the first fallback as "<model> (<provider>)", or nothing.
+backup_model_get() {
+    pct exec "$1" -- awk '
+        /^fallback_(providers|model):/ { f = 1; next }
+        f && /^[^[:space:]-]/ { exit }
+        f && /provider:/ { sub(/.*provider:[[:space:]]*/, ""); gsub(/["\047]/, ""); p = $0 }
+        f && /model:/    { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); print $0 " (" p ")"; exit }' \
+        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+}
+
+# Removes fallback_providers and the legacy fallback_model block from config.yaml.
+backup_model_clear() {
+    pct exec "$1" -- sed -i -E \
+        '/^fallback_(providers|model):/,/^[^[:space:]-]/{/^fallback_(providers|model):/d;/^[[:space:]-]/d}' \
+        "${DATA_DIR}/data/config.yaml"
+}
+
+backup_model_set() {
+    local ctid="$1" provider="$2" model="$3"
+    backup_model_clear "$ctid" || return 1
+    pct exec "$ctid" -- bash -c "f='${DATA_DIR}/data/config.yaml'
+[ -n \"\$(tail -c1 \"\$f\")\" ] && echo >> \"\$f\"
+printf 'fallback_providers:\n  - provider: %s\n    model: %s\n' '${provider}' '${model}' >> \"\$f\""
+}
+
+# Returns 0 when the key gets a reply from BACKUP_MODEL, 2 when OpenRouter is unreachable.
+openrouter_check() {
+    local out code msg
+    info "Testing the key with ${BACKUP_MODEL} (one tiny paid request)..."
+    out=$(curl -s --max-time 60 -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
+        -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
+        -d "{\"model\":\"${BACKUP_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: ok\"}],\"max_tokens\":10}" \
+        2>/dev/null || true)
+    code="${out##*$'\n'}"
+    msg=$(jq -r '.error.message // empty' <<<"${out%$'\n'*}" 2>/dev/null || true)
+    case "$code" in
+        200)     ok "OpenRouter key works." ;;
+        401|403) warn "OpenRouter rejected that key. Copy it again from openrouter.ai > Keys."; return 1 ;;
+        402)     warn "No credits left. Add some at openrouter.ai > Settings > Credits, or raise the key's limit."; return 1 ;;
+        000|"")  warn "Could not reach openrouter.ai from this host."; return 2 ;;
+        *)       warn "OpenRouter test failed (HTTP ${code})${msg:+: ${msg}}"; return 1 ;;
+    esac
+}
+
+action_backup_model() {
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
+    ensure_host_deps
+    local ctid="$EXISTING_CTID" cur saved key c rc=0 target
+    target="${BACKUP_MODEL} (openrouter)"
+    banner "Backup model"
+    cur="$(backup_model_get "$ctid")"
+    if [[ -n "$cur" ]]; then ok "Backup: ${cur}"; else info "No backup model. If the main model fails, the reply fails."; fi
+    echo ""
+    echo "  If the main model fails during a reply (local GPU VM down, provider"
+    echo "  outage), Hermes retries that reply on the backup. It costs nothing"
+    echo "  until it is used. You need an OpenRouter API key with credits:"
+    echo "    1. openrouter.ai > Settings > Credits: add credits (card or USDC)"
+    echo "    2. openrouter.ai > Keys > New key: set a credit limit, copy the key"
+    menu "OpenRouter|${BACKUP_MODEL}, pay per use" "Remove|no backup" "Back"
+    case "$CHOICE" in
+        OpenRouter) ;;
+        Back) return ;;
+        Remove)
+            [[ -z "$cur" ]] && { info "No backup model set. Nothing to do."; return; }
+            read -rp "  Remove the backup model? [y/N]: " c </dev/tty || c="n"
+            [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return; }
+            backup_model_clear "$ctid" || fail "Could not edit config.yaml."
+            pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
+            ok "Backup model removed. The OpenRouter key stays saved; delete it at openrouter.ai > Keys if unused."
+            return ;;
+    esac
+
+    saved=$(pct exec "$ctid" -- sed -n 's/^OPENROUTER_API_KEY=//p' "${DATA_DIR}/data/.env" 2>/dev/null | tail -n 1 || true)
+    if [[ -n "$saved" ]]; then
+        read -rp "  Use the saved OpenRouter key (ends ${saved: -4})? [Y/n]: " c </dev/tty || c="y"
+        [[ "$c" =~ ^[Nn] ]] || key="$saved"
+    fi
+    if [[ -z "${key:-}" ]]; then
+        read -rsp "  Paste your OpenRouter API key (typing is hidden): " key </dev/tty; echo ""
+        key="${key//[[:space:]]/}"
+        [[ -n "$key" ]] || fail "No API key entered."
+    fi
+    openrouter_check "$key" || rc=$?
+    (( rc == 1 )) && fail "Nothing changed."
+    (( rc == 2 )) && warn "Saving it anyway; Hermes tests it on its first fallback."
+
+    if [[ "$key" == "$saved" && "$cur" == "$target" ]]; then
+        ok "Backup already set to ${target}. Nothing to change."
+        return
+    fi
+    if [[ "$key" != "$saved" ]]; then
+        printf '%s\n' "$key" | pct exec "$ctid" -- bash -c "umask 077; f='${DATA_DIR}/data/.env'; touch \"\$f\"
+sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_KEY=\$k\" >> \"\$f\"; chmod 600 \"\$f\"" \
+            || fail "Could not save the key."
+        ok "Key saved."
+    fi
+    if [[ "$cur" != "$target" ]]; then
+        pct exec "$ctid" -- cp "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
+        backup_model_set "$ctid" openrouter "$BACKUP_MODEL" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
+        [[ "$(backup_model_get "$ctid")" == "$target" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
+    fi
+    info "Restarting Hermes..."
+    pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
+    pct exec "$ctid" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | grep -q '^Up' \
+        || fail "Hermes did not come back up. Run this again and choose Logs (old config: config.yaml.bak)."
+    ok "Backup set: if the main model fails, Hermes answers with ${BACKUP_MODEL} via OpenRouter."
+    echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
 }
 
 # --- Menu --------------------------------------------------------------------
@@ -1599,7 +1714,8 @@ else
     echo "    - your phone with Telegram installed"
 fi
 menu "Install" "Status" "Logs" "Update" "Backup to file" "Backup to GitHub|nightly" \
-    "AI provider|or key" "Local LLM|install or use one on the GPU VM" "Telegram" "Google|Gmail, Calendar" \
+    "AI provider|or key" "Local LLM|install or use one on the GPU VM" \
+    "Backup model|if the main model fails" "Telegram" "Google|Gmail, Calendar" \
     "Google consent pages" "Dashboard login" "Sandbox|own computer for web browsing" "Uninstall"
 echo ""
 
@@ -1612,6 +1728,7 @@ case "$CHOICE" in
     "Backup to GitHub")     action_github_backup ;;
     "AI provider")          action_change_provider ;;
     "Local LLM")            action_local_llm ;;
+    "Backup model")         action_backup_model ;;
     Telegram)               action_add_telegram ;;
     Google)                 action_google ;;
     "Google consent pages") action_consent_pages ;;
