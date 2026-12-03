@@ -96,7 +96,7 @@ PAGES_DIR="/opt/hermes-pages"
 LLM_ENV="${LLM_ENV:-/mnt/sec/apps/llama/env}"
 LLM_SONNET="claude-sonnet-5-5"
 LLM_OPUS="claude-opus-5-5"
-# Backup model: OpenRouter takes over a reply when the main model fails.
+# Fallback model: OpenRouter takes over a reply when the main model fails.
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
 
 PROVIDER_LABEL=""
@@ -258,7 +258,7 @@ setup_dashboard() {
     echo ""
     echo "  The dashboard is a web page on your home network where you can"
     echo "  see logs, skills, memory and settings in a browser. Telegram"
-    echo "  works fine without it. You can turn it on later (choose Dashboard login)."
+    echo "  works fine without it. You can turn it on later (choose Web dashboard)."
     echo ""
     local c
     read -p "  Enable the web dashboard? [Y/n]: " c </dev/tty
@@ -303,15 +303,19 @@ confirm_plan() {
 }
 
 # --- Container helpers -------------------------------------------------------
+# Reads the container configs directly: exact hostname, current config only (snapshots follow a [name] line).
 find_ctid() {
-    local id
-    for id in $(pct list | awk 'NR>1 {print $1}'); do
-        if pct config "$id" 2>/dev/null | grep -q "hostname: ${HOSTNAME}"; then
-            echo "$id"; return
+    local f
+    for f in /etc/pve/lxc/*.conf; do
+        [[ -f "$f" ]] || continue
+        if awk -v h="$HOSTNAME" '/^\[/ { exit } $1 == "hostname:" && $2 == h { found = 1; exit } END { exit !found }' "$f"; then
+            basename "$f" .conf; return
         fi
     done
 }
 
+{ [[ -d /etc/pve/lxc ]] && command -v pct >/dev/null; } \
+    || fail "Run this on the Proxmox host, not inside a VM or container (pct not found here)."
 EXISTING_CTID="$(find_ctid || true)"
 
 ct_ip() { pct exec "$1" -- ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true; }
@@ -444,7 +448,7 @@ smoke_test() {
     else
         warn "The test reply did not come back as expected:"
         echo "$out" | tail -12 | sed 's/^/    /'
-        warn "Fix the provider (run this again and choose AI provider), or run:"
+        warn "Fix the provider (run this again and choose Models > Main model), or run:"
         warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
@@ -464,7 +468,7 @@ action_install() {
     if [[ -n "$EXISTING_CTID" ]]; then
         warn "Hermes is already installed at CTID $EXISTING_CTID."
         echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-        echo "  To keep them, quit now and choose Backup to file first."
+        echo "  To keep them, quit now and choose Backups > Save to file first."
         echo ""
         local c
         read -p "  Type 'reinstall' to continue: " c </dev/tty
@@ -591,16 +595,16 @@ YAML
     if [[ -n "$(sandbox_vmid)" ]]; then
         # A reinstalled Hermes has a new key and maybe a new IP: reconnect the existing sandbox.
         info "Reconnecting Hermes to its sandbox..."
-        run_sandbox install || warn "Sandbox reconnect stopped. Run this again and choose Sandbox, then Install."
+        run_sandbox install || warn "Sandbox reconnect stopped. Run this again and choose Browser sandbox, then Install."
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
         echo "       cut off from your home network. Takes 5-10 minutes."
         local c
         read -rp "  Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
-            info "Later: run this again and choose Sandbox."
+            info "Later: run this again and choose Browser sandbox."
         else
-            run_sandbox install || warn "Sandbox setup stopped. Hermes works without it; run this again and choose Sandbox."
+            run_sandbox install || warn "Sandbox setup stopped. Hermes works without it; run this again and choose Browser sandbox."
         fi
     fi
 }
@@ -1173,7 +1177,7 @@ action_status() {
     if pct exec "$EXISTING_CTID" -- grep -q '^HERMES_DASHBOARD=1' "${DATA_DIR}/dashboard.env" 2>/dev/null; then
         echo "  Dashboard : http://${ip:-<container-ip>}:${DASH_PORT}"
     else
-        echo "  Dashboard : off (choose Dashboard login to enable)"
+        echo "  Dashboard : off (choose Web dashboard to enable)"
     fi
     echo ""
     echo "  Google    : $(google_status "$EXISTING_CTID")"
@@ -1189,13 +1193,13 @@ action_status() {
         echo "  GitHub    : nightly backup to $(ghb_conf_get "$EXISTING_CTID" HERMES_BACKUP_REPO)"
         pct exec "$EXISTING_CTID" -- tail -n 1 "$GHB_LOG" 2>/dev/null | sed 's/^/              last: /' || true
     else
-        echo "  GitHub    : no backup (choose Backup to GitHub)"
+        echo "  GitHub    : no backup (choose Backups > Nightly to GitHub)"
     fi
     local bm; bm="$(backup_model_get "$EXISTING_CTID")"
-    echo "  Backup    : ${bm:-none (choose Backup model)}"
+    echo "  Fallback  : ${bm:-none (choose Models > Fallback model)}"
     local sb; sb="$(sandbox_vmid)"
-    if [[ -n "$sb" ]]; then echo "  Sandbox   : VM $sb (choose Sandbox for its self-test)"
-    else echo "  Sandbox   : none (choose Sandbox to add one)"; fi
+    if [[ -n "$sb" ]]; then echo "  Sandbox   : VM $sb (choose Browser sandbox for its self-test)"
+    else echo "  Sandbox   : none (choose Browser sandbox to add one)"; fi
     echo -n "  Data size : "
     pct exec "$EXISTING_CTID" -- du -sh "${DATA_DIR}/data" 2>/dev/null | awk '{print $1}' || echo "unknown"
     echo ""
@@ -1353,7 +1357,7 @@ EOSH
     echo "       Terms           https://${host}/terms.html"
     echo "       Authorised domain: the root domain of ${host}"
     echo ""
-    echo "  4. Audience -> Publish app, then reconnect Google (choose Google)."
+    echo "  4. Audience -> Publish app, then reconnect Google (choose Gmail & Calendar > Connect account)."
     echo ""
     echo "  Note: the container uses DHCP, so if its IP changes you must"
     echo "  update the Cloudflare route."
@@ -1393,7 +1397,7 @@ llm_pick_vm() {
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     if (( ${#vms[@]} == 0 )); then
         warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
-        echo "       Create one with create-vm.sh, install Ubuntu in it, then run this again and choose Local LLM."
+        echo "       Create one with create-vm.sh, install Ubuntu in it, then run this again and choose Models > Local model."
         return 1
     fi
     if (( ${#vms[@]} == 1 )); then LLM_VM="${vms[0]}"; return 0; fi
@@ -1428,7 +1432,7 @@ llm_vm_ready() {
         warn "VM $id does not answer this host (its guest agent is not installed or not running)."
         echo "       In the Proxmox UI open VM $id > Console, log in and run:"
         echo "         sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
-        echo "       Then run this again and choose Local LLM."
+        echo "       Then run this again and choose Models > Local model."
         return 1
     fi
 }
@@ -1465,7 +1469,7 @@ llm_follow() {
     while true; do
         if ! out=$(vm_exec "$id" bash -c "$LLM_POLL" _ "$n"); then
             miss=$((miss + 1))
-            (( miss > 60 )) && { warn "Lost contact with VM $id. Run this again and choose Local LLM to follow the install."; return 1; }
+            (( miss > 60 )) && { warn "Lost contact with VM $id. Run this again and choose Models > Local model to follow the install."; return 1; }
             sleep 5; continue
         fi
         miss=0; meta=""
@@ -1483,7 +1487,7 @@ llm_follow() {
             final=1; continue
         fi
         if [[ "$st" != "active" && "$st" != "activating" ]]; then
-            (( final )) && { warn "The install in VM $id stopped without finishing. Run this again and choose Local LLM."; return 1; }
+            (( final )) && { warn "The install in VM $id stopped without finishing. Run this again and choose Models > Local model."; return 1; }
             final=1; continue
         fi
         sleep 5
@@ -1497,16 +1501,16 @@ llm_install() {
             || { warn "Could not start the install in VM $id."; return 1; }
         llm_follow "$id" || return 1
         case "$LLM_RC" in
-            0)  ok "Local LLM installed in VM $id."; return 0 ;;
+            0)  ok "Local model installed in VM $id."; return 0 ;;
             10) boots=$((boots + 1))
                 (( boots > 2 )) && { warn "VM $id still needs a reboot after two restarts. Check the NVIDIA driver in the VM."; return 1; }
                 info "Restarting VM $id to load the NVIDIA driver..."
                 qm reboot "$id" --timeout 300 >/dev/null 2>&1 \
-                    || { warn "Could not restart VM $id. Restart it, then run this again and choose Local LLM."; return 1; }
+                    || { warn "Could not restart VM $id. Restart it, then run this again and choose Models > Local model."; return 1; }
                 sleep 10
                 llm_wait_agent "$id" 300 || { warn "VM $id did not come back. Check it in the Proxmox UI."; return 1; } ;;
             *)  warn "The local LLM install stopped (exit $LLM_RC); the messages above say why."
-                echo "       Run this again and choose Local LLM; finished steps are skipped."
+                echo "       Run this again and choose Models > Local model; finished steps are skipped."
                 return 1 ;;
         esac
     done
@@ -1574,8 +1578,8 @@ action_local_llm() {
         ok "Claude shortcuts set: /model sonnet --once (judgement), /model opus --once (hard analysis)."
         ok "Safety net: if the VM is down, the turn goes to Claude Sonnet instead of failing."
     else
-        warn "No Anthropic key in Hermes, so no Claude shortcuts. Add one later: choose AI provider."
-        [[ -n "$(backup_model_get "$ctid")" ]] || warn "No safety net if the VM is down: choose Backup model to add one."
+        warn "No Anthropic key in Hermes, so no Claude shortcuts. Add one later: choose Models > Main model."
+        [[ -n "$(backup_model_get "$ctid")" ]] || warn "No safety net if the VM is down: choose Models > Fallback model to add one."
     fi
 
     pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
@@ -1583,11 +1587,11 @@ action_local_llm() {
     echo ""
     echo "  Done. Hermes works on your own GPU for free. In any chat, put"
     echo "    /model sonnet --once   or   /model opus --once"
-    echo "  before a question that needs Claude. To go back to Claude for everything: choose AI provider."
+    echo "  before a question that needs Claude. To go back to Claude for everything: choose Models > Main model."
     echo ""
 }
 
-# --- Backup model ------------------------------------------------------------
+# --- Fallback model ----------------------------------------------------------
 # Prints the first fallback as "<model> (<provider>)", or nothing.
 backup_model_get() {
     pct exec "$1" -- awk '
@@ -1637,26 +1641,26 @@ action_backup_model() {
     ensure_host_deps
     local ctid="$EXISTING_CTID" cur saved key c rc=0 target
     target="${BACKUP_MODEL} (openrouter)"
-    banner "Backup model"
+    banner "Fallback model"
     cur="$(backup_model_get "$ctid")"
-    if [[ -n "$cur" ]]; then ok "Backup: ${cur}"; else info "No backup model. If the main model fails, the reply fails."; fi
+    if [[ -n "$cur" ]]; then ok "Fallback: ${cur}"; else info "No fallback model. If the main model fails, the reply fails."; fi
     echo ""
     echo "  If the main model fails during a reply (local GPU VM down, provider"
-    echo "  outage), Hermes retries that reply on the backup. It costs nothing"
+    echo "  outage), Hermes retries that reply on the fallback. It costs nothing"
     echo "  until it is used. You need an OpenRouter API key with credits:"
     echo "    1. openrouter.ai > Settings > Credits: add credits (card or USDC)"
     echo "    2. openrouter.ai > Keys > New key: set a credit limit, copy the key"
-    menu "OpenRouter|${BACKUP_MODEL}, pay per use" "Remove|no backup" "Back"
+    menu "OpenRouter|${BACKUP_MODEL}, pay per use" "Remove|no fallback" "Back"
     case "$CHOICE" in
         OpenRouter) ;;
         Back) return ;;
         Remove)
-            [[ -z "$cur" ]] && { info "No backup model set. Nothing to do."; return; }
-            read -rp "  Remove the backup model? [y/N]: " c </dev/tty || c="n"
+            [[ -z "$cur" ]] && { info "No fallback model set. Nothing to do."; return; }
+            read -rp "  Remove the fallback model? [y/N]: " c </dev/tty || c="n"
             [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return; }
             backup_model_clear "$ctid" || fail "Could not edit config.yaml."
             pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-            ok "Backup model removed. The OpenRouter key stays saved; delete it at openrouter.ai > Keys if unused."
+            ok "Fallback model removed. The OpenRouter key stays saved; delete it at openrouter.ai > Keys if unused."
             return ;;
     esac
 
@@ -1675,7 +1679,7 @@ action_backup_model() {
     (( rc == 2 )) && warn "Saving it anyway; Hermes tests it on its first fallback."
 
     if [[ "$key" == "$saved" && "$cur" == "$target" ]]; then
-        ok "Backup already set to ${target}. Nothing to change."
+        ok "Fallback already set to ${target}. Nothing to change."
         return
     fi
     if [[ "$key" != "$saved" ]]; then
@@ -1693,46 +1697,82 @@ sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_
     pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
     pct exec "$ctid" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | grep -q '^Up' \
         || fail "Hermes did not come back up. Run this again and choose Logs (old config: config.yaml.bak)."
-    ok "Backup set: if the main model fails, Hermes answers with ${BACKUP_MODEL} via OpenRouter."
+    ok "Fallback set: if the main model fails, Hermes answers with ${BACKUP_MODEL} via OpenRouter."
     echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
 }
 
 # --- Menu --------------------------------------------------------------------
-banner "Hermes Agent - Proxmox Installer"
-echo ""
-if [[ -n "$EXISTING_CTID" ]]; then
-    ok "Installed (CTID $EXISTING_CTID)"
-else
-    info "Not installed"
-    echo ""
-    echo "  Hermes is a personal AI assistant that you message on"
-    echo "  Telegram. It runs on your own hardware and can also work"
-    echo "  on a schedule, for example a daily morning summary."
-    echo ""
-    echo "  Before starting, have ready:"
-    echo "    - a paid AI provider API key"
-    echo "    - your phone with Telegram installed"
-fi
-menu "Install" "Status" "Logs" "Update" "Backup to file" "Backup to GitHub|nightly" \
-    "AI provider|or key" "Local LLM|install or use one on the GPU VM" \
-    "Backup model|if the main model fails" "Telegram" "Google|Gmail, Calendar" \
-    "Google consent pages" "Dashboard login" "Sandbox|own computer for web browsing" "Uninstall"
-echo ""
+models_menu() {
+    banner "Models"
+    local fb; fb="$(backup_model_get "$EXISTING_CTID")"
+    if [[ -n "$fb" ]]; then ok "Fallback: ${fb}"; else info "No fallback model"; fi
+    menu "Main model" "Local model" "Fallback model" "Back"
+    case "$CHOICE" in
+        "Main model")     action_change_provider ;;
+        "Local model")    action_local_llm ;;
+        "Fallback model") action_backup_model ;;
+        Back)             main_menu ;;
+    esac
+}
 
-case "$CHOICE" in
-    Install)                action_install ;;
-    Status)                 action_status ;;
-    Logs)                   action_logs ;;
-    Update)                 action_update ;;
-    "Backup to file")       action_backup || fail "Backup failed." ;;
-    "Backup to GitHub")     action_github_backup ;;
-    "AI provider")          action_change_provider ;;
-    "Local LLM")            action_local_llm ;;
-    "Backup model")         action_backup_model ;;
-    Telegram)               action_add_telegram ;;
-    Google)                 action_google ;;
-    "Google consent pages") action_consent_pages ;;
-    "Dashboard login")      action_dashboard ;;
-    Sandbox)                run_sandbox ;;
-    Uninstall)              action_uninstall ;;
-esac
+google_menu() {
+    banner "Gmail & Calendar"
+    local st; st="$(google_status "$EXISTING_CTID")"
+    info "Google: ${st:-unknown}"
+    menu "Connect account" "Consent pages" "Back"
+    case "$CHOICE" in
+        "Connect account") action_google ;;
+        "Consent pages")   action_consent_pages ;;
+        Back)              main_menu ;;
+    esac
+}
+
+backups_menu() {
+    banner "Backups"
+    if pct exec "$EXISTING_CTID" -- test -f "$GHB_CRON" 2>/dev/null; then ok "Nightly GitHub backup is on"
+    else info "No nightly backup"; fi
+    menu "Save to file" "Nightly to GitHub" "Back"
+    case "$CHOICE" in
+        "Save to file")      action_backup || fail "Backup failed." ;;
+        "Nightly to GitHub") action_github_backup ;;
+        Back)                main_menu ;;
+    esac
+}
+
+main_menu() {
+    banner "Hermes Agent"
+    if [[ -z "$EXISTING_CTID" ]]; then
+        info "Not installed"
+        echo ""
+        echo "  Hermes is a personal AI assistant you message on Telegram."
+        echo "  Have ready: an AI provider API key, and Telegram on your phone."
+        menu "Install"
+        case "$CHOICE" in
+            Install) action_install ;;
+        esac
+        return
+    fi
+    if [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]]; then
+        ok "Running (CT $EXISTING_CTID)"
+    else
+        warn "Stopped (CT $EXISTING_CTID). Start it with: pct start $EXISTING_CTID"
+    fi
+    menu "Status" "Logs" "Update" "Models" "Telegram" "Gmail & Calendar" "Web dashboard" \
+        "Browser sandbox" "Backups" "Reinstall" "Uninstall"
+    echo ""
+    case "$CHOICE" in
+        Status)             action_status ;;
+        Logs)               action_logs ;;
+        Update)             action_update ;;
+        Models)             models_menu ;;
+        Telegram)           action_add_telegram ;;
+        "Gmail & Calendar") google_menu ;;
+        "Web dashboard")    action_dashboard ;;
+        "Browser sandbox")  run_sandbox ;;
+        Backups)            backups_menu ;;
+        Reinstall)          action_install ;;
+        Uninstall)          action_uninstall ;;
+    esac
+}
+
+main_menu
