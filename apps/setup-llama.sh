@@ -31,7 +31,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # 
-# Webmin (if installed in the VM): Install adds Others > Custom Commands buttons
+# Webmin (if installed in the VM): Install adds Tools > Custom Commands buttons
 #   "Local LLM: pause", "Local LLM: resume" and "Local LLM: status".
 # =============================================================================
 
@@ -275,11 +275,13 @@ apply_thinking_env() {
 
 # --- Step 1: NVIDIA driver ---------------------------------------------------
 step_driver() {
-    if has_cmd nvidia-smi && nvidia-smi &>/dev/null; then
+    gpu_needs_reboot && fail "The NVIDIA driver was updated but the old one is still loaded. Reboot the VM, then choose Repair."
+    # Older installs lack the setup-gpu.sh guard against automatic driver updates; its driver step adds it.
+    if has_cmd nvidia-smi && nvidia-smi &>/dev/null && [[ -f /etc/apt/apt.conf.d/51nvidia-no-auto-upgrade ]]; then
         ok "GPU: $(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1)"
         return 0
     fi
-    info "Installing the NVIDIA driver (setup-gpu.sh)..."
+    info "Checking the NVIDIA driver (setup-gpu.sh)..."
     local rc=0
     run_remote setup-gpu.sh driver -y || rc=$?
     if [[ $rc -eq 10 ]]; then
@@ -662,13 +664,14 @@ action_status_brief() {
     echo "  Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
     echo "  Model    : ${MODEL_LABEL:-Qwen3.6-35B-A3B (official)}  (${MODEL_PATH:-?})"
     echo "  Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
-    echo "  GPU      : $(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null | head -1 || echo unknown)"
+    echo "  GPU      : $(gpu_mem)"
     echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
 }
 
 action_status() {
-    is_installed || { info "Local LLM is not installed. Choose 'Install' first."; return; }
+    is_installed || { info "Local LLM is not installed. Choose Install first."; return; }
     load_env
+    gpu_needs_reboot && warn "The NVIDIA driver was updated. Reboot the VM so the model can use the GPU again."
     action_status_brief
     echo -n "  Health   : "
     curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "(no response)"
@@ -835,7 +838,7 @@ delete_model() {
 }
 
 model_menu() {
-    local p name repo file label tag opts cur
+    local p name repo file label opts cur
     while true; do
         load_model_choice
         cur="$HF_REPO|$MODEL_FILE_NAME"
@@ -844,19 +847,16 @@ model_menu() {
         opts=()
         for p in "${PRESETS[@]}"; do
             IFS='|' read -r name repo file label <<< "$p"
-            tag=""
-            if [[ "$repo|$file" == "$cur" ]]; then tag="  [current]"
-            elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then tag="  [downloaded]"; fi
-            opts+=("${name}|${label}${tag}")
+            opts+=("$label")
         done
-        menu "${opts[@]}" "Custom|any GGUF from Hugging Face" "Delete|remove a model you no longer use" "Back"
+        menu "${opts[@]}" "Custom GGUF" "Delete a model" "Back"
         case "$CHOICE" in
-            Custom) custom_model ;;
-            Delete) delete_model ;;
-            Back)   return 0 ;;
+            "Custom GGUF")    custom_model ;;
+            "Delete a model") delete_model ;;
+            Back)             return 0 ;;
             *)  for p in "${PRESETS[@]}"; do
                     IFS='|' read -r name repo file label <<< "$p"
-                    [[ "$name" == "$CHOICE" ]] || continue
+                    [[ "$label" == "$CHOICE" ]] || continue
                     if [[ "$repo|$file" == "$cur" ]] && is_installed; then info "Already running ${label}."
                     else switch_model "$repo" "$file" "$label"; fi
                 done ;;
@@ -865,7 +865,16 @@ model_menu() {
 }
 
 # --- Pause / Resume ----------------------------------------------------------
-gpu_mem() { nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null | head -1 || echo unknown; }
+gpu_mem() {
+    local out
+    out="$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>&1 || true)"
+    if [[ "$out" == *"version mismatch"* ]]; then echo "unavailable (driver updated: reboot the VM)"
+    elif [[ "$out" == *MiB* ]]; then echo "${out%%$'\n'*}"
+    else echo "unavailable"; fi
+}
+
+# A driver update replaced the libraries but the old kernel module stays loaded until a reboot.
+gpu_needs_reboot() { [[ "$(nvidia-smi 2>&1 || true)" == *"version mismatch"* ]]; }
 
 action_pause() {
     require_root; is_installed || fail "Not installed yet."
@@ -875,7 +884,7 @@ action_pause() {
     esac
     systemctl stop "$SERVICE"
     ok "Paused: the model is unloaded. GPU: $(gpu_mem)"
-    echo "       Hermes uses its backup model meanwhile, if one is set. Resume or a VM reboot loads it again."
+    echo "       Hermes uses its fallback model meanwhile, if one is set. Resume or a VM reboot loads it again."
 }
 
 action_resume() {
@@ -904,7 +913,7 @@ write_webmin_cmd() {
     printf '%s\n' "$new" > "$f"; chmod 600 "$f"
 }
 
-# Pause / Resume / Status buttons in Webmin > Others > Custom Commands. Returns 1 without Webmin.
+# Pause / Resume / Status buttons in Webmin > Tools > Custom Commands. Returns 1 without Webmin.
 webmin_buttons() {
     [[ -d /etc/webmin ]] || return 1
     is_installed || return 1
@@ -920,12 +929,12 @@ webmin_buttons() {
         "systemctl start ${SERVICE}; timeout 180 sh -c 'until ${health} >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: run Local LLM: status in a minute.'; ${gpu}" && changed=1 || true
     write_webmin_cmd "${WEBMIN_IDS[2]}" "Local LLM: status" \
         "echo Service: && systemctl is-active ${SERVICE}; ${gpu}; nvidia-smi --query-compute-apps=process_name,used_memory --format=csv" && changed=1 || true
-    if (( changed )); then ok "Webmin buttons ready: Others > Custom Commands > Local LLM: pause / resume / status."
-    else ok "Webmin buttons already set (Others > Custom Commands)."; fi
+    if (( changed )); then ok "Webmin buttons ready: Tools > Custom Commands > Local LLM: pause / resume / status."
+    else ok "Webmin buttons already set (Tools > Custom Commands)."; fi
 }
 
 action_webmin() {
-    require_root; is_installed || fail "Not installed yet. Choose 'Install' first."
+    require_root; is_installed || fail "Not installed yet. Choose Install first."
     if [[ ! -d /etc/webmin ]]; then
         info "Webmin is not installed in this VM. Install it (setup-webmin.sh), then choose this again."
         return 0
@@ -935,38 +944,55 @@ action_webmin() {
 
 # --- Settings menu -----------------------------------------------------------
 settings_menu() {
-    load_env || fail "Not installed yet. Choose 'Install' first."
+    load_env || fail "Not installed yet. Choose Install first."
     while true; do
         load_env
         banner "Local LLM > Settings"
-        info "Thinking mode: ${THINKING:-off}"
-        menu "Thinking on|smarter, slower replies" "Thinking off|faster replies (recommended)" \
-             "New API key|use if the old key may have leaked" \
-             "Webmin buttons|pause / resume from Webmin" "Back"
+        if [[ "${THINKING:-off}" == on ]]; then
+            info "Thinking: on (smarter, slower replies)"
+            menu "Turn thinking off" "New API key" "Webmin buttons" "Back"
+        else
+            info "Thinking: off (faster replies)"
+            menu "Turn thinking on" "New API key" "Webmin buttons" "Back"
+        fi
         case "$CHOICE" in
-            "Thinking on")  action_thinking on ;;
-            "Thinking off") action_thinking off ;;
-            "New API key")  action_new_key ;;
-            "Webmin buttons") action_webmin ;;
-            Back)           return 0 ;;
+            "Turn thinking on")  action_thinking on ;;
+            "Turn thinking off") action_thinking off ;;
+            "New API key")       action_new_key ;;
+            "Webmin buttons")    action_webmin ;;
+            Back)                return 0 ;;
         esac
     done
 }
 
 # --- Menu --------------------------------------------------------------------
 main_menu() {
+    local st
     while true; do
-        banner "Local LLM for Hermes"
-        if is_installed; then
-            load_env; load_model_choice
-            ok "Installed [$(svc_state)]  ·  Model: ${MODEL_LABEL}"
-        else
-            info "Not installed. Runs Qwen3.6-35B-A3B on this VM's GPU for Hermes (20-40 min, 22 GB download)."
+        banner "Local LLM"
+        if ! is_installed; then
+            info "Not installed. Runs Qwen3.6-35B-A3B on this GPU for Hermes (20-40 min, 22 GB download)."
+            menu "Install"
+            case "$CHOICE" in
+                Install) action_install ;;
+            esac
+            continue
         fi
-        menu "Install|or repair" "Status" "Pause|free the GPU for other apps" "Resume|load the model again" \
-             "Test|tool call + speed" "Model|switch to another model" "Settings" "Update|llama.cpp" "Uninstall"
+        load_env; load_model_choice
+        st="$(svc_state)"
+        case "$st" in
+            active)     ok "Running · ${MODEL_LABEL}" ;;
+            inactive)   ok "Paused · ${MODEL_LABEL}" ;;
+            activating) info "Starting · ${MODEL_LABEL}" ;;
+            *)          warn "Not running (${st}) · ${MODEL_LABEL}. Choose Status to see why." ;;
+        esac
+        gpu_needs_reboot && warn "The NVIDIA driver was updated. Reboot the VM so the model can use the GPU again."
+        if [[ "$st" == active || "$st" == activating ]]; then
+            menu "Status" "Pause" "Test" "Model" "Settings" "Update" "Repair" "Uninstall"
+        else
+            menu "Status" "Resume" "Test" "Model" "Settings" "Update" "Repair" "Uninstall"
+        fi
         case "$CHOICE" in
-            Install)   action_install ;;
             Status)    action_status ;;
             Pause)     action_pause ;;
             Resume)    action_resume ;;
@@ -974,6 +1000,7 @@ main_menu() {
             Model)     model_menu ;;
             Settings)  settings_menu ;;
             Update)    action_update ;;
+            Repair)    action_install ;;
             Uninstall) action_uninstall ;;
         esac
     done

@@ -1555,6 +1555,16 @@ try_install_branch() {
 # returns 0. Tries newest→oldest, drops branches that won't install or are too
 # old for this system's glibc, and escalates to the graphics-drivers PPA once
 # if nothing in the current sources works. Only dies if truly nothing works.
+# Unattended upgrades would replace the driver libraries while the old kernel module stays
+# loaded ("Driver/library version mismatch") until the next reboot. Driver updates come from this script.
+hold_driver_auto_updates() {
+  local f=/etc/apt/apt.conf.d/51nvidia-no-auto-upgrade
+  local want='Unattended-Upgrade::Package-Blacklist { "nvidia-"; "libnvidia-"; "xserver-xorg-video-nvidia-"; };'
+  [[ -f "$f" && "$(cat "$f")" == "$want" ]] && return 0
+  echo "$want" > "$f"
+  say "Automatic updates no longer replace the NVIDIA driver (re-run this script to update it)."
+}
+
 install_driver_selfhealing() {
   local profile="$GPU_PROFILE"
   local ppa_tried=0 n exhausted_reason candidates
@@ -1678,6 +1688,8 @@ mode_driver_install() {
     say "NVIDIA driver installed (${DRIVER_PKG})."
     NEEDS_REBOOT=true
   fi
+
+  hold_driver_auto_updates
 
   # Docker integration (optional)
   local HAS_DOCKER=false
