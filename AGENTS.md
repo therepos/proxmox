@@ -36,8 +36,11 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
-  `banner`, one status line (`ok`/`info`), then `menu`. A Status screen prints each line with `row "Label" "value"`
-  (admonition block), which colours the value by state so it stands apart from menus.
+  `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
+  column (`"Status|what it shows"`); group related options in a submenu instead.
+- A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
+  (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
+  `Full health report` option. Settings that are neither right nor wrong share one `info` line.
 - Menus use the helper: `menu "Install" "Status|what it shows" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
   It numbers the options, adds `0) Exit` (0 only ever exits) and the prompt. In submenus put `Back` last.
