@@ -11,6 +11,8 @@
 #   thinking on|off  model thinks before answering (smarter) or not (faster)
 #   new-key          replace the API key; prints the one command Hermes needs
 #   model            switch model (official, uncensored or any GGUF); Hermes needs no change
+#   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
+#   resume           load the model again
 #   uninstall        remove server + settings; asks separately about the model file
 #
 # What install does (safe to re-run, finished steps are skipped):
@@ -29,9 +31,8 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # 
-# Switching:
-#   systemctl stop llama.service
-#   systemctl start llama.service
+# Webmin (if installed in the VM): Install adds Others > Custom Commands buttons
+#   "Local LLM: pause", "Local LLM: resume" and "Local LLM: status".
 # =============================================================================
 
 set -euo pipefail
@@ -131,6 +132,9 @@ SERVICE="llama"
 UNIT_FILE="/etc/systemd/system/${SERVICE}.service"
 TUNE_LOG="/var/log/llama-setup-tune.log"
 TEST_PORT=18080
+WEBMIN_CUSTOM="/etc/webmin/custom"
+# Fixed IDs so re-runs update the same Webmin buttons.
+WEBMIN_IDS=(1790100001 1790100002 1790100003)
 
 GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 LLAMA_RELEASES="https://github.com/ggml-org/llama.cpp/releases"
@@ -181,6 +185,8 @@ usage() {
     new-key           replace the API key (then update Hermes)
     model             switch model (Hermes needs no change)
     retune            redo the GPU/RAM split search
+    pause             stop the model to free the GPU
+    resume            load the model again
     uninstall         remove server and settings (asks about the model file)
 EOF
 }
@@ -642,6 +648,7 @@ action_install() {
     info "Step 5/7  GPU/RAM split";        step_tune
     info "Step 6/7  Service";              write_service
     info "Step 7/7  Test";                 run_test
+    webmin_buttons || true
     echo ""
     banner "Done. The model runs as a service and starts with the VM."
     action_status_brief
@@ -651,7 +658,8 @@ action_install() {
 action_status_brief() {
     load_env || return 0
     echo ""
-    echo "  Service  : ${SERVICE}  [$(svc_state)]"
+    local st; st="$(svc_state)"
+    echo "  Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
     echo "  Model    : ${MODEL_LABEL:-Qwen3.6-35B-A3B (official)}  (${MODEL_PATH:-?})"
     echo "  Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
     echo "  GPU      : $(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null | head -1 || echo unknown)"
@@ -705,6 +713,7 @@ action_uninstall() {
     systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
     rm -f "$UNIT_FILE"; systemctl daemon-reload
     rm -rf "$CONF_DIR" "$APP_DIR/releases" "$APP_DIR/src" "$APP_DIR/current"
+    local id; for id in "${WEBMIN_IDS[@]}"; do rm -f "${WEBMIN_CUSTOM}/${id}.cmd"; done
     ok "Server removed."
     if [[ -f "$STATE_DIR/env" ]]; then
         echo ""
@@ -855,6 +864,75 @@ model_menu() {
     done
 }
 
+# --- Pause / Resume ----------------------------------------------------------
+gpu_mem() { nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null | head -1 || echo unknown; }
+
+action_pause() {
+    require_root; is_installed || fail "Not installed yet."
+    case "$(svc_state)" in
+        active|activating|reloading) ;;
+        *) ok "Already paused. GPU: $(gpu_mem)"; return 0 ;;
+    esac
+    systemctl stop "$SERVICE"
+    ok "Paused: the model is unloaded. GPU: $(gpu_mem)"
+    echo "       Hermes uses its backup model meanwhile, if one is set. Resume or a VM reboot loads it again."
+}
+
+action_resume() {
+    require_root; is_installed || fail "Not installed yet."
+    load_env
+    local health="http://127.0.0.1:${PORT:-8080}/health"
+    if [[ "$(svc_state)" == active ]] && curl -fsS --max-time 3 "$health" >/dev/null 2>&1; then
+        ok "Already running. GPU: $(gpu_mem)"; return 0
+    fi
+    systemctl start "$SERVICE"
+    info "Loading the model (up to 3 minutes)..."
+    for _ in $(seq 1 90); do
+        curl -fsS --max-time 3 "$health" >/dev/null 2>&1 && { ok "Model is back. GPU: $(gpu_mem)"; return 0; }
+        [[ "$(svc_state)" == failed ]] && break
+        sleep 2
+    done
+    fail "The model did not come back. If another app still holds GPU memory, stop it and choose Resume again (Status shows the log)."
+}
+
+# Webmin custom command: <id>.cmd holds the command, the title, then "user raw su order noshow usermin timeout clear format".
+# Returns 0 when the file changed.
+write_webmin_cmd() {
+    local f="${WEBMIN_CUSTOM}/$1.cmd" new
+    new="$(printf '%s\n%s\nroot 0 0 0 0 0 0 0 -' "$3" "$2")"
+    [[ -f "$f" && "$(cat "$f")" == "$new" ]] && return 1
+    printf '%s\n' "$new" > "$f"; chmod 600 "$f"
+}
+
+# Pause / Resume / Status buttons in Webmin > Others > Custom Commands. Returns 1 without Webmin.
+webmin_buttons() {
+    [[ -d /etc/webmin ]] || return 1
+    is_installed || return 1
+    load_env
+    local gpu health changed=0
+    gpu="nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
+    health="curl -fs --max-time 3 http://127.0.0.1:${PORT:-8080}/health"
+    mkdir -p "$WEBMIN_CUSTOM"
+    # No $ in these commands: Webmin substitutes $name parameters.
+    write_webmin_cmd "${WEBMIN_IDS[0]}" "Local LLM: pause (free the GPU)" \
+        "systemctl stop ${SERVICE} && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" && changed=1 || true
+    write_webmin_cmd "${WEBMIN_IDS[1]}" "Local LLM: resume (load the model)" \
+        "systemctl start ${SERVICE}; timeout 180 sh -c 'until ${health} >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: run Local LLM: status in a minute.'; ${gpu}" && changed=1 || true
+    write_webmin_cmd "${WEBMIN_IDS[2]}" "Local LLM: status" \
+        "echo Service: && systemctl is-active ${SERVICE}; ${gpu}; nvidia-smi --query-compute-apps=process_name,used_memory --format=csv" && changed=1 || true
+    if (( changed )); then ok "Webmin buttons ready: Others > Custom Commands > Local LLM: pause / resume / status."
+    else ok "Webmin buttons already set (Others > Custom Commands)."; fi
+}
+
+action_webmin() {
+    require_root; is_installed || fail "Not installed yet. Choose 'Install' first."
+    if [[ ! -d /etc/webmin ]]; then
+        info "Webmin is not installed in this VM. Install it (setup-webmin.sh), then choose this again."
+        return 0
+    fi
+    webmin_buttons
+}
+
 # --- Settings menu -----------------------------------------------------------
 settings_menu() {
     load_env || fail "Not installed yet. Choose 'Install' first."
@@ -863,11 +941,13 @@ settings_menu() {
         banner "Local LLM > Settings"
         info "Thinking mode: ${THINKING:-off}"
         menu "Thinking on|smarter, slower replies" "Thinking off|faster replies (recommended)" \
-             "New API key|use if the old key may have leaked" "Back"
+             "New API key|use if the old key may have leaked" \
+             "Webmin buttons|pause / resume from Webmin" "Back"
         case "$CHOICE" in
             "Thinking on")  action_thinking on ;;
             "Thinking off") action_thinking off ;;
             "New API key")  action_new_key ;;
+            "Webmin buttons") action_webmin ;;
             Back)           return 0 ;;
         esac
     done
@@ -883,11 +963,13 @@ main_menu() {
         else
             info "Not installed. Runs Qwen3.6-35B-A3B on this VM's GPU for Hermes (20-40 min, 22 GB download)."
         fi
-        menu "Install|or repair" "Status" "Test|tool call + speed" "Model|switch to another model" \
-             "Settings" "Update|llama.cpp" "Uninstall"
+        menu "Install|or repair" "Status" "Pause|free the GPU for other apps" "Resume|load the model again" \
+             "Test|tool call + speed" "Model|switch to another model" "Settings" "Update|llama.cpp" "Uninstall"
         case "$CHOICE" in
             Install)   action_install ;;
             Status)    action_status ;;
+            Pause)     action_pause ;;
+            Resume)    action_resume ;;
             Test)      run_test ;;
             Model)     model_menu ;;
             Settings)  settings_menu ;;
@@ -909,6 +991,8 @@ case "${1:-}" in
     model)      model_menu ;;
     install)    action_install ;;
     status)     action_status ;;
+    pause)      action_pause ;;
+    resume)     action_resume ;;
     test)       run_test ;;
     update)     action_update ;;
     thinking)   action_thinking "${2:-}" ;;
