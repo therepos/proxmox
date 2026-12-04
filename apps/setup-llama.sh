@@ -22,8 +22,9 @@
 #      settings    : /etc/llama/env on the VM, with a copy in /mnt/sec/apps/llama/
 #                    so the API key and tuning come back after a VM rebuild (Hermes keeps working)
 #   3. llama.cpp              -> prebuilt CUDA release, falls back to building from source
-#   4. Model download         -> Hugging Face, resumable, size-verified (~22 GB)
-#   5. GPU/RAM split          -> tries settings until the model fits the GPU with 64K context
+#   4. Model download         -> Hugging Face, resumable, size-verified (~22 GB + ~1 GB vision file)
+#   5. GPU/RAM split          -> tries settings until the model fits the GPU with 64K context;
+#                                image reading goes on the GPU if it still fits, else the CPU
 #   6. systemd service        -> service "llama" on port 8080, API key in /etc/llama/env
 #   7. Test                   -> tool call must come back, context must be 64K
 #
@@ -124,6 +125,10 @@ DEFAULT_REPO="$HF_REPO"
 # Hermes asks for this name; it stays the same whichever model is loaded.
 MODEL_ALIAS="qwen3.6-35b-a3b"
 MIN_FREE_GB=30
+# Largest image size in tokens (bigger images are scaled down), so the GPU check covers every image.
+IMAGE_MAX_TOKENS=4096
+TEST_IMAGE_PX=2048                      # 2048x2048 = 4096 tokens: the worst case the check must survive
+VISION_HEADROOM_MB=512                  # GPU memory that must stay free after the worst-case image
 
 APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/current -> active
 CONF_DIR="/etc/llama"
@@ -256,13 +261,28 @@ model_file_path() { echo "$(model_root)/$(model_subdir "$1")/$2"; } # repo file
 svc_state()    { [[ -f "$UNIT_FILE" ]] || { echo "not installed"; return; }; systemctl is-active "$SERVICE" 2>/dev/null || true; }
 lan_ip()       { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}' || true; }
 
-# Arguments shared by the tuner and the service. $1 = n-cpu-moe, $2 = host, $3 = port.
+# Arguments shared by the tuner and the service. $1 = n-cpu-moe, $2 = host, $3 = port,
+# $4 = where the vision file runs: gpu, cpu or empty (no image reading).
 server_args() {
-    local n="$1" host="$2" port="$3"
+    local n="$1" host="$2" port="$3" vision="${4:-}"
     printf '%s ' -m "$MODEL_PATH" --alias "$MODEL_ALIAS" -c "$CTX" --parallel 1 -ngl 999 --n-cpu-moe "$n" \
          -fa on --cache-type-k q8_0 --cache-type-v q8_0 --jinja --reasoning-format auto \
          --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.0 \
          --host "$host" --port "$port"
+    if [[ "$vision" =~ ^(gpu|cpu)$ && -n "${MMPROJ_PATH:-}" ]]; then
+        printf '%s ' --mmproj "$MMPROJ_PATH"
+        has_image_cap && printf '%s ' --image-max-tokens "$IMAGE_MAX_TOKENS"
+        [[ "$vision" == cpu ]] && printf '%s ' --no-mmproj-offload
+    fi
+    return 0
+}
+# Older llama.cpp builds lack --image-max-tokens; they then use the model's own limit.
+has_image_cap() {
+    if [[ -z "${IMAGE_CAP:-}" ]]; then
+        local h; h="$(LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" --help 2>&1 || true)"
+        if [[ "$h" == *--image-max-tokens* ]]; then IMAGE_CAP=1; else IMAGE_CAP=0; fi
+    fi
+    [[ "$IMAGE_CAP" == 1 ]]
 }
 thinking_args() { [[ "${THINKING}" == "off" ]] && echo '--chat-template-kwargs {"enable_thinking":false}' || true; }
 # The service gets the same setting through llama-server's own environment variable,
@@ -433,6 +453,45 @@ hf_file_size() { # size in bytes as published by Hugging Face, empty if unknown
         | jq -r --arg f "$MODEL_FILE_NAME" '.[] | select(.path==$f) | (.lfs.size // .size) // empty' 2>/dev/null | head -1
 }
 
+# Vision file of a repo as "path|size": BF16, else F16, else the smallest. Empty if none or offline.
+hf_mmproj() {
+    curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
+        | jq -r '[.[] | select(.type=="file") | select(.path|test("mmproj[^/]*\\.gguf$";"i"))
+                  | {p: .path, s: (.lfs.size // .size)}]
+                 | (map(select(.p|test("bf16";"i"))) + map(select(.p|test("f16";"i"))) + sort_by(.s))
+                 | .[0] // empty | "\(.p)|\(.s)"' 2>/dev/null || true
+}
+
+# The vision file lets the model read images. Sets MMPROJ_PATH, empty when the model has none.
+step_mmproj() {
+    MMPROJ_PATH=""
+    local found file want have dest local_f
+    found="$(hf_mmproj "$HF_REPO")"
+    local_f="$(compgen -G "$(dirname "$MODEL_PATH")/mmproj*.gguf" | head -1 || true)"
+    if [[ -z "$found" ]]; then
+        if [[ -n "$local_f" && -s "$local_f" ]]; then
+            MMPROJ_PATH="$local_f"; ok "Vision file present: ${local_f##*/}"
+        else
+            info "This model has no vision file: it reads text only."
+        fi
+        return 0
+    fi
+    file="${found%|*}"; want="${found##*|}"
+    dest="$(dirname "$MODEL_PATH")/${file##*/}"
+    have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
+    if [[ "$have" != "$want" ]]; then
+        info "Downloading the vision file ${file##*/} (about $(( want / 1000000 )) MB) so the model can read images."
+        curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
+            -o "$dest" "https://huggingface.co/${HF_REPO}/resolve/main/${file}" \
+            || fail "Vision file download failed. Re-run this step; it continues where it stopped."
+        have=$(stat -c %s "$dest")
+        [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Vision file size does not match Hugging Face. It was removed; re-run to download again."; }
+        chmod 644 "$dest"
+    fi
+    MMPROJ_PATH="$dest"
+    ok "Vision file present: ${file##*/} (the model can read images)"
+}
+
 step_model() {
     local url="https://huggingface.co/${HF_REPO}/resolve/main/${MODEL_FILE_NAME}" want have
     want="$(hf_file_size || true)"
@@ -484,12 +543,13 @@ measure_tps() { # measure_tps port [api-key] -> integer tokens/sec (0 if unknown
 }
 
 # Start a trial server with split $1, wait for it, measure, stop it. Prints tokens/sec or "" if it did not fit.
+# The vision file runs on the CPU here, so it takes no GPU memory away from the model.
 try_split() {
     local n="$1" pid tps
     echo "=== --n-cpu-moe $n ===" >> "$TUNE_LOG"
     # shellcheck disable=SC2046
     LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" \
-        $(server_args "$n" 127.0.0.1 "$TEST_PORT") $(thinking_args) >>"$TUNE_LOG" 2>&1 &
+        $(server_args "$n" 127.0.0.1 "$TEST_PORT" cpu) $(thinking_args) >>"$TUNE_LOG" 2>&1 &
     pid=$!
     if wait_health "$TEST_PORT" "$pid" 400; then
         tps="$(measure_tps "$TEST_PORT")"
@@ -533,6 +593,82 @@ step_tune() {
     ok "Chosen: --n-cpu-moe ${best_n} (~${best_tps} tokens/sec)"
 }
 
+# Base64 PNG of one solid colour, size $1 px square, colour $2 $3 $4. Fails without python3.
+png_b64() {
+    has_cmd python3 || return 1
+    python3 - "$@" <<'PY2'
+import base64, struct, sys, zlib
+s, r, g, b = map(int, sys.argv[1:5])
+raw = (b"\x00" + bytes((r, g, b)) * s) * s
+def chunk(t, d):
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", s, s, 8, 2, 0, 0, 0))
+       + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+sys.stdout.write(base64.b64encode(png).decode())
+PY2
+}
+
+# Sends one image question. vision_ask port key px r g b question -> the raw JSON reply ("" on failure).
+vision_ask() {
+    local port="$1" key="$2" img hdr=()
+    img="$(png_b64 "$3" "$4" "$5" "$6" 2>/dev/null || true)"
+    [[ -n "$img" ]] || return 0
+    [[ -n "$key" ]] && hdr=(-H "Authorization: Bearer $key")
+    jq -n --arg img "data:image/png;base64,${img}" --arg m "$MODEL_ALIAS" --arg q "$7" \
+        '{model: $m, max_tokens: 1024, messages: [{role: "user", content: [
+            {type: "text", text: $q}, {type: "image_url", image_url: {url: $img}}]}]}' \
+        | curl -s --max-time 300 "${hdr[@]}" -H "Content-Type: application/json" \
+            "http://127.0.0.1:${port}/v1/chat/completions" -d @- 2>/dev/null || true
+}
+
+# Loads split $1 with the vision file on the GPU and sends the largest image allowed.
+# Succeeds only if the server survives it with VISION_HEADROOM_MB of GPU memory to spare.
+try_vision_gpu() {
+    local n="$1" pid reply free rc=1
+    echo "=== vision on the GPU, --n-cpu-moe $n ===" >> "$TUNE_LOG"
+    # shellcheck disable=SC2046
+    LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" \
+        $(server_args "$n" 127.0.0.1 "$TEST_PORT" gpu) $(thinking_args) >>"$TUNE_LOG" 2>&1 &
+    pid=$!
+    if wait_health "$TEST_PORT" "$pid" 400; then
+        reply="$(vision_ask "$TEST_PORT" "" "$TEST_IMAGE_PX" 255 255 255 "Describe this image in one word.")"
+        free="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)"
+        echo "vision test: free ${free:-?} MiB, reply: ${reply:0:300}" >> "$TUNE_LOG"
+        if kill -0 "$pid" 2>/dev/null && jq -e '.choices[0].message' >/dev/null 2>&1 <<<"$reply" \
+            && (( ${free:-0} >= VISION_HEADROOM_MB )); then rc=0; fi
+    fi
+    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+    return "$rc"
+}
+
+# Image reading goes on the GPU when it fits next to the model at the chosen split, else on the CPU
+# (same answers, a few seconds slower per image). Sets VISION to gpu, cpu or off.
+step_vision() {
+    local n want_for
+    n="$(get_env N_CPU_MOE)"
+    if [[ -z "${MMPROJ_PATH:-}" ]]; then
+        VISION="off"; set_env VISION off; unset_env VISION_FOR
+        info "Image reading: not available for this model."
+        return 0
+    fi
+    want_for="${MMPROJ_PATH##*/}:${MODEL_FILE_NAME}:${CTX}:${n}:${IMAGE_MAX_TOKENS}"
+    VISION="$(get_env VISION)"
+    if [[ "$VISION" =~ ^(gpu|cpu)$ && "$(get_env VISION_FOR)" == "$want_for" ]]; then
+        ok "Image reading already checked: runs on the $( [[ $VISION == gpu ]] && echo GPU || echo CPU )."
+        return 0
+    fi
+    systemctl stop "$SERVICE" 2>/dev/null || true
+    info "Checking whether image reading also fits on the GPU (loads the model once more, 1-3 minutes)..."
+    if has_cmd python3 && try_vision_gpu "$n"; then
+        VISION="gpu"; ok "Image reading runs on the GPU."
+    else
+        VISION="cpu"; ok "Image reading runs on the CPU: the GPU is full with the model (images take a few seconds longer)."
+        has_cmd python3 || echo "       python3 is missing, so the GPU could not be checked; the CPU is the safe choice."
+    fi
+    set_env VISION "$VISION"
+    set_env VISION_FOR "$want_for"
+}
+
 # --- Step 6: service ---------------------------------------------------------
 write_service() {
     local key
@@ -549,8 +685,11 @@ write_service() {
     set_env PORT "$PORT"
     set_env THINKING "$THINKING"
     set_env LAN_IP "$(lan_ip)"
+    set_env MMPROJ_PATH "${MMPROJ_PATH:-}"
+    set_env VISION "${VISION:-off}"
     apply_thinking_env
     load_env
+    local old_unit; old_unit="$(cat "$UNIT_FILE" 2>/dev/null || true)"
     cat > "$UNIT_FILE" <<EOF
 [Unit]
 Description=Local LLM server (llama.cpp, ${MODEL_ALIAS}) for Hermes
@@ -562,7 +701,7 @@ RequiresMountsFor=$(dirname "$MODEL_PATH")
 User=${SVC_USER}
 EnvironmentFile=${ENV_FILE}
 Environment=LD_LIBRARY_PATH=${APP_DIR}/current
-ExecStart=${APP_DIR}/current/llama-server $(server_args '${N_CPU_MOE}' 0.0.0.0 '${PORT}')
+ExecStart=${APP_DIR}/current/llama-server $(server_args '${N_CPU_MOE}' 0.0.0.0 '${PORT}' "$VISION")
 Restart=on-failure
 RestartSec=5
 # llama-server reads the key from LLAMA_API_KEY in the env file.
@@ -572,9 +711,10 @@ WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
     systemctl enable --now "$SERVICE" >/dev/null 2>&1
-    # A running server keeps its old model until restarted.
+    # A running server keeps its old model and settings until restarted.
     local mpid; mpid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
-    if [[ -n "$mpid" && "$mpid" != "0" ]] && ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -qF -- "$MODEL_PATH"; then
+    if [[ -n "$mpid" && "$mpid" != "0" ]] && { [[ "$old_unit" != "$(cat "$UNIT_FILE")" ]] \
+        || ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -qF -- "$MODEL_PATH"; }; then
         systemctl restart "$SERVICE"
     fi
     echo -n "  Starting the server"
@@ -613,6 +753,20 @@ run_test() {
     if [[ -n "$tool" ]]; then ok "Tool call works: ${tool}"
     else warn "No tool call came back. Raw reply:"; echo "$resp" | jq . 2>/dev/null | head -30 | sed 's/^/    /' || echo "$resp"; fi
 
+    if [[ "${VISION:-off}" =~ ^(gpu|cpu)$ ]]; then
+        info "Sending one image..."
+        if ! has_cmd python3; then
+            info "python3 is missing, so the image test was skipped."
+        else
+            resp="$(vision_ask "$PORT" "$LLAMA_API_KEY" 256 220 30 30 "What colour fills this image? Answer with one word.")"
+            tool="$(jq -r '.choices[0].message.content // empty' 2>/dev/null <<<"$resp" || true)"
+            if [[ "${tool,,}" == *red* ]]; then ok "Image reading works (on the ${VISION^^})."
+            elif ! curl -sf --max-time 3 "$base/health" >/dev/null; then
+                warn "The server stopped while reading the image. Choose Repair to check the GPU again."
+            else warn "The image reply was unexpected: ${tool:-${resp:0:200}}"; fi
+        fi
+    fi
+
     tps="$(measure_tps "$PORT" "$LLAMA_API_KEY")"
     [[ "$tps" != "0" ]] && { set_env TOKENS_PER_SEC "$tps"; ok "Speed: ~${tps} tokens/sec"; }
     echo "  GPU now: $(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | head -1)"
@@ -646,8 +800,8 @@ action_install() {
     info "Step 1/7  NVIDIA driver";        step_driver
     info "Step 2/7  Model storage";        step_storage
     info "Step 3/7  llama.cpp";            step_llama
-    info "Step 4/7  Model download";       step_model
-    info "Step 5/7  GPU/RAM split";        step_tune
+    info "Step 4/7  Model download";       step_model; step_mmproj
+    info "Step 5/7  GPU/RAM split";        step_tune; step_vision
     info "Step 6/7  Service";              write_service
     info "Step 7/7  Test";                 run_test
     webmin_buttons || true
@@ -664,6 +818,11 @@ action_status_brief() {
     echo "  Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
     echo "  Model    : ${MODEL_LABEL:-Qwen3.6-35B-A3B (official)}  (${MODEL_PATH:-?})"
     echo "  Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
+    case "${VISION:-off}" in
+        gpu) echo "  Images   : read on the GPU" ;;
+        cpu) echo "  Images   : read on the CPU (the GPU is full with the model)" ;;
+        *)   echo "  Images   : not available for this model" ;;
+    esac
     echo "  GPU      : $(gpu_mem)"
     echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
 }
@@ -785,7 +944,8 @@ switch_model() { # switch_model repo file label
     fi
 }
 
-# Pick a .gguf from any public Hugging Face repo. Split and vision (mmproj) files are skipped.
+# Pick a .gguf from any public Hugging Face repo. Split and vision (mmproj) files are not listed;
+# install fetches the repo's vision file by itself.
 custom_model() {
     local repo files vram ram rec="" line name sz opts=() i
     read -rp "  Hugging Face repo (owner/name): " repo </dev/tty || repo=""
@@ -1025,7 +1185,7 @@ case "${1:-}" in
     thinking)   action_thinking "${2:-}" ;;
     new-key)    action_new_key ;;
     retune)     load_env || fail "Not installed yet."
-                set_env TUNED_FOR ""; step_tune; write_service; run_test ;;
+                set_env TUNED_FOR ""; set_env VISION_FOR ""; step_tune; step_vision; write_service; run_test ;;
     uninstall)  action_uninstall ;;
     -h|--help)  usage ;;
     *)          echo ""; usage; fail "Unknown command '${1}'." ;;
