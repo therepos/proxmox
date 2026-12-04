@@ -86,8 +86,13 @@ Google Drive is not offered: rclone's shared Google client is being retired and 
 `setup-hermes.sh` > Models > Local model runs the latest `setup-llama.sh` inside the GPU VM through the QEMU guest agent
 (systemd unit `hermes-llama`), so `setup-llama.sh` updates on its own. Keep its interface or change both together:
 `install -y` runs unattended and exits 10 when the VM needs a reboot (setup-hermes restarts it and runs again),
-settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALIAS`, `CTX`), and with
+settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALIAS`, `CTX`, `VISION`), and with
 `LLM_CALLER=hermes` it prints no API key.
+`setup-llama.sh` installs the model's vision file (mmproj) too. Step 5 tunes the split with it on the CPU, then loads
+it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays on the GPU only if the server survives
+with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
+`agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
+when another provider becomes the main model.
 
 ## Documentation
 

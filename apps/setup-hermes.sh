@@ -414,6 +414,8 @@ sed -i 's/0\.0\.0\.0:${DASH_PORT}:/127.0.0.1:${DASH_PORT}:/' ${DATA_DIR}/docker-
 # Hermes reads the active model from model.default / model.provider.
 set_model() {
     local ctid="$1"
+    # The local model forces images through; other providers report it themselves.
+    hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
     if [[ -n "$PROVIDER_ID" ]]; then
         hx "$ctid" config set model.provider "$PROVIDER_ID" >/dev/null 2>&1 \
             || warn "Could not set model.provider to ${PROVIDER_ID}."
@@ -1682,6 +1684,14 @@ action_local_llm() {
     hx "$ctid" config set model.key_env LLAMA_API_KEY >/dev/null 2>&1
     hx "$ctid" config set model.context_length "${ctx:-65536}" >/dev/null 2>&1
     ok "Hermes now uses the local model by default."
+    # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
+    case "$(llm_val VISION)" in
+        gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
+                     && ok "Images go straight to the local model." \
+                     || warn "Could not turn on image reading in Hermes." ;;
+        off)     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
+                 info "This local model reads text only, so Hermes handles images the usual way." ;;
+    esac
 
     # Claude stays one command away, and catches the turn if the VM is down.
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=' "${DATA_DIR}/data/.env" 2>/dev/null; then
