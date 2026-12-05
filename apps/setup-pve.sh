@@ -92,22 +92,11 @@ run_part() {
 }
 
 # --- Status line -------------------------------------------------------------
-has_nosub() { grep -rqs '^[^#]*pve-no-subscription' /etc/apt/sources.list /etc/apt/sources.list.d/; }
-has_powersave() { systemctl is-enabled --quiet cpupower-powersave.service 2>/dev/null; }
-has_sensors()  { command -v sensors >/dev/null 2>&1; }
-has_sharing()  { [[ -f /etc/samba/smb.conf ]] && systemctl is-active --quiet smbd 2>/dev/null; }
-has_gpu()      { [[ -f /var/lib/gpu-setup/state.env ]]; }
-
 status_line() {
-    local done="" todo="" pair
-    for pair in "PVE Nosub|has_nosub" "CPU power saving|has_powersave" \
-                "Temperature sensors|has_sensors" "File sharing|has_sharing" \
-                "GPU passthrough|has_gpu"; do
-        if "${pair#*|}"; then done+="${done:+, }${pair%%|*}"; else todo+="${todo:+, }${pair%%|*}"; fi
-    done
-    if [[ -z "$todo" ]]; then ok "Set up: ${done}."
-    elif [[ -z "$done" ]]; then info "Not set up yet: ${todo}."
-    else info "Set up: ${done}. Not yet: ${todo}."; fi
+    local ver ip
+    ver=$(pveversion 2>/dev/null | awk -F/ '{print $2}' | cut -d- -f1 || true)
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+    info "PVE ${ver:-?}  |  https://${ip:-<host-ip>}:8006"
 }
 
 # --- Menu --------------------------------------------------------------------
