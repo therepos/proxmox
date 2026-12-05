@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run by setup-pve.sh, menu option "Fresh install defaults". Not run directly.
-# Name: PVE No-Sub
+# Run by setup-pve.sh, menu option "PVE Nosub". Not run directly.
+# Name: PVE Nosub
 # Purpose: Apply Proxmox VE post-install homelab defaults + remove the sub nag
 # =============================================================================
 # Defaults applied (no prompts):
