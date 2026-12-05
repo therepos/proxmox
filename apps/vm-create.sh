@@ -4,9 +4,9 @@
 # Purpose: Create an Ubuntu VM on the Proxmox host (q35/OVMF + GPU passthrough)
 # =============================================================================
 # Usage (host only):
-#   create-vm.sh create    Interactive create (default when called with no args)
-#   create-vm.sh status    Show qm config highlights + whether prereqs pass
-#   create-vm.sh remove    Stop + destroy the VM (explicit confirmation)
+#   vm-create.sh create    Interactive create (default when called with no args)
+#   vm-create.sh status    Show qm config highlights + whether prereqs pass
+#   vm-create.sh remove    Stop + destroy the VM (explicit confirmation)
 #
 # Note: Creates the VM shell only; install Ubuntu manually via the Proxmox
 #   console, then run setup-vm.sh inside the VM. GPU passthrough attaches BOTH
@@ -73,7 +73,7 @@ is_proxmox_host() {
     [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null
 }
 
-is_proxmox_host || fail "create-vm.sh must run on the Proxmox HOST, not inside a VM."
+is_proxmox_host || fail "vm-create.sh must run on the Proxmox HOST, not inside a VM."
 command -v qm    >/dev/null || fail "'qm' not found — is this really a Proxmox host?"
 command -v pvesm >/dev/null || fail "'pvesm' not found — is this really a Proxmox host?"
 

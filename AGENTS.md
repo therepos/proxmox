@@ -8,9 +8,11 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 ## Layout
 
 - Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `scripts/`, `.github/`.
-- `apps/<action>-<subject>.sh`, flat. Action: `setup` (menu-driven installer, run as root on the PVE host;
-  docker-related ones such as `setup-portainer.sh` run on the Docker VM), `report`, `backup`, `create`
-  (one-off tools). Subject: one lowercase word.
+- `apps/`, flat. Main scripts, run by users and listed on the script page: `setup-<app>.sh` (menu-driven
+  installer, run as root on the PVE host; docker-related ones such as `setup-portainer.sh` run on the Docker VM)
+  and `report-<subject>.sh`. Supporting scripts, run only by a main script: `<app>-<whatitdoes>.sh`
+  (`hermes-backup.sh`, `hermes-sandbox.sh`, `vm-create.sh`), where `setup-<app>.sh` runs it. Each part is
+  one lowercase word. Lint checks the names.
 - Docker compose files live in the private repo `therepos/docker` as `<name>-compose.yml`;
   deploy them with `apps/setup-portainer.sh` (variables use `# hint:` comments)
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
@@ -20,9 +22,9 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 - Script page: title `Proxmox Scripts`, one row per script (name, purpose, icon buttons: copy command and
   download; hover text `Copy command` / `Download .sh`), GitHub icon link in the footer.
   The row name is the script's own `# Name:` line (lint checks): Title Case words, acronyms and product
-  names as spelled (`LM Sensors`, `GitLab`); tools read `VM Create`.
-  A supporting script (run only by another script: `backup-hermes.sh`, `create-hermessb.sh`, `create-vm.sh`) has no bootstrap; line 2 says
-  which script and menu option runs it, and it is left off the page.
+  names as spelled (`LM Sensors`, `GitLab`); as in `Report PVE`, `VM Create`.
+  A supporting script has no bootstrap; line 2 is `# Run by setup-<app>.sh, menu option "<option>". Not run directly.`
+  and it is left off the page.
 
 ## Installers
 
@@ -115,7 +117,7 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 
 ## Documentation
 
-- Script header: shebang; bootstrap (installers and tools); `# Name:` (installers and tools); `# Purpose:` in one line; a fence. Optional
+- Script header: shebang; bootstrap (main scripts) or the `# Run by` line (supporting scripts); `# Name:` (every script in `apps/`); `# Purpose:` in one line; a fence. Optional
   sections follow (`# Usage:`, `# Markers:`, `# Note:`), closed by a fence.
 - `# Usage:` lists commands only: one per line, descriptions aligned in one column, never wrapped.
 - Explanations (how, why, what CI does) live in AGENTS.md, not in script headers.

@@ -66,8 +66,8 @@ if (( FIX )); then
         [[ -f "$f" ]] || continue
         l2="$(sed -n 2p "$f")"
         want="$(oneliner "$f")"
-        # installers always carry the bootstrap; tools only if they already had one
-        if [[ "$l2" != "$want" ]] && { [[ "$f" == apps/setup-* ]] || [[ "$l2" == '# bash -c "$(wget'* ]]; }; then
+        # main scripts always carry the bootstrap; supporting scripts only if they already had one
+        if [[ "$l2" != "$want" ]] && { [[ "$f" == apps/setup-* || "$f" == apps/report-* ]] || [[ "$l2" == '# bash -c "$(wget'* ]]; }; then
             if [[ "$l2" == '# bash -c "$(wget'* ]]; then
                 awk -v w="$want" 'NR==2{print w; next} {print}' "$f" > "$f.tmp"
             else
@@ -111,7 +111,17 @@ shopt -u nullglob
 # --- Installers and tools ----------------------------------------------------
 for f in "${APPS[@]}"; do
     [[ -f "$f" ]] || continue
-    [[ "$f" =~ ^apps/(setup|report|backup|create)-[a-z0-9]+\.sh$ ]] || bad "$f" "name must be <action>-<subject>.sh (setup, report, backup, create)"
+    # main scripts: setup-<app>.sh, report-<subject>.sh; supporting scripts: <app>-<whatitdoes>.sh
+    if [[ "$f" =~ ^apps/(setup|report)-[a-z0-9]+\.sh$ ]]; then
+        [[ "$(sed -n 2p "$f")" == '# bash -c "$(wget'* ]] || bad "$f" "line 2 must be the bootstrap (scripts/lint.sh --fix)"
+    elif [[ "$f" =~ ^apps/([a-z0-9]+)-[a-z0-9]+\.sh$ ]]; then
+        app="${BASH_REMATCH[1]}"
+        [[ -f "apps/setup-$app.sh" ]] || bad "$f" "supporting script must be named <app>-<whatitdoes>.sh for an existing setup-<app>.sh"
+        [[ "$(sed -n 2p "$f")" == "# Run by setup-$app.sh, menu option"* ]] \
+            || bad "$f" "line 2 must be '# Run by setup-$app.sh, menu option \"...\". Not run directly.'"
+    else
+        bad "$f" "name must be setup-<app>.sh, report-<subject>.sh or <app>-<whatitdoes>.sh"
+    fi
     grep -q 'set -euo pipefail' "$f"   || bad "$f" "missing 'set -euo pipefail'"
     grep -qx '# >>> admonition' "$f" || bad "$f" "missing admonition block"
     [[ "$(sed -n 3p "$f")" =~ ^#\ Name:\ [^\ ] ]] || bad "$f" "line 3 must be '# Name: <display name>'"
@@ -131,7 +141,6 @@ done
 # --- Installers only ---------------------------------------------------------
 for f in "${APPS[@]}"; do
     [[ "$f" == apps/setup-* ]] || continue
-    [[ "$(sed -n 2p "$f")" == '# bash -c "$(wget'* ]] || bad "$f" "line 2 must be the bootstrap (scripts/lint.sh --fix)"
     grep -q 'EUID' "$f"                     || bad "$f" "missing root check"
     grep -qE '^\s*echo "\s*q\) Quit' "$f"   && bad "$f" "menu uses 'q) Quit'; use '0) Exit' (scripts/lint.sh --fix)"
     grep -nE '^\s*echo "\s*0\) ' "$f" | grep -vE '0\) Exit' | while IFS= read -r m; do

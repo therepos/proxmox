@@ -4,7 +4,7 @@
 # Purpose: Orchestrate Ubuntu VM setup (delegates to standalone installers)
 # =============================================================================
 # Usage (auto-detects side; run on host first, then inside the VM):
-#   Host:  menu -> Create VM / VM status / Remove VM (create-vm.sh), Mount share (setup-virtiofs.sh)
+#   Host:  menu -> Create VM / VM status / Remove VM (vm-create.sh), Mount share (setup-virtiofs.sh)
 #          Passing args (e.g. 'setup') skips the menu and delegates straight to
 #          setup-virtiofs.sh, preserving the previous host behaviour.
 #   VM:    BASE steps (fixed order): webmin -> disk -> docker -> nvidia -> virtiofs
@@ -107,7 +107,7 @@ run_remote() {
 }
 
 # ============================================================================
-# HOST SIDE — thin router. Real work lives in the standalones (create-vm.sh
+# HOST SIDE — thin router. Real work lives in the standalones (vm-create.sh
 # creates the VM + GPU passthrough; setup-virtiofs.sh maps + attaches the share).
 # ============================================================================
 if is_proxmox_host; then
@@ -230,13 +230,13 @@ if is_proxmox_host; then
     info "Create a VM here, then run this again inside the VM."
     menu "Create VM" "VM status" "Change VM memory" "Mount share" "Remove VM"
     case "$CHOICE" in
-        "Create VM")        run_remote create-vm.sh; exit $? ;;
+        "Create VM")        run_remote vm-create.sh; exit $? ;;
         "VM status")        banner "VM status"; pick_vm || exit 0
-                            VMID="$PICKED" run_remote create-vm.sh status; exit $? ;;
+                            VMID="$PICKED" run_remote vm-create.sh status; exit $? ;;
         "Change VM memory") adjust_memory; exit 0 ;;
         "Mount share")      run_remote setup-virtiofs.sh "$@"; exit $? ;;
         "Remove VM")        banner "Remove VM"; pick_vm || exit 0
-                            VMID="$PICKED" run_remote create-vm.sh remove; exit $? ;;
+                            VMID="$PICKED" run_remote vm-create.sh remove; exit $? ;;
     esac
     exit 0
 fi

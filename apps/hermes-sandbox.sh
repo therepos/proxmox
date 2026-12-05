@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Run by setup-hermes.sh, menu option "Browser sandbox". Not run directly.
-# Name: Hermes Sandbox Create
+# Name: Hermes Sandbox
 # Purpose: Sandbox VM for Hermes Agent: its browser runs there, cut off from the LAN
 # =============================================================================
 # Usage:
-#   create-hermessb.sh            menu
-#   create-hermessb.sh install    install, or repair an existing sandbox
-#   create-hermessb.sh uninstall  delete the sandbox (asks first)
+#   hermes-sandbox.sh            menu
+#   hermes-sandbox.sh install    install, or repair an existing sandbox
+#   hermes-sandbox.sh uninstall  delete the sandbox (asks first)
 # =============================================================================
 
 set -euo pipefail
@@ -593,14 +593,14 @@ self_test() {
 
 snapshot_clean() {
     qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean && qm delsnapshot "$VMID" clean >/dev/null
-    qm snapshot "$VMID" clean --description "Fresh sandbox, made by create-hermessb" >/dev/null \
+    qm snapshot "$VMID" clean --description "Fresh sandbox, made by hermes-sandbox" >/dev/null \
         && ok "Saved restore point 'clean' (used by Reset)." \
         || warn "Could not save a restore point; Reset will not work. Is $STORAGE snapshot-capable?"
 }
 
 snapshot_hermes() {
     pct listsnapshot "$CTID" 2>/dev/null | grep -qw pre-sandbox && return 0
-    pct snapshot "$CTID" pre-sandbox --description "Hermes before the sandbox, made by create-hermessb" >/dev/null 2>&1 \
+    pct snapshot "$CTID" pre-sandbox --description "Hermes before the sandbox, made by hermes-sandbox" >/dev/null 2>&1 \
         && ok "Saved restore point 'pre-sandbox' for Hermes." \
         || warn "Could not snapshot Hermes; continuing."
 }
