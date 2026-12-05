@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-cpupower.sh?$(date +%s))"
+# Name: CPU Power
 # Purpose: Turn CPU powersave mode on or off on the Proxmox host
 # =============================================================================
 # Usage:

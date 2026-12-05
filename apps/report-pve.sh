@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh?$(date +%s))"
+# Name: PVE Report
 # Purpose: Dump a full Proxmox VE configuration/health report
 # =============================================================================
 # Usage:

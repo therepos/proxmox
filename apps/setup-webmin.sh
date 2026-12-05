@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh?$(date +%s))"
+# Name: Webmin
 # Purpose: Install webmin on PVE9
 # =============================================================================
 # Note:

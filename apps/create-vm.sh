@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/create-vm.sh?$(date +%s))"
+# Name: VM Create
 # Purpose: Create an Ubuntu VM on the Proxmox host (q35/OVMF + GPU passthrough)
 # =============================================================================
 # Usage (host only):

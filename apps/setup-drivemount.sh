@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-drivemount.sh?$(date +%s))"
+# Name: Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
 

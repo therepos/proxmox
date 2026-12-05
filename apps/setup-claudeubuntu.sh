@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh?$(date +%s))"
+# Name: Claude Ubuntu
 # Purpose: Installs Claude Code (Remote Control) and Claude Desktop in Ubuntu VM.
 # =============================================================================
 # Usage:

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-# Purpose: Build the GitHub Pages script page from each script's lines 2-3
+# Purpose: Build the GitHub Pages script page from each script's lines 2-4
 # =============================================================================
 # Usage:
 #   python3 scripts/docgen-pages.py [out_dir]   write index.html (default: _site)
-#   python3 scripts/docgen-pages.py --check     list scripts with no display name in NAMES
 # =============================================================================
 
 import html
@@ -14,37 +13,6 @@ import sys
 OUT_DIR = sys.argv[1] if len(sys.argv) > 1 else '_site'
 OUTPUT_HTML = os.path.join(OUT_DIR, 'index.html')
 REPO_URL = 'https://github.com/therepos/proxmox'
-
-# Display name per subject or action: Title Case words, acronyms and product names as spelled
-# (lint fails on a missing entry); a tool reads '<Subject> <Action>', e.g. create-vm -> VM Create
-NAMES = {
-    'backup': 'Backup',
-    'claudeubuntu': 'Claude Ubuntu',
-    'cloudflared': 'Cloudflared',
-    'cpupower': 'CPU Power',
-    'create': 'Create',
-    'disk': 'Disk',
-    'docker': 'Docker',
-    'drivemount': 'Drive Mount',
-    'filebrowser': 'File Browser',
-    'gitlab': 'GitLab',
-    'gpu': 'GPU',
-    'hermes': 'Hermes',
-    'hermessb': 'Hermes Sandbox',
-    'kasm': 'Kasm',
-    'llama': 'Llama',
-    'llmfit': 'LLMfit',
-    'lmsensors': 'LM Sensors',
-    'portainer': 'Portainer',
-    'pve': 'PVE',
-    'pvenosub': 'PVE No-Sub',
-    'report': 'Report',
-    'smb': 'SMB',
-    'tailscale': 'Tailscale',
-    'virtiofs': 'VirtIO-FS',
-    'vm': 'VM',
-    'webmin': 'Webmin',
-}
 
 # Inline icons (Lucide copy/download/check, GitHub mark), stroke/fill from currentColor
 ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
@@ -68,8 +36,10 @@ def actions(filename, cmd):
         html.escape(filename, quote=True), label, ICON_DOWNLOAD)
     return '<div class="act">{}{}</div>'.format(copy, download)
 
-def word(w):
-    return NAMES.get(w, w[0].upper() + w[1:])
+def extract_name(filepath):
+    with open(filepath, 'r') as f:
+        line = f.read().split('\n')[2]
+    return line.split(':', 1)[1].strip() if line.startswith('# Name:') else None
 
 def extract_purpose(filepath):
     try:
@@ -96,10 +66,6 @@ def extract_bootstrap(filepath):
         return line[2:]
     return None
 
-def nice_name(filename):
-    action, subject = filename[:-len('.sh')].split('-', 1)
-    return word(subject) if action == 'setup' else f'{word(subject)} {word(action)}'
-
 def html_rows(folder, installers):
     rows = []
     for filename in sorted(os.listdir(folder)):
@@ -111,7 +77,7 @@ def html_rows(folder, installers):
             continue  # installed by another script, nothing to copy
         purpose = extract_purpose(filepath) or ''
         rows.append('<div class="row"><b>{}</b><p>{}</p>{}</div>'.format(
-            html.escape(nice_name(filename)), html.escape(purpose), actions(filename, cmd)))
+            html.escape(extract_name(filepath) or filename), html.escape(purpose), actions(filename, cmd)))
     return '\n'.join(rows)
 
 PAGE = """<!DOCTYPE html>
@@ -201,18 +167,6 @@ def generate_html():
     with open(OUTPUT_HTML, 'w') as out:
         out.write(page)
 
-def check():
-    missing = []
-    for filename in sorted(os.listdir('apps')):
-        if filename.endswith('.sh'):
-            missing += ['apps/{}: no display name for \'{}\' in NAMES (scripts/docgen-pages.py)'.format(filename, w)
-                        for w in filename[:-len('.sh')].split('-', 1) if w != 'setup' and w not in NAMES]
-    for m in missing:
-        print(m)
-    return 1 if missing else 0
-
 if __name__ == "__main__":
-    if OUT_DIR == '--check':
-        sys.exit(check())
     os.makedirs(OUT_DIR, exist_ok=True)
     generate_html()

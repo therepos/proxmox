@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-lmsensors.sh?$(date +%s))"
+# Name: LM Sensors
 # Purpose: Install/uninstall lm-sensors temperature monitoring on PVE9
 # =============================================================================
 # Usage:

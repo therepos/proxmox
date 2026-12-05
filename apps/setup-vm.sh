@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-vm.sh?$(date +%s))"
+# Name: VM
 # Purpose: Orchestrate Ubuntu VM setup (delegates to standalone installers)
 # =============================================================================
 # Usage (auto-detects side; run on host first, then inside the VM):

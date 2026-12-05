@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh?$(date +%s))"
+# Name: Kasm
 # Purpose: Install Kasm Workspaces.
 # =============================================================================
 # Usage:

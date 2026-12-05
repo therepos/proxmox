@@ -15,20 +15,20 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   deploy them with `apps/setup-portainer.sh` (variables use `# hint:` comments)
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
-- The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-3 with
+- The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-4 with
   `scripts/docgen-pages.py` and deployed to GitHub Pages; nothing is committed.
 - Script page: title `Proxmox Scripts`, one row per script (name, purpose, icon buttons: copy command and
   download; hover text `Copy command` / `Download .sh`), GitHub icon link in the footer.
-  Each subject and action needs a display name in `NAMES` in `docgen-pages.py` (lint checks): Title Case
-  words, acronyms and product names as spelled (`LM Sensors`, `GitLab`); tools read `VM Create`.
+  The row name is the script's own `# Name:` line (lint checks): Title Case words, acronyms and product
+  names as spelled (`LM Sensors`, `GitLab`); tools read `VM Create`.
 
 ## Installers
 
 Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothing.
 
 - Name: `setup-<subject>.sh`. `setup-vm.sh` calls steps by that name (`docker` -> `setup-docker.sh`).
-- Header: line 2 the bootstrap, `# bash -c "$(wget -qLO- <raw URL of this file>?$(date +%s))"`, line 3 `# Purpose: <one line>`
-  (the docs generator reads it), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
+- Header: line 2 the bootstrap, `# bash -c "$(wget -qLO- <raw URL of this file>?$(date +%s))"`, line 3 `# Name: <display name>`,
+  line 4 `# Purpose: <one line>` (the docs generator reads both), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
 - Then `set -euo pipefail`, the shared blocks, and `[[ $EUID -eq 0 ]] || fail "Run as root."`.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
   `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail and banner, `menu` = the menu helper, `shortcut` = below). Never edit inside the
@@ -113,7 +113,7 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 
 ## Documentation
 
-- Script header: shebang; bootstrap (installers and tools); `# Purpose:` in one line; a fence. Optional
+- Script header: shebang; bootstrap (installers and tools); `# Name:` (installers and tools); `# Purpose:` in one line; a fence. Optional
   sections follow (`# Usage:`, `# Markers:`, `# Note:`), closed by a fence.
 - `# Usage:` lists commands only: one per line, descriptions aligned in one column, never wrapped.
 - Explanations (how, why, what CI does) live in AGENTS.md, not in script headers.
