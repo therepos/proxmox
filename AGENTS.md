@@ -94,6 +94,14 @@ with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; se
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
 
+## Reports
+
+`report-pve.sh` runs the latest `report-vm.sh` inside each running Linux guest (`pct exec`, or the QEMU guest agent
+for VMs) and saves `guest-<id>-<name>.txt` next to the host report; `GUEST_REPORTS=0` skips that.
+`report-vm.sh` reads llama.cpp from `setup-llama.sh`'s layout (`/etc/llama/env`, service `llama`, `/opt/llama`) and
+Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step when those installers change.
+Reports mask API keys, tokens and passwords (`_redact`) and list `.env` variable names only.
+
 ## Documentation
 
 - Script header: shebang; bootstrap (installers and tools); `# Purpose:` in one line; a fence. Optional

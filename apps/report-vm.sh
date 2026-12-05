@@ -12,7 +12,8 @@
 #
 # Companion to report-pve.sh: that one describes the host, this one describes
 # what a guest actually got and what is running inside it — virtualisation
-# type, passthrough GPU, disks, network, Docker, Ollama, services, logs.
+# type, passthrough GPU, disks, network, Docker, Ollama, llama.cpp, Hermes, services, logs.
+# Secrets in llama.cpp and Hermes settings are redacted.
 # Re-running is safe: the report file is regenerated fresh each time.
 # =============================================================================
 
@@ -105,6 +106,38 @@ pending_reboot() {
 }
 
 gpu_present() { lspci 2>/dev/null | grep -qiE 'VGA|3D controller|Display controller'; }
+
+# Masks API keys, tokens and passwords in config files, command lines and logs.
+_redact() {
+    sed -E \
+        -e "s/^([[:space:]]*-?[[:space:]]*[\"']?[A-Za-z0-9_.-]*(api[_-]?key|apikey|token|secret|password|passwd|bearer|cookie|private[_-]?key|credentials?)[\"']?[[:space:]]*[:=][[:space:]]*).+$/\1<redacted>/I" \
+        -e "s/(--api-key(-file)?)([= ]+)[^ ]+/\1\3<redacted>/g" \
+        -e "s/(Bearer )[A-Za-z0-9._~+\/=-]{8,}/\1<redacted>/g" \
+        -e "s/(sk-|ghp_|gho_|github_pat_|xox[abpr]-|AIza|hf_)[A-Za-z0-9_-]{8,}/<redacted>/g"
+}
+_fetch() {
+    if has curl; then curl -fsS -m 8 "$@" 2>&1
+    elif has wget; then wget -qO- -T 8 "${@: -1}" 2>&1
+    else echo "(no curl/wget)"; fi
+}
+
+# llama.cpp as installed by setup-llama.sh; Hermes as installed by setup-hermes.sh.
+LLAMA_ENV=/etc/llama/env
+LLAMA_APP=/opt/llama
+HERMES_DATA=/opt/hermes/data
+_llama_val() { sed -n "s/^$1=//p" "$LLAMA_ENV" 2>/dev/null | tr -d "'\"" | head -1; }
+_llama_get() { # path; sends the API key from the settings file, never prints it
+    local key hdr=()
+    key=$(_llama_val LLAMA_API_KEY)
+    [[ -n "$key" ]] && hdr=(-H "Authorization: Bearer $key")
+    _fetch "${hdr[@]}" "http://127.0.0.1:$(_llama_val PORT | grep . || echo 8080)$1"
+}
+_yaml_block() { awk -v k="$1:" '$0 ~ "^"k {f=1; print; next} f && /^[^[:space:]#]/ {f=0} f' "$2" 2>/dev/null; }
+_hermes_model() { # "provider / model / base_url" from config.yaml
+    _yaml_block model "$HERMES_DATA/config.yaml" | awk '
+        $1 == "provider:" {p=$2} $1 == "default:" {m=$2} $1 == "base_url:" {b=$2}
+        END { if (p m b != "") printf "%s / %s%s\n", p ? p : "?", m ? m : "?", b ? " / " b : "" }' | tr -d "'\""
+}
 
 # --- Health summary ----------------------------------------------------------
 sec_summary() {
@@ -455,6 +488,85 @@ sec_llm() {
     return 0
 }
 
+sec_llama() {
+    if [[ ! -f "$LLAMA_ENV" ]] && ! systemctl cat llama &>/dev/null && ! pgrep -x llama-server &>/dev/null; then
+        echo "(llama.cpp not installed)"; return 0
+    fi
+    local bin pid
+    echo "---- Service ----"
+    printf '%-14s %s\n' "service:"  "$(systemctl is-active llama 2>/dev/null || true), $(systemctl is-enabled llama 2>/dev/null || true)"
+    printf '%-14s %s\n' "since:"    "$(systemctl show llama -p ActiveEnterTimestamp --value 2>/dev/null || true)"
+    printf '%-14s %s\n' "restarts:" "$(systemctl show llama -p NRestarts --value 2>/dev/null || true)"
+    bin=$(readlink -f "$LLAMA_APP/current/llama-server" 2>/dev/null || true)
+    printf '%-14s %s\n' "binary:"   "${bin:-(not found)}"
+    [[ -x "$bin" ]] && printf '%-14s %s\n' "build:" "$("$bin" --version 2>&1 | grep -m1 -i 'version' || true)"
+    printf '%-14s %s\n' "releases:" "$(ls -1 "$LLAMA_APP/releases" 2>/dev/null | paste -sd' ' - || true)"
+    echo ""
+    echo "---- Settings ($LLAMA_ENV) ----"
+    show "$(grep -Ev '^[[:space:]]*(#|$)' "$LLAMA_ENV" 2>/dev/null | _redact)" "(no settings file)"
+    echo ""
+    echo "---- Running command line ----"
+    pid=$(pgrep -o -x llama-server || true)
+    if [[ -n "$pid" ]]; then tr '\0' ' ' <"/proc/$pid/cmdline" | _redact; echo
+    else echo "(not running)"; fi
+    echo ""
+    echo "---- Server state ----"
+    printf '%-14s %s\n' "health:" "$(_llama_get /health | head -c 200)"
+    _llama_get /props | python3 -c '
+import json, sys
+try: p = json.load(sys.stdin)
+except Exception: print("props:         (not answering)"); sys.exit()
+g = p.get("default_generation_settings") or {}
+for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_alias")),
+             ("n_ctx", g.get("n_ctx", p.get("n_ctx"))), ("slots", p.get("total_slots")),
+             ("modalities", p.get("modalities")), ("build_info", p.get("build_info"))):
+    if v is not None: print(f"{k + ":":<14} {v}")
+' 2>&1 | _redact
+    echo ""
+    echo "---- Model files ----"
+    show "$(find /mnt/sec/models "$LLAMA_APP/models" -maxdepth 3 -type f -name '*.gguf' -printf '%s\t%p\n' 2>/dev/null |
+        sort -k2 | awk -F'\t' '{ printf "%7.1f GB  %s\n", $1 / 1e9, $2 }')" "(no GGUF files found)"
+    echo ""
+    echo "---- Last 20 log lines ----"
+    show "$(journalctl -u llama -n 20 --no-pager -o short-iso 2>/dev/null | grep -v '^-- ' | _redact)" "(no log)"
+}
+
+sec_hermes() {
+    local cfg="$HERMES_DATA/config.yaml" base d
+    if [[ ! -f "$cfg" ]] && ! { has docker && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx hermes; }; then
+        echo "(Hermes not installed)"; return 0
+    fi
+    echo "---- Container ----"
+    if has docker; then
+        docker inspect -f 'status={{.State.Status}}  started={{.State.StartedAt}}  image={{.Config.Image}}' hermes 2>/dev/null || echo "(no container named hermes)"
+        docker image inspect -f 'built={{.Created}}  version={{index .Config.Labels "org.opencontainers.image.version"}}' \
+            "$(docker inspect -f '{{.Image}}' hermes 2>/dev/null)" 2>/dev/null || true
+        docker exec hermes hermes --version 2>/dev/null | head -2 | _redact || true
+    fi
+    echo ""
+    echo "---- Main model (provider / model / base_url) ----"
+    show "$(_hermes_model)" "(no model block in config.yaml)"
+    base=$(_yaml_block model "$cfg" | awk '$1 == "base_url:" {print $2; exit}' | tr -d "'\"")
+    if [[ -n "$base" ]]; then
+        printf '%-14s %s\n' "health:" "$(_fetch "${base%/v1}/health" | head -c 200)"
+    fi
+    echo ""
+    echo "---- config.yaml (secrets redacted) ----"
+    show "$(grep -Ev '^[[:space:]]*(#|$)' "$cfg" 2>/dev/null | head -300 | _redact)" "(no config.yaml)"
+    echo ""
+    echo "---- .env (names only) ----"
+    show "$(sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$HERMES_DATA/.env" 2>/dev/null | paste -sd' ' -)" "(no .env)"
+    echo ""
+    echo "---- Skills / plugins / cron ----"
+    for d in skills plugins cron; do
+        [[ -d "$HERMES_DATA/$d" ]] && printf '%-10s %s\n' "$d:" "$(ls -1 "$HERMES_DATA/$d" 2>/dev/null | paste -sd' ' -)"
+    done
+    echo ""
+    echo "---- Last 20 log lines ----"
+    has docker && show "$(docker logs --tail 20 hermes 2>&1 | _redact)" "(no log)"
+    return 0
+}
+
 sec_services() {
     echo "---- Failed units ----"
     systemctl --failed --no-pager 2>/dev/null || true
@@ -600,6 +712,12 @@ sec_map() {
             fi
         fi
         findmnt -rn -t virtiofs,9p,nfs,nfs4,cifs -o TARGET,FSTYPE 2>/dev/null | awk '{print "mount: " $1 " (" $2 ")"}' || true
+        if [[ -f "$LLAMA_ENV" ]]; then
+            echo "llama.cpp: $(systemctl is-active llama 2>/dev/null | grep . || echo '?')  model $(_llama_val MODEL_ALIAS | grep . || echo '?')  ctx $(_llama_val CTX | grep . || echo '?')  vision $(_llama_val VISION | grep . || echo '?')  port $(_llama_val PORT | grep . || echo 8080)"
+        fi
+        if [[ -f "$HERMES_DATA/config.yaml" ]]; then
+            echo "hermes: $(_hermes_model | grep . || echo 'model not set')"
+        fi
         if has docker; then
             docker ps --format 'docker: {{.Names}}  {{.Image}}  {{.Status}}' 2>/dev/null || echo "docker: installed, daemon not reachable"
         fi
@@ -654,6 +772,8 @@ collect "SMART"            sec_smart
 collect "NETWORK"          sec_network
 collect "DOCKER"           sec_docker
 collect "LLM STACK"        sec_llm
+collect "LLAMA.CPP"        sec_llama
+collect "HERMES AGENT"     sec_hermes
 collect "SERVICES"         sec_services
 collect "APT"              sec_apt
 collect "USERS & SSH"      sec_users

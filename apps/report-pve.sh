@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh?$(date +%s))"
-# Purpose: Dump a full Proxmox VE configuration/health report to a text file (PVE host)
+# Purpose: Dump a full Proxmox VE configuration/health report, plus one per running guest, to text files (PVE host)
 # =============================================================================
 # Usage:
 #   report-pve.sh [output-file]      # default: ./pve-report.txt (system map first)
@@ -10,6 +10,9 @@
 #   SECTION_TIMEOUT=90   seconds any single section may run before it is
 #                        abandoned (an unreachable NFS/CIFS storage otherwise
 #                        hangs pvesm/df indefinitely)
+#   GUEST_REPORTS=0      skip running report-vm.sh inside each running guest
+#                        (default: one guest-<id>-<name>.txt per guest, next
+#                        to the host report)
 #
 # Re-running is safe: the report file is regenerated fresh each time.
 # Progress is shown on the terminal; the full report is written to the file.
@@ -607,6 +610,59 @@ sec_users() {
     grep -Ev '^[[:space:]]*$' /etc/pve/user.cfg 2>/dev/null || echo "(unavailable)"
 }
 
+# --- Guest reports -----------------------------------------------------------
+# Runs the latest report-vm.sh inside each running Linux guest (pct exec, or the
+# QEMU guest agent for VMs) and saves its output next to the host report.
+VM_REPORT_URL="https://github.com/therepos/proxmox/raw/main/apps/report-vm.sh"
+# shellcheck disable=SC2016  # expanded inside the guest
+_guest_cmd='u="$1?$(date +%s)"; f=$(mktemp)
+src=$(wget -qO- "$u" 2>/dev/null || curl -fsSL "$u" 2>/dev/null) || { echo "(could not download report-vm.sh)"; exit 3; }
+bash -c "$src" report-vm "$f" >/dev/null 2>&1; cat "$f"; rm -f "$f"'
+
+_guest_report() { # type id file
+    local t="$1" id="$2" file="$3" j
+    if [[ "$t" == CT ]]; then
+        timeout 600 pct exec "$id" -- bash -c "$_guest_cmd" _ "$VM_REPORT_URL" >"$file" 2>/dev/null || true
+    else
+        j=$(timeout 620 qm guest exec "$id" --timeout 600 -- bash -c "$_guest_cmd" _ "$VM_REPORT_URL" 2>/dev/null) || true
+        printf '%s' "$j" | python3 -c '
+import json, sys
+try: print(json.load(sys.stdin).get("out-data", ""), end="")
+except Exception: pass
+' >"$file" 2>/dev/null || true
+    fi
+    grep -q '^==================== GUEST REPORT' "$file" 2>/dev/null
+}
+
+run_guest_reports() {
+    local t id name ostype file
+    GUEST_FILES=()
+    while read -r t id; do
+        [[ -n "$id" ]] || continue
+        if [[ "$t" == CT ]]; then
+            [[ "$(pct status "$id" 2>/dev/null)" == *running* ]] || continue
+            name=$(pct config "$id" 2>/dev/null | sed -n 's/^hostname: //p')
+        else
+            [[ "$(qm status "$id" 2>/dev/null)" == *running* ]] || continue
+            ostype=$(qm config "$id" 2>/dev/null | sed -n 's/^ostype: //p')
+            [[ "$ostype" == win* ]] && { info "VM $id: Windows guest, skipped."; continue; }
+            if ! timeout 8 qm guest cmd "$id" ping &>/dev/null; then
+                warn "VM $id: guest agent not answering, skipped (install qemu-guest-agent in the VM)."
+                continue
+            fi
+            name=$(qm config "$id" 2>/dev/null | sed -n 's/^name: //p')
+        fi
+        file="$_OUTDIR/guest-${id}-${name:-guest}.txt"
+        if _guest_report "$t" "$id" "$file"; then
+            ok "Guest report: $file"
+            GUEST_FILES+=("$file")
+        else
+            rm -f "$file"
+            warn "$([[ $t == CT ]] && echo LXC || echo VM) $id: guest report failed (no internet in the guest, or not Debian/Ubuntu)."
+        fi
+    done < <({ pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } || true)
+}
+
 # --- Pre-flight --------------------------------------------------------------
 [[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
 is_proxmox_host || fail "This must be run on a Proxmox VE host (pveversion not found)."
@@ -651,6 +707,16 @@ collect "SERVICES"             sec_services
 collect "USERS & ROLES"        sec_users
 collect "LOGS"                 sec_logs
 collect "PERFORMANCE"          pveperf
+
+GUEST_FILES=()
+if [[ "${GUEST_REPORTS:-1}" != 0 ]]; then
+    info "Running report-vm.sh inside each running guest..."
+    run_guest_reports
+fi
+if (( ${#GUEST_FILES[@]} )); then
+    section "GUEST REPORTS"
+    printf '%s\n' "${GUEST_FILES[@]##*/}" >>"$OUT"
+fi
 
 { echo ""; echo "==================== END OF REPORT ===================="; } >>"$OUT"
 
