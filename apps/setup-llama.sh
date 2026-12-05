@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh?$(date +%s))"
-# Purpose: Local LLM server (llama.cpp + Qwen on the GPU) inside the Ubuntu VM, as an OpenAI-compatible API for Hermes
+# Purpose: Local LLM server (llama.cpp)
 # =============================================================================
 # Usage (run inside the GPU VM, e.g. VM 200 — not on the Proxmox host or in an LXC):
 #   (no args)        menu
