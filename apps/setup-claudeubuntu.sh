@@ -207,7 +207,7 @@ pick_settings() {
     [[ "$CLAUDE_USER" != "root" ]] || fail "Pick a normal user, not root."
 
     CLAUDE_WORKDIR="$(ask "Working folder" "${CLAUDE_WORKDIR:-$DEFAULT_WORKDIR}")"
-    [[ -d "$CLAUDE_WORKDIR" ]] || fail "Folder '$CLAUDE_WORKDIR' not found. Mount the share first (setup-virtiofs.sh)."
+    [[ -d "$CLAUDE_WORKDIR" ]] || fail "Folder '$CLAUDE_WORKDIR' not found. Mount the share first: run setup-vm.sh and choose Mount share."
     as_user "$CLAUDE_USER" test -w "$CLAUDE_WORKDIR" || \
         warn "User '$CLAUDE_USER' cannot write to $CLAUDE_WORKDIR. Claude will be read-only there."
 

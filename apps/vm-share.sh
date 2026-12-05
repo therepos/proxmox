@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-virtiofs.sh?$(date +%s))"
-# Name: VirtIO-FS
+# Run by setup-vm.sh, menu options "Share a folder" (host) and "Mount share" (VM). Not run directly.
+# Name: VM Share
 # Purpose: VirtIO-FS share — Proxmox host setup + Ubuntu VM mount (auto-detects)
 # =============================================================================
 # Usage (auto-detects side):
-#   Host (run first):  virtiofs-setup setup    Map host dir + attach to VM
-#                      virtiofs-setup status   Show mapping + device state
-#                      virtiofs-setup remove   Detach device + delete mapping
-#   VM:                virtiofs-setup mount    Mount + persist in fstab
-#                      virtiofs-setup status   Show mount state
-#                      virtiofs-setup unmount  Unmount + remove fstab entry
+#   Host (run first):  vm-share.sh setup    Map host dir + attach to VM
+#                      vm-share.sh status   Show mapping + device state
+#                      vm-share.sh remove   Detach device + delete mapping
+#   VM:                vm-share.sh mount    Mount + persist in fstab
+#                      vm-share.sh status   Show mount state
+#                      vm-share.sh unmount  Unmount + remove fstab entry
 #
 # Note: PVE 8.x/9.x syntax (pvesh dir mapping, qm set -virtiofsN); verified 9.2.x.
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
@@ -41,21 +41,30 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
-
-# Interactive numeric prompt that works under: bash -c "$(wget ...)"
-asknum() { # asknum "prompt" min max default
-    local p="$1" min="$2" max="$3" def="$4" in
-    while true; do
-        if [[ -r /dev/tty ]]; then
-            read -rp "$p [$min-$max] (default: $def): " in </dev/tty || in="$def"
-        else
-            read -rp "$p [$min-$max] (default: $def): " in || in="$def"
-        fi
-        in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number."; continue; }
-        (( in>=min && in<=max )) && { echo "$in"; return; }
-    done
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    fi
+    warn "Choose a number from 0 to $#."
+  done
 }
+# <<< menu
 
 [[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
 
@@ -161,9 +170,8 @@ host_setup() {
 
     banner "Host side complete."
     echo ""
-    echo "  Next: inside the VM, mount the share with:"
-    echo "    virtiofs-setup mount"
-    echo "  (or run the full setup-vm.sh, which mounts it automatically)"
+    echo "  Next: inside the VM, run setup-vm.sh and choose Mount share"
+    echo "  (Full setup mounts it too)."
     echo ""
 }
 
@@ -225,17 +233,13 @@ host_remove() {
 }
 
 host_menu() {
-    banner "Proxmox Host — VirtIO-FS for VM ${VMID}"
-    echo "  1) Setup    (map + attach to VM + chown + restart)"
-    echo "  2) Status   (show mapping + device state)"
-    echo "  3) Remove   (detach device + delete mapping)"
-    echo "  0) Exit"
-    local choice; choice="$(asknum 'Choose' 0 3 1)"
-    case "$choice" in
-        0) ok "Bye." ;;
-        1) host_setup ;;
-        2) host_status ;;
-        3) host_remove ;;
+    banner "Share a folder with VM ${VMID}"
+    menu "Share" "Status" "Stop sharing" "Back"
+    case "$CHOICE" in
+        Share)          host_setup ;;
+        Status)         host_status ;;
+        "Stop sharing") host_remove ;;
+        Back)           return 0 ;;
     esac
 }
 
@@ -255,7 +259,7 @@ virtiofs_device_present() {
 
 vm_mount() {
     # Mount the host directory shared to this VM via virtiofs, and persist it.
-    # Requires the host-side device to exist (virtiofs-setup setup, on the host).
+    # Requires the host-side device to exist (Share a folder, on the host).
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
         ok "VirtIO-FS already mounted at ${MOUNT_POINT}. Nothing to do."
         return 0
@@ -278,9 +282,8 @@ vm_mount() {
         ok "Mounted VirtIO-FS tag '${VIRTIOFS_TAG}' at ${MOUNT_POINT}."
     else
         warn "Could not mount VirtIO-FS tag '${VIRTIOFS_TAG}'."
-        warn "Verify the host has attached the device (run on the host):"
-        warn "    virtiofs-setup setup"
-        warn "and that the VM was fully restarted afterwards."
+        warn "On the Proxmox host, run setup-vm.sh and choose Share a folder,"
+        warn "then make sure the VM was fully restarted afterwards."
         warn "Continuing (fstab entry uses 'nofail', so boot is unaffected)."
     fi
 }
@@ -312,20 +315,16 @@ vm_status() {
 }
 
 vm_menu() {
-    banner "VirtIO-FS (VM)"
+    banner "Shared folder"
     if ! virtiofs_device_present; then
-        warn "No VirtIO-FS device detected — run 'virtiofs-setup setup' on the host first."
+        warn "No shared folder attached. On the Proxmox host, run setup-vm.sh and choose Share a folder first."
     fi
-    echo "  1) Mount share   (mount + persist fstab)"
-    echo "  2) Status"
-    echo "  3) Unmount       (umount + remove fstab entry)"
-    echo "  0) Exit"
-    local choice; choice="$(asknum 'Choose' 0 3 1)"
-    case "$choice" in
-        0) ok "Bye." ;;
-        1) vm_mount ;;
-        2) vm_status ;;
-        3) vm_unmount ;;
+    menu "Mount" "Status" "Unmount" "Back"
+    case "$CHOICE" in
+        Mount)   vm_mount ;;
+        Status)  vm_status ;;
+        Unmount) vm_unmount ;;
+        Back)    return 0 ;;
     esac
 }
 

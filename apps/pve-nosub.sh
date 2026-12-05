@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-pvenosub.sh?$(date +%s))"
+# Run by setup-pve.sh, menu option "Fresh install defaults". Not run directly.
 # Name: PVE No-Sub
 # Purpose: Apply Proxmox VE post-install homelab defaults + remove the sub nag
 # =============================================================================

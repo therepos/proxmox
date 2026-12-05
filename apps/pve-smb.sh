@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-smb.sh?$(date +%s))"
-# Name: SMB
+# Run by setup-pve.sh, menu option "File sharing" (host), and setup-vm.sh, "Mount SMB share" (VM). Not run directly.
+# Name: PVE SMB
 # Purpose: Samba server on Proxmox host / SMB client mounts in VM (Debian/Ubuntu)
 # =============================================================================
 # Usage:
-#   1) Proxmox host  -> install / status / passwd / add user / repair / auto-fix / uninstall
-#   2) VM            -> install / uninstall SMB client mounts
+#   Proxmox host  -> install / status / passwd / add user / repair / auto-fix / uninstall
+#   VM            -> install / uninstall SMB client mounts
 #
 # Flags: --server-install | --server-status | --server-passwd
 #        --server-adduser [name] | --server-repair | --server-autofix [on|off]
@@ -44,6 +44,30 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    fi
+    warn "Choose a number from 0 to $#."
+  done
+}
+# <<< menu
 
 [[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
 
@@ -75,7 +99,7 @@ SHARES=(
 )
 
 # Client mounts: "share_name:mount_path"
-# NOTE: For host->VM sharing use virtiofs, not SMB (see setup-virtiofs.sh).
+# NOTE: For host->VM sharing use virtiofs, not SMB (see vm-share.sh).
 MOUNTS=(
     "sec:/mnt/sec"
 )
@@ -232,7 +256,7 @@ server_autofix_on() {
     local cmd
     cmd=$(autofix_cmd) || fail "None of SHARE_AUTOFIX_PATHS exist: ${SHARE_AUTOFIX_PATHS}"
     cat >"$AUTOFIX_CRON" <<EOF
-# Managed by setup-smb.sh. Keeps shared folders writable for VM users: fixes
+# Managed by pve-smb.sh. Keeps shared folders writable for VM users: fixes
 # the group, the setgid bit and the group/ACL mask on anything a root process
 # created with umask 022 or the wrong group.
 */${SHARE_AUTOFIX_MINUTES} * * * * root nice -n 19 ionice -c3 ${cmd} >/dev/null 2>&1
@@ -335,7 +359,7 @@ GLOBAL_EOF
 
         if [[ ! -d "$SHARE_PATH" ]]; then
             echo "ERROR: $SHARE_PATH does not exist. Mount the drive first"
-            echo "       (see setup-drivemount.sh). Aborting."
+            echo "       (run setup-pve.sh and choose Mount a drive). Aborting."
             exit 1
         fi
 
@@ -427,7 +451,7 @@ server_status() {
     if [[ -f "$AUTOFIX_CRON" ]]; then
         echo "  Auto-fix:    on (every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS})"
     else
-        echo "  Auto-fix:    off (menu option f / --server-autofix on)"
+        echo "  Auto-fix:    off (turn it on with the Auto-fix option)"
     fi
 
     # Client connection details (per share).
@@ -934,7 +958,7 @@ for a in "$@"; do
 done
 set -- "${args[@]:-}"
 
-banner "SMB Setup Manager"
+banner "File sharing (SMB)"
 echo ""
 
 # Non-interactive mode via flags
@@ -981,67 +1005,40 @@ case "${1:-}" in
         ;;
 esac
 
-# Interactive mode
-echo "Where are you running this?"
-echo "  1) Proxmox host (Samba server)"
-echo "  2) VM (SMB client)"
-read -rp "Select (1/2): " mode </dev/tty
-
-case "$mode" in
-    1)
-        echo ""
-        if check_server; then
-            echo ""
-            echo "Existing Samba config detected (shown above)."
-            echo "  s) Show status / connection details"
-            echo "  c) Change a user's password"
-            echo "  a) Add a user"
-            echo "  r) Reinstall"
-            echo "  p) Repair permissions (fix files you cannot edit)"
-            echo "  f) Auto-fix on/off (keeps VM write access; cron)"
-            echo "  u) Uninstall"
-            read -rp "Select (s/c/a/r/p/f/u): " choice </dev/tty
-            case "$choice" in
-                s|S) server_status ;;
-                c|C) server_passwd ;;
-                a|A) server_adduser ;;
-                u|U) server_uninstall ;;
-                r|R) server_install ;;
-                p|P) server_repair ;;
-                f|F) server_autofix ;;
-                *) info "Cancelled."; exit 0 ;;
-            esac
-        else
-            echo "No Samba config found."
-            read -rp "Do you want to set up Samba server? (y/n): " choice </dev/tty
-            case "$choice" in
-                y|Y) server_install ;;
-                *) info "Cancelled."; exit 0 ;;
-            esac
-        fi
-        ;;
-    2)
-        echo ""
-        if check_client; then
-            echo ""
-            echo "Existing SMB mounts detected (shown above)."
-            read -rp "Do you want to [u]ninstall or [r]einstall? (u/r): " choice </dev/tty
-            case "$choice" in
-                u|U) client_uninstall ;;
-                r|R) client_install ;;
-                *) info "Cancelled."; exit 0 ;;
-            esac
-        else
-            echo "No existing SMB mounts found."
-            read -rp "Do you want to set up SMB mounts? (y/n): " choice </dev/tty
-            case "$choice" in
-                y|Y) client_install ;;
-                *) info "Cancelled."; exit 0 ;;
-            esac
-        fi
-        ;;
-    *)
-        echo "Cancelled."
-        exit 0
-        ;;
-esac
+# Interactive mode: the host runs the Samba server, a VM mounts its shares
+if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
+    if check_server; then
+        ok "File sharing is set up (shown above)."
+        menu "Status" "Change a password" "Add a user" "Reinstall" "Repair permissions" "Auto-fix" "Uninstall" "Back"
+        case "$CHOICE" in
+            Status)               server_status ;;
+            "Change a password")  server_passwd ;;
+            "Add a user")         server_adduser ;;
+            Reinstall)            server_install ;;
+            "Repair permissions") server_repair ;;
+            Auto-fix)             server_autofix ;;
+            Uninstall)            server_uninstall ;;
+            Back)                 exit 0 ;;
+        esac
+    else
+        info "File sharing is not set up on this host."
+        read -rp "  Set it up now? [Y/n]: " choice </dev/tty || choice=n
+        [[ "$choice" =~ ^[Nn] ]] && { info "Cancelled."; exit 0; }
+        server_install
+    fi
+else
+    if check_client; then
+        ok "SMB shares are mounted in this VM (shown above)."
+        menu "Reinstall" "Uninstall" "Back"
+        case "$CHOICE" in
+            Reinstall) client_install ;;
+            Uninstall) client_uninstall ;;
+            Back)      exit 0 ;;
+        esac
+    else
+        info "No SMB shares are mounted in this VM."
+        read -rp "  Mount them now? [Y/n]: " choice </dev/tty || choice=n
+        [[ "$choice" =~ ^[Nn] ]] && { info "Cancelled."; exit 0; }
+        client_install
+    fi
+fi

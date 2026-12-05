@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-lmsensors.sh?$(date +%s))"
-# Name: LM Sensors
+# Run by setup-pve.sh, menu option "Temperature sensors". Not run directly.
+# Name: PVE Sensors
 # Purpose: Install/uninstall lm-sensors temperature monitoring on PVE9
 # =============================================================================
-# Usage:
-#   1) Install / Update
-#   2) Uninstall
-#   3) Exit
-#
 # Webmin:
 #   Tools > System and Server Status > LM Sensor Status > Add monitor of type
 #   Sensor to check: Package id 0
@@ -41,6 +36,30 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    fi
+    warn "Choose a number from 0 to $#."
+  done
+}
+# <<< menu
 
 [[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
 
@@ -117,17 +136,11 @@ do_uninstall() {
 }
 
 # --- Menu --------------------------------------------------------------------
-banner "lm-sensors - Temperature Setup for PVE9"
-echo ""
-echo "  1) Install / Update"
-echo "  2) Uninstall"
-echo "  3) Exit"
-echo ""
-
-read -rp "Select an option [1-3]: " choice
-case "$choice" in
-    1) do_install ;;
-    2) do_uninstall ;;
-    3) echo "Bye."; exit 0 ;;
-    *) fail "Invalid option: $choice" ;;
+banner "Temperature sensors"
+if command -v sensors >/dev/null 2>&1; then ok "Installed."; else info "Not installed."; fi
+menu "Install" "Uninstall" "Back"
+case "$CHOICE" in
+    Install)   do_install ;;
+    Uninstall) do_uninstall ;;
+    Back)      exit 0 ;;
 esac
