@@ -435,13 +435,14 @@ vm_status() {
     row "NVIDIA"    "$( (command -v nvidia-smi >/dev/null && nvidia-smi &>/dev/null) && echo loaded || echo 'not loaded')"
     row "Kasm"      "$([[ -d /opt/kasm/current ]] && echo installed || echo missing)"
     row "Root disk" "$(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" used ("$5")"}')"
-    banner "/mnt/sec  $(mountpoint -q /mnt/sec 2>/dev/null && echo 'mounted (virtiofs)' || echo 'not mounted')"
+    echo ""
+    print_access_block
     echo ""
 }
 
 # --- Access info -------------------------------------------------------------
 # Computes everything LIVE (current IP, ports from config) so it is never stale.
-# Used both by the menu and the completion summary.
+# Used both by Status and the completion summary.
 print_access_block() {
     local ip webmin_port kasm_port
     ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
@@ -466,13 +467,6 @@ print_access_block() {
     echo "  VirtIO-FS    $(mountpoint -q /mnt/sec 2>/dev/null && echo '/mnt/sec (mounted)' || echo '/mnt/sec (not mounted)')"
     echo ""
     echo "  Full log     ${LOG_FILE}"
-}
-
-access_info() {
-    banner "Addresses and logins"
-    print_access_block
-    echo "================================================="
-    echo ""
 }
 
 # ============================================================================
@@ -503,7 +497,7 @@ if [[ $RESUMING -eq 0 ]]; then
     # and Exit end the loop.
     while true; do
         info "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu VM}")  |  $(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-        menu "Full setup" "Mount VirtIO-FS share" "Mount SMB share" "Disk space" "NVIDIA driver" "Status" "Addresses and logins"
+        menu "Full setup" "Mount VirtIO-FS share" "Mount SMB share" "Disk space" "NVIDIA driver" "Status"
         case "$CHOICE" in
             "Full setup")
                 echo ""
@@ -518,7 +512,6 @@ if [[ $RESUMING -eq 0 ]]; then
             "Disk space")           run_remote vm-disk.sh; echo "" ;;
             "NVIDIA driver")        run_remote pve-gpu.sh || warn "NVIDIA driver step did not finish."; echo "" ;;
             "Status")               vm_status ;;
-            "Addresses and logins") access_info ;;
         esac
     done
 
