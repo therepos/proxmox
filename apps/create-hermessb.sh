@@ -1,35 +1,15 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-hermessb.sh?$(date +%s))"
-# Name: Hermes Sandbox
+# Run by setup-hermes.sh, menu option "Browser sandbox". Not run directly.
+# Name: Hermes Sandbox Create
 # Purpose: Sandbox VM for Hermes Agent: its browser runs there, cut off from the LAN
 # =============================================================================
 # Usage:
-#   setup-hermessb            menu
-#   setup-hermessb install    install, or repair an existing sandbox
-#   setup-hermessb uninstall  delete the sandbox (asks first)
+#   create-hermessb.sh            menu
+#   create-hermessb.sh install    install, or repair an existing sandbox
+#   create-hermessb.sh uninstall  delete the sandbox (asks first)
 # =============================================================================
 
 set -euo pipefail
-
-SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-hermessb.sh"
-
-# >>> shortcut
-SHORTCUT_RC="${HOME:-/root}/.bashrc"
-shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
-shortcut_line() {
-  # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
-}
-shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
-shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
-shortcut_toggle() {
-  local was=0; shortcut_on && was=1
-  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
-  if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
-  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
-}
-# <<< shortcut
 
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
@@ -613,14 +593,14 @@ self_test() {
 
 snapshot_clean() {
     qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean && qm delsnapshot "$VMID" clean >/dev/null
-    qm snapshot "$VMID" clean --description "Fresh sandbox, made by setup-hermessb" >/dev/null \
+    qm snapshot "$VMID" clean --description "Fresh sandbox, made by create-hermessb" >/dev/null \
         && ok "Saved restore point 'clean' (used by Reset)." \
         || warn "Could not save a restore point; Reset will not work. Is $STORAGE snapshot-capable?"
 }
 
 snapshot_hermes() {
     pct listsnapshot "$CTID" 2>/dev/null | grep -qw pre-sandbox && return 0
-    pct snapshot "$CTID" pre-sandbox --description "Hermes before the sandbox, made by setup-hermessb" >/dev/null 2>&1 \
+    pct snapshot "$CTID" pre-sandbox --description "Hermes before the sandbox, made by create-hermessb" >/dev/null 2>&1 \
         && ok "Saved restore point 'pre-sandbox' for Hermes." \
         || warn "Could not snapshot Hermes; continuing."
 }
@@ -848,18 +828,10 @@ action_uninstall() {
     ok "Sandbox removed. The Proxmox firewall stays on; with no sandbox it restricts nothing new."
 }
 
-settings_menu() {
-    while true; do
-        banner "Sandbox settings"
-        menu "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
-        case "$CHOICE" in
-            Shortcut) shortcut_toggle ;;
-            Back)     return 0 ;;
-        esac
-    done
-}
-
 # --- Main --------------------------------------------------------------------
+# This was once a standalone installer with its own shortcut; drop the stale one.
+[[ -f /root/.bashrc ]] && sed -i '/^setup-hermessb() /d' /root/.bashrc
+
 case "${1:-}" in
     install)   action_install; exit 0 ;;
     uninstall) action_uninstall; exit 0 ;;
@@ -872,7 +844,7 @@ while true; do
     else info "Not installed. Gives Hermes its own computer for web browsing, cut off from your LAN."; fi
     menu "Install|create the sandbox, or repair it" "Status|run the self-test" "Guide|IPs, login, Telegram tests" \
         "Reset|roll the sandbox back to fresh" "Disconnect|Hermes stops using the sandbox" \
-        "Uninstall|delete the sandbox" "Settings"
+        "Uninstall|delete the sandbox" "Back"
     case "$CHOICE" in
         Install)    action_install; exit 0 ;;
         Status)     action_status ;;
@@ -880,6 +852,6 @@ while true; do
         Reset)      action_reset ;;
         Disconnect) action_disconnect ;;
         Uninstall)  action_uninstall ;;
-        Settings)   settings_menu ;;
+        Back)       exit 0 ;;
     esac
 done
