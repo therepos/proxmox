@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh?$(date +%s))"
-# Purpose: Dump a full Proxmox VE configuration/health report, including every running guest, to a text file (PVE host)
+# Purpose: Dump a full Proxmox VE configuration/health report
 # =============================================================================
 # Usage:
 #   report-pve.sh [output-file]        # default: pve-report.txt in REPORT_DIR, host and every running guest
