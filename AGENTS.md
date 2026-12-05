@@ -21,7 +21,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   download; hover text `Copy command` / `Download .sh`), GitHub icon link in the footer.
   The row name is the script's own `# Name:` line (lint checks): Title Case words, acronyms and product
   names as spelled (`LM Sensors`, `GitLab`); tools read `VM Create`.
-  A supporting script (run only by another script: `backup-hermes.sh`, `create-vm.sh`) has no bootstrap; line 2 says
+  A supporting script (run only by another script: `backup-hermes.sh`, `create-hermessb.sh`, `create-vm.sh`) has no bootstrap; line 2 says
   which script and menu option runs it, and it is left off the page.
 
 ## Installers

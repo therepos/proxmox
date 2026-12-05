@@ -86,7 +86,7 @@ DASH_ENABLE=""
 DASH_USER=""
 DASH_PASS=""
 
-SANDBOX_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-hermessb.sh"
+SANDBOX_URL="https://github.com/therepos/proxmox/raw/main/apps/create-hermessb.sh"
 LLAMA_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh"
 
 PAGES_PORT=8088
@@ -344,8 +344,8 @@ pin_ct_ip() {
 sandbox_vmid() { qm list 2>/dev/null | awk 'NR>1 && $2 == "hermes-sb" {print $1; exit}'; }
 run_sandbox() {
     local src
-    src=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download setup-hermessb.sh."; return 1; }
-    bash -c "$src" setup-hermessb "$@"
+    src=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download create-hermessb.sh."; return 1; }
+    bash -c "$src" create-hermessb.sh "$@"
 }
 
 # Files in the data dir belong to the Hermes user, not root. docker exec runs as
@@ -1067,7 +1067,7 @@ action_uninstall() {
         warn "Hermes has a sandbox VM ($sb). It is useless without Hermes."
         local c=""
         read -rp "  Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. Remove it later with setup-hermessb.sh, Uninstall."
+        [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. Remove it later: run this again and choose Browser sandbox, then Uninstall."
     fi
     echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
     echo "  memory, skills, sessions, scheduled jobs and saved API keys."
