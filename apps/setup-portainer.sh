@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s))"
-# Purpose: Installs Portainer, deploys stacks from the docker repo, and backs Portainer up to GitHub nightly
+# Purpose: Installs Portainer.
 # =============================================================================
 # Usage:
 #   portainer-setup                      Interactive menu
