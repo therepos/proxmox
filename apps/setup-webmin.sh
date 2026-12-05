@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh?$(date +%s))"
 # Name: Webmin
-# Purpose: Install webmin on PVE9
+# Purpose: Install webmin.
 # =============================================================================
 # Note:
 #   Safe to re-run: skips what is already done; temp files move to /var/tmp/.webmin only if /tmp is a RAM disk
