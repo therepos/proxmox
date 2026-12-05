@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installed by setup-hermes.sh, menu option "Back up to GitHub". Not run directly.
-# Purpose: Nightly backup of Hermes skills, scripts, jobs, config and memories to a private GitHub repo (run inside the Hermes LXC)
+# Purpose: Backup of Hermes skills, scripts, jobs, config and memories to Github.
 # =============================================================================
 # Usage (inside the Hermes LXC):
 #   backup-hermes.sh --install   install git/rsync/cron, schedule 03:30 daily, run once
