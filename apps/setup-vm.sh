@@ -400,13 +400,13 @@ run_plan() {
             # Disarm the resume hook first, otherwise a failure that happened
             # after an earlier reboot would re-run this on every boot forever.
             remove_resume_hook
+            rm -rf "$STATE_DIR"
             warn "[$(step_title "$step")] failed (exit ${rc})."
             echo ""
-            echo "  Completed so far: $(tr '\n' ' ' < "$COMPLETED_FILE" 2>/dev/null)"
-            echo "  Log:              ${LOG_FILE}"
+            echo "  Log: ${LOG_FILE}"
             echo ""
-            echo "  Re-run this script to continue from '$(step_title "$step")',"
-            echo "  or choose 'Reset progress' to start over."
+            echo "  Fix the problem, then run this again and choose Full setup."
+            echo "  Steps that are already done are skipped."
             echo ""
             exit "$rc"
         fi
@@ -484,63 +484,34 @@ exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
 banner "Ubuntu VM Setup"
 echo ""
 
-# Resume vs fresh: the COMPLETED_FILE exists only once a full setup has started,
-# so its presence means "in progress" (e.g. resuming after the NVIDIA reboot).
-# A genuine post-reboot resume is headless and must not prompt. A previous run
-# that FAILED also leaves COMPLETED_FILE behind, but disarms the resume hook —
-# so the hook, not the file, is what distinguishes the two. Without this, a
-# failed run locks the user out of the menu permanently.
+# The step record exists only to carry a run across the NVIDIA reboot: a resume
+# is headless and must not prompt. A run from the menu always starts at step
+# one; steps that are already done skip themselves.
 RESUMING=0
 if [[ -f "$COMPLETED_FILE" ]] && systemctl is-enabled setup-vm-resume.service &>/dev/null; then
     RESUMING=1
 fi
 
-INTERRUPTED=0
-[[ -f "$COMPLETED_FILE" && $RESUMING -eq 0 ]] && INTERRUPTED=1
-
-reset_state() {
-    remove_resume_hook
-    rm -rf "$STATE_DIR"
-    mkdir -p "$STATE_DIR"
-    ok "Progress cleared. The next Full setup starts from the beginning."
-    echo ""
-}
-
 if [[ $RESUMING -eq 0 ]]; then
-    if [[ $INTERRUPTED -eq 1 ]]; then
-        echo ""
-        warn "A previous setup did not finish."
-        echo "  Done so far: $(tr '\n' ' ' < "$COMPLETED_FILE" 2>/dev/null)"
-        echo "  'Full setup' resumes from where it stopped."
-        echo "  'Reset progress' starts over from scratch."
-        echo ""
-    fi
-
     # Fresh run: interactive menu loop (skipped entirely on resume so the
     # headless post-reboot service never blocks on input). Only Full setup
     # and Exit end the loop.
     while true; do
         info "Full setup installs $(full_summary)."
-        menu "Full setup" "Mount share" "Disk space" "Status" "Addresses and logins" "Reset progress"
+        menu "Full setup" "Mount share" "Disk space" "Status" "Addresses and logins"
         case "$CHOICE" in
             "Full setup")           echo ""; break ;;
             "Mount share")          run_remote setup-virtiofs.sh mount; echo "" ;;
             "Disk space")           run_remote setup-disk.sh; echo "" ;;
             "Status")               vm_status ;;
             "Addresses and logins") access_info ;;
-            "Reset progress")       reset_state; INTERRUPTED=0 ;;
         esac
     done
 
-    # Lock in the chosen app list, but only on a genuinely fresh run — a resume
-    # after failure must keep its completed-step list, or it starts over.
-    if [[ $INTERRUPTED -eq 0 ]]; then
-        echo "$VM_APPS" > "$APPS_FILE"
-        : > "$COMPLETED_FILE"
-    else
-        [[ -f "$APPS_FILE" ]] && VM_APPS="$(cat "$APPS_FILE")"
-        info "Resuming from the last completed step."
-    fi
+    # Start a new record, dropping one left by an older failed run.
+    remove_resume_hook
+    echo "$VM_APPS" > "$APPS_FILE"
+    : > "$COMPLETED_FILE"
 else
     info "Resuming setup after reboot..."
     # Use the app list chosen at the start of this run, not the current env.
@@ -557,7 +528,8 @@ if [[ -f "$VERIFY_NVIDIA_FLAG" ]]; then
         nvidia-smi
         rm -f "$VERIFY_NVIDIA_FLAG"
     else
-        rm -f "$VERIFY_NVIDIA_FLAG"
+        remove_resume_hook
+        rm -rf "$STATE_DIR"
         fail "NVIDIA driver failed to load after reboot. Check dmesg for errors."
     fi
 fi
