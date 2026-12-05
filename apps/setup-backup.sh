@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh?$(date +%s))"
 # Name: Backup
-# Purpose: Nightly encrypted backup of app data (and chosen folders) to a USB drive and/or OneDrive, with restore
+# Purpose: Encrypted backup of app data and chosen folders.
 # =============================================================================
 # Usage:
 #   setup-backup                   Interactive menu (Docker VM; on the PVE host: pass a USB drive to the VM)
