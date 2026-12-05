@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-pve.sh?$(date +%s))"
 # Name: Proxmox
-# Purpose: Set up a fresh Proxmox host and add host features
+# Purpose: Installs Proxmox host features.
 # =============================================================================
 # Usage:
 #   setup-pve.sh   menu
