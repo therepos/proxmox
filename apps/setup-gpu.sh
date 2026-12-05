@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-gpu.sh?$(date +%s))"
+# Name: GPU
 # Purpose: GPU passthrough (host) + NVIDIA driver install (VM) — combined
 # =============================================================================
 # Usage (auto-detects Proxmox host vs VM):

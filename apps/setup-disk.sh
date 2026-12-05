@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-disk.sh?$(date +%s))"
+# Name: Disk
 # Purpose: Check VM disk capacity and expand it end-to-end (host & VM aware)
 # =============================================================================
 # Usage (auto-detects side):

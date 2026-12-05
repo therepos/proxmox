@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-virtiofs.sh?$(date +%s))"
+# Name: VirtIO-FS
 # Purpose: VirtIO-FS share — Proxmox host setup + Ubuntu VM mount (auto-detects)
 # =============================================================================
 # Usage (auto-detects side):

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Installed by setup-hermes.sh, menu option "Back up to GitHub". Not run directly.
+# Name: Hermes Backup
 # Purpose: Backup of Hermes skills, scripts, jobs, config and memories to Github.
 # =============================================================================
 # Usage (inside the Hermes LXC):

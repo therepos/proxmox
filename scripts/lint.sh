@@ -114,7 +114,8 @@ for f in "${APPS[@]}"; do
     [[ "$f" =~ ^apps/(setup|report|backup|create)-[a-z0-9]+\.sh$ ]] || bad "$f" "name must be <action>-<subject>.sh (setup, report, backup, create)"
     grep -q 'set -euo pipefail' "$f"   || bad "$f" "missing 'set -euo pipefail'"
     grep -qx '# >>> admonition' "$f" || bad "$f" "missing admonition block"
-    [[ "$(sed -n 3p "$f")" == "# Purpose: "* ]] || bad "$f" "line 3 must be '# Purpose: ...'"
+    [[ "$(sed -n 3p "$f")" =~ ^#\ Name:\ [^\ ] ]] || bad "$f" "line 3 must be '# Name: <display name>'"
+    [[ "$(sed -n 4p "$f")" == "# Purpose: "* ]] || bad "$f" "line 4 must be '# Purpose: ...'"
     awk '/^[[:space:]]*echo "=================+"$/ { if (NR - last <= 2) { found=1 } last=NR } END { exit !found }' "$f" \
         && bad "$f" "title between two ==== lines: use banner \"Title\""
     if grep -qx '# >>> shortcut' "$f"; then
@@ -182,7 +183,7 @@ header_ok() {
     [[ -z "$last" || "$last" == "$FENCE" ]] || bad "$f" "header comment block must end with a fence"
 }
 for f in "${APPS[@]}"; do
-    [[ -f "$f" ]] && header_ok "$f" 4
+    [[ -f "$f" ]] && header_ok "$f" 5
 done
 for f in "${HELPERS[@]}" "${PY[@]}"; do
     [[ -f "$f" ]] || continue
@@ -200,9 +201,6 @@ for f in "${PY[@]}"; do
     python3 -m py_compile "$f" 2>/dev/null || bad "$f" "python syntax error"
 done
 find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
-
-# --- Script page: every script has a display name (all scripts; fast) -------
-while IFS= read -r msg; do bad "${msg%%:*}" "${msg#*: }"; done < <(python3 scripts/docgen-pages.py --check)
 
 if (( errors )); then
     echo "$errors problem(s)."

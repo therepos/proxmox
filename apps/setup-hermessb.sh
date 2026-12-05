@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-hermessb.sh?$(date +%s))"
+# Name: Hermes Sandbox
 # Purpose: Sandbox VM for Hermes Agent: its browser runs there, cut off from the LAN
 # =============================================================================
 # Usage:
