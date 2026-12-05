@@ -12,7 +12,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   installer, run as root on the PVE host; docker-related ones such as `setup-portainer.sh` run on the Docker VM)
   and `report-<subject>.sh`. Supporting scripts, run only by a main script: `<app>-<whatitdoes>.sh`
   (`hermes-backup.sh`, `pve-nosub.sh`, `vm-disk.sh`), named after the `setup-<app>.sh` that owns it; another
-  main script may call it too (`setup-vm.sh` > Mount SMB share runs `pve-smb.sh`). Each part is one lowercase
+  main script may call it too (`setup-vm.sh` > NVIDIA driver runs `pve-gpu.sh`). Each part is one lowercase
   word. Lint checks the names.
 - A script is a main script only when users start it themselves. Host-only features belong to `setup-pve.sh`
   (`pve-*.sh`), anything that exists to serve a VM to `setup-vm.sh` (`vm-*.sh`); a script with a host side and
