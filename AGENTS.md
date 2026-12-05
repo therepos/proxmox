@@ -96,12 +96,15 @@ when another provider becomes the main model.
 
 ## Reports
 
-`report-pve.sh` is the only report script. On the host it writes the host report, then pipes itself into each running
-Linux guest (`pct exec`, or `qm guest exec --pass-stdin` for VMs; guests need no internet), runs there as
-`report-pve.sh guest` and appends each guest's report to the same file. `GUEST_REPORTS=0` skips the guests.
-Guest-side functions are prefixed `guest_`. They read llama.cpp from `setup-llama.sh`'s layout (`/etc/llama/env`,
-service `llama`, `/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step
-when those installers change. Reports mask API keys, tokens and passwords (`_redact`) and list `.env` names only.
+`report-pve.sh` is the only report script. On the host it pipes its own text (the `-c` string or the file; a download
+only as a last resort) into every running Linux guest at once (`pct exec`, or `qm guest exec --pass-stdin` for VMs;
+guests need no internet), runs there as `report-pve.sh guest`, then writes one file: host sections, a GUEST OVERVIEW
+(issues, GPU, llama.cpp and Hermes lines per guest, and why a guest was skipped), then each guest's full report.
+`GUEST_REPORTS=0` skips the guests. Guest-side functions are prefixed `guest_`; top-level names must stay unique
+across both halves. They read llama.cpp from `setup-llama.sh`'s layout (`/etc/llama/env`, service `llama`,
+`/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step when those change.
+`collect` passes every section through `_redact`, so new sections need no masking of their own; `.env` files are
+listed by variable name only, and of the Hermes log only warnings and errors are kept (it can hold chat text).
 
 ## Documentation
 

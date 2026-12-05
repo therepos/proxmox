@@ -4,7 +4,7 @@
 # =============================================================================
 # Usage:
 #   report-pve.sh [output-file]        # default: ./pve-report.txt, host and every running guest
-#   report-pve.sh guest [output-file]  # inside one VM/LXC: that guest only
+#   report-pve.sh guest [output-file]  # default: ./guest-report.txt, inside one VM/LXC: that guest only
 #
 #   find / -name pve-report.txt 2>/dev/null
 # Environment:
@@ -51,6 +51,24 @@ row() {
 # <<< admonition
 
 is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null; }
+has() { command -v "$1" &>/dev/null; }
+
+# Print "$body" or a placeholder when empty.
+show() { local body="$1" empty="$2"; echo "${body:-$empty}"; }
+
+# Masks secrets in everything written to the report: "key: value" lines, inline key=value,
+# JSON pairs, URL credentials, bearer tokens and well-known token formats.
+_SECRET_KEYS='api[_-]?key|apikey|token|secret|password|passwd|bearer|cookie|private[_-]?key|credentials?'
+_redact() {
+    sed -E \
+        -e "s/^([[:space:]]*-?[[:space:]]*[\"']?[A-Za-z0-9_.-]*(${_SECRET_KEYS})[\"']?[[:space:]]*[:=][[:space:]]*).+$/\1<redacted>/I" \
+        -e "s/((${_SECRET_KEYS})=)[^][&,;[:space:]\"')]+/\1<redacted>/Ig" \
+        -e "s/(\"[A-Za-z0-9_.-]*(${_SECRET_KEYS})\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"<redacted>\"/Ig" \
+        -e "s/(--api-key(-file)?)([= ]+)[^ ]+/\1\3<redacted>/g" \
+        -e "s#(://[^/:@[:space:]]+):[^@/[:space:]]+@#\1:<redacted>@#g" \
+        -e "s/(Bearer )[A-Za-z0-9._~+\/=-]{8,}/\1<redacted>/g" \
+        -e "s/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|hf_[A-Za-z0-9]{20,}|[0-9]{8,10}:[A-Za-z0-9_-]{35})\b/<redacted>/g"
+}
 
 SECTION_TIMEOUT="${SECTION_TIMEOUT:-90}"
 
@@ -85,7 +103,7 @@ collect() {
     { set +e; "$@" >"$tmp" 2>&1; } &
     pid=$!
     _await "$pid" "$SECTION_TIMEOUT" || rc=$?
-    cat "$tmp" >>"$OUT"
+    _redact <"$tmp" >>"$OUT"
     case "$rc" in
         0)   ok "$label" ;;
         124) echo "(timed out after ${SECTION_TIMEOUT}s — output above may be partial)" >>"$OUT"
@@ -336,7 +354,7 @@ sec_versions() {
 sec_host() {
     # Machine/Boot ID and Product UUID identify the host without explaining
     # anything about it; drop them from a file meant to be shared.
-    hostnamectl 2>/dev/null | grep -vE 'Icon name|Machine ID|Boot ID|Product UUID' ||
+    hostnamectl 2>/dev/null | grep -vE 'Icon name|Machine ID|Boot ID|Product UUID|Hardware Serial' ||
         echo "(hostnamectl unavailable)"
     echo ""
     echo "---- Uptime / load ----"
@@ -613,30 +631,13 @@ sec_users() {
     grep -Ev '^[[:space:]]*$' /etc/pve/user.cfg 2>/dev/null || echo "(unavailable)"
 }
 
-# --- Guest: helpers -----------------------------------------------------------
-has() { command -v "$1" &>/dev/null; }
-
-# Print "$body" or a placeholder when empty.
-show() { local body="$1" empty="$2"; echo "${body:-$empty}"; }
-
+# --- Guest: helpers ----------------------------------------------------------
 virt_type() { systemd-detect-virt 2>/dev/null || echo "unknown"; }
-is_container() { [[ "$(systemd-detect-virt -c 2>/dev/null || true)" != "none" && -n "$(systemd-detect-virt -c 2>/dev/null || true)" ]]; }
-
-
-
+is_container() { local c; c=$(systemd-detect-virt -c 2>/dev/null || true); [[ -n "$c" && "$c" != none ]]; }
 gpu_present() { lspci 2>/dev/null | grep -qiE 'VGA|3D controller|Display controller'; }
-
-# Masks API keys, tokens and passwords in config files, command lines and logs.
-_redact() {
-    sed -E \
-        -e "s/^([[:space:]]*-?[[:space:]]*[\"']?[A-Za-z0-9_.-]*(api[_-]?key|apikey|token|secret|password|passwd|bearer|cookie|private[_-]?key|credentials?)[\"']?[[:space:]]*[:=][[:space:]]*).+$/\1<redacted>/I" \
-        -e "s/(--api-key(-file)?)([= ]+)[^ ]+/\1\3<redacted>/g" \
-        -e "s/(Bearer )[A-Za-z0-9._~+\/=-]{8,}/\1<redacted>/g" \
-        -e "s/(sk-|ghp_|gho_|github_pat_|xox[abpr]-|AIza|hf_)[A-Za-z0-9_-]{8,}/<redacted>/g"
-}
 _fetch() {
-    if has curl; then curl -fsS -m 8 "$@" 2>&1
-    elif has wget; then wget -qO- -T 8 "${@: -1}" 2>&1
+    if has curl; then curl -fsS -m 8 "$1" 2>&1
+    elif has wget; then wget -qO- -T 8 "$1" 2>&1
     else echo "(no curl/wget)"; fi
 }
 
@@ -645,11 +646,11 @@ LLAMA_ENV=/etc/llama/env
 LLAMA_APP=/opt/llama
 HERMES_DATA=/opt/hermes/data
 _llama_val() { sed -n "s/^$1=//p" "$LLAMA_ENV" 2>/dev/null | tr -d "'\"" | head -1; }
-_llama_get() { # path; sends the API key from the settings file, never prints it
-    local key hdr=()
-    key=$(_llama_val LLAMA_API_KEY)
-    [[ -n "$key" ]] && hdr=(-H "Authorization: Bearer $key")
-    _fetch "${hdr[@]}" "http://127.0.0.1:$(_llama_val PORT | grep . || echo 8080)$1"
+_llama_get() { # path; the API key reaches curl on stdin, never on a command line
+    local port; port=$(_llama_val PORT)
+    has curl || { echo "(curl not installed)"; return 0; }
+    printf 'header = "Authorization: Bearer %s"\n' "$(_llama_val LLAMA_API_KEY)" |
+        curl -fsS -m 8 -K - "http://127.0.0.1:${port:-8080}$1" 2>&1 || true
 }
 _yaml_block() { awk -v k="$1:" '$0 ~ "^"k {f=1; print; next} f && /^[^[:space:]#]/ {f=0} f' "$2" 2>/dev/null; }
 _hermes_model() { # "provider / model / base_url" from config.yaml
@@ -757,7 +758,7 @@ guest_summary() {
 
 # --- Guest: sections ---------------------------------------------------------
 guest_os() {
-    hostnamectl 2>/dev/null | grep -vE 'Icon name|Machine ID|Boot ID|Product UUID' || echo "(hostnamectl unavailable)"
+    hostnamectl 2>/dev/null | grep -vE 'Icon name|Machine ID|Boot ID|Product UUID|Hardware Serial' || echo "(hostnamectl unavailable)"
     echo ""
     echo "---- Uptime / load ----"
     uptime
@@ -903,16 +904,16 @@ guest_smart() {
     (( any )) || echo "(no disks)"
 }
 
-GUEST_IF_RE='^(veth|docker|br-|tailscale|cni|flannel|virbr)'
+OVERLAY_IF_RE='^(veth|docker|br-|tailscale|cni|flannel|virbr)'
 guest_network() {
     echo "---- Interfaces ----"
-    ip -br a 2>/dev/null | grep -vE "$GUEST_IF_RE" || echo "(ip unavailable)"
+    ip -br a 2>/dev/null | grep -vE "$OVERLAY_IF_RE" || echo "(ip unavailable)"
     echo ""
     echo "---- Overlay / container interfaces ----"
-    show "$(ip -br a 2>/dev/null | grep -E "$GUEST_IF_RE")" "(none)"
+    show "$(ip -br a 2>/dev/null | grep -E "$OVERLAY_IF_RE")" "(none)"
     echo ""
     echo "---- MAC addresses ----"
-    ip -br link 2>/dev/null | grep -vE "$GUEST_IF_RE" | awk '{ printf "%-20s %s\n", $1, $3 }' || true
+    ip -br link 2>/dev/null | grep -vE "$OVERLAY_IF_RE" | awk '{ printf "%-20s %s\n", $1, $3 }' || true
     echo ""
     echo "---- Routes ----"
     ip r 2>/dev/null || echo "(ip unavailable)"
@@ -1022,11 +1023,11 @@ guest_llama() {
     printf '%-14s %s\n' "releases:" "$(ls -1 "$LLAMA_APP/releases" 2>/dev/null | paste -sd' ' - || true)"
     echo ""
     echo "---- Settings ($LLAMA_ENV) ----"
-    show "$(grep -Ev '^[[:space:]]*(#|$)' "$LLAMA_ENV" 2>/dev/null | _redact)" "(no settings file)"
+    show "$(grep -Ev '^[[:space:]]*(#|$)' "$LLAMA_ENV" 2>/dev/null)" "(no settings file)"
     echo ""
     echo "---- Running command line ----"
     pid=$(pgrep -o -x llama-server || true)
-    if [[ -n "$pid" ]]; then tr '\0' ' ' <"/proc/$pid/cmdline" | _redact; echo
+    if [[ -n "$pid" ]]; then tr '\0' ' ' <"/proc/$pid/cmdline"; echo
     else echo "(not running)"; fi
     echo ""
     echo "---- Server state ----"
@@ -1040,14 +1041,23 @@ for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_a
              ("n_ctx", g.get("n_ctx", p.get("n_ctx"))), ("slots", p.get("total_slots")),
              ("modalities", p.get("modalities")), ("build_info", p.get("build_info"))):
     if v is not None: print(f"{k + ":":<14} {v}")
-' 2>&1 | _redact
+' 2>&1
+    if has nvidia-smi && [[ -n "$pid" ]]; then
+        printf '%-14s %s of %s (GPU free: %s)\n' "vram:" \
+            "$(nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader 2>/dev/null | awk -F', ' -v p="$pid" '$1 == p { print $2 }' | grep . || echo '?')" \
+            "$(nvidia-smi --query-gpu=memory.total --format=csv,noheader 2>/dev/null | head -1)" \
+            "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader 2>/dev/null | head -1)"
+    fi
+    echo ""
+    echo "---- Measured speed (last requests) ----"
+    show "$(journalctl -u llama -n 3000 --no-pager -o cat 2>/dev/null | grep 'tokens per second' | tail -4 | sed 's/^[[:space:]]*//')" "(no requests logged)"
     echo ""
     echo "---- Model files ----"
     show "$(find /mnt/sec/models "$LLAMA_APP/models" -maxdepth 3 -type f -name '*.gguf' -printf '%s\t%p\n' 2>/dev/null |
         sort -k2 | awk -F'\t' '{ printf "%7.1f GB  %s\n", $1 / 1e9, $2 }')" "(no GGUF files found)"
     echo ""
     echo "---- Last 20 log lines ----"
-    show "$(journalctl -u llama -n 20 --no-pager -o short-iso 2>/dev/null | grep -v '^-- ' | _redact)" "(no log)"
+    show "$(journalctl -u llama -n 20 --no-pager -o short-iso 2>/dev/null | grep -v '^-- ')" "(no log)"
 }
 
 guest_hermes() {
@@ -1056,22 +1066,24 @@ guest_hermes() {
         echo "(Hermes not installed)"; return 0
     fi
     echo "---- Container ----"
-    if has docker; then
-        docker inspect -f 'status={{.State.Status}}  started={{.State.StartedAt}}  image={{.Config.Image}}' hermes 2>/dev/null || echo "(no container named hermes)"
+    if has docker && docker inspect hermes &>/dev/null; then
+        docker inspect -f 'status={{.State.Status}}  started={{.State.StartedAt}}  image={{.Config.Image}}' hermes 2>/dev/null || true
         docker image inspect -f 'built={{.Created}}  version={{index .Config.Labels "org.opencontainers.image.version"}}' \
             "$(docker inspect -f '{{.Image}}' hermes 2>/dev/null)" 2>/dev/null || true
-        docker exec hermes hermes --version 2>/dev/null | head -2 | _redact || true
+        timeout 10 docker exec hermes hermes --version 2>/dev/null | head -2 || true
+    else
+        echo "(no container named hermes)"
     fi
     echo ""
     echo "---- Main model (provider / model / base_url) ----"
     show "$(_hermes_model)" "(no model block in config.yaml)"
     base=$(_yaml_block model "$cfg" | awk '$1 == "base_url:" {print $2; exit}' | tr -d "'\"")
     if [[ -n "$base" ]]; then
-        printf '%-14s %s\n' "health:" "$(_fetch "${base%/v1}/health" | head -c 200)"
+        printf '%-14s %s\n' "endpoint:" "$(_fetch "${base%/v1}/health" | head -c 200)"
     fi
     echo ""
     echo "---- config.yaml (secrets redacted) ----"
-    show "$(grep -Ev '^[[:space:]]*(#|$)' "$cfg" 2>/dev/null | head -300 | _redact)" "(no config.yaml)"
+    show "$(grep -Ev '^[[:space:]]*(#|$)' "$cfg" 2>/dev/null | head -300)" "(no config.yaml)"
     echo ""
     echo "---- .env (names only) ----"
     show "$(sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$HERMES_DATA/.env" 2>/dev/null | paste -sd' ' -)" "(no .env)"
@@ -1081,8 +1093,8 @@ guest_hermes() {
         [[ -d "$HERMES_DATA/$d" ]] && printf '%-10s %s\n' "$d:" "$(ls -1 "$HERMES_DATA/$d" 2>/dev/null | paste -sd' ' -)"
     done
     echo ""
-    echo "---- Last 20 log lines ----"
-    has docker && show "$(docker logs --tail 20 hermes 2>&1 | _redact)" "(no log)"
+    echo "---- Warnings and errors (last 500 log lines) ----"
+    has docker && show "$(docker logs --tail 500 hermes 2>/dev/null | grep -iE 'error|warn|fail|exception|traceback|critical' | tail -20)" "(none)"
     return 0
 }
 
@@ -1290,68 +1302,96 @@ guest_report() {
 
 # --- Guest reports -----------------------------------------------------------
 # Pipes this script into each running Linux guest (pct exec, or the QEMU guest
-# agent for VMs), runs it there in guest mode and appends the result.
+# agent for VMs), runs it there in guest mode and collects the result.
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh"
 # shellcheck disable=SC2016  # expanded inside the guest
-_guest_cmd='src=$(cat); f=$(mktemp); bash -c "$src" report-pve guest "$f" >/dev/null 2>&1; cat "$f"; rm -f "$f"'
+_guest_cmd='src=$(cat); f=$(mktemp); l=$(mktemp)
+SECTION_TIMEOUT="$1" bash -c "$src" report-pve guest "$f" >"$l" 2>&1 || true
+if [ -s "$f" ]; then cat "$f"; else echo "GUEST-ERROR: $(grep . "$l" | tail -1)"; fi
+rm -f "$f" "$l"'
 
-_self_src() { # this script's text: the file when run from disk, else the latest from GitHub
-    if [[ -f "${BASH_SOURCE[0]:-}" ]]; then cat "${BASH_SOURCE[0]}"
+_self_src() { # this script's text: the -c string, else the file, else the latest from GitHub
+    if [[ "${BASH_EXECUTION_STRING:-}" == *guest_report* ]]; then printf '%s' "$BASH_EXECUTION_STRING"
+    elif [[ -f "${BASH_SOURCE[0]:-}" ]]; then cat "${BASH_SOURCE[0]}"
     else wget -qO- "$SCRIPT_URL?$(date +%s)" 2>/dev/null || curl -fsSL "$SCRIPT_URL" 2>/dev/null; fi
 }
 
 _guest_report() { # type id file
     local t="$1" id="$2" file="$3" j
     if [[ "$t" == CT ]]; then
-        printf '%s' "$SELF_SRC" | timeout 600 pct exec "$id" -- bash -c "$_guest_cmd" >"$file" 2>/dev/null || true
+        printf '%s' "$SELF_SRC" | timeout 620 pct exec "$id" -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" >"$file" 2>/dev/null || true
     else
-        j=$(printf '%s' "$SELF_SRC" | timeout 620 qm guest exec "$id" --pass-stdin 1 --timeout 600 -- bash -c "$_guest_cmd" 2>/dev/null) || true
+        j=$(printf '%s' "$SELF_SRC" | timeout 620 qm guest exec "$id" --pass-stdin 1 --timeout 600 -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" 2>/dev/null) || true
         printf '%s' "$j" | python3 -c '
 import json, sys
-try: print(json.load(sys.stdin).get("out-data", ""), end="")
-except Exception: pass
+try: j = json.load(sys.stdin)
+except Exception: sys.exit()
+print(j.get("out-data", ""), end="")
+if j.get("out-truncated"): print("\n(output truncated by the guest agent)")
 ' >"$file" 2>/dev/null || true
     fi
     grep -q '^==================== GUEST REPORT' "$file" 2>/dev/null
 }
 
+# Overview entry for a finished guest: its GPU / llama.cpp / Hermes lines and failed checks.
+_guest_row() { # label file
+    local n
+    n=$(grep -c '^!! ' "$2" || true)
+    if (( n )); then echo "$1  —  $n issue(s), full report below"; else echo "$1  —  no issues, full report below"; fi
+    { awk '/^========== SYSTEM MAP/ {m=1; next} /^==========/ {m=0} m' "$2" |
+          sed -n 's/^[^ ]* \(\(gpu\|llama\.cpp\|hermes\): .*\)/\1/p' || true
+      grep '^!! ' "$2" || true; } | sed 's/^/    /'
+}
+
 run_guest_reports() {
-    local t id name ostype file label
-    GUEST_DONE=(); GUEST_SKIPPED=()
+    local t id cfg label reason i k=0 rows=() pids=() slots=() labels=() files=()
+    GUEST_ROWS=(); GUEST_FILES=(); GUEST_LABELS=()
     SELF_SRC=$(_self_src) || true
     if [[ "$SELF_SRC" != *guest_report* ]]; then
-        warn "Could not read this script to run it inside the guests; guest sections skipped."
-        GUEST_SKIPPED+=("all guests: could not read this script (no internet on the host?)")
+        warn "Could not read this script to run it inside the guests; guest reports skipped."
+        GUEST_ROWS+=("(skipped: could not read this script — no internet on the host?)")
         return 0
     fi
     while read -r t id; do
         [[ -n "$id" ]] || continue
+        k=$(( k + 1 ))
         if [[ "$t" == CT ]]; then
-            [[ "$(pct status "$id" 2>/dev/null)" == *running* ]] || continue
-            name=$(pct config "$id" 2>/dev/null | sed -n 's/^hostname: //p')
+            cfg=$(pct config "$id" 2>/dev/null || true)
+            label="LXC $id $(sed -n 's/^hostname: //p' <<<"$cfg")"
+            [[ "$(pct status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
         else
-            [[ "$(qm status "$id" 2>/dev/null)" == *running* ]] || continue
-            ostype=$(qm config "$id" 2>/dev/null | sed -n 's/^ostype: //p')
-            [[ "$ostype" == win* ]] && { info "VM $id: Windows guest, skipped."; GUEST_SKIPPED+=("VM $id: Windows guest"); continue; }
+            cfg=$(qm config "$id" 2>/dev/null || true)
+            label="VM $id $(sed -n 's/^name: //p' <<<"$cfg")"
+            [[ "$(qm status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
+            if grep -q '^ostype: win' <<<"$cfg"; then rows[k]="$label  —  skipped: Windows guest"; continue; fi
             if ! timeout 8 qm guest cmd "$id" ping &>/dev/null; then
-                warn "VM $id: guest agent not answering, skipped (install qemu-guest-agent in the VM)."
-                GUEST_SKIPPED+=("VM $id: guest agent not answering (install qemu-guest-agent in the VM)")
+                warn "$label: guest agent not answering (install qemu-guest-agent in the VM)."
+                rows[k]="$label  —  skipped: guest agent not answering (install qemu-guest-agent in the VM)"
                 continue
             fi
-            name=$(qm config "$id" 2>/dev/null | sed -n 's/^name: //p')
         fi
-        label="$([[ $t == CT ]] && echo LXC || echo VM) $id ${name:-?}"
-        file="$_WORKDIR/guest-$id.txt"
-        if _guest_report "$t" "$id" "$file"; then
-            ok "Guest: $label"
-            GUEST_DONE+=("$label")
-            { echo ""; echo ""; echo "#################### GUEST: $label ####################"
-              grep -v '^==================== END OF REPORT' "$file"; } >>"$_WORKDIR/guests.txt"
+        _guest_report "$t" "$id" "$_WORKDIR/guest-$id.txt" </dev/null &
+        pids+=($!); slots+=("$k"); labels+=("$label"); files+=("$_WORKDIR/guest-$id.txt")
+    done < <({ pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } | sort -k2n || true)
+    for i in "${!pids[@]}"; do
+        if wait "${pids[i]}"; then
+            ok "Guest: ${labels[i]}"
+            rows[slots[i]]=$(_guest_row "${labels[i]}" "${files[i]}")
+            GUEST_FILES+=("${files[i]}"); GUEST_LABELS+=("${labels[i]}")
         else
-            warn "$label: guest report failed (not a Debian/Ubuntu guest, or it took over 10 minutes)."
-            GUEST_SKIPPED+=("$label: report failed (not Debian/Ubuntu, or over 10 minutes)")
+            reason=$(sed -n 's/^GUEST-ERROR: //p' "${files[i]}" 2>/dev/null | head -1 | sed 's/^\[FAIL\] //')
+            reason="${reason:-no report came back (no bash in the guest, or it took over 10 minutes)}"
+            warn "${labels[i]}: $reason"
+            rows[slots[i]]="${labels[i]}  —  failed: $reason"
         fi
-    done < <({ pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } || true)
+    done
+    (( ${#rows[@]} )) && GUEST_ROWS=("${rows[@]}")
+    return 0
+}
+
+sec_guests() {
+    if [[ "${GUEST_REPORTS:-1}" == 0 ]]; then echo "(turned off with GUEST_REPORTS=0)"; return 0; fi
+    if (( ${#GUEST_ROWS[@]} )); then printf '%s\n' "${GUEST_ROWS[@]}"; else echo "(no guests)"; fi
 }
 
 # --- Pre-flight --------------------------------------------------------------
@@ -1387,8 +1427,15 @@ info "Writing Proxmox report to: $OUT"
     echo "Hostname: $(hostname)"
 } >"$OUT"
 
+GUEST_ROWS=(); GUEST_FILES=(); GUEST_LABELS=()
+if [[ "${GUEST_REPORTS:-1}" != 0 ]]; then
+    info "Collecting reports from inside the running guests (all at once)..."
+    run_guest_reports
+fi
+
 collect "SYSTEM MAP"           sec_map
 collect "HEALTH SUMMARY"       sec_summary
+collect "GUEST OVERVIEW"       sec_guests
 collect "PVE / KERNEL VERSION" sec_versions
 collect "HOST / BOOT / IOMMU"  sec_host
 collect "CLUSTER STATUS"       sec_cluster
@@ -1412,13 +1459,10 @@ collect "USERS & ROLES"        sec_users
 collect "LOGS"                 sec_logs
 collect "PERFORMANCE"          pveperf
 
-if [[ "${GUEST_REPORTS:-1}" != 0 ]]; then
-    info "Collecting reports from inside each running guest..."
-    run_guest_reports
-    section "GUEST REPORTS (appended below)"
-    { printf 'included: %s\n' "${GUEST_DONE[@]}"; printf 'skipped:  %s\n' "${GUEST_SKIPPED[@]}"; } | grep -vE ':[[:space:]]*$' >>"$OUT" || true
-    [[ -f "$_WORKDIR/guests.txt" ]] && cat "$_WORKDIR/guests.txt" >>"$OUT"
-fi
+for i in "${!GUEST_FILES[@]}"; do
+    { echo ""; echo ""; echo "#################### GUEST: ${GUEST_LABELS[i]} ####################"
+      grep -v '^==================== END OF REPORT' "${GUEST_FILES[i]}"; } >>"$OUT"
+done
 
 { echo ""; echo "==================== END OF REPORT ===================="; } >>"$OUT"
 
