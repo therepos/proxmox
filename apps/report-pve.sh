@@ -3,8 +3,8 @@
 # Purpose: Dump a full Proxmox VE configuration/health report, including every running guest, to a text file (PVE host)
 # =============================================================================
 # Usage:
-#   report-pve.sh [output-file]        # default: ./pve-report.txt, host and every running guest
-#   report-pve.sh guest [output-file]  # default: ./guest-report.txt, inside one VM/LXC: that guest only
+#   report-pve.sh [output-file]        # default: pve-report.txt in REPORT_DIR, host and every running guest
+#   report-pve.sh guest [output-file]  # default: guest-report.txt in REPORT_DIR, inside one VM/LXC: that guest only
 #
 #   find / -name pve-report.txt 2>/dev/null
 # Environment:
@@ -12,6 +12,8 @@
 #                        abandoned (an unreachable NFS/CIFS storage otherwise
 #                        hangs pvesm/df indefinitely)
 #   GUEST_REPORTS=0      skip the guest sections
+#   REPORT_DIR=<dir>     where the report goes (default: /mnt/sec/media/shared,
+#                        or the current directory when that does not exist)
 #
 # Re-running is safe: the report file is regenerated fresh each time.
 # Progress is shown on the terminal; the full report is written to the file.
@@ -1483,7 +1485,9 @@ if [[ "$MODE" == host ]] && ! is_proxmox_host; then
 fi
 [[ -f /etc/os-release ]] || fail "No /etc/os-release — is this Linux?"
 
-if [[ "$MODE" == guest ]]; then OUT="${1:-guest-report.txt}"; else OUT="${1:-pve-report.txt}"; fi
+REPORT_DIR="${REPORT_DIR:-/mnt/sec/media/shared}"
+[[ -d "$REPORT_DIR" && -w "$REPORT_DIR" ]] || REPORT_DIR=.
+if [[ "$MODE" == guest ]]; then OUT="${1:-$REPORT_DIR/guest-report.txt}"; else OUT="${1:-$REPORT_DIR/pve-report.txt}"; fi
 _OUTDIR=$(dirname -- "$OUT")
 [[ -d "$_OUTDIR" ]] || fail "Output directory does not exist: $_OUTDIR"
 [[ -w "$_OUTDIR" ]] || fail "Output directory is not writable: $_OUTDIR"

@@ -100,7 +100,8 @@ when another provider becomes the main model.
 only as a last resort) into every running Linux guest at once (`pct exec`, or `qm guest exec --pass-stdin` for VMs;
 guests need no internet), runs there as `report-pve.sh guest`, then writes one file: host sections, a GUEST OVERVIEW
 (issues, GPU, llama.cpp and Hermes lines per guest, and why a guest was skipped), then each guest's full report.
-`GUEST_REPORTS=0` skips the guests. Guest-side functions are prefixed `guest_`; top-level names must stay unique
+`GUEST_REPORTS=0` skips the guests. The file goes to `/mnt/sec/media/shared` (`REPORT_DIR`), or the current
+directory when that folder does not exist, and is overwritten each run. Guest-side functions are prefixed `guest_`; top-level names must stay unique
 across both halves. They read llama.cpp from `setup-llama.sh`'s layout (`/etc/llama/env`, service `llama`,
 `/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step when those change.
 `collect` passes every section through `_redact`, so new sections need no masking of their own; `.env` files are
