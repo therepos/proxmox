@@ -97,7 +97,8 @@ when another provider becomes the main model.
 ## Reports
 
 `report-pve.sh` runs the latest `report-vm.sh` inside each running Linux guest (`pct exec`, or the QEMU guest agent
-for VMs) and saves `guest-<id>-<name>.txt` next to the host report; `GUEST_REPORTS=0` skips that.
+for VMs) and appends each one to the host report, so one run gives one file; `GUEST_REPORTS=0` skips that.
+`report-vm.sh` stays a separate file because it must run inside the guest; it also works standalone.
 `report-vm.sh` reads llama.cpp from `setup-llama.sh`'s layout (`/etc/llama/env`, service `llama`, `/opt/llama`) and
 Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step when those installers change.
 Reports mask API keys, tokens and passwords (`_redact`) and list `.env` variable names only.
