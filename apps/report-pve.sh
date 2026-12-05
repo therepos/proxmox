@@ -146,6 +146,85 @@ pending_reboot() {
     echo "running $running, newest installed $newest"
 }
 
+# --- Secret locations --------------------------------------------------------
+# Where the masked values live on this machine: paths and setting names, never values.
+_SECRET_NAMES='api[_-]?key|apikey|token|secret|password|private[_-]?key'
+_PRUNE=(-name node_modules -o -name .git -o -name site-packages -o -name .venv -o -name venv -o -name releases
+        -o -name models -o -name .cache -o -name .npm -o -name .local -o -name .cargo -o -name .ssh)
+
+_secret_names_in() { # file -> names of secret-looking settings that hold a real value
+    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?-?[[:space:]]*[\"']?([A-Za-z0-9_.-]*(${_SECRET_NAMES}))[\"']?[[:space:]]*[:=][[:space:]]*[\"']?([^\"'[:space:]]+).*$/\2 \4/Ip" "$1" 2>/dev/null |
+        awk 'tolower($2) !~ /^(true|false|yes|no|on|off|none|null|~|[0-9]+|\*+|<.*>|\$.*)$/ && !seen[$1]++ { printf "%s%s", n++ ? " " : "", $1 }'
+}
+
+_secret_row() { # path what
+    local mode note=""
+    mode=$(stat -c '%a' "$1" 2>/dev/null || echo '?')
+    [[ "$mode" =~ ^[0-7]+$ ]] && (( 8#$mode & 4 )) && note="  (readable by every user)"
+    printf '%-46s %-5s %-9s %s%s\n' "$1" "$mode" "$(stat -c '%U' "$1" 2>/dev/null || echo '?')" "$2" "$note"
+}
+
+_secret_files() {
+    local f what
+    # files that are a secret as a whole
+    find /root /etc -xdev -maxdepth 3 -path /etc/pve -prune -o -type f \
+        \( -name '*.pw' -o -name .smbcreds -o -name rclone.conf -o -name initial_root_password \) -print 2>/dev/null | sort |
+        while IFS= read -r f; do
+            case "${f##*/}" in
+                .*-lxc-*.pw)           what=${f##*/.}; what="root password of LXC ${what##*-lxc-}"; what="${what%.pw}" ;;
+                *.pw)                  what="password" ;;
+                .smbcreds)             what="SMB share login" ;;
+                rclone.conf)           what="cloud storage login (rclone)" ;;
+                initial_root_password) what="GitLab first root password" ;;
+            esac
+            _secret_row "$f" "$what"
+        done
+    grep -lIs 'PRIVATE KEY' /root/.ssh/* /home/*/.ssh/* 2>/dev/null | while IFS= read -r f; do _secret_row "$f" "SSH private key"; done
+    # Proxmox keeps its own under /etc/pve/priv
+    find /etc/pve/priv -maxdepth 2 -type f 2>/dev/null | sort | while IFS= read -r f; do
+        case "$f" in
+            */token.cfg)         what="API token secrets" ;;
+            */shadow.cfg)        what="password hashes of Proxmox-realm users" ;;
+            */tfa.cfg)           what="two-factor secrets" ;;
+            */notifications.cfg) what="notification target secrets" ;;
+            */storage/*)         what="storage password or key" ;;
+            *.key)               what="private key" ;;
+            *)                   continue ;;
+        esac
+        _secret_row "$f" "$what"
+    done
+    # settings files that hold a secret-looking key
+    {
+        find /etc -xdev \( -path /etc/pve -o -path /etc/ssl -o -path /etc/alternatives -o -path /etc/ca-certificates \) -prune \
+            -o -type f -size -256k -print
+        find /root -maxdepth 2 \( "${_PRUNE[@]}" \) -prune -o -type f -size -256k -print
+        find /opt /srv /home /mnt/sec/apps -maxdepth 4 \( "${_PRUNE[@]}" \) -prune -o -type f -size -256k \
+            \( -name .env -o -name '*.env' -o -name env -o -name config.yaml -o -name config.yml -o -name '*.conf' \
+               -o -name '*.ini' -o -name '*.toml' -o -name auth.json -o -name 'credentials*.json' \) -print
+    } 2>/dev/null | sort -u | while IFS= read -r f; do
+        what=$(_secret_names_in "$f")
+        [[ -n "$what" ]] && _secret_row "$f" "$what"
+    done
+}
+
+sec_secrets() {
+    local body c what
+    echo "Values are never written to this report. Read them on this machine, as root."
+    echo ""
+    echo "---- Files (path, mode, owner, what it holds) ----"
+    body=$(_secret_files | awk '!seen[$1]++' | sort)
+    echo "${body:-(none found)}"
+    has docker && docker info &>/dev/null || return 0
+    echo ""
+    echo "---- Docker containers (read with: docker inspect <name>) ----"
+    body=$(docker ps -a --format '{{.Names}}' 2>/dev/null | sort | while IFS= read -r c; do
+        what=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null |
+            sed -nE "s/^([A-Za-z0-9_.-]*(${_SECRET_NAMES}))=.+$/\1/Ip" | sort -u | paste -sd' ' -)
+        [[ -n "$what" ]] && printf '%-24s %s\n' "$c" "$what"
+    done)
+    echo "${body:-(no container has a secret in its environment)}"
+}
+
 # --- System map --------------------------------------------------------------
 # One screen a new session can read first: guests with IPs, what runs inside them,
 # snapshots, firewall and storage. Every probe is time-boxed and optional.
@@ -1277,26 +1356,27 @@ guest_report() {
         echo "==================== GUEST REPORT: $(date) ===================="
         echo "Hostname: $(hostname)   Virtualisation: $(virt_type)"
     } >"$OUT"
-    collect "SYSTEM MAP"      guest_map
-    collect "HEALTH SUMMARY"  guest_summary
-    collect "OS"              guest_os
-    collect "VIRTUALISATION"  guest_virt
-    collect "CPU"             guest_cpu
-    collect "MEMORY"          guest_memory
-    collect "GPU"             guest_gpu
-    collect "FILESYSTEMS"     guest_filesystems
-    collect "LVM"             guest_lvm
-    collect "SMART"           guest_smart
-    collect "NETWORK"         guest_network
-    collect "DOCKER"          guest_docker
-    collect "LLM STACK"       guest_llm
-    collect "LLAMA.CPP"       guest_llama
-    collect "HERMES AGENT"    guest_hermes
-    collect "SERVICES"        guest_services
-    collect "APT"             guest_apt
-    collect "USERS & SSH"     guest_users
-    collect "LOGS"            guest_logs
-    collect "PERFORMANCE"     guest_perf
+    collect "SYSTEM MAP"        guest_map
+    collect "HEALTH SUMMARY"    guest_summary
+    collect "OS"                guest_os
+    collect "VIRTUALISATION"    guest_virt
+    collect "CPU"               guest_cpu
+    collect "MEMORY"            guest_memory
+    collect "GPU"               guest_gpu
+    collect "FILESYSTEMS"       guest_filesystems
+    collect "LVM"               guest_lvm
+    collect "SMART"             guest_smart
+    collect "NETWORK"           guest_network
+    collect "DOCKER"            guest_docker
+    collect "LLM STACK"         guest_llm
+    collect "LLAMA.CPP"         guest_llama
+    collect "HERMES AGENT"      guest_hermes
+    collect "SERVICES"          guest_services
+    collect "APT"               guest_apt
+    collect "USERS & SSH"       guest_users
+    collect "SECRET LOCATIONS"  sec_secrets
+    collect "LOGS"              guest_logs
+    collect "PERFORMANCE"       guest_perf
     { echo ""; echo "==================== END OF REPORT ===================="; } >>"$OUT"
 }
 
@@ -1456,6 +1536,7 @@ collect "BACKUP & REPLICATION" sec_backup
 collect "APT REPOS"            sec_repos
 collect "SERVICES"             sec_services
 collect "USERS & ROLES"        sec_users
+collect "SECRET LOCATIONS"     sec_secrets
 collect "LOGS"                 sec_logs
 collect "PERFORMANCE"          pveperf
 
