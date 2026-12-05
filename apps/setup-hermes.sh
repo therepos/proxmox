@@ -1516,7 +1516,7 @@ llm_pick_vm() {
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     if (( ${#vms[@]} == 0 )); then
         warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
-        echo "       Create one with create-vm.sh, install Ubuntu in it, then run this again and choose Models > Local model."
+        echo "       Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local model."
         return 1
     fi
     if (( ${#vms[@]} == 1 )); then LLM_VM="${vms[0]}"; return 0; fi
