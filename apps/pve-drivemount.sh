@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-drivemount.sh?$(date +%s))"
-# Name: Drive Mount
+# Run by setup-pve.sh, menu option "Mount a drive". Not run directly.
+# Name: PVE Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
 
@@ -29,6 +29,30 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    fi
+    warn "Choose a number from 0 to $#."
+  done
+}
+# <<< menu
 
 # Back-compat wrapper used within this script:
 status_message() {
@@ -75,13 +99,13 @@ if [[ -n "$MANAGED" ]]; then
     done <<< "$MANAGED"
 fi
 
-# Ask the action first
-echo "What do you want to do?"
-echo "  1) Mount a drive"
-echo "  2) Unmount a drive"
-echo "  0) Exit"
-echo ""
-read -p "Select: " action </dev/tty
+info "${#EXISTING_MAP[@]} drive(s) mounted by this tool."
+menu "Mount a drive" "Unmount a drive" "Back"
+case "$CHOICE" in
+    "Mount a drive")   action=1 ;;
+    "Unmount a drive") action=2 ;;
+    Back)              exit 0 ;;
+esac
 echo ""
 
 case "$action" in

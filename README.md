@@ -10,7 +10,7 @@ proxmox
 ├── CLAUDE.md               # @AGENTS.md
 ├── .github
 │   └── workflows        
-├── apps                    # setup-* installers; report-*, backup-*, create-* tools
+├── apps                    # setup-* installers, report-* reports, <app>-* supporting scripts
 └── scripts
     ├── sync-blocks.sh      # standardise scripts (admonition, menu)
     ├── lint.sh             # diagnose and repair bash scripts

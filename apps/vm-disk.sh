@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-disk.sh?$(date +%s))"
-# Name: Disk
+# Run by setup-vm.sh, menu options "Expand VM disk" (host) and "Disk space" (VM). Not run directly.
+# Name: VM Disk
 # Purpose: Check VM disk capacity and expand it end-to-end (host & VM aware)
 # =============================================================================
 # Usage (auto-detects side):
-#   Host:  disk-setup status   VM disk size + guest df / + VG free (via agent)
-#          disk-setup expand   Resize disk -> grow partition/PV/LV/filesystem
-#   VM:    disk-setup status   Usage diagnostic (df, docker, VG free + advice)
-#          disk-setup expand   Claim free space already on disk (idempotent)
+#   Host:  vm-disk.sh status   VM disk size + guest df / + VG free (via agent)
+#          vm-disk.sh expand   Resize disk -> grow partition/PV/LV/filesystem
+#   VM:    vm-disk.sh status   Usage diagnostic (df, docker, VG free + advice)
+#          vm-disk.sh expand   Claim free space already on disk (idempotent)
 #
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
@@ -38,6 +38,30 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    fi
+    warn "Choose a number from 0 to $#."
+  done
+}
+# <<< menu
 
 # Interactive numeric prompt that works under: bash -c "$(wget ...)"
 asknum() { # asknum "prompt" min max default
@@ -154,7 +178,7 @@ host_status() {
     echo "  Free space in the volume group (room to grow without resizing):"
     guest_run 30 "vgs 2>/dev/null || echo '      (no LVM volume group found)'" | sed 's/^/      /' || true
     echo ""
-    info "To enlarge the virtual disk and grow everything in one go: disk-setup expand"
+    info "To enlarge the virtual disk and grow everything in one go, choose Expand."
     echo ""
 }
 
@@ -188,7 +212,7 @@ host_expand() {
     local result rc=0
     result="$(guest_run 240 "$GUEST_GROW")" || rc=$?
     if (( rc != 0 )); then
-        fail "In-guest growth failed (exit ${rc}). The disk was resized; you can retry: disk-setup expand"
+        fail "In-guest growth failed (exit ${rc}). The disk was resized; to retry, choose Expand again."
     fi
     ok "[3/4] Guest storage extended."
 
@@ -202,15 +226,12 @@ host_expand() {
 }
 
 host_menu() {
-    section "Proxmox Host — Disk for VM ${VMID}"
-    echo "  1) Status   (disk size + guest usage + free space)"
-    echo "  2) Expand   (resize disk + grow everything in the guest)"
-    echo "  0) Exit"
-    local choice; choice="$(asknum 'Choose' 0 2 1)"
-    case "$choice" in
-        0) ok "Bye." ;;
-        1) host_status ;;
-        2) host_expand ;;
+    banner "Disk of VM ${VMID}"
+    menu "Status" "Expand" "Back"
+    case "$CHOICE" in
+        Status) host_status ;;
+        Expand) host_expand ;;
+        Back)   return 0 ;;
     esac
 }
 
@@ -259,10 +280,10 @@ vm_status() {
     section "CONCLUSION"
     if (( vfree >= 5 )); then
         warn "${vfree}G is free in the volume group."
-        info "Run 'disk-setup expand' (in this VM) to claim it for the filesystem."
+        info "Choose Expand (in this VM) to claim it for the filesystem."
     else
         ok "No significant free space inside the VM — storage layout is healthy."
-        info "If the disk is full, enlarge it from the Proxmox HOST: disk-setup expand"
+        info "If the disk is full, enlarge it on the Proxmox host: run setup-vm.sh there and choose Expand VM disk."
     fi
     echo ""
 }
@@ -318,15 +339,12 @@ vm_expand() {
 }
 
 vm_menu() {
-    section "VM — Disk Capacity"
-    echo "  1) Status   (usage diagnostic + advice)"
-    echo "  2) Expand   (claim free space already on the disk)"
-    echo "  0) Exit"
-    local choice; choice="$(asknum 'Choose' 0 2 1)"
-    case "$choice" in
-        0) ok "Bye." ;;
-        1) vm_status ;;
-        2) vm_expand ;;
+    banner "Disk space"
+    menu "Status" "Expand" "Back"
+    case "$CHOICE" in
+        Status) vm_status ;;
+        Expand) vm_expand ;;
+        Back)   return 0 ;;
     esac
 }
 

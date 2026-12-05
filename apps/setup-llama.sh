@@ -18,7 +18,7 @@
 #
 # What install does (safe to re-run, finished steps are skipped):
 #   1. NVIDIA driver          -> setup-gpu.sh driver        (reboot once if freshly installed)
-#   2. Model storage          -> setup-virtiofs.sh mount    (/mnt/sec, the host's big drive)
+#   2. Model storage          -> vm-share.sh mount    (/mnt/sec, the host's big drive)
 #      model file  : /mnt/sec/models/<model>/      (shared asset, survives a VM rebuild)
 #      settings    : /etc/llama/env on the VM, with a copy in /mnt/sec/apps/llama/
 #                    so the API key and tuning come back after a VM rebuild (Hermes keeps working)
@@ -324,8 +324,8 @@ step_driver() {
 # --- Step 2: model storage ---------------------------------------------------
 step_storage() {
     if ! mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
-        info "Mounting the '${VIRTIOFS_TAG}' share at ${MOUNT_POINT} (setup-virtiofs.sh)..."
-        run_remote setup-virtiofs.sh mount || true
+        info "Mounting the '${VIRTIOFS_TAG}' share at ${MOUNT_POINT}..."
+        run_remote vm-share.sh mount || true
     fi
     restore_env; load_model_choice
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
@@ -334,7 +334,7 @@ step_storage() {
     else
         MODEL_DIR="${APP_DIR}/models/$(model_subdir "$HF_REPO")"
         warn "The '${VIRTIOFS_TAG}' share is not available; the model would go on this VM's own disk."
-        echo "  To use the host's big drive instead, run on the Proxmox host:  virtiofs-setup setup"
+        echo "  To use the host's big drive instead, run setup-vm.sh on the Proxmox host and choose Share a folder."
         ask_yn "Continue with the VM disk (${MODEL_DIR})?" n || fail "Stopped. Fix the share, then re-run."
     fi
     mkdir -p "$MODEL_DIR"

@@ -358,7 +358,7 @@ do_create() {
     echo "  1) Install Ubuntu via the Proxmox console (VM ${VMID} -> Console)"
     echo "  2) After install, run setup-vm.sh INSIDE the VM"
     echo "     (docker / nvidia driver / virtiofs)"
-    banner "3) Run setup-virtiofs.sh on the HOST to attach the share"
+    echo "  3) To share a host folder with it: run this again and choose Share a folder"
     echo ""
 }
 

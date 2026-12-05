@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-cpupower.sh?$(date +%s))"
-# Name: CPU Power
+# Run by setup-pve.sh, menu option "CPU power saving". Not run directly.
+# Name: PVE CPU Power
 # Purpose: Turn CPU powersave mode on or off on the Proxmox host
 # =============================================================================
 # Usage:
-#   setup-cpupower.sh          menu
-#   setup-cpupower.sh on       powersave on, kept after reboot
-#   setup-cpupower.sh off      back to the mode the host had before
-#   setup-cpupower.sh status   mode, driver, CPU temperature
+#   pve-cpupower.sh          menu
+#   pve-cpupower.sh on       powersave on, kept after reboot
+#   pve-cpupower.sh off      back to the mode the host had before
+#   pve-cpupower.sh status   mode, driver, CPU temperature
 # =============================================================================
 
 set -euo pipefail
-
-SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-cpupower.sh"
 
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
@@ -62,24 +60,6 @@ menu() {
 }
 # <<< menu
 
-# >>> shortcut
-SHORTCUT_RC="${HOME:-/root}/.bashrc"
-shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
-shortcut_line() {
-  # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
-}
-shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
-shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
-shortcut_toggle() {
-  local was=0; shortcut_on && was=1
-  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
-  if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
-  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
-}
-# <<< shortcut
-
 [[ $EUID -eq 0 ]] || fail "Run as root."
 
 CPU_SYS="/sys/devices/system/cpu"
@@ -118,7 +98,7 @@ cpu_temp() {
 unit_text() {
     cat <<UNIT
 [Unit]
-Description=CPU powersave mode (setup-cpupower.sh)
+Description=CPU powersave mode (pve-cpupower.sh)
 After=sysinit.target
 
 [Service]
@@ -186,30 +166,21 @@ do_status() {
 }
 
 # --- Menu --------------------------------------------------------------------
-settings_menu() {
-    while true; do
-        banner "Settings"
-        menu "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
-        case "$CHOICE" in
-            Shortcut) shortcut_toggle ;;
-            Back)     return 0 ;;
-        esac
-    done
-}
-
 main_menu() {
     precheck
+    # This was once a standalone installer with its own shortcut; drop the stale one.
+    [[ -f /root/.bashrc ]] && sed -i '/^setup-cpupower() /d' /root/.bashrc
     while true; do
         banner "CPU Power"
         if [[ "$(governor)" == powersave ]]; then ok "Powersave is on (mode: powersave)."
         else info "Powersave is off (mode: $(governor))."; fi
         menu "On|powersave: cooler at idle, full speed under load" "Off|back to the default mode" \
-            "Status|mode, driver, CPU temperature" "Settings"
+            "Status|mode, driver, CPU temperature" "Back"
         case "$CHOICE" in
             On)       do_on ;;
             Off)      do_off ;;
             Status)   do_status ;;
-            Settings) settings_menu ;;
+            Back)     return 0 ;;
         esac
     done
 }

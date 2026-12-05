@@ -11,8 +11,12 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 - `apps/`, flat. Main scripts, run by users and listed on the script page: `setup-<app>.sh` (menu-driven
   installer, run as root on the PVE host; docker-related ones such as `setup-portainer.sh` run on the Docker VM)
   and `report-<subject>.sh`. Supporting scripts, run only by a main script: `<app>-<whatitdoes>.sh`
-  (`hermes-backup.sh`, `hermes-sandbox.sh`, `vm-create.sh`), where `setup-<app>.sh` runs it. Each part is
-  one lowercase word. Lint checks the names.
+  (`hermes-backup.sh`, `pve-nosub.sh`, `vm-disk.sh`), named after the `setup-<app>.sh` that owns it; another
+  main script may call it too (`setup-vm.sh` > Mount SMB share runs `pve-smb.sh`). Each part is one lowercase
+  word. Lint checks the names.
+- A script is a main script only when users start it themselves. Host-only features belong to `setup-pve.sh`
+  (`pve-*.sh`), anything that exists to serve a VM to `setup-vm.sh` (`vm-*.sh`); a script with a host side and
+  a VM side detects where it runs and is offered in the menu of each side.
 - Docker compose files live in the private repo `therepos/docker` as `<name>-compose.yml`;
   deploy them with `apps/setup-portainer.sh` (variables use `# hint:` comments)
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
@@ -30,7 +34,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 
 Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothing.
 
-- Name: `setup-<subject>.sh`. `setup-vm.sh` calls steps by that name (`docker` -> `setup-docker.sh`).
+- Name: `setup-<subject>.sh`. `setup-vm.sh` calls app steps by that name (`docker` -> `setup-docker.sh`).
 - Header: line 2 the bootstrap, `# bash -c "$(wget -qLO- <raw URL of this file>?$(date +%s))"`, line 3 `# Name: <display name>`,
   line 4 `# Purpose: <one line>` (the docs generator reads both), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
 - Then `set -euo pipefail`, the shared blocks, and `[[ $EUID -eq 0 ]] || fail "Run as root."`.
@@ -57,7 +61,7 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash -c "$src"`: `bash -c "$(wget ...)"` succeeds on a failed download.
-- Scripts run again later (like `setup-gpu.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`
+- Main scripts run again later (like `setup-gpu.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`
   command named after the script that runs the latest version from GitHub (set `SCRIPT_URL` above the block).
   Never save a local copy of a script; remove an old one on the next run. Next-step hints name the menu option
   ("run this again and choose Bind"), not a command that may not exist.
@@ -68,12 +72,13 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
 - Secrets go to files with mode 600 under `/root` or `/etc/<app>`; never echo them to logs.
 - Containers are created with `--timezone host` so their clock (and cron) matches the PVE host.
 
-Scripts run by `setup-vm.sh` (disk, docker, gpu, kasm, virtiofs, webmin) also:
+Scripts run by `setup-vm.sh` (`vm-disk.sh`, `vm-share.sh`, docker, gpu, kasm, webmin) also:
 - run unattended with `-y`/`--yes` or env vars;
 - exit 0 on success, 10 when a reboot is needed (never reboot themselves), anything else on failure.
 
 Scripts that act differently on host vs VM detect with
-`[[ -f /etc/pve/.version ]] || command -v pveversion` and expose a subcommand per side.
+`[[ -f /etc/pve/.version ]] || command -v pveversion` and expose a subcommand per side; they never ask the
+user which side they are on.
 
 Orchestrators that log their run: `[[ -t 1 ]] && export FORCE_COLOR=1`, then tee to the log
 through `sed 's/\x1b\[[0-9;]*m//g'`; keep logs outside dirs cleaned at the end.

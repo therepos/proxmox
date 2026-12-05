@@ -4,10 +4,11 @@
 # Purpose: Orchestrate Ubuntu VM setup (delegates to standalone installers)
 # =============================================================================
 # Usage (auto-detects side; run on host first, then inside the VM):
-#   Host:  menu -> Create VM / VM status / Remove VM (vm-create.sh), Mount share (setup-virtiofs.sh)
-#          Passing args (e.g. 'setup') skips the menu and delegates straight to
-#          setup-virtiofs.sh, preserving the previous host behaviour.
+#   Host:  menu -> Create VM / VM status / Remove VM (vm-create.sh), Expand VM disk (vm-disk.sh),
+#          Share a folder (vm-share.sh). Passing args (e.g. 'setup') skips the menu and
+#          delegates straight to vm-share.sh.
 #   VM:    BASE steps (fixed order): webmin -> disk -> docker -> nvidia -> virtiofs
+#          Also: Mount share (vm-share.sh), Mount SMB share (pve-smb.sh), Disk space (vm-disk.sh)
 #          APPS (order-free, env VM_APPS; none by default): each 'foo' -> setup-foo.sh
 #          Kasm is not installed here anymore; use setup-kasm.sh directly.
 #
@@ -108,13 +109,13 @@ run_remote() {
 
 # ============================================================================
 # HOST SIDE — thin router. Real work lives in the standalones (vm-create.sh
-# creates the VM + GPU passthrough; setup-virtiofs.sh maps + attaches the share).
+# creates the VM + GPU passthrough; vm-share.sh maps + attaches the share).
 # ============================================================================
 if is_proxmox_host; then
-    # Preserve prior behaviour: any explicit args go straight to setup-virtiofs.sh
+    # Preserve prior behaviour: any explicit args go straight to vm-share.sh
     # (e.g. 'setup-vm.sh setup' / 'status' / 'remove') without showing the menu.
     if [[ $# -gt 0 ]]; then
-        run_remote setup-virtiofs.sh "$@"
+        run_remote vm-share.sh "$@"
         exit $?
     fi
 
@@ -226,15 +227,18 @@ if is_proxmox_host; then
         echo ""
     }
 
-    banner "Proxmox Host Setup"
+    banner "VM Setup"
     info "Create a VM here, then run this again inside the VM."
-    menu "Create VM" "VM status" "Change VM memory" "Mount share" "Remove VM"
+    menu "Create VM" "VM status" "Change VM memory" "Expand VM disk" "Share a folder" "Remove VM"
     case "$CHOICE" in
         "Create VM")        run_remote vm-create.sh; exit $? ;;
         "VM status")        banner "VM status"; pick_vm || exit 0
                             VMID="$PICKED" run_remote vm-create.sh status; exit $? ;;
         "Change VM memory") adjust_memory; exit 0 ;;
-        "Mount share")      run_remote setup-virtiofs.sh "$@"; exit $? ;;
+        "Expand VM disk")   banner "Expand VM disk"; pick_vm || exit 0
+                            VMID="$PICKED" run_remote vm-disk.sh; exit $? ;;
+        "Share a folder")   banner "Share a folder"; pick_vm || exit 0
+                            VMID="$PICKED" run_remote vm-share.sh; exit $? ;;
         "Remove VM")        banner "Remove VM"; pick_vm || exit 0
                             VMID="$PICKED" run_remote vm-create.sh remove; exit $? ;;
     esac
@@ -341,9 +345,9 @@ dispatch_step() {
     case "$1" in
         webmin)     step_webmin ;;
         docker)     step_docker ;;
-        disk)       run_remote setup-disk.sh expand ;;
+        disk)       run_remote vm-disk.sh expand ;;
         nvidia)     run_remote setup-gpu.sh driver -y ;;
-        virtiofs)   run_remote setup-virtiofs.sh mount ;;
+        virtiofs)   run_remote vm-share.sh mount ;;
         *)          run_remote "setup-${1}.sh" ;;   # convention: <app> -> setup-<app>.sh
     esac
 }
@@ -498,11 +502,12 @@ if [[ $RESUMING -eq 0 ]]; then
     # and Exit end the loop.
     while true; do
         info "Full setup installs $(full_summary)."
-        menu "Full setup" "Mount share" "Disk space" "Status" "Addresses and logins"
+        menu "Full setup" "Mount share" "Mount SMB share" "Disk space" "Status" "Addresses and logins"
         case "$CHOICE" in
             "Full setup")           echo ""; break ;;
-            "Mount share")          run_remote setup-virtiofs.sh mount; echo "" ;;
-            "Disk space")           run_remote setup-disk.sh; echo "" ;;
+            "Mount share")          run_remote vm-share.sh mount; echo "" ;;
+            "Mount SMB share")      run_remote pve-smb.sh || warn "SMB share not mounted."; echo "" ;;
+            "Disk space")           run_remote vm-disk.sh; echo "" ;;
             "Status")               vm_status ;;
             "Addresses and logins") access_info ;;
         esac
