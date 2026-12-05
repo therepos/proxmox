@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-gpu.sh?$(date +%s))"
-# Name: GPU
+# Run by setup-pve.sh, menu option "GPU passthrough" (host), and setup-vm.sh, "NVIDIA driver" (VM). Not run directly.
+# Name: PVE GPU
 # Purpose: GPU passthrough (host) + NVIDIA driver install (VM) — combined
 # =============================================================================
 # Usage (auto-detects Proxmox host vs VM):
 #
 # Host commands (Proxmox only):
-#   setup-gpu                            Interactive menu
-#   setup-gpu status                     Show current GPU passthrough state
-#   setup-gpu enable                     Configure host for passthrough (may need reboot)
-#   setup-gpu bind                       Assign GPU to a VM (interactive selection)
-#   setup-gpu bind 200                   Assign GPU to VM 200
-#   setup-gpu bind free                  Unbind GPU from all VMs
-#   setup-gpu revert                     Undo all changes
-#   setup-gpu snapshot                   Save diagnostics to /root/
+#   pve-gpu.sh                           Interactive menu
+#   pve-gpu.sh status                    Show current GPU passthrough state
+#   pve-gpu.sh enable                    Configure host for passthrough (may need reboot)
+#   pve-gpu.sh bind                      Assign GPU to a VM (interactive selection)
+#   pve-gpu.sh bind 200                  Assign GPU to VM 200
+#   pve-gpu.sh bind free                 Unbind GPU from all VMs
+#   pve-gpu.sh revert                    Undo all changes
+#   pve-gpu.sh snapshot                  Save diagnostics to /root/
 #
 # VM commands (Ubuntu VM only):
-#   setup-gpu driver                     Install NVIDIA driver (auto: desktop/compute)
-#   setup-gpu driver --desktop           Force full driver + Vulkan/OpenGL
-#   setup-gpu driver --compute           Force headless (CUDA/Docker only)
-#   setup-gpu driver --update            Update driver to newest compatible branch
-#   setup-gpu driver --uninstall         Remove NVIDIA driver + container toolkit
+#   pve-gpu.sh driver                    Install NVIDIA driver (auto: desktop/compute)
+#   pve-gpu.sh driver --desktop          Force full driver + Vulkan/OpenGL
+#   pve-gpu.sh driver --compute          Force headless (CUDA/Docker only)
+#   pve-gpu.sh driver --update           Update driver to newest compatible branch
+#   pve-gpu.sh driver --uninstall        Remove NVIDIA driver + container toolkit
 #
 # Advanced overrides (not needed for normal use — the script self-heals):
 #   NVIDIA_DRIVER_VERSION=610            Pin a specific driver branch
@@ -42,36 +42,16 @@ is_proxmox_host() {
   [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null
 }
 
-SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-gpu.sh"
-
-# >>> shortcut
-SHORTCUT_RC="${HOME:-/root}/.bashrc"
-shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
-shortcut_line() {
-  # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
-}
-shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
-shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
-shortcut_toggle() {
-  local was=0; shortcut_on && was=1
-  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
-  if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
-  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
-}
-# <<< shortcut
-
-# Remove the old saved copy and its .bashrc commands (it now runs from GitHub)
+# Remove the old saved copy and the .bashrc commands of earlier standalone versions
 cleanup_old_install() {
   local rc="${HOME:-/root}/.bashrc" f found=0
   for f in /usr/local/bin/gpu-setup.sh /usr/local/bin/gpu-passthrough.sh; do
     [[ -e "$f" ]] && { rm -f "$f"; found=1; }
   done
-  if [[ -f "$rc" ]] && grep -qE '^(gpu-setup|gpu-passthrough)\(\)' "$rc"; then
-    sed -i -E '/^(gpu-setup|gpu-passthrough)\(\)/d' "$rc"; found=1
+  if [[ -f "$rc" ]] && grep -qE '^(gpu-setup|gpu-passthrough|pve-gpu.sh)\(\)' "$rc"; then
+    sed -i -E '/^(gpu-setup|gpu-passthrough|pve-gpu.sh)\(\)/d' "$rc"; found=1
   fi
-  (( found )) && info "Removed the old 'gpu-setup' command. Use Settings > Shortcut for 'setup-gpu'."
+  (( found )) && info "Removed the old GPU command. It is now in setup-pve.sh (host) and setup-vm.sh (VM)."
   return 0
 }
 
@@ -830,7 +810,7 @@ start_vm_with_wait() {
     echo "  • IOMMU group conflict"
     echo "  • GPU not properly bound to vfio-pci (try rebooting host)"
     echo
-    info "Run 'setup-gpu snapshot' and check the output for clues."
+    info "Choose Snapshot and check the output for clues."
     return 1
   fi
 
@@ -893,9 +873,9 @@ mode_status() {
   # Show state file status
   echo
   if [[ -f "$STATE_FILE" ]]; then
-    echo "  State file: $STATE_FILE (setup-gpu has been run before)"
+    echo "  State file: $STATE_FILE (GPU passthrough has been set up before)"
   else
-    echo "  State file: none (setup-gpu has not configured anything yet)"
+    echo "  State file: none (nothing configured yet)"
   fi
 }
 
@@ -905,7 +885,7 @@ mode_snapshot() {
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   {
-    echo "===== setup-gpu snapshot ====="
+    echo "===== GPU snapshot ====="
     echo "Version: $SCRIPT_VERSION"
     echo
     echo "===== DATE ====="; date
@@ -1019,7 +999,7 @@ mode_enable() {
     info "  1. Reboot into BIOS/UEFI setup"
     info "  2. Enable VT-d (Intel) or IOMMU/AMD-Vi (AMD)"
     info "  3. Save and reboot"
-    info "  4. Run: setup-gpu enable"
+    info "  4. Run this again and choose Enable"
     die "IOMMU is not active."
   fi
   say "IOMMU is active"
@@ -1058,7 +1038,7 @@ mode_bind() {
   local target_vmid="${1:-}"
 
   if ! iommu_active; then
-    die "IOMMU is not active. Run: setup-gpu enable (and reboot if instructed)."
+    die "IOMMU is not active. Choose Enable (and reboot if instructed)."
   fi
 
   local gpu; gpu="$(choose_gpu)"
@@ -1084,10 +1064,10 @@ mode_bind() {
   if [[ $all_vfio -eq 0 ]]; then
     echo
     warn "Not all GPU functions are bound to vfio-pci."
-    info "Did you run 'setup-gpu enable' and reboot?"
-    info "Try: setup-gpu enable → reboot → setup-gpu bind"
+    info "Did you choose Enable and reboot?"
+    info "Try: Enable, reboot, then Bind"
     if ! prompt_yn "Continue anyway (advanced users only)?"; then
-      die "Aborted. Run 'setup-gpu enable' first."
+      die "Aborted. Choose Enable first."
     fi
   else
     say "All GPU functions bound to vfio-pci."
@@ -1256,10 +1236,10 @@ mode_revert() {
   echo " GPU Passthrough — Revert"
   echo "═══════════════════════════════════"
   echo
-  warn "This will undo ONLY what setup-gpu added:"
+  warn "This will undo ONLY what this tool added:"
   echo "  • Remove script VFIO binding + blacklists"
-  echo "  • Remove VFIO boot module lines that setup-gpu added"
-  echo "  • Remove IOMMU kernel flags that setup-gpu added (if any)"
+  echo "  • Remove VFIO boot module lines that this tool added"
+  echo "  • Remove IOMMU kernel flags that this tool added (if any)"
   echo "  • Rebuild initramfs"
   echo
 
@@ -1334,43 +1314,32 @@ mode_revert() {
 }
 
 # --- Interactive menu --------------------------------------------------------
-settings_menu() {
-  while true; do
-    banner "GPU settings"
-    menu "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
-    case "$CHOICE" in
-      Shortcut) shortcut_toggle ;;
-      Back)     return 0 ;;
-    esac
-  done
-}
-
 interactive_menu() {
   if is_proxmox_host; then
     while true; do
       banner "GPU setup v${SCRIPT_VERSION}"
       info "Proxmox host"
       menu "Status|show current state" "Enable|prepare host for passthrough" "Bind|assign GPU to a VM" \
-        "Snapshot|save diagnostics" "Revert|undo all changes" "Settings"
+        "Snapshot|save diagnostics" "Revert|undo all changes" "Back"
       case "$CHOICE" in
         Status)   mode_status ;;
         Enable)   mode_enable ;;
         Bind)     mode_bind ;;
         Snapshot) mode_snapshot ;;
         Revert)   mode_revert ;;
-        Settings) settings_menu ;;
+        Back)     return 0 ;;
       esac
     done
   else
     while true; do
       banner "GPU setup v${SCRIPT_VERSION}"
       info "VM"
-      menu "Install|NVIDIA driver" "Update|NVIDIA driver" "Uninstall|NVIDIA driver" "Settings"
+      menu "Install|NVIDIA driver" "Update|NVIDIA driver" "Uninstall|NVIDIA driver" "Back"
       case "$CHOICE" in
         Install)   mode_driver_install; return ;;
         Update)    mode_driver_update; return ;;
         Uninstall) mode_driver_uninstall; return ;;
-        Settings)  settings_menu ;;
+        Back)      return 0 ;;
       esac
     done
   fi
@@ -1385,12 +1354,10 @@ require_vm() {
     echo ""
     err "This command runs inside a VM, not on the Proxmox host."
     echo ""
-    echo "  On the Proxmox host, use:"
-    echo "    setup-gpu enable    — configure GPU passthrough"
-    echo "    setup-gpu bind      — assign GPU to a VM"
+    echo "  On the Proxmox host: run setup-pve.sh and choose GPU passthrough"
+    echo "  (Enable, then Bind)."
     echo ""
-    echo "  Then inside the VM, use:"
-    echo "    setup-gpu driver    — install NVIDIA driver"
+    echo "  Then inside the VM: run setup-vm.sh and choose NVIDIA driver."
     echo ""
     exit 1
   fi
@@ -1401,9 +1368,7 @@ require_host() {
     echo ""
     err "This command runs on the Proxmox host, not inside a VM."
     echo ""
-    echo "  Inside a VM, use:"
-    echo "    setup-gpu driver             — install NVIDIA driver"
-    echo "    setup-gpu driver --uninstall — remove NVIDIA driver"
+    echo "  Inside a VM: run setup-vm.sh and choose NVIDIA driver."
     echo ""
     exit 1
   fi
@@ -1987,9 +1952,9 @@ case "$MODE" in
       *) err "Unknown driver option: ${2}"; echo "Valid: --desktop | --compute | --update | --uninstall"; exit 1 ;;
     esac
     ;;
-  --version|-v) echo "setup-gpu v${SCRIPT_VERSION}" ;;
+  --version|-v) echo "pve-gpu.sh v${SCRIPT_VERSION}" ;;
   --help|-h)
-    echo "Usage: setup-gpu [OPTIONS] COMMAND [ARGS]"
+    echo "Usage: pve-gpu.sh [OPTIONS] COMMAND [ARGS]"
     echo
     echo "Host commands (Proxmox only):"
     echo "  status              Show current GPU passthrough state"
@@ -2013,19 +1978,19 @@ case "$MODE" in
     echo "  -y, --yes           Non-interactive mode (auto-confirm all prompts)"
     echo
     echo "Examples:"
-    echo "  setup-gpu                          # Interactive menu (auto-detects host/VM)"
-    echo "  setup-gpu enable                   # Configure host for passthrough"
-    echo "  setup-gpu bind 200                 # Bind GPU to VM 200"
-    echo "  setup-gpu bind 200 -y              # Non-interactive bind (for Webmin)"
-    echo "  setup-gpu bind free -y             # Unbind GPU from all VMs"
-    echo "  setup-gpu driver                   # Install NVIDIA driver in VM"
-    echo "  setup-gpu driver --uninstall       # Remove NVIDIA driver from VM"
+    echo "  pve-gpu.sh                          # Interactive menu (auto-detects host/VM)"
+    echo "  pve-gpu.sh enable                   # Configure host for passthrough"
+    echo "  pve-gpu.sh bind 200                 # Bind GPU to VM 200"
+    echo "  pve-gpu.sh bind 200 -y              # Non-interactive bind (for Webmin)"
+    echo "  pve-gpu.sh bind free -y             # Unbind GPU from all VMs"
+    echo "  pve-gpu.sh driver                   # Install NVIDIA driver in VM"
+    echo "  pve-gpu.sh driver --uninstall       # Remove NVIDIA driver from VM"
     echo
     echo "The script auto-detects whether it's running on a Proxmox host or VM."
     ;;
   *)
     err "Unknown command: $MODE"
-    echo "Usage: setup-gpu {status|snapshot|enable|bind|revert|driver}"
+    echo "Usage: pve-gpu.sh {status|snapshot|enable|bind|revert|driver}"
     echo "Run with no arguments for interactive menu."
     echo "Run with --help for full usage."
     exit 1

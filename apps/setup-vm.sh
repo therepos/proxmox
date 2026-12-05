@@ -8,7 +8,8 @@
 #          Share a folder (vm-share.sh). Passing args (e.g. 'setup') skips the menu and
 #          delegates straight to vm-share.sh.
 #   VM:    BASE steps (fixed order): webmin -> disk -> docker -> nvidia -> virtiofs
-#          Also: Mount share (vm-share.sh), Mount SMB share (pve-smb.sh), Disk space (vm-disk.sh)
+#          Also: Mount share (vm-share.sh), Mount SMB share (pve-smb.sh), Disk space (vm-disk.sh),
+#          NVIDIA driver (pve-gpu.sh)
 #          APPS (order-free, env VM_APPS; none by default): each 'foo' -> setup-foo.sh
 #          Kasm is not installed here anymore; use setup-kasm.sh directly.
 #
@@ -95,7 +96,7 @@ GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 # Fetch and execute a standalone installer from the repo. Keeps the standalone
 # scripts the single source of truth. The ?$(date +%s) cache-buster forces the
 # always-latest copy from 'main'. Args after the script name are passed through
-# (e.g. run_remote setup-gpu.sh driver -y). Returns the remote script's own exit
+# (e.g. run_remote pve-gpu.sh driver -y). Returns the remote script's own exit
 # code so callers can act on it (notably exit 10 = "reboot required").
 run_remote() {
     local script="$1"; shift
@@ -346,7 +347,7 @@ dispatch_step() {
         webmin)     step_webmin ;;
         docker)     step_docker ;;
         disk)       run_remote vm-disk.sh expand ;;
-        nvidia)     run_remote setup-gpu.sh driver -y ;;
+        nvidia)     run_remote pve-gpu.sh driver -y ;;
         virtiofs)   run_remote vm-share.sh mount ;;
         *)          run_remote "setup-${1}.sh" ;;   # convention: <app> -> setup-<app>.sh
     esac
@@ -502,12 +503,13 @@ if [[ $RESUMING -eq 0 ]]; then
     # and Exit end the loop.
     while true; do
         info "Full setup installs $(full_summary)."
-        menu "Full setup" "Mount share" "Mount SMB share" "Disk space" "Status" "Addresses and logins"
+        menu "Full setup" "Mount share" "Mount SMB share" "Disk space" "NVIDIA driver" "Status" "Addresses and logins"
         case "$CHOICE" in
             "Full setup")           echo ""; break ;;
             "Mount share")          run_remote vm-share.sh mount; echo "" ;;
             "Mount SMB share")      run_remote pve-smb.sh || warn "SMB share not mounted."; echo "" ;;
             "Disk space")           run_remote vm-disk.sh; echo "" ;;
+            "NVIDIA driver")        run_remote pve-gpu.sh || warn "NVIDIA driver step did not finish."; echo "" ;;
             "Status")               vm_status ;;
             "Addresses and logins") access_info ;;
         esac
