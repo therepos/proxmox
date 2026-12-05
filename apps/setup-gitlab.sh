@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-gitlab.sh?$(date +%s))"
 # Name: GitLab
-# Purpose: Deploys and manages GitLab CE with Runner, Container Registry and Pages (Ubuntu/PVE9)
+# Purpose: Deploys and manages GitLab CE with Runner, Container Registry and Pages.
 # =============================================================================
 # Usage:
 #   1) Install GitLab        - fresh deploy via Docker Compose
