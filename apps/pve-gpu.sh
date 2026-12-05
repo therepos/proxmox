@@ -1661,12 +1661,18 @@ mode_driver_install() {
   local HAS_DOCKER=false
   local HAS_CONTAINER_TK=false
 
-  if has_cmd docker; then
+  if has_cmd docker && dpkg -s nvidia-container-toolkit &>/dev/null \
+     && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
+    # Already set up: reinstalling would restart Docker and every container
+    HAS_DOCKER=true
+    HAS_CONTAINER_TK=true
+    say "NVIDIA Container Toolkit already set up for Docker. Skipping."
+  elif has_cmd docker; then
     HAS_DOCKER=true
     info "Docker detected. Installing NVIDIA Container Toolkit..."
 
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-      | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg 2>/dev/null
+      | gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg 2>/dev/null
 
     curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
