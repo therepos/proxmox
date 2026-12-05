@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by setup-pve.sh, menu option "File sharing" (host), and setup-vm.sh, "Mount SMB share" (VM). Not run directly.
+# Run by setup-pve.sh, menu option "File sharing". Not run directly.
 # Name: PVE SMB
 # Purpose: Samba server on Proxmox host / SMB client mounts in VM (Debian/Ubuntu)
 # =============================================================================

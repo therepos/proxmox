@@ -8,7 +8,7 @@
 #          Share a folder (vm-share.sh). Passing args (e.g. 'setup') skips the menu and
 #          delegates straight to vm-share.sh.
 #   VM:    BASE steps (fixed order): webmin -> disk -> docker -> nvidia -> virtiofs
-#          Also: Mount VirtIO-FS share (vm-share.sh), Mount SMB share (pve-smb.sh), Disk space (vm-disk.sh),
+#          Also: Mount VirtIO-FS share (vm-share.sh), Disk space (vm-disk.sh),
 #          NVIDIA driver (pve-gpu.sh)
 #          APPS (order-free, env VM_APPS; none by default): each 'foo' -> setup-foo.sh
 #          Kasm is not installed here anymore; use setup-kasm.sh directly.
@@ -497,7 +497,7 @@ if [[ $RESUMING -eq 0 ]]; then
     # and Exit end the loop.
     while true; do
         info "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu VM}")  |  $(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-        menu "Full setup" "Mount VirtIO-FS share" "Mount SMB share" "Disk space" "NVIDIA driver" "Status"
+        menu "Full setup" "Mount VirtIO-FS share" "Disk space" "NVIDIA driver" "Status"
         case "$CHOICE" in
             "Full setup")
                 echo ""
@@ -508,7 +508,6 @@ if [[ $RESUMING -eq 0 ]]; then
                 [[ "$c" =~ ^[Nn] ]] && { info "Cancelled."; continue; }
                 echo ""; break ;;
             "Mount VirtIO-FS share") run_remote vm-share.sh mount; echo "" ;;
-            "Mount SMB share")      run_remote pve-smb.sh || warn "SMB share not mounted."; echo "" ;;
             "Disk space")           run_remote vm-disk.sh; echo "" ;;
             "NVIDIA driver")        run_remote pve-gpu.sh || warn "NVIDIA driver step did not finish."; echo "" ;;
             "Status")               vm_status ;;
