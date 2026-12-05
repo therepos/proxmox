@@ -4,7 +4,7 @@
 # Purpose: Orchestrate Ubuntu VM setup (delegates to standalone installers)
 # =============================================================================
 # Usage (auto-detects side; run on host first, then inside the VM):
-#   Host:  menu -> 1) Create VM (create-vm.sh)  2) Mount share (setup-virtiofs.sh)
+#   Host:  menu -> Create VM / VM status / Remove VM (create-vm.sh), Mount share (setup-virtiofs.sh)
 #          Passing args (e.g. 'setup') skips the menu and delegates straight to
 #          setup-virtiofs.sh, preserving the previous host behaviour.
 #   VM:    BASE steps (fixed order): webmin -> disk -> docker -> nvidia -> virtiofs
@@ -43,6 +43,30 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    fi
+    warn "Choose a number from 0 to $#."
+  done
+}
+# <<< menu
 
 # Interactive numeric prompt that works under: bash -c "$(wget ...)"
 asknum() { # asknum "prompt" min max default
@@ -101,20 +125,25 @@ if is_proxmox_host; then
     #   * ALWAYS shut down gracefully. A hard `qm stop` can leave a passed-through
     #     GPU in a state where the VM starts but hangs before networking, with a
     #     black console and no obvious cause. Recovery is a full host reboot.
-    adjust_memory() {
-        banner "Adjust VM RAM"
+    # Lists the VMs and sets PICKED to the chosen VMID; returns 1 when there is none.
+    pick_vm() {
         echo ""
         printf "  %-6s %-20s %-10s %s\n" "VMID" "NAME" "STATUS" "MEMORY"
         qm list | awk 'NR>1 {printf "  %-6s %-20s %-10s %s MB\n", $1, $2, $3, $4}'
         echo ""
 
-        local ids first last vmid
+        local ids
         mapfile -t ids < <(qm list | awk 'NR>1 {print $1}')
-        (( ${#ids[@]} )) || { warn "No VMs found."; return; }
-        first="${ids[0]}"; last="${ids[-1]}"
+        (( ${#ids[@]} )) || { warn "No VMs found."; return 1; }
+        PICKED="$(asknum '  VMID' "${ids[0]}" "${ids[-1]}" "${ids[0]}")"
+        qm status "$PICKED" &>/dev/null || { warn "VM $PICKED does not exist."; return 1; }
+    }
 
-        vmid="$(asknum '  VMID to modify' "$first" "$last" "$first")"
-        qm status "$vmid" &>/dev/null || { warn "VM $vmid does not exist."; return; }
+    adjust_memory() {
+        banner "Change VM memory"
+        local vmid
+        pick_vm || return 0
+        vmid="$PICKED"
 
         local cur_mem cur_balloon has_gpu host_total_mb
         cur_mem="$(qm config "$vmid" | awk -F': ' '/^memory:/{print $2}')"
@@ -198,17 +227,16 @@ if is_proxmox_host; then
     }
 
     banner "Proxmox Host Setup"
-    echo ""
-    echo "  1) Create VM        (new Ubuntu VM + GPU passthrough)"
-    echo "  2) Mount share      (VirtIO-FS only)"
-    echo "  3) Adjust VM RAM    (resize VM RAM)"
-    echo "  0) Exit"
-    choice="$(asknum 'Choose' 0 3 1)"
-    case "$choice" in
-        0) ok "Bye."; exit 0 ;;
-        1) run_remote create-vm.sh; exit $? ;;
-        2) run_remote setup-virtiofs.sh "$@"; exit $? ;;
-        3) adjust_memory; exit 0 ;;
+    info "Create a VM here, then run this again inside the VM."
+    menu "Create VM" "VM status" "Change VM memory" "Mount share" "Remove VM"
+    case "$CHOICE" in
+        "Create VM")        run_remote create-vm.sh; exit $? ;;
+        "VM status")        banner "VM status"; pick_vm || exit 0
+                            VMID="$PICKED" run_remote create-vm.sh status; exit $? ;;
+        "Change VM memory") adjust_memory; exit 0 ;;
+        "Mount share")      run_remote setup-virtiofs.sh "$@"; exit $? ;;
+        "Remove VM")        banner "Remove VM"; pick_vm || exit 0
+                            VMID="$PICKED" run_remote create-vm.sh remove; exit $? ;;
     esac
     exit 0
 fi
@@ -378,7 +406,7 @@ run_plan() {
             echo "  Log:              ${LOG_FILE}"
             echo ""
             echo "  Re-run this script to continue from '$(step_title "$step")',"
-            echo "  or choose 'Reset setup state' to start over."
+            echo "  or choose 'Reset progress' to start over."
             echo ""
             exit "$rc"
         fi
@@ -411,11 +439,11 @@ vm_status() {
 # Used both by the menu and the completion summary.
 print_access_block() {
     local ip webmin_port kasm_port
-    ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
     [[ -n "$ip" ]] || ip="<this-vm-ip>"
-    webmin_port="$(awk -F= '/^port=/{print $2; exit}' /etc/webmin/miniserv.conf 2>/dev/null)"
+    webmin_port="$(awk -F= '/^port=/{print $2; exit}' /etc/webmin/miniserv.conf 2>/dev/null || true)"
     [[ -n "$webmin_port" ]] || webmin_port=10000
-    kasm_port="$(docker port kasm_proxy 2>/dev/null | awk -F: 'NR==1{print $2}')"
+    kasm_port="$(docker port kasm_proxy 2>/dev/null | awk -F: 'NR==1{print $2}' || true)"
     [[ -n "$kasm_port" ]] || kasm_port="${KASM_PORT:-443}"
 
     echo "  IP address   ${ip}"
@@ -436,7 +464,7 @@ print_access_block() {
 }
 
 access_info() {
-    banner "Access info"
+    banner "Addresses and logins"
     print_access_block
     echo "================================================="
     echo ""
@@ -474,7 +502,7 @@ reset_state() {
     remove_resume_hook
     rm -rf "$STATE_DIR"
     mkdir -p "$STATE_DIR"
-    ok "Setup state cleared. The next Full setup starts from the beginning."
+    ok "Progress cleared. The next Full setup starts from the beginning."
     echo ""
 }
 
@@ -484,30 +512,23 @@ if [[ $RESUMING -eq 0 ]]; then
         warn "A previous setup did not finish."
         echo "  Done so far: $(tr '\n' ' ' < "$COMPLETED_FILE" 2>/dev/null)"
         echo "  'Full setup' resumes from where it stopped."
-        echo "  'Reset setup state' starts over from scratch."
+        echo "  'Reset progress' starts over from scratch."
         echo ""
     fi
 
     # Fresh run: interactive menu loop (skipped entirely on resume so the
-    # headless post-reboot service never blocks on input). Mount/Status/Access
-    # info return to the menu; only Full setup and Exit end the loop.
+    # headless post-reboot service never blocks on input). Only Full setup
+    # and Exit end the loop.
     while true; do
-        echo "  1) Full setup    ($(full_summary))"
-        echo "  2) Mount share   (VirtIO-FS only)"
-        echo "  3) Disk          (check usage / expand)"
-        echo "  4) Status"
-        echo "  5) Access info"
-        echo "  6) Reset setup state"
-        echo "  0) Exit"
-        choice="$(asknum 'Choose' 0 6 0)"
-        case "$choice" in
-            0) ok "Bye."; exit 0 ;;
-            1) echo ""; break ;;                         # proceed to full setup
-            2) run_remote setup-virtiofs.sh mount; echo "" ;;
-            3) run_remote setup-disk.sh; echo "" ;;
-            4) vm_status ;;
-            5) access_info ;;
-            6) reset_state; INTERRUPTED=0 ;;
+        info "Full setup installs $(full_summary)."
+        menu "Full setup" "Mount share" "Disk space" "Status" "Addresses and logins" "Reset progress"
+        case "$CHOICE" in
+            "Full setup")           echo ""; break ;;
+            "Mount share")          run_remote setup-virtiofs.sh mount; echo "" ;;
+            "Disk space")           run_remote setup-disk.sh; echo "" ;;
+            "Status")               vm_status ;;
+            "Addresses and logins") access_info ;;
+            "Reset progress")       reset_state; INTERRUPTED=0 ;;
         esac
     done
 
