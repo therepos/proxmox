@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-gitlab.sh?$(date +%s))"
 # Name: GitLab
-# Purpose: Deploys and manages GitLab CE with Runner, Container Registry and Pages.
+# Purpose: GitLab CE with a ready CI runner, Container Registry and Pages, on the Docker VM
 # =============================================================================
 # Usage:
-#   1) Install GitLab        - fresh deploy via Docker Compose
-#   2) Update default email  - change root user email via Rails console
-#   3) Register runner       - register a CI runner with a token
-#   4) Show status           - display service health and credentials
-#   5) Upgrade GitLab        - backup secrets, pull latest, recreate
+#   setup-gitlab.sh             menu
+#   setup-gitlab.sh install     install, or repair an existing install
+#   setup-gitlab.sh status      run the checks
+#   setup-gitlab.sh upgrade     upgrade to the next safe version
 #
-# Config (env): GITLAB_HOST (default: auto-detected LAN IP),
-#   GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
+# Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
 
 set -euo pipefail
 
-# --- Helpers -----------------------------------------------------------------
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-gitlab.sh"
+
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[1;32m'; _CI=$'\033[1;36m'; _CW=$'\033[1;33m'; _CE=$'\033[1;31m'; _C0=$'\033[0m'
@@ -40,81 +39,98 @@ row() {
 }
 # <<< admonition
 
-# --- Config ------------------------------------------------------------------
-PLACEHOLDER_IP="192.168.1.100"
-PLACEHOLDER_DIR="/mnt/sec/apps/gitlab"
-HOST_IP=$(hostname -I | awk '{print $1}')
-GITLAB_HOST="${GITLAB_HOST:-${HOST_IP}}"
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    fi
+    warn "Choose a number from 0 to $#."
+  done
+}
+# <<< menu
+
+# >>> shortcut
+SHORTCUT_RC="${HOME:-/root}/.bashrc"
+shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
+shortcut_line() {
+  # shellcheck disable=SC2016  # expanded when the shortcut runs
+  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+}
+shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
+shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_toggle() {
+  local was=0; shortcut_on && was=1
+  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
+  if (( was )); then ok "Shortcut removed."; return 0; fi
+  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
+}
+# <<< shortcut
+
+[[ $EUID -eq 0 ]] || fail "Run as root."
+if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
+    fail "Run this on the Docker VM, not the Proxmox host."
+fi
+
+# --- Settings ----------------------------------------------------------------
 DATA_DIR="${GITLAB_DATA_DIR:-/mnt/sec/apps/gitlab}"
-COMPOSE_DIR="${DATA_DIR}/compose"
+COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
+RUNNER_CONF="${DATA_DIR}/runner/config/config.toml"
+PORT_WEB=3028; PORT_SSH=2224; PORT_REGISTRY=5050; PORT_PAGES=8090
+DOCKER_SETUP_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh"
+HUB_TAGS="https://hub.docker.com/v2/repositories/gitlab/gitlab-ce/tags"
 
-# --- Compose file --------------------------------------------------------------
-write_compose(){
-cat <<'YML'
-# https://docs.gitlab.com/install/docker/installation/
-# Post-deploy: wait 3-5 minutes for database initialisation (important)
-# Login with username (root) and password (initial_root_password):
-#   docker exec gitlab cat /etc/gitlab/initial_root_password
-# =====
-# Setup Runner:
-# 1. GitLab > Admin > CI/CD > Create Instance Runner
-# 2. Create a tag > Create Runner
-#      docker exec -it gitlab-runner bash
-#      gitlab-runner register  --url http://gitlab:80  --token glrt-<token>
-#    Use default settings:
-#      url:          http://gitlab:80
-#      description:  gitlab-runner
-#      executor:     docker
-#      image:        docker:latest
-# 3. Edit configuration at /etc/gitlab-runner/config.toml
-#    (host path: /mnt/sec/apps/gitlab/runner/config/config.toml)
-#      [runners.docker]
-#        image = "docker:latest"
-#        privileged = true
-#        volumes = ["/var/run/docker.sock:/var/run/docker.sock"]
-# 4. Restart runner
-#      docker restart gitlab-runner
-# =====
-# Update Default Email:
-# 1. Enter the Rails console
-#      docker exec -it gitlab bash
-#      gitlab-rails console
-# 2. Change username and email
-#      user = User.find_by_username('root')
-#      user.email = 'your@email.com'
-#      user.skip_reconfirmation!
-#      user.save!
-# 3. Restart GitLab
-#      docker exec -it gitlab gitlab-ctl restart
-# =====
-# Disable Auto DevOps (recommended):
-#   Settings > CI/CD > Auto DevOps : Turn Off
-# =====
-# Pull from Container Registry:
-#   docker login <HOST_IP>:5050
-#   docker pull <HOST_IP>:5050/username/project:latest
-# =====
-# Insecure registry (if not using HTTPS):
-#   nano /etc/docker/daemon.json
-#     { "insecure-registries": ["<HOST_IP>:5050"] }
-#   systemctl restart docker
-# =====
-# Edit defaults below to match your environment:
-#   HOST_IP   - your server's LAN IP or hostname
-#   Ports     - 3028 (web), 2224 (ssh), 5050 (registry), 8090 (pages)
-#   Data      - /mnt/sec/apps/gitlab (persistent storage root)
-# =====
+have_tty()  { { true </dev/tty; } 2>/dev/null; }
+installed() { [[ -f "$COMPOSE_FILE" ]]; }
+dc()        { docker compose -p gitlab -f "$COMPOSE_FILE" "$@"; }
+random_str() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
 
+# The address GitLab was installed with (it is baked into GitLab's links), else this VM's LAN IP.
+gitlab_host() {
+    local h=""
+    installed && h=$(sed -n "s/^ *external_url 'http:\/\/\(.*\):${PORT_WEB}'.*/\1/p" "$COMPOSE_FILE" | head -n 1 || true)
+    [[ -n "$h" ]] || h="${GITLAB_HOST:-}"
+    [[ -n "$h" ]] || h=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+    printf '%s' "${h:-localhost}"
+}
+web_url() { printf 'http://%s:%s' "$(gitlab_host)" "$PORT_WEB"; }
+
+ctr_running() { [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]; }
+health()      { docker inspect --format '{{.State.Health.Status}}' gitlab 2>/dev/null || echo "missing"; }
+version()     { docker exec gitlab cat /opt/gitlab/embedded/service/gitlab-rails/VERSION 2>/dev/null | tr -d '[:space:]' || true; }
+runner_registered() { grep -qs '^\[\[runners\]\]' "$RUNNER_CONF"; }
+registry_trusted()  { grep -qs "\"$(gitlab_host):${PORT_REGISTRY}\"" /etc/docker/daemon.json; }
+
+# --- Compose file ------------------------------------------------------------
+write_compose() {  # write_compose <image tag> <host>
+    mkdir -p "$(dirname "$COMPOSE_FILE")" "${DATA_DIR}"/{config,logs,data} "${DATA_DIR}/runner/config"
+    sed -e "s|__TAG__|$1|g" -e "s|__HOST__|$2|g" -e "s|__DATA__|${DATA_DIR}|g" > "$COMPOSE_FILE" <<'YML'
+# Written by setup-gitlab.sh. Change settings through its menu, not here.
 services:
   gitlab:
-    image: gitlab/gitlab-ce:latest
+    image: gitlab/gitlab-ce:__TAG__
     container_name: gitlab
     restart: unless-stopped
     hostname: gitlab
     environment:
       GITLAB_OMNIBUS_CONFIG: |
         # External access
-        external_url 'http://192.168.1.100:3028'
+        external_url 'http://__HOST__:3028'
         nginx['listen_port'] = 80
         nginx['listen_https'] = false
 
@@ -122,12 +138,12 @@ services:
         gitlab_rails['gitlab_shell_ssh_port'] = 2224
 
         # Container Registry
-        registry_external_url 'http://192.168.1.100:5050'
+        registry_external_url 'http://__HOST__:5050'
         registry_nginx['listen_port'] = 5050
         registry_nginx['listen_https'] = false
 
         # GitLab Pages
-        pages_external_url 'http://192.168.1.100:8090'
+        pages_external_url 'http://__HOST__:8090'
         gitlab_pages['enable'] = true
         gitlab_pages['listen_proxy'] = '0.0.0.0:8090'
         gitlab_pages['external_http'] = ['0.0.0.0:8090']
@@ -143,9 +159,9 @@ services:
       - '5050:5050'
       - '8090:8090'
     volumes:
-      - /mnt/sec/apps/gitlab/config:/etc/gitlab
-      - /mnt/sec/apps/gitlab/logs:/var/log/gitlab
-      - /mnt/sec/apps/gitlab/data:/var/opt/gitlab
+      - __DATA__/config:/etc/gitlab
+      - __DATA__/logs:/var/log/gitlab
+      - __DATA__/data:/var/opt/gitlab
     shm_size: '256m'
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost/-/health"]
@@ -164,7 +180,7 @@ services:
       gitlab:
         condition: service_healthy
     volumes:
-      - /mnt/sec/apps/gitlab/runner/config:/etc/gitlab-runner
+      - __DATA__/runner/config:/etc/gitlab-runner
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - gitlab-net
@@ -174,309 +190,425 @@ networks:
 YML
 }
 
-# --- Root check --------------------------------------------------------------
-[[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
-
-# --- Docker check ------------------------------------------------------------
-command -v docker &> /dev/null || fail "Docker is not installed. Install Docker first."
-docker compose version &> /dev/null || fail "Docker Compose (v2 plugin) is not available."
-
-# ── Helper: check if GitLab container is running ──
-gitlab_running() {
-    docker inspect --format='{{.State.Running}}' gitlab 2>/dev/null | grep -q true
+# --- Versions ----------------------------------------------------------------
+# Newest release, or the newest patch of one minor ("19.5"); empty when Docker Hub is unreachable.
+hub_tag() {  # hub_tag [major.minor]
+    local filter="-ce.0" q
+    [[ -n "${1:-}" ]] && filter="${1}."
+    q=$(curl -fsS --max-time 20 "${HUB_TAGS}?page_size=100&ordering=last_updated&name=${filter}" 2>/dev/null || true)
+    grep -oE '"name":"[0-9]+\.[0-9]+\.[0-9]+-ce\.0"' <<<"$q" | cut -d'"' -f4 \
+        | { if [[ -n "${1:-}" ]]; then grep "^${1//./\\.}\." || true; else cat; fi; } | sort -V | tail -n 1 || true
 }
 
-# ── Helper: wait for GitLab healthy ──
+# GitLab must pass through each x.2, x.5, x.8 and x.11 release on the way up.
+# Prints the tag to upgrade to next: the first such stop between <current> and <latest>, else <latest>.
+next_tag() {  # next_tag <current x.y.z> <latest tag>
+    local cM cm lM lm M s tag
+    IFS=. read -r cM cm _ <<<"$1"
+    IFS=. read -r lM lm _ <<<"$2"
+    for (( M = cM; M <= lM; M++ )); do
+        for s in 2 5 8 11; do
+            (( M == cM && s <= cm )) && continue
+            (( M > lM || (M == lM && s >= lm) )) && continue
+            tag=$(hub_tag "${M}.${s}")
+            [[ -n "$tag" ]] && { printf '%s' "$tag"; return 0; }
+        done
+    done
+    printf '%s' "$2"
+}
+
 wait_healthy() {
-    info "Waiting for GitLab to initialise (this takes 3-5 minutes)..."
-    SECONDS=0
-    MAX_WAIT=600
+    local waited=0 st
+    info "Waiting for GitLab to start. The first start takes 5 to 10 minutes..."
     while true; do
-        STATUS=$(docker inspect --format='{{.State.Health.Status}}' gitlab 2>/dev/null || echo "starting")
-        if [[ "${STATUS}" == "healthy" ]]; then
-            ok "GitLab is healthy."
-            return 0
-        fi
-        if (( SECONDS > MAX_WAIT )); then
-            warn "GitLab has not become healthy after ${MAX_WAIT}s."
-            warn "It may still be initialising. Check: docker logs gitlab"
-            return 1
-        fi
-        printf "\r[*] Status: %-12s (%ds elapsed)" "${STATUS}" "${SECONDS}"
-        sleep 10
+        st=$(health)
+        [[ "$st" == "healthy" ]] && { ok "GitLab is running."; return 0; }
+        (( waited >= 1200 )) && { warn "GitLab is still starting after 20 minutes."; return 1; }
+        sleep 15; waited=$((waited + 15))
+        (( waited % 120 == 0 )) && info "Still starting ($((waited / 60)) min)..."
     done
 }
 
-# ═════════════════════════════════════════════════════════════════════════════
-# 1) Install GitLab
-# ═════════════════════════════════════════════════════════════════════════════
-do_install() {
-    echo ""
-    info "Host:           ${GITLAB_HOST}"
-    info "Web UI:         http://${GITLAB_HOST}:3028"
-    info "SSH clone:      ssh://git@${GITLAB_HOST}:2224"
-    info "Registry:       http://${GITLAB_HOST}:5050"
-    info "Pages:          http://${GITLAB_HOST}:8090"
-    info "Data directory: ${DATA_DIR}"
-    echo ""
+# --- Prechecks ---------------------------------------------------------------
+ensure_docker() {
+    if ! command -v docker >/dev/null 2>&1; then
+        have_tty || fail "Docker is not installed. Run setup-docker.sh first."
+        local c src
+        read -rp "  Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Nn] ]] && fail "GitLab needs Docker."
+        src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
+        bash -c "$src" setup-docker.sh || fail "Docker install failed."
+        command -v docker >/dev/null 2>&1 || fail "Docker is still not found."
+    fi
+    docker compose version >/dev/null 2>&1 || fail "Docker Compose is missing. Run setup-docker.sh to repair Docker."
+    docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start it: systemctl start docker"
+}
 
-    # Create directories
-    info "Creating directories..."
-    mkdir -p "${DATA_DIR}"/{config,logs,data}
-    mkdir -p "${DATA_DIR}/runner/config"
-    mkdir -p "${COMPOSE_DIR}"
-    ok "Directories created."
+precheck_install() {
+    local c mem p busy="" share
+    mem=$(awk '/^MemTotal:/ {print int($2 / 1048576 + 0.5)}' /proc/meminfo 2>/dev/null || echo 0)
+    if (( mem < 4 )); then
+        warn "This VM has ${mem} GB of memory. GitLab needs at least 4 GB (8 GB is comfortable)."
+        have_tty || fail "Not enough memory."
+        read -rp "  Install anyway? [y/N]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Give the VM more memory: on the Proxmox host run setup-vm.sh, choose Change VM memory."
+    fi
+    for p in "$PORT_WEB" "$PORT_SSH" "$PORT_REGISTRY" "$PORT_PAGES"; do
+        ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${p}\$" && busy+="${busy:+, }${p}"
+    done
+    [[ -z "$busy" ]] || fail "Another app already uses port ${busy} on this VM. Stop it first."
+    share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
+    if [[ -n "$share" ]] && ! mountpoint -q "$share" 2>/dev/null; then
+        warn "${share} is not mounted, so GitLab's data would go on this VM's own disk."
+        echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
+        have_tty || fail "${share} is not mounted."
+        read -rp "  Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
+    fi
+}
 
-    # Write docker-compose.yml (kept in this script so the installer is self-contained)
-    info "Writing docker-compose.yml..."
-    write_compose > "${COMPOSE_DIR}/docker-compose.yml"
-    ok "docker-compose.yml written."
+# Docker only pulls from GitLab's registry (plain http on the LAN) when told to trust it.
+trust_registry() {  # trust_registry <host>
+    local rc=0
+    command -v python3 >/dev/null 2>&1 || { warn "python3 not found: Docker was not told to trust GitLab's registry."; return 0; }
+    python3 - "$1:${PORT_REGISTRY}" <<'PY' || rc=$?
+import json, os, sys
+path, reg = "/etc/docker/daemon.json", sys.argv[1]
+conf = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
+regs = conf.setdefault("insecure-registries", [])
+if reg in regs:
+    sys.exit(3)
+regs.append(reg)
+os.makedirs("/etc/docker", exist_ok=True)
+json.dump(conf, open(path, "w"), indent=2)
+PY
+    case "$rc" in
+        3) ok "Docker already trusts GitLab's registry." ;;
+        0) info "Restarting Docker so it trusts GitLab's registry..."
+           systemctl restart docker || fail "Docker did not restart. Check: systemctl status docker"
+           ok "Docker restarted." ;;
+        *) warn "Could not update /etc/docker/daemon.json; the registry will not work until it lists $1:${PORT_REGISTRY}." ;;
+    esac
+}
 
-    # Patch host IP
-    if [[ "${GITLAB_HOST}" != "${PLACEHOLDER_IP}" ]]; then
-        info "Patching host IP (${PLACEHOLDER_IP} -> ${GITLAB_HOST})..."
-        sed -i "s/${PLACEHOLDER_IP}/${GITLAB_HOST}/g" "${COMPOSE_DIR}/docker-compose.yml"
-        ok "Host IP patched."
+# --- First-time settings inside GitLab ---------------------------------------
+api() { curl -fsS --max-time 60 -H "PRIVATE-TOKEN: ${API_TOKEN}" "$@"; }
+
+# Turns Auto DevOps off and registers the CI runner, through a one-day admin token that is revoked at the end.
+API_TOKEN=""
+configure_gitlab() {
+    local base out rtoken
+    runner_registered && { ok "CI runner already registered."; return 0; }
+    info "Finishing setup inside GitLab (a minute or two)..."
+    base="http://127.0.0.1:${PORT_WEB}/api/v4"
+    API_TOKEN="$(random_str 40)"
+    docker exec -e SETUP_TOKEN="$API_TOKEN" gitlab gitlab-rails runner '
+        user = User.find_by_username("root")
+        token = user.personal_access_tokens.create(scopes: ["api"], name: "setup-gitlab", expires_at: 1.day.from_now)
+        token.set_token(ENV["SETUP_TOKEN"])
+        token.save!' >/dev/null 2>&1 \
+        || { warn "Could not sign in to GitLab to finish setup. Run this again and choose Install."; return 1; }
+
+    api -X PUT "${base}/application/settings?auto_devops_enabled=false" >/dev/null 2>&1 \
+        || warn "Could not turn Auto DevOps off (Admin > Settings > CI/CD)."
+
+    out=$(api -X POST "${base}/user/runners" --data "runner_type=instance_type" \
+        --data "description=gitlab-runner" --data "run_untagged=true" 2>/dev/null || true)
+    rtoken=$(grep -oE '"token":"[^"]+"' <<<"$out" | cut -d'"' -f4 || true)
+    if [[ -n "$rtoken" ]] && docker exec gitlab-runner gitlab-runner register --non-interactive \
+            --url "$(web_url)" --token "$rtoken" --executor docker --docker-image "docker:latest" \
+            --docker-privileged --docker-volumes "/var/run/docker.sock:/var/run/docker.sock" >/dev/null 2>&1; then
+        docker restart gitlab-runner >/dev/null 2>&1 || true
+        ok "CI runner registered: pipelines work out of the box."
+    else
+        warn "The CI runner was not registered. Run this again and choose Install to retry."
+    fi
+    api -X DELETE "${base}/personal_access_tokens/self" >/dev/null 2>&1 || true
+    API_TOKEN=""
+}
+
+# --- Actions -----------------------------------------------------------------
+action_install() {
+    local host tag c
+    ensure_docker
+    if installed; then
+        banner "Repair GitLab"
+        info "GitLab is already installed. Checking that it runs..."
+        dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
+        wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
+        configure_gitlab || true
+        action_guide
+        return 0
     fi
 
-    # Patch data directory
-    if [[ "${DATA_DIR}" != "${PLACEHOLDER_DIR}" ]]; then
-        info "Patching data directory (${PLACEHOLDER_DIR} -> ${DATA_DIR})..."
-        sed -i "s|${PLACEHOLDER_DIR}|${DATA_DIR}|g" "${COMPOSE_DIR}/docker-compose.yml"
-        ok "Data directory patched."
+    banner "Install GitLab"
+    precheck_install
+    host=$(gitlab_host)
+    info "Looking up the newest GitLab version..."
+    tag=$(hub_tag)
+    [[ -n "$tag" ]] || { warn "Could not reach Docker Hub for the version list; using 'latest'."; tag="latest"; }
+
+    echo ""
+    echo "  Address      http://${host}:${PORT_WEB}"
+    echo "  Data folder  ${DATA_DIR}"
+    echo "  Version      ${tag%-ce.0}"
+    echo ""
+    echo "  The address is built into GitLab's links, so reserve ${host} for this VM"
+    echo "  in your router."
+    grep -qs "\"${host}:${PORT_REGISTRY}\"" /etc/docker/daemon.json \
+        || echo "  Docker restarts once during the install (other apps on this VM restart with it)."
+    if have_tty; then
+        read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+        if [[ "$c" =~ ^[Nn] ]]; then
+            read -rp "  Address (IP or name) [${host}]: " c </dev/tty || c=""
+            host="${c:-$host}"
+            [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || fail "Use an IP address or a host name, without http:// or a port."
+            read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+            if [[ -n "$c" ]]; then
+                [[ "$c" == /* ]] || fail "The data folder must be a full path, like /mnt/sec/apps/gitlab."
+                DATA_DIR="${c%/}"
+                COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
+                RUNNER_CONF="${DATA_DIR}/runner/config/config.toml"
+            fi
+        fi
     fi
+    echo ""
 
-    # Pull and deploy
-    info "Pulling Docker images (this may take a few minutes)..."
-    cd "${COMPOSE_DIR}"
-    docker compose pull
-    ok "Images pulled."
-
+    trust_registry "$host"
+    write_compose "$tag" "$host"
+    info "Downloading GitLab (about 1.5 GB)..."
+    dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet connection and run Install again."; }
     info "Starting GitLab..."
-    docker compose up -d
-    ok "Containers started."
+    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
+    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab. Then run this again and choose Install."
+    configure_gitlab || true
+    action_guide
+}
 
-    # Wait for healthy
-    wait_healthy
-    echo ""
+action_status() {
+    local pass=0 warns=0 fails=0 fixes=() st ver i
+    banner "Status"
+    good() { ok "$1"; pass=$((pass + 1)); }
+    soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
+    bad()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; fails=$((fails + 1)); fixes+=("$2"); }
 
-    # Retrieve initial root password
-    ROOT_PW=""
-    if docker exec gitlab test -f /etc/gitlab/initial_root_password 2>/dev/null; then
-        ROOT_PW=$(docker exec gitlab cat /etc/gitlab/initial_root_password 2>/dev/null \
-            | grep "^Password:" | awk '{print $2}')
+    if ! installed; then
+        info "GitLab is not installed. Choose Install."
+        return 0
     fi
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then good "Docker is running"
+    else bad "Docker is not running" "Start Docker: systemctl start docker"; fi
 
-    # Summary
-    banner "Install Complete"
-    echo ""
-    echo "  Web UI          http://${GITLAB_HOST}:3028"
-    echo "  SSH clone       ssh://git@${GITLAB_HOST}:2224"
-    echo "  Registry        http://${GITLAB_HOST}:5050"
-    echo "  Pages           http://${GITLAB_HOST}:8090"
-    echo ""
-    echo "  Username        root"
-    if [[ -n "${ROOT_PW}" ]]; then
-        echo "  Password        ${ROOT_PW}"
-    else
-        echo "  Password        docker exec gitlab cat /etc/gitlab/initial_root_password"
+    st=$(health)
+    case "$st" in
+        healthy)  good "GitLab is running" ;;
+        starting) soso "GitLab is still starting" "Wait a few minutes, then check Status again." ;;
+        *)        bad "GitLab is not running" "Choose Install to start and repair it." ;;
+    esac
+    if [[ "$st" == "healthy" ]]; then
+        if curl -fsS --max-time 15 -o /dev/null "http://127.0.0.1:${PORT_WEB}/users/sign_in" 2>/dev/null; then good "Web page answers at $(web_url)"
+        else bad "Web page does not answer at $(web_url)" "Choose Install to repair it."; fi
     fi
+    if ctr_running gitlab-runner; then good "CI runner is running"
+    else bad "CI runner is not running" "Choose Install to start it."; fi
+    if runner_registered; then good "CI runner is registered"
+    else soso "CI runner is not registered: pipelines will stay pending" "Choose Install to register the runner."; fi
+    if registry_trusted; then good "Docker trusts GitLab's registry"
+    else soso "Docker does not trust GitLab's registry: image pushes will fail" \
+        "Add \"$(gitlab_host):${PORT_REGISTRY}\" to insecure-registries in /etc/docker/daemon.json, then: systemctl restart docker"; fi
+    if [[ "$(hostname -I 2>/dev/null || true)" == *"$(gitlab_host)"* || ! "$(gitlab_host)" =~ ^[0-9.]+$ ]]; then good "This VM still has the address GitLab was installed with"
+    else bad "This VM's address changed; GitLab's links point to $(gitlab_host)" \
+        "Give this VM the address $(gitlab_host) again (reserve it in your router)."; fi
+
+    ver=$(version)
+    info "Version ${ver:-unknown} · data in ${DATA_DIR}"
     echo ""
-    echo "  Data directory  ${DATA_DIR}"
-    echo "  Compose file    ${COMPOSE_DIR}/docker-compose.yml"
-    echo ""
-    echo "  The initial root password expires after 24 hours."
-    echo "  Change it at: http://${GITLAB_HOST}:3028/-/user_settings/password/edit"
-    echo ""
-    echo "  Run this script again for post-install tasks:"
-    echo "    - Update default email"
-    echo "    - Register CI runner"
-    echo ""
-}
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 2) Update default email
-# ═════════════════════════════════════════════════════════════════════════════
-do_update_email() {
-    gitlab_running || fail "GitLab container is not running. Install first."
-
-    echo ""
-    read -rp "[?] Username to update (default: root): " USERNAME
-    USERNAME="${USERNAME:-root}"
-
-    read -rp "[?] New email address: " NEW_EMAIL
-    [[ -n "${NEW_EMAIL}" ]] || fail "Email cannot be empty."
-
-    info "Updating email for '${USERNAME}' to '${NEW_EMAIL}'..."
-    docker exec -i gitlab gitlab-rails runner "
-        user = User.find_by_username('${USERNAME}')
-        abort 'User not found' unless user
-        user.email = '${NEW_EMAIL}'
-        user.skip_reconfirmation!
-        user.save!
-        puts 'Email updated successfully'
-    "
-    ok "Email for '${USERNAME}' set to '${NEW_EMAIL}'."
-    echo ""
-}
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 3) Register runner
-# ═════════════════════════════════════════════════════════════════════════════
-do_register_runner() {
-    gitlab_running || fail "GitLab container is not running. Install first."
-
-    echo ""
-    echo "  To get a runner token:"
-    echo "    GitLab > Admin > CI/CD > Runners > New instance runner"
-    echo "    Create a tag > Create Runner > copy the glrt-<token>"
-    echo ""
-    read -rp "[?] Runner token (glrt-...): " RUNNER_TOKEN
-    [[ -n "${RUNNER_TOKEN}" ]] || fail "Token cannot be empty."
-
-    read -rp "[?] Runner description (default: gitlab-runner): " RUNNER_DESC
-    RUNNER_DESC="${RUNNER_DESC:-gitlab-runner}"
-
-    read -rp "[?] Default Docker image (default: docker:latest): " RUNNER_IMAGE
-    RUNNER_IMAGE="${RUNNER_IMAGE:-docker:latest}"
-
-    info "Registering runner..."
-    docker exec -i gitlab-runner gitlab-runner register \
-        --non-interactive \
-        --url "http://gitlab:80" \
-        --token "${RUNNER_TOKEN}" \
-        --description "${RUNNER_DESC}" \
-        --executor docker \
-        --docker-image "${RUNNER_IMAGE}" \
-        --docker-privileged \
-        --docker-volumes "/var/run/docker.sock:/var/run/docker.sock"
-
-    ok "Runner '${RUNNER_DESC}' registered."
-
-    info "Restarting runner..."
-    docker restart gitlab-runner > /dev/null 2>&1
-    ok "Runner restarted."
-    echo ""
-}
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 4) Show status
-# ═════════════════════════════════════════════════════════════════════════════
-do_status() {
-    banner "GitLab Status"
-    echo ""
-
-    # Container status
-    for CTR in gitlab gitlab-runner; do
-        if docker inspect --format='{{.State.Running}}' "${CTR}" 2>/dev/null | grep -q true; then
-            HEALTH=$(docker inspect --format='{{.State.Health.Status}}' "${CTR}" 2>/dev/null || echo "n/a")
-            echo "  ${CTR}        running (${HEALTH})"
-        else
-            echo "  ${CTR}        stopped"
-        fi
-    done
-    echo ""
-
-    # URLs
-    echo "  Web UI          http://${GITLAB_HOST}:3028"
-    echo "  SSH clone       ssh://git@${GITLAB_HOST}:2224"
-    echo "  Registry        http://${GITLAB_HOST}:5050"
-    echo "  Pages           http://${GITLAB_HOST}:8090"
-    echo ""
-
-    # Root password
-    if docker exec gitlab test -f /etc/gitlab/initial_root_password 2>/dev/null; then
-        ROOT_PW=$(docker exec gitlab cat /etc/gitlab/initial_root_password 2>/dev/null \
-            | grep "^Password:" | awk '{print $2}')
-        echo "  Root password   ${ROOT_PW}"
-    else
-        echo "  Root password   (initial password file expired or removed)"
-    fi
-
-    echo "  Data directory  ${DATA_DIR}"
-    echo "  Compose file    ${COMPOSE_DIR}/docker-compose.yml"
-    echo ""
-    echo "  To stop:    cd ${COMPOSE_DIR} && docker compose down"
-    echo "  To restart: cd ${COMPOSE_DIR} && docker compose up -d"
-    echo ""
-}
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 5) Upgrade GitLab
-# ═════════════════════════════════════════════════════════════════════════════
-do_upgrade() {
-    gitlab_running || fail "GitLab container is not running. Nothing to upgrade."
-
-    # Get current version
-    CURRENT_VER=$(docker exec gitlab cat /opt/gitlab/embedded/service/gitlab-rails/VERSION 2>/dev/null || echo "unknown")
-    info "Current GitLab version: ${CURRENT_VER}"
-    echo ""
-
-    # Backup secrets and config
-    BACKUP_DIR="${DATA_DIR}/backups/pre-upgrade-$(date +%Y%m%d-%H%M%S)"
-    info "Backing up secrets and config to ${BACKUP_DIR}..."
-    mkdir -p "${BACKUP_DIR}"
-    cp -a "${DATA_DIR}/config/gitlab-secrets.json" "${BACKUP_DIR}/" 2>/dev/null && ok "gitlab-secrets.json backed up." || warn "gitlab-secrets.json not found (first install?)."
-    cp -a "${DATA_DIR}/config/gitlab.rb" "${BACKUP_DIR}/" 2>/dev/null && ok "gitlab.rb backed up." || warn "gitlab.rb not found."
-    ok "Backup saved to ${BACKUP_DIR}"
-    echo ""
-
-    # Optional: create application backup
-    read -rp "[?] Create full application backup? This takes a few minutes (y/N): " DO_FULL_BACKUP
-    if [[ "${DO_FULL_BACKUP,,}" == "y" ]]; then
-        info "Creating application backup (this may take a while)..."
-        docker exec gitlab gitlab-backup create STRATEGY=copy 2>&1 | tail -5
-        ok "Application backup created in ${DATA_DIR}/data/backups/"
+    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    if (( ${#fixes[@]} )); then
         echo ""
+        echo "  To fix:"
+        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
     fi
-
-    # Pull and recreate
-    info "Pulling latest images..."
-    cd "${COMPOSE_DIR}"
-    docker compose pull
-    ok "Images pulled."
-
-    info "Recreating containers..."
-    docker compose up -d
-    ok "Containers recreated."
-
-    # Wait for healthy
-    wait_healthy
-    echo ""
-
-    # Show new version
-    NEW_VER=$(docker exec gitlab cat /opt/gitlab/embedded/service/gitlab-rails/VERSION 2>/dev/null || echo "unknown")
-
-    banner "Upgrade Complete"
-    echo ""
-    echo "  Previous version  ${CURRENT_VER}"
-    echo "  Current version   ${NEW_VER}"
-    echo "  Backup location   ${BACKUP_DIR}"
-    echo ""
-    echo "  If something went wrong, restore secrets with:"
-    echo "    cp ${BACKUP_DIR}/gitlab-secrets.json ${DATA_DIR}/config/"
-    echo "    cd ${COMPOSE_DIR} && docker compose restart"
     echo ""
 }
 
-# ═════════════════════════════════════════════════════════════════════════════
-# --- Main menu ---------------------------------------------------------------
-# ═════════════════════════════════════════════════════════════════════════════
-banner "GitLab CE - Setup & Management"
-echo ""
-echo "  1) Install GitLab"
-echo "  2) Update default email"
-echo "  3) Register runner"
-echo "  4) Show status"
-echo "  5) Upgrade GitLab"
-echo ""
-read -rp "Select an option [1-5]: " CHOICE
+action_guide() {
+    local host pw=""
+    installed || { info "GitLab is not installed. Choose Install."; return 0; }
+    host=$(gitlab_host)
+    pw=$(docker exec gitlab sh -c "sed -n 's/^Password: //p' /etc/gitlab/initial_root_password" 2>/dev/null || true)
+    banner "Guide"
+    echo ""
+    echo "  Open        http://${host}:${PORT_WEB}"
+    echo "  User        root"
+    if [[ -n "$pw" ]]; then
+        echo "  Password    ${pw}"
+        echo "              Change it after the first sign-in: this one stops working after 24 hours."
+    else
+        echo "  Password    the one you chose. Forgot it? Choose Admin account, then Reset password."
+    fi
+    echo ""
+    echo "  Test it     Sign in, choose New project > Create blank project, then add a file."
+    echo "              Pipelines run on the built-in runner; nothing else to set up."
+    echo "  Git (SSH)   ssh://git@${host}:${PORT_SSH}/<user>/<project>.git"
+    echo "  Registry    docker login ${host}:${PORT_REGISTRY}"
+    echo "  Pages       http://${host}:${PORT_PAGES}"
+    echo ""
+    echo "  Data        ${DATA_DIR} (included in the nightly backup of setup-backup.sh"
+    echo "              when it sits under /mnt/sec/apps)"
+    echo "  Undo        Run this again and choose Uninstall."
+    echo ""
+}
 
-case "${CHOICE}" in
-    1) do_install ;;
-    2) do_update_email ;;
-    3) do_register_runner ;;
-    4) do_status ;;
-    5) do_upgrade ;;
-    *) fail "Invalid option: ${CHOICE}" ;;
+action_upgrade() {
+    local cur latest target pending backup c
+    installed || fail "GitLab is not installed. Choose Install."
+    banner "Upgrade GitLab"
+    [[ "$(health)" == "healthy" ]] || fail "GitLab is not running. Choose Install to repair it first."
+    cur=$(version)
+    [[ "$cur" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "Could not read the installed GitLab version."
+    latest=$(hub_tag)
+    [[ -n "$latest" ]] || fail "Could not reach Docker Hub for the version list. Check the internet connection."
+    if [[ "${latest%-ce.0}" == "$cur" ]]; then
+        ok "GitLab ${cur} is the newest version. Nothing to do."
+        return 0
+    fi
+
+    info "Checking that GitLab finished its last upgrade..."
+    pending=$(docker exec gitlab gitlab-rails runner -e production \
+        'puts Gitlab::Database::BackgroundMigration::BatchedMigration.queued.count' 2>/dev/null | tr -dc '0-9' || true)
+    if [[ "${pending:-0}" != "0" ]]; then
+        warn "GitLab is still finishing ${pending} background job(s) from the last upgrade."
+        info "Try Upgrade again in an hour. Upgrading now could damage its data."
+        return 0
+    fi
+
+    target=$(next_tag "$cur" "$latest")
+    echo ""
+    echo "  Installed   ${cur}"
+    echo "  Newest      ${latest%-ce.0}"
+    echo "  This step   ${target%-ce.0}"
+    [[ "$target" == "$latest" ]] \
+        || echo "              GitLab cannot jump straight to the newest version; it goes there in steps."
+    echo ""
+    if have_tty; then
+        read -rp "  Upgrade to ${target%-ce.0} now? GitLab is offline for about 10 minutes. [Y/n]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Nn] ]] && { info "Cancelled."; return 0; }
+    fi
+
+    backup="${DATA_DIR}/backups/pre-upgrade-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$backup" && chmod 700 "$backup"
+    cp -a "${DATA_DIR}/config/gitlab-secrets.json" "${DATA_DIR}/config/gitlab.rb" "$backup/" 2>/dev/null \
+        || warn "Could not copy GitLab's secrets to ${backup}."
+    cp -a "$COMPOSE_FILE" "$backup/docker-compose.yml"
+    ok "Settings and secrets saved in ${backup}."
+
+    sed -i -E "s|^( *image: gitlab/gitlab-ce:).*|\1${target}|" "$COMPOSE_FILE"
+    info "Downloading GitLab ${target%-ce.0}..."
+    if ! dc pull -q; then
+        cp -a "$backup/docker-compose.yml" "$COMPOSE_FILE"
+        fail "Download failed. Nothing was changed; GitLab still runs ${cur}."
+    fi
+    info "Restarting GitLab on the new version..."
+    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
+    wait_healthy || fail "GitLab did not start after the upgrade. Check: docker logs gitlab"
+    ok "GitLab is now on $(version)."
+    [[ "$target" == "$latest" ]] \
+        || info "More steps remain. Run this again tomorrow and choose Upgrade to continue to ${latest%-ce.0}."
+}
+
+admin_menu() {
+    local c email pw
+    installed || { info "GitLab is not installed. Choose Install."; return 0; }
+    [[ "$(health)" == "healthy" ]] || { warn "GitLab is not running. Choose Install to repair it first."; return 0; }
+    while true; do
+        banner "Admin account"
+        info "The admin user is 'root'."
+        menu "Change email" "Reset password" "Back"
+        case "$CHOICE" in
+            "Change email")
+                read -rp "  New email address: " email </dev/tty || email=""
+                [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || { warn "That is not an email address."; continue; }
+                info "Saving (about a minute)..."
+                if docker exec -e NEW_EMAIL="$email" gitlab gitlab-rails runner '
+                        user = User.find_by_username("root")
+                        user.email = ENV["NEW_EMAIL"]
+                        user.skip_reconfirmation!
+                        user.save!' >/dev/null 2>&1; then ok "The admin email is now ${email}."
+                else warn "GitLab did not accept that email."; fi ;;
+            "Reset password")
+                read -rp "  Set a new random password for 'root'? [y/N]: " c </dev/tty || c=n
+                [[ "$c" =~ ^[Yy] ]] || { info "Cancelled."; continue; }
+                pw="$(random_str 20)"
+                info "Saving (about a minute)..."
+                if docker exec -e NEW_PW="$pw" gitlab gitlab-rails runner '
+                        user = User.find_by_username("root")
+                        user.password = ENV["NEW_PW"]
+                        user.password_confirmation = ENV["NEW_PW"]
+                        user.save!' >/dev/null 2>&1; then
+                    ok "New password for 'root' (shown once; change it after signing in):"
+                    echo "       ${pw}"
+                else warn "GitLab did not accept the new password."; fi ;;
+            Back) return 0 ;;
+        esac
+    done
+}
+
+action_uninstall() {
+    local c
+    installed || { info "GitLab is not installed. Nothing to do."; return 0; }
+    banner "Uninstall GitLab"
+    warn "This stops GitLab and removes its containers."
+    read -rp "  Uninstall GitLab? [y/N]: " c </dev/tty || c=n
+    [[ "$c" =~ ^[Yy] ]] || { info "Cancelled."; return 0; }
+    dc down >/dev/null 2>&1 || warn "Could not remove the containers cleanly."
+    rm -f "$COMPOSE_FILE"
+    ok "GitLab removed. Its data is still in ${DATA_DIR}."
+    echo ""
+    warn "Deleting the data removes every repository, user and setting for good."
+    read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    if [[ "$c" == "DELETE" ]]; then
+        rm -rf "${DATA_DIR:?}"
+        ok "Data deleted."
+    else
+        info "Data kept. Installing again with the same data folder brings GitLab back as it was."
+    fi
+}
+
+settings_menu() {
+    while true; do
+        banner "Settings"
+        menu "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
+        case "$CHOICE" in
+            Shortcut) shortcut_toggle ;;
+            Back)     return 0 ;;
+        esac
+    done
+}
+
+# --- Main --------------------------------------------------------------------
+case "${1:-}" in
+    install) action_install; exit 0 ;;
+    status)  action_status; exit 0 ;;
+    upgrade) ensure_docker; action_upgrade; exit 0 ;;
+    "")      ;;
+    *)       fail "Unknown option '$1'. Use: install, status, upgrade (or no option for the menu)." ;;
 esac
+
+while true; do
+    banner "GitLab"
+    if ! installed; then info "Not installed."
+    elif [[ "$(health)" == "healthy" ]]; then ok "Running at $(web_url) (version $(version))."
+    elif [[ "$(health)" == "starting" ]]; then info "Starting. Give it a few minutes."
+    else info "Installed but not running. Choose Install to repair it."; fi
+    menu "Install" "Status" "Guide" "Upgrade" "Admin account" "Uninstall" "Settings"
+    case "$CHOICE" in
+        Install)         action_install ;;
+        Status)          action_status ;;
+        Guide)           action_guide ;;
+        Upgrade)         ensure_docker; action_upgrade ;;
+        "Admin account") admin_menu ;;
+        Uninstall)       action_uninstall ;;
+        Settings)        settings_menu ;;
+    esac
+done
