@@ -86,7 +86,7 @@ DASH_ENABLE=""
 DASH_USER=""
 DASH_PASS=""
 
-SANDBOX_URL="https://github.com/therepos/proxmox/raw/main/apps/create-hermessb.sh"
+SANDBOX_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-sandbox.sh"
 LLAMA_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh"
 
 PAGES_PORT=8088
@@ -344,8 +344,8 @@ pin_ct_ip() {
 sandbox_vmid() { qm list 2>/dev/null | awk 'NR>1 && $2 == "hermes-sb" {print $1; exit}'; }
 run_sandbox() {
     local src
-    src=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download create-hermessb.sh."; return 1; }
-    bash -c "$src" create-hermessb.sh "$@"
+    src=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-sandbox.sh."; return 1; }
+    bash -c "$src" hermes-sandbox.sh "$@"
 }
 
 # Files in the data dir belong to the Hermes user, not root. docker exec runs as
@@ -768,14 +768,14 @@ action_backup() {
 # --- GitHub backup -----------------------------------------------------------
 # A nightly job inside the container copies skills, scripts, scheduled jobs,
 # settings and memories to a private GitHub repo, using a deploy key that can
-# only reach that one repo. The job itself is apps/backup-hermes.sh.
-GHB_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/backup-hermes.sh"
-GHB_KEY="/root/.ssh/backup_hermes"
-GHB_CONF="/etc/backup-hermes.conf"
+# only reach that one repo. The job itself is apps/hermes-backup.sh.
+GHB_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-backup.sh"
+GHB_KEY="/root/.ssh/hermes_backup"
+GHB_CONF="/etc/hermes-backup.conf"
 GHB_REPO_DEFAULT="therepos/backups"      # one repo for every app's backups (as setup-portainer)
 GHB_DIR_DEFAULT="hermes"
-GHB_CRON="/etc/cron.d/backup-hermes"
-GHB_LOG="/var/log/backup-hermes.log"
+GHB_CRON="/etc/cron.d/hermes-backup"
+GHB_LOG="/var/log/hermes-backup.log"
 
 ghb_conf_get() {  # ghb_conf_get <ctid> <VAR>
     pct exec "$1" -- sh -c ". $GHB_CONF 2>/dev/null; printf '%s' \"\$$2\"" 2>/dev/null || true
@@ -797,7 +797,7 @@ action_github_backup() {
         menu "Back up now" "Restore" "Change repo or folder" "Turn off" "Back"
         echo ""
         case "$CHOICE" in
-            "Back up now")           pct exec "$id" -- /usr/local/bin/backup-hermes.sh || fail "Backup failed."; return ;;
+            "Back up now")           pct exec "$id" -- /usr/local/bin/hermes-backup.sh || fail "Backup failed."; return ;;
             Restore)                 ghb_restore "$id"; return ;;
             "Change repo or folder") ;;
             "Turn off")              ghb_off "$id"; return ;;
@@ -854,7 +854,7 @@ ghb_setup() {
     pct exec "$id" -- bash -c "apt-get install -y git rsync cron openssh-client >/dev/null 2>&1" \
         || fail "Could not install git/rsync/cron in the container."
     pct exec "$id" -- bash -c "mkdir -p /root/.ssh && chmod 700 /root/.ssh && \
-        { [ -f $GHB_KEY ] || ssh-keygen -t ed25519 -N '' -C backup-hermes -f $GHB_KEY >/dev/null; }" \
+        { [ -f $GHB_KEY ] || ssh-keygen -t ed25519 -N '' -C hermes-backup -f $GHB_KEY >/dev/null; }" \
         || fail "Could not create the backup key."
     # Reuse an existing key: only ask the user to add it if GitHub refuses it.
     if ghb_key_works "$id" "$repo"; then
@@ -865,7 +865,7 @@ ghb_setup() {
         banner "Add this key to GitHub (it can only reach $repo):"
         echo ""
         echo "  1. Open https://github.com/$repo/settings/keys/new"
-        echo "  2. Title: backup-hermes"
+        echo "  2. Title: hermes-backup"
         echo "  3. Key:"
         echo ""
         echo "     $pub"
@@ -888,7 +888,7 @@ ghb_setup() {
 
     ghb_push_tool "$id"
 
-    pct exec "$id" -- /usr/local/bin/backup-hermes.sh --install || fail "First backup failed."
+    pct exec "$id" -- /usr/local/bin/hermes-backup.sh --install || fail "First backup failed."
     echo ""
     ok "GitHub backup is on: github.com/$repo/tree/HEAD/$dir"
 }
@@ -896,7 +896,7 @@ ghb_setup() {
 ghb_push_tool() {  # refresh the backup job in the container from main
     local tmp; tmp=$(mktemp)
     curl -fsSL --max-time 30 "${GHB_TOOL_URL}?$(date +%s)" -o "$tmp" || { rm -f "$tmp"; fail "Could not download the backup job."; }
-    pct push "$1" "$tmp" /usr/local/bin/backup-hermes.sh --perms 755 || { rm -f "$tmp"; fail "Could not copy the backup job."; }
+    pct push "$1" "$tmp" /usr/local/bin/hermes-backup.sh --perms 755 || { rm -f "$tmp"; fail "Could not copy the backup job."; }
     rm -f "$tmp"
 }
 
@@ -909,7 +909,7 @@ ghb_restore() {
     ghb_push_tool "$id"
     info "Stopping Hermes..."
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose stop" >/dev/null 2>&1 || true
-    pct exec "$id" -- env HERMES_DATA="${DATA_DIR}/data" /usr/local/bin/backup-hermes.sh --restore || rc=$?
+    pct exec "$id" -- env HERMES_DATA="${DATA_DIR}/data" /usr/local/bin/hermes-backup.sh --restore || rc=$?
     info "Starting Hermes..."
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null || fail "Could not start Hermes."
     (( rc == 0 )) || fail "Restore failed. Hermes was started with its previous files."
@@ -921,14 +921,14 @@ ghb_off() {
     repo=$(ghb_conf_get "$id" HERMES_BACKUP_REPO)
     read -p "  Turn off the nightly GitHub backup? [y/N]: " c </dev/tty
     [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
-    pct exec "$id" -- rm -rf "$GHB_CRON" "$GHB_CONF" /root/backup-hermes-repo \
-        "$GHB_KEY" "$GHB_KEY.pub" /usr/local/bin/backup-hermes.sh \
-        /etc/cron.d/hermes-backup /etc/hermes-backup.conf /root/hermes-backup-repo \
-        /root/.ssh/hermes_backup /root/.ssh/hermes_backup.pub /usr/local/bin/hermes-backup.sh
+    pct exec "$id" -- rm -rf "$GHB_CRON" "$GHB_CONF" /root/hermes-backup-repo \
+        "$GHB_KEY" "$GHB_KEY.pub" /usr/local/bin/hermes-backup.sh \
+        /etc/cron.d/backup-hermes /etc/backup-hermes.conf /root/backup-hermes-repo \
+        /root/.ssh/backup_hermes /root/.ssh/backup_hermes.pub /usr/local/bin/backup-hermes.sh
     ok "Nightly backup turned off. Files already on GitHub were left as they are."
     repo="${repo#git@github.com:}"; repo="${repo%.git}"
     if [[ -n "$repo" ]]; then
-        echo "  Also delete the 'backup-hermes' (or older 'hermes-backup') key at https://github.com/$repo/settings/keys"
+        echo "  Also delete the 'hermes-backup' (or older 'backup-hermes') key at https://github.com/$repo/settings/keys"
     fi
 }
 
@@ -1130,7 +1130,7 @@ action_uninstall() {
     echo "  provider's website."
     if [[ -n "$ghb_repo" ]]; then
         echo ""
-        echo "  GitHub backup: delete the 'backup-hermes' (or older 'hermes-backup') key at"
+        echo "  GitHub backup: delete the 'hermes-backup' (or older 'backup-hermes') key at"
         echo "    https://github.com/${ghb_repo}/settings/keys"
     fi
     echo ""

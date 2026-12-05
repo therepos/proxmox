@@ -161,7 +161,7 @@ def generate_html():
                 .replace('{hint}', ICON_COPY + ' Copy the command, paste it into the Proxmox shell and press Enter. '
                                    + ICON_DOWNLOAD + ' Or download the script.')
                 .replace('{sections}', section('Installers', html_rows('apps', True)) + '\n'
-                                       + section('Tools', html_rows('apps', False)))
+                                       + section('Reports', html_rows('apps', False)))
                 .replace('{github}', ICON_GITHUB).replace('{check}', ICON_CHECK)
                 .replace('{repo}', REPO_URL))
     with open(OUTPUT_HTML, 'w') as out:
