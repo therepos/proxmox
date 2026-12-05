@@ -505,7 +505,14 @@ if [[ $RESUMING -eq 0 ]]; then
         info "Full setup installs $(full_summary)."
         menu "Full setup" "Mount share" "Mount SMB share" "Disk space" "NVIDIA driver" "Status" "Addresses and logins"
         case "$CHOICE" in
-            "Full setup")           echo ""; break ;;
+            "Full setup")
+                echo ""
+                info "This installs $(full_summary), in that order."
+                echo "       Steps that are already done are skipped. A new NVIDIA driver restarts"
+                echo "       the VM once; setup then continues on its own."
+                read -rp "  Start? [Y/n]: " c </dev/tty || c=n
+                [[ "$c" =~ ^[Nn] ]] && { info "Cancelled."; continue; }
+                echo ""; break ;;
             "Mount share")          run_remote vm-share.sh mount; echo "" ;;
             "Mount SMB share")      run_remote pve-smb.sh || warn "SMB share not mounted."; echo "" ;;
             "Disk space")           run_remote vm-disk.sh; echo "" ;;

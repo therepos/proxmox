@@ -118,7 +118,7 @@ install_repo() {
   install -m 0755 -d /etc/apt/keyrings
   KEYRING="/etc/apt/keyrings/docker.gpg"
   if [[ ! -f "$KEYRING" ]]; then
-    curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" | gpg --dearmor -o "$KEYRING"
+    curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" | gpg --yes --dearmor -o "$KEYRING"
   else
     warn "Keyring exists: $KEYRING (keeping)"
   fi
