@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by setup-vm.sh, menu options "Share a folder" (host) and "Mount share" (VM). Not run directly.
+# Run by setup-vm.sh, menu options "Share a folder" (host) and "Mount VirtIO-FS share" (VM). Not run directly.
 # Name: VM Share
 # Purpose: VirtIO-FS share — Proxmox host setup + Ubuntu VM mount (auto-detects)
 # =============================================================================
@@ -170,7 +170,7 @@ host_setup() {
 
     banner "Host side complete."
     echo ""
-    echo "  Next: inside the VM, run setup-vm.sh and choose Mount share"
+    echo "  Next: inside the VM, run setup-vm.sh and choose Mount VirtIO-FS share"
     echo "  (Full setup mounts it too)."
     echo ""
 }
