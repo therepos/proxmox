@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh?$(date +%s))"
 # Name: Docker
-# Purpose: Installs docker engine and docker compose (Ubuntu/PVE9), with a restart-loop alert
+# Purpose: Installs docker engine and docker compose.
 # =============================================================================
 # Usage:
 #   setup-docker                   Install Docker (skipped when present) and the restart watchdog
