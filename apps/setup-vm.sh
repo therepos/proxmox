@@ -502,7 +502,7 @@ if [[ $RESUMING -eq 0 ]]; then
     # headless post-reboot service never blocks on input). Only Full setup
     # and Exit end the loop.
     while true; do
-        info "Full setup installs $(full_summary)."
+        info "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu VM}")  |  $(hostname -I 2>/dev/null | awk '{print $1}' || true)"
         menu "Full setup" "Mount share" "Mount SMB share" "Disk space" "NVIDIA driver" "Status" "Addresses and logins"
         case "$CHOICE" in
             "Full setup")
