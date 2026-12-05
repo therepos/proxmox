@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh?$(date +%s))"
-# Purpose: Installs Claude Code (Remote Control boot service) and Claude Desktop in the browser via KasmVNC (Ubuntu VM)
+# Purpose: Installs Claude Code (Remote Control) and Claude Desktop in Ubuntu VM.
 # =============================================================================
 # Usage:
 #   Run inside the Ubuntu VM (not the PVE host), as root or via sudo, from a
