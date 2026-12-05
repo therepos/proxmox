@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by setup-vm.sh, menu option "Create VM". Not run directly.
+# Run by setup-vm.sh, menu options "Create VM", "VM status" and "Remove VM". Not run directly.
 # Name: VM Create
 # Purpose: Create an Ubuntu VM on the Proxmox host (q35/OVMF + GPU passthrough)
 # =============================================================================
