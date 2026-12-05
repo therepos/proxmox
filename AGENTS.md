@@ -105,6 +105,10 @@ across both halves. They read llama.cpp from `setup-llama.sh`'s layout (`/etc/ll
 `/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step when those change.
 `collect` passes every section through `_redact`, so new sections need no masking of their own; `.env` files are
 listed by variable name only, and of the Hermes log only warnings and errors are kept (it can hold chat text).
+SECRET LOCATIONS (host and each guest) says where the masked values live: path, mode, owner and setting names,
+never values. It finds settings files holding a secret-looking key, whole-file secrets (`*.pw`, `rclone.conf`,
+SSH private keys, `/etc/pve/priv`) and containers with a secret in their environment; an installer that stores
+a secret in a new kind of file adds its name pattern to `_secret_files`.
 
 ## Documentation
 
