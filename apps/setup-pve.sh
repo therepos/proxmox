@@ -92,14 +92,14 @@ run_part() {
 }
 
 # --- Status line -------------------------------------------------------------
-has_defaults() { grep -rqs '^[^#]*pve-no-subscription' /etc/apt/sources.list /etc/apt/sources.list.d/; }
+has_nosub() { grep -rqs '^[^#]*pve-no-subscription' /etc/apt/sources.list /etc/apt/sources.list.d/; }
 has_powersave() { systemctl is-enabled --quiet cpupower-powersave.service 2>/dev/null; }
 has_sensors()  { command -v sensors >/dev/null 2>&1; }
 has_sharing()  { [[ -f /etc/samba/smb.conf ]] && systemctl is-active --quiet smbd 2>/dev/null; }
 
 status_line() {
     local done="" todo="" pair
-    for pair in "Fresh install defaults|has_defaults" "CPU power saving|has_powersave" \
+    for pair in "PVE Nosub|has_nosub" "CPU power saving|has_powersave" \
                 "Temperature sensors|has_sensors" "File sharing|has_sharing"; do
         if "${pair#*|}"; then done+="${done:+, }${pair%%|*}"; else todo+="${todo:+, }${pair%%|*}"; fi
     done
@@ -123,9 +123,9 @@ settings_menu() {
 while true; do
     banner "Proxmox Host"
     status_line
-    menu "Fresh install defaults" "CPU power saving" "Temperature sensors" "Mount a drive" "File sharing" "Settings"
+    menu "PVE Nosub" "CPU power saving" "Temperature sensors" "Mount a drive" "File sharing" "Settings"
     case "$CHOICE" in
-        "Fresh install defaults") run_part pve-nosub.sh      || warn "Fresh install defaults did not finish." ;;
+        "PVE Nosub")           run_part pve-nosub.sh      || warn "PVE Nosub did not finish." ;;
         "CPU power saving")       run_part pve-cpupower.sh   || warn "CPU power saving did not finish." ;;
         "Temperature sensors")    run_part pve-sensors.sh    || warn "Temperature sensors did not finish." ;;
         "Mount a drive")          run_part pve-drivemount.sh || warn "Mount a drive did not finish." ;;
