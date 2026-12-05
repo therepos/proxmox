@@ -17,7 +17,7 @@
 #   uninstall        remove server + settings; asks separately about the model file
 #
 # What install does (safe to re-run, finished steps are skipped):
-#   1. NVIDIA driver          -> setup-gpu.sh driver        (reboot once if freshly installed)
+#   1. NVIDIA driver          -> pve-gpu.sh driver          (reboot once if freshly installed)
 #   2. Model storage          -> vm-share.sh mount    (/mnt/sec, the host's big drive)
 #      model file  : /mnt/sec/models/<model>/      (shared asset, survives a VM rebuild)
 #      settings    : /etc/llama/env on the VM, with a copy in /mnt/sec/apps/llama/
@@ -173,7 +173,7 @@ require_gpu_vm() {
     if ! lspci 2>/dev/null | grep -qi nvidia; then
         echo ""
         warn "No NVIDIA GPU is visible in this VM."
-        echo "  On the Proxmox host, pass the GPU through first:  gpu-setup bind <VMID>"
+        echo "  On the Proxmox host, pass the GPU through first: run setup-pve.sh, choose GPU passthrough, then Bind."
         echo "  then start the VM again and re-run this."
         exit 1
     fi
@@ -297,14 +297,14 @@ apply_thinking_env() {
 # --- Step 1: NVIDIA driver ---------------------------------------------------
 step_driver() {
     gpu_needs_reboot && fail "The NVIDIA driver was updated but the old one is still loaded. Reboot the VM, then choose Repair."
-    # Older installs lack the setup-gpu.sh guard against automatic driver updates; its driver step adds it.
+    # Older installs lack the pve-gpu.sh guard against automatic driver updates; its driver step adds it.
     if has_cmd nvidia-smi && nvidia-smi &>/dev/null && [[ -f /etc/apt/apt.conf.d/51nvidia-no-auto-upgrade ]]; then
         ok "GPU: $(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1)"
         return 0
     fi
-    info "Checking the NVIDIA driver (setup-gpu.sh)..."
+    info "Checking the NVIDIA driver..."
     local rc=0
-    run_remote setup-gpu.sh driver -y || rc=$?
+    run_remote pve-gpu.sh driver -y || rc=$?
     if [[ $rc -eq 10 ]]; then
         echo ""
         hr
@@ -317,7 +317,7 @@ step_driver() {
         if ask_yn "Reboot now?" y; then systemctl reboot; fi
         exit 0
     fi
-    [[ $rc -eq 0 ]] || fail "Driver install did not finish. Run 'gpu-setup driver' by itself to see why."
+    [[ $rc -eq 0 ]] || fail "Driver install did not finish. Run setup-vm.sh in this VM and choose NVIDIA driver to see why."
     nvidia-smi &>/dev/null || fail "Driver installed but nvidia-smi still fails. Reboot the VM and re-run."
 }
 

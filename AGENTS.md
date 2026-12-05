@@ -61,7 +61,7 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash -c "$src"`: `bash -c "$(wget ...)"` succeeds on a failed download.
-- Main scripts run again later (like `setup-gpu.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`
+- Main scripts run again later (like `setup-pve.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`
   command named after the script that runs the latest version from GitHub (set `SCRIPT_URL` above the block).
   Never save a local copy of a script; remove an old one on the next run. Next-step hints name the menu option
   ("run this again and choose Bind"), not a command that may not exist.
@@ -72,7 +72,7 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
 - Secrets go to files with mode 600 under `/root` or `/etc/<app>`; never echo them to logs.
 - Containers are created with `--timezone host` so their clock (and cron) matches the PVE host.
 
-Scripts run by `setup-vm.sh` (`vm-disk.sh`, `vm-share.sh`, docker, gpu, kasm, webmin) also:
+Scripts run by `setup-vm.sh` (`vm-disk.sh`, `vm-share.sh`, `pve-gpu.sh`, docker, kasm, webmin) also:
 - run unattended with `-y`/`--yes` or env vars;
 - exit 0 on success, 10 when a reboot is needed (never reboot themselves), anything else on failure.
 
