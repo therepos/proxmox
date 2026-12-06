@@ -125,7 +125,7 @@ settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALI
 Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
 GGUF is chosen later, once the GPU driver can check what fits.
-Once installed, Models > Local model offers Switch model and Repair. Switch model lists `setup-llama.sh presets`
+Once installed, Models > Local model offers Switch model and Repair (re-runs `install -y` in the VM, then updates Hermes). Switch model lists `setup-llama.sh presets`
 (`Name|label|running|downloaded`) plus Other model, where `setup-llama.sh fits <repo>` (exit 2 no GGUF, 3 nothing fits)
 lists the files that fit; both run in the VM through the guest agent (`wget` of the latest script). The switch itself is
 `setup-llama.sh switch <preset>` or `switch <repo> <file>` (no questions; exit 1 when it rolled back), run in the

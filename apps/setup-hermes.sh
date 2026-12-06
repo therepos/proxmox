@@ -1968,9 +1968,20 @@ local_model_menu() {
     menu "Switch model" "Repair" "Back"
     case "$CHOICE" in
         "Switch model") llm_switch "$id" ;;
-        Repair)         action_local_llm ;;
+        Repair)         llm_repair "$id" ;;
         Back)           models_menu ;;
     esac
+}
+
+# Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
+llm_repair() {
+    local id="$1"
+    info "Checking the local LLM in VM ${id}. This runs in the VM; you can watch it here."
+    LLM_PRESET=""
+    llm_run "$id" install || { warn "The repair in VM ${id} stopped; the messages above say why."; return 1; }
+    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
+    info "Updating Hermes..."
+    llm_point_hermes
 }
 
 # Switch model: built-in models or any Hugging Face GGUF that fits; setup-llama.sh does the work in the VM.
