@@ -148,7 +148,9 @@ Gmail. Keep its interface or change both together: `accounts`, `status --account
 `NOT_CONNECTED`, `EXPIRED`, `NO_CLIENT`, `ERROR ...`), `auth-url`, `exchange` (address on stdin), `remove`,
 `install-skill`, `rules`, `rules-set` (JSON on stdin), `organize` (`--explain` lists each decision). Account `you` is
 the owner's Gmail through the skill's own sign-in (`google_token.json`, read only; needs its Gmail-modify scope), so
-the owner's sorting runs on the same engine as everyone else's (rules in `google_accounts/you.rules`). Its Gmail commands change mail only with `--yes`,
+the owner's sorting runs on the same engine as everyone else's (rules in `google_accounts/you.rules`). The owner's
+Outlook sorter (`outlook_auto_organize.py`, written by Hermes) loads this engine and `you.rules` too, so the skill
+tells Hermes one `rules-set` changes both; keep `decide` and `_validate` importable. Its Gmail commands change mail only with `--yes`,
 never delete permanently (Trash), and the skill tells Hermes to show the dry run and ask first. `organize` sorts inbox
 mail by the person's saved rules (`<name>.rules`; first match wins, or `"match": "all"` to add up labels with
 `stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
