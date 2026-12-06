@@ -727,14 +727,11 @@ if [[ -d /opt/kasm/current && "$EXISTING_VERSION" == "$KASM_VERSION" ]]; then
     exit 0
 fi
 
-echo ""
 if [[ "$MODE" == "upgrade" ]]; then
-    echo "Kasm Workspaces - Upgrade ${EXISTING_VERSION} -> ${KASM_VERSION}"
+    banner "Kasm Workspaces - Upgrade ${EXISTING_VERSION} -> ${KASM_VERSION}"
 else
-    echo "Kasm Workspaces ${KASM_VERSION} - Fresh Install"
+    banner "Kasm Workspaces ${KASM_VERSION} - Fresh Install"
 fi
-echo "================================================="
-echo ""
 
 # --- System update -----------------------------------------------------------
 info "Updating system packages..."

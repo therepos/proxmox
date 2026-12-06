@@ -60,7 +60,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   and `Choose 0-N [last]:`; one keypress picks, Enter picks the last choice. In submenus put `Back` last.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
-- A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own first banner replaces it.
+- One title per screen. A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own
+  first banner replaces it (only blank lines may come before it), so an action has at most that one title banner.
+  Never draw a title by hand (`echo` plus a `====` line; lint checks).
   When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`,
   so the result is the last thing on screen. A banner inside an action is a plain heading.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
