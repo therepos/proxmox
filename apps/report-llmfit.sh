@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-llmfit.sh?$(date +%s))"
 # Name: Report LLMfit
-# Purpose: Recommend local LLMs that fit this machine's GPU/RAM via llmfit (VM/LXC, no sudo)
+# Purpose: Recommend local LLMs that fit this machine.
 # =============================================================================
 # Usage:
 #   report-llmfit.sh                  menu (with no terminal: same as fit)
