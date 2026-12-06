@@ -1207,6 +1207,82 @@ action_google() {
     fi
 }
 
+# --- Outlook (Microsoft mail) ------------------------------------------------
+# Hermes' Outlook scripts sign in with Microsoft's device-code flow: the user
+# opens microsoft.com/link on any device and types the code shown here, so
+# nothing has to reach the container. One shared Azure app, one token per account.
+OUTLOOK_PY="/opt/data/scripts/outlook_auth.py"
+
+oauth() {  # oauth <ctid> <outlook_auth.py args...>
+    local id="$1"; shift
+    pct exec "$id" -- docker exec -u "$(hermes_uid "$id")" hermes python -u "$OUTLOOK_PY" "$@"
+}
+
+outlook_ready() { pct exec "$1" -- docker exec hermes test -f "$OUTLOOK_PY" 2>/dev/null; }
+
+outlook_accounts() { oauth "$1" accounts 2>/dev/null || true; }
+
+outlook_status() {  # outlook_status <ctid> <account>: CONNECTED... / NOT_CONNECTED... / NO_APP... / ERROR...
+    oauth "$1" status --account "$2" 2>&1 | head -n 1 || true
+}
+
+outlook_app() {  # saves the Azure app's client ID once; every account shares it
+    local id="$1" cid
+    echo "  First, Hermes needs a Microsoft app (free, one time):"
+    echo "    1. https://portal.azure.com -> App registrations -> New registration"
+    echo "    2. Name: Hermes Outlook. Account types: Personal accounts only. Register."
+    echo "    3. Manage -> Authentication -> Allow public client flows: Yes -> Save"
+    echo "  If the portal says your account is not in a tenant, sign up for a free"
+    echo "  Azure account with the same address first."
+    echo ""
+    read -r -p "  Application (client) ID from the app's Overview page: " cid </dev/tty
+    cid="${cid//[[:space:]]/}"
+    oauth "$id" setup "$cid" >/dev/null 2>&1 \
+        || fail "Hermes did not accept that ID. Copy the Application (client) ID from the Overview page."
+    ok "Microsoft app saved."
+}
+
+action_outlook() {  # action_outlook [account]
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
+    [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
+        || fail "Container $EXISTING_CTID is not running. Start it with: pct start $EXISTING_CTID"
+    local id="$EXISTING_CTID" acct="${1:-}" c st
+    outlook_ready "$id" || fail "Outlook is not set up in this Hermes yet. Ask Hermes on Telegram to set up Outlook mail."
+
+    if [[ -z "$acct" ]]; then
+        read -r -p "  Short name for this person (e.g. mum): " acct </dev/tty
+        acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    fi
+    [[ "$acct" =~ ^[a-z0-9_-]{1,32}$ ]] || fail "Use lowercase letters, digits, - or _ (e.g. mum)."
+
+    st="$(outlook_status "$id" "$acct")"
+    if [[ "$st" == NO_APP* ]]; then
+        outlook_app "$id"
+        st="$(outlook_status "$id" "$acct")"
+    fi
+    if [[ "$st" == CONNECTED* ]]; then
+        echo "  ${st#CONNECTED: }"
+        read -r -p "  Already connected. Reconnect anyway? [y/N]: " c </dev/tty
+        [[ "$c" =~ ^[Yy]$ ]] || return 0
+    fi
+
+    echo ""
+    banner "Sign in to Outlook for '${acct}'"
+    echo ""
+    echo "  1. On any phone or computer, open the link below and enter the code."
+    echo "  2. Sign in with the Outlook account for '${acct}' and accept."
+    echo "  3. Leave this screen open; it continues by itself (the code lasts 15 minutes)."
+    echo ""
+    oauth "$id" login --account "$acct" || fail "Sign-in did not finish. Run this option again for a new code."
+
+    st="$(outlook_status "$id" "$acct")"
+    if [[ "$st" == CONNECTED* ]]; then
+        ok "Outlook connected: ${st#CONNECTED: }"
+    else
+        fail "Outlook did not connect: $st"
+    fi
+}
+
 action_uninstall_silent() {
     if [[ -n "$EXISTING_CTID" ]]; then
         pct stop "$EXISTING_CTID" 2>/dev/null || true
@@ -2302,6 +2378,25 @@ google_menu() {
     esac
 }
 
+outlook_menu() {
+    banner "Outlook"
+    local -a accts=() opts=()
+    local a
+    if outlook_ready "$EXISTING_CTID"; then
+        mapfile -t accts < <(outlook_accounts "$EXISTING_CTID")
+        if (( ${#accts[@]} )); then info "Connected: ${accts[*]}"; else info "No account connected"; fi
+    else
+        info "Not set up in this Hermes"
+    fi
+    for a in "${accts[@]}"; do opts+=("Reconnect ${a}"); done
+    menu "${opts[@]}" "Add account" "Back"
+    case "$CHOICE" in
+        "Add account") action_outlook ;;
+        Back)          main_menu ;;
+        *)             action_outlook "${CHOICE#Reconnect }" ;;
+    esac
+}
+
 backups_menu() {
     banner "Backups"
     if pct exec "$EXISTING_CTID" -- test -f "$GHB_CRON" 2>/dev/null; then ok "Nightly GitHub backup is on"
@@ -2332,7 +2427,7 @@ main_menu() {
     else
         warn "Stopped (CT $EXISTING_CTID). Start it with: pct start $EXISTING_CTID"
     fi
-    menu "Status" "Logs" "Update" "Models" "Telegram" "Gmail & Calendar" "Web dashboard" \
+    menu "Status" "Logs" "Update" "Models" "Telegram" "Gmail & Calendar" "Outlook" "Web dashboard" \
         "Browser sandbox" "Backups" "Reinstall" "Uninstall"
     case "$CHOICE" in
         Status)             action_status ;;
@@ -2341,6 +2436,7 @@ main_menu() {
         Models)             models_menu ;;
         Telegram)           action_add_telegram ;;
         "Gmail & Calendar") google_menu ;;
+        Outlook)            outlook_menu ;;
         "Web dashboard")    action_dashboard ;;
         "Browser sandbox")  run_sandbox ;;
         Backups)            backups_menu ;;
