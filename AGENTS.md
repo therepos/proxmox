@@ -95,6 +95,10 @@ App data (`/mnt/sec/apps`) belongs to `setup-backup.sh` (restic, to a USB drive 
 (including "backups unreachable", so callers never start an app empty by mistake). Snapshots use the fixed host
 `homelab` so a rebuilt VM finds them; an empty folder is never backed up, so it can never become the latest copy.
 Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in place by a restore.
+The USB drive is meant to stay unplugged: a udev rule on its filesystem UUID starts `setup-backup-usb.service`
+(`setup-backup.sh run usb`) when it is plugged in, which backs up, unmounts and emails "safe to unplug". A run with another
+destination skips a missing drive without failing and reminds by email after 30 days. Every 30 days a successful backup
+is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
 Settings > GitHub repositories (`setup-backup.sh`) keeps a mirror clone of every repository the owner's read-only token
 lists in `/mnt/sec/apps/github/<owner>/<name>.git`, updated at the start of each run, so it is backed up and restored
 like an app. A repository missing from a complete list moves to `deleted/` (and back when it returns); a failed list
