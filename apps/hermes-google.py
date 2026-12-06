@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+# Run by setup-hermes.sh, menu option "Google". Not run directly.
+"""Gmail for extra Google accounts (one sign-in per person). Never prints secrets.
+
+  hermes-google accounts                          connected account names, one per line
+  hermes-google status   --account N              one line: CONNECTED <email> / NOT_CONNECTED / EXPIRED / NO_CLIENT / ERROR ...
+  hermes-google auth-url --account N              sign-in link (the browser ends on http://localhost:1/...)
+  hermes-google exchange --account N              redirected address on stdin; saves the sign-in
+  hermes-google remove   --account N              forget the sign-in
+  hermes-google install-skill                     (re)write the gmail-accounts skill for Hermes
+  hermes-google count    --account N --query Q    number of messages matching a Gmail search
+  hermes-google senders  --account N [--query Q] [--max 500]   top senders (who fills the mailbox)
+  hermes-google search   --account N --query Q [--max 25]      date, sender, subject per message
+  hermes-google labels   --account N              label names
+  hermes-google archive  --account N --query Q [--limit 500] [--yes]   take out of the inbox
+  hermes-google trash    --account N --query Q [--limit 500] [--yes]   move to Trash (kept 30 days)
+  hermes-google label    --account N --query Q --name L [--limit 500] [--yes]
+
+Without --yes, archive/trash/label only report what they would change.
+Uses the Google app of Hermes' own google-workspace sign-in (google_client_secret.json).
+"""
+import base64
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+
+DATA = os.environ.get("HERMES_GOOGLE_DATA", "/opt/data")
+CLIENT = os.path.join(DATA, "google_client_secret.json")
+ACCOUNTS = os.path.join(DATA, "google_accounts")
+SKILL = os.path.join(DATA, "skills", "productivity", "gmail-accounts", "SKILL.md")
+REDIRECT = "http://localhost:1"
+SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN = "https://oauth2.googleapis.com/token"
+GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me/"
+NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
+
+
+class Fail(Exception):
+    pass
+
+
+# --- storage -----------------------------------------------------------------
+def _path(name, ext):
+    if not NAME.match(name or ""):
+        raise Fail("account names use lowercase letters, digits, - or _ (e.g. mum)")
+    return os.path.join(ACCOUNTS, f"{name}.{ext}")
+
+
+def _save(path, data):
+    os.makedirs(ACCOUNTS, mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def _load(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def client():
+    c = _load(CLIENT)
+    if not c:
+        raise Fail("NO_CLIENT")
+    c = c.get("installed") or c.get("web") or c
+    if not c.get("client_id") or not c.get("client_secret"):
+        raise Fail("NO_CLIENT")
+    return c
+
+
+# --- HTTP --------------------------------------------------------------------
+def _http(method, url, data=None, headers=None, form=False):
+    body = None
+    headers = dict(headers or {})
+    if data is not None:
+        if form:
+            body = urllib.parse.urlencode(data).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            body = json.dumps(data).encode()
+            headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 503) and attempt < 4:
+                time.sleep(2 ** attempt)
+                continue
+            try:
+                err = json.loads(e.read() or b"{}")
+            except ValueError:
+                err = {}
+            msg = err.get("error_description") or (err.get("error") or {})
+            if isinstance(msg, dict):
+                msg = msg.get("message") or msg.get("status") or ""
+            raise Fail(f"HTTP {e.code}: {msg or e.reason}")
+    raise Fail("Google kept refusing the request; try again later")
+
+
+def access_token(name):
+    tok = _load(_path(name, "json"))
+    if not tok:
+        raise Fail("NOT_CONNECTED")
+    c = client()
+    try:
+        r = _http("POST", TOKEN, {"client_id": c["client_id"], "client_secret": c["client_secret"],
+                                  "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"}, form=True)
+    except Fail as e:
+        if "invalid_grant" in str(e) or "expired" in str(e).lower() or "revoked" in str(e).lower():
+            raise Fail("EXPIRED")
+        raise
+    return r["access_token"]
+
+
+class Gmail:
+    def __init__(self, name):
+        self.tok = access_token(name)
+
+    def call(self, method, path, data=None):
+        return _http(method, GMAIL + path, data, {"Authorization": f"Bearer {self.tok}"})
+
+    def ids(self, query, limit):
+        out, page = [], None
+        while len(out) < limit:
+            q = {"q": query, "maxResults": min(500, limit - len(out))}
+            if page:
+                q["pageToken"] = page
+            r = self.call("GET", "messages?" + urllib.parse.urlencode(q))
+            out += [m["id"] for m in r.get("messages", [])]
+            page = r.get("nextPageToken")
+            if not page:
+                break
+        return out
+
+    def headers(self, ids, names=("From", "Subject", "Date")):
+        qs = "&".join(["format=metadata"] + [f"metadataHeaders={n}" for n in names])
+
+        def one(i):
+            r = self.call("GET", f"messages/{i}?{qs}")
+            h = {x["name"]: x["value"] for x in r.get("payload", {}).get("headers", [])}
+            return i, h
+
+        with concurrent.futures.ThreadPoolExecutor(8) as ex:
+            return dict(ex.map(one, ids))
+
+    def label_id(self, name, create=False):
+        for lab in self.call("GET", "labels").get("labels", []):
+            if lab["name"].lower() == name.lower():
+                return lab["id"]
+        if not create:
+            raise Fail(f"no label named {name}")
+        return self.call("POST", "labels", {"name": name})["id"]
+
+    def modify(self, ids, add=(), remove=()):
+        for k in range(0, len(ids), 1000):
+            self.call("POST", "messages/batchModify",
+                      {"ids": ids[k:k + 1000], "addLabelIds": list(add), "removeLabelIds": list(remove)})
+
+    def trash(self, ids):
+        with concurrent.futures.ThreadPoolExecutor(8) as ex:
+            list(ex.map(lambda i: self.call("POST", f"messages/{i}/trash"), ids))
+
+
+# --- sign-in -----------------------------------------------------------------
+def cmd_auth_url(a):
+    c = client()
+    verifier = secrets.token_urlsafe(64)
+    state = secrets.token_urlsafe(16)
+    _save(_path(a.account, "pending"), {"state": state, "verifier": verifier, "at": time.time()})
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    print(AUTH + "?" + urllib.parse.urlencode({
+        "client_id": c["client_id"], "redirect_uri": REDIRECT, "response_type": "code", "scope": SCOPE,
+        "access_type": "offline", "prompt": "consent select_account", "state": state,
+        "code_challenge": challenge, "code_challenge_method": "S256"}))
+
+
+def cmd_exchange(a):
+    pend = _load(_path(a.account, "pending"))
+    if not pend:
+        raise Fail("no sign-in in progress; get a new link")
+    pasted = sys.stdin.read().strip()
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(pasted).query)
+    code = (q.get("code") or [pasted if "=" not in pasted else ""])[0]
+    if not code:
+        raise Fail("that address has no code; copy the whole address from the browser")
+    if q.get("state") and q["state"][0] != pend["state"]:
+        raise Fail("that address belongs to an older link; get a new link")
+    c = client()
+    r = _http("POST", TOKEN, {"client_id": c["client_id"], "client_secret": c["client_secret"], "code": code,
+                              "code_verifier": pend["verifier"], "redirect_uri": REDIRECT,
+                              "grant_type": "authorization_code"}, form=True)
+    if "refresh_token" not in r:
+        raise Fail("Google gave no lasting sign-in; remove Hermes at myaccount.google.com/permissions and retry")
+    if SCOPE not in r.get("scope", ""):
+        raise Fail("Gmail access was not ticked; sign in again and tick every box")
+    email = _http("GET", GMAIL + "profile", headers={"Authorization": f"Bearer {r['access_token']}"})["emailAddress"]
+    _save(_path(a.account, "json"), {"refresh_token": r["refresh_token"], "email": email, "connected": int(time.time())})
+    os.remove(_path(a.account, "pending"))
+    print(f"CONNECTED {email}")
+
+
+def cmd_status(a):
+    tok = _load(_path(a.account, "json"))
+    if not tok:
+        print("NOT_CONNECTED")
+        return
+    try:
+        Gmail(a.account)
+        print(f"CONNECTED {tok.get('email', '')}")
+    except Fail as e:
+        print(str(e) if str(e) in ("EXPIRED", "NO_CLIENT") else f"ERROR {e}")
+
+
+def cmd_accounts(a):
+    if os.path.isdir(ACCOUNTS):
+        for f in sorted(os.listdir(ACCOUNTS)):
+            if f.endswith(".json") and NAME.match(f[:-5]):
+                print(f[:-5])
+
+
+def cmd_remove(a):
+    for ext in ("json", "pending"):
+        try:
+            os.remove(_path(a.account, ext))
+        except FileNotFoundError:
+            pass
+    print(f"REMOVED {a.account}")
+
+
+# --- Gmail -------------------------------------------------------------------
+def cmd_count(a):
+    n = len(Gmail(a.account).ids(a.query, 100000))
+    print(f"{n}{'+' if n >= 100000 else ''} messages match: {a.query}")
+
+
+def cmd_senders(a):
+    g = Gmail(a.account)
+    ids = g.ids(a.query or "in:inbox", a.max)
+    who = Counter(h.get("From", "?") for h in g.headers(ids, ("From",)).values())
+    print(f"Top senders in {len(ids)} messages matching: {a.query or 'in:inbox'}")
+    for sender, n in who.most_common(40):
+        print(f"{n:6}  {sender}")
+
+
+def cmd_search(a):
+    g = Gmail(a.account)
+    ids = g.ids(a.query, a.max)
+    for i, h in g.headers(ids).items():
+        print(f"{h.get('Date', '')[:25]:25}  {h.get('From', '')[:40]:40}  {h.get('Subject', '')[:80]}")
+    print(f"({len(ids)} shown)")
+
+
+def cmd_labels(a):
+    for lab in sorted(Gmail(a.account).call("GET", "labels").get("labels", []), key=lambda x: x["name"]):
+        print(lab["name"])
+
+
+def _change(a, verb, run):
+    g = Gmail(a.account)
+    ids = g.ids(a.query, a.limit)
+    if not ids:
+        print(f"Nothing matches: {a.query}")
+        return
+    if not a.yes:
+        print(f"Would {verb} {len(ids)} messages matching: {a.query}"
+              f"{' (limit reached; run again for more)' if len(ids) >= a.limit else ''}. Examples:")
+        for h in list(g.headers(ids[:5], ("From", "Subject")).values()):
+            print(f"  {h.get('From', '')[:40]:40}  {h.get('Subject', '')[:70]}")
+        print("Nothing changed. Run again with --yes once the owner has agreed.")
+        return
+    run(g, ids)
+    print(f"Done: {verb} {len(ids)} messages matching: {a.query}")
+
+
+def cmd_archive(a):
+    _change(a, "archive", lambda g, ids: g.modify(ids, remove=["INBOX"]))
+
+
+def cmd_trash(a):
+    _change(a, "move to Trash", lambda g, ids: g.trash(ids))
+
+
+def cmd_label(a):
+    _change(a, f"label '{a.name}'", lambda g, ids: g.modify(ids, add=[g.label_id(a.name, create=True)]))
+
+
+# --- skill for Hermes ----------------------------------------------------------
+SKILL_TEXT = """---
+name: gmail-accounts
+description: Read and tidy the Gmail of other people the owner has connected (for example mum), one sign-in per person. Use when a request names someone else's Gmail; the owner's own Gmail and Calendar stay with google-workspace.
+---
+
+# Gmail for other people's accounts
+
+Connected people: `python /opt/data/bin/hermes-google accounts`. If the person is not listed, tell the owner to run
+setup-hermes.sh and choose Google > Connect account with that person's short name; they sign in themselves.
+
+Every command takes `--account <name>` and a Gmail search (`--query`), the same syntax as the Gmail search box:
+`category:promotions older_than:1y`, `from:shop.com`, `is:unread older_than:2y`, `larger:10M`, `has:attachment`.
+
+- Who fills the inbox: `python /opt/data/bin/hermes-google senders --account mum --query "in:inbox" --max 500`
+- How many match: `python /opt/data/bin/hermes-google count --account mum --query "category:promotions older_than:1y"`
+- Look first: `python /opt/data/bin/hermes-google search --account mum --query "..." --max 25`
+- Tidy: `archive` (out of the inbox, still searchable), `label --name <Label>`, `trash` (Trash keeps mail 30 days).
+
+Rules:
+1. Never change mail without the owner's yes for that exact search. Run the command without `--yes` first: it only
+   reports the count and examples. Show those, ask, and only then repeat it with `--yes`.
+2. Prefer archive over trash. Never trash anything from people (family, banks, government, doctors, receipts) unless
+   asked by name.
+3. Work in batches (`--limit 500`, the default) and report what changed after each one.
+4. Nothing here deletes permanently; mail in Trash comes back with "Move to inbox" for 30 days.
+
+Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
+propose one search per group with its count, and apply only the groups the owner approves.
+"""
+
+
+def cmd_install_skill(a):
+    os.makedirs(os.path.dirname(SKILL), exist_ok=True)
+    with open(SKILL, "w") as f:
+        f.write(SKILL_TEXT)
+    print(f"SKILL {SKILL}")
+
+
+def main(argv):
+    import argparse
+    p = argparse.ArgumentParser(prog="hermes-google")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    simple = {"accounts": cmd_accounts, "install-skill": cmd_install_skill}
+    named = {"status": cmd_status, "auth-url": cmd_auth_url, "exchange": cmd_exchange, "remove": cmd_remove,
+             "labels": cmd_labels}
+    for n in simple:
+        sub.add_parser(n)
+    for n in named:
+        sub.add_parser(n).add_argument("--account", required=True)
+    for n, req in (("count", True), ("search", True), ("senders", False)):
+        s = sub.add_parser(n)
+        s.add_argument("--account", required=True)
+        s.add_argument("--query", required=req, default="")
+        s.add_argument("--max", type=int, default=500 if n == "senders" else 25)
+    for n in ("archive", "trash", "label"):
+        s = sub.add_parser(n)
+        s.add_argument("--account", required=True)
+        s.add_argument("--query", required=True)
+        s.add_argument("--limit", type=int, default=500)
+        s.add_argument("--yes", action="store_true")
+        if n == "label":
+            s.add_argument("--name", required=True)
+    a = p.parse_args(argv)
+    funcs = {**simple, **named, "count": cmd_count, "search": cmd_search, "senders": cmd_senders,
+             "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label}
+    try:
+        funcs[a.cmd](a)
+    except Fail as e:
+        print(str(e) if str(e) in ("NOT_CONNECTED", "EXPIRED", "NO_CLIENT") else f"ERROR {e}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
