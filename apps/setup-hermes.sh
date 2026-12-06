@@ -2112,7 +2112,7 @@ main_menu() {
         Outlook)            outlook_menu ;;
         GitHub)             github_menu ;;
         "Web dashboard")    action_dashboard ;;
-        "Browser sandbox")  run_sandbox ;;
+        "Browser sandbox")  run_sandbox || { (( $? == 20 )) && main_menu; } ;;
         Backups)            backups_menu ;;
         Reinstall)          action_install ;;
         Uninstall)          action_uninstall ;;

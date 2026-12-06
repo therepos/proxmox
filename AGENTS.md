@@ -68,6 +68,7 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   Never draw a title by hand (`echo` plus a `====` line; lint checks).
   A supporting script started from a menu choice is run with `MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM"`, so its
   first banner replaces the caller's "Title > Choice" banner instead of adding a second title.
+  Its Back exits 20 and the caller shows its own menu again (`hermes-llm.sh`, `hermes-sandbox.sh`).
   When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`,
   so the result is the last thing on screen. A banner inside an action is a plain heading.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.

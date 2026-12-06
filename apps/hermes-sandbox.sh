@@ -7,6 +7,8 @@
 #   hermes-sandbox.sh            menu
 #   hermes-sandbox.sh install    install, or repair an existing sandbox
 #   hermes-sandbox.sh uninstall  delete the sandbox (asks first)
+# Note:
+#   Exits 20 on Back.
 # =============================================================================
 
 set -euo pipefail
@@ -314,11 +316,17 @@ detect_hermes_soft() {
 
 hermes_env() { [[ -n "$CTID" ]] && pct exec "$CTID" -- sed -n "s/^$1=//p" "${HERMES_DATA}/.env" 2>/dev/null | head -1; }
 
+# Sandbox address: cloud-init's, else the one Hermes uses (a hand-built sandbox has no cloud-init).
+sb_addr() {
+    local ip; ip="$(vm_ip "$1")"
+    [[ -n "$ip" ]] || ip="$(hermes_env TERMINAL_SSH_HOST || true)"
+    echo "$ip"
+}
+
 # Fills settings from an existing sandbox; a hand-built one has no cloud-init, so fall back to Hermes' settings.
 load_existing() {
     VMID="$1"
-    SB_IP="$(vm_ip "$VMID")"; VM_USER="$(vm_user "$VMID")"
-    [[ -n "$SB_IP" ]] || SB_IP="$(hermes_env TERMINAL_SSH_HOST || true)"
+    SB_IP="$(sb_addr "$VMID")"; VM_USER="$(vm_user "$VMID")"
     [[ -n "$VM_USER" ]] || VM_USER="$(hermes_env TERMINAL_SSH_USER || true)"
     [[ -n "$SB_IP" && -n "$VM_USER" ]]
 }
@@ -938,10 +946,11 @@ case "${1:-}" in
     uninstall) action_uninstall; exit 0 ;;
 esac
 
+detect_hermes_soft
 while true; do
     banner "Hermes Sandbox"
     id="$(find_vmid)"
-    if [[ -n "$id" ]]; then ok "Installed: VM $id at $(vm_ip "$id")"
+    if [[ -n "$id" ]]; then ip="$(sb_addr "$id")"; ok "Installed: VM ${id}${ip:+ at $ip}"
     else info "Not installed. Gives Hermes its own computer for web browsing, cut off from your LAN."; fi
     menu "Install|create the sandbox, or repair it" "Status|run the self-test" "Guide|IPs, login, Telegram tests" \
         "Reset|roll the sandbox back to fresh" "Disconnect|Hermes stops using the sandbox" \
@@ -953,6 +962,6 @@ while true; do
         Reset)      action_reset ;;
         Disconnect) action_disconnect ;;
         Uninstall)  action_uninstall ;;
-        Back)       exit 0 ;;
+        Back)       exit 20 ;;  # setup-hermes.sh shows its menu again
     esac
 done
