@@ -119,6 +119,12 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
+`setup-hermes.sh` > Outlook runs `/opt/data/scripts/outlook_auth.py` inside the Hermes container (Hermes writes that
+script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
+names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
+`setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
+waits for the sign-in (device-code flow, so nothing has to reach the container).
+
 `setup-hermes.sh` > Models > Local model runs the latest `setup-llama.sh` inside the GPU VM through the QEMU guest agent
 (systemd unit `hermes-llama`), so `setup-llama.sh` updates on its own. Keep its interface or change both together:
 `install -y` runs unattended and exits 10 when the VM needs a reboot (setup-hermes restarts it and runs again),
