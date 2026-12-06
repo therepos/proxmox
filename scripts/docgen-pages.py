@@ -2,7 +2,7 @@
 # Purpose: Build the GitHub Pages script page from each script's lines 2-4
 # =============================================================================
 # Usage:
-#   python3 scripts/docgen-pages.py [out_dir]   write index.html (default: _site)
+#   python3 scripts/docgen-pages.py [out_dir]   write index.html and github-app.html (default: _site)
 # =============================================================================
 
 import html
@@ -156,6 +156,79 @@ document.getElementById('q').addEventListener('input',function(e){
 def section(title, rows):
     return '<section><h2>{}</h2><div class="list">\n{}\n</div></section>'.format(title, rows) if rows else ''
 
+# Step page for setup-hermes.sh > GitHub > Connect app: posts a GitHub App manifest
+# (GitHub only accepts it from a form) and shows the returned code to paste back.
+GITHUB_APP_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Hermes GitHub App</title>
+<style>
+:root{--bg:#f6f6f4;--card:#fff;--text:#1f1f1e;--muted:#6b6a66;--line:#e2e1dc;--ok:#2e7d32}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1c1b;--card:#262624;--text:#ecebe6;--muted:#a3a29c;--line:#3a3a37;--ok:#7bc47f}}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:2rem 1rem}
+h1{font-size:22px;font-weight:600;margin:0 0 .5rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:1rem 0}
+.muted{color:var(--muted)}
+ul{margin:.5rem 0 0;padding-left:1.2rem}
+button{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid var(--line);background:var(--text);color:var(--bg);cursor:pointer}
+code{display:block;font-size:20px;letter-spacing:.04em;word-break:break-all;padding:12px;border:1px dashed var(--line);border-radius:8px;margin:.5rem 0}
+.done{background:var(--ok);border-color:var(--ok)}
+</style>
+</head>
+<body>
+<main>
+<h1>Hermes GitHub App</h1>
+<div id="create" hidden>
+<p>This creates a GitHub App on your account so Hermes works under its own name (<b>name[bot]</b>) instead of yours.</p>
+<div class="card"><b>What it may do</b>
+<ul><li>Read and write code, pull requests, issues and workflow files</li>
+<li>Read CI results</li>
+<li>No admin rights: it cannot change repository rules or settings</li></ul>
+<p class="muted">You choose which repositories it can reach in the next step. With the "protect main" rule it can open pull requests but not merge them.</p></div>
+<form id="f" method="post"><input type="hidden" name="manifest" id="manifest">
+<button type="submit">Create on GitHub</button></form>
+<p class="muted">GitHub shows the app name; change it if it is taken, then click Create GitHub App.</p>
+</div>
+<div id="back" hidden>
+<p>App created. Copy this code into the Proxmox terminal:</p>
+<code id="code"></code>
+<button id="cp">Copy code</button>
+<p class="muted">It works once and expires in one hour.</p>
+</div>
+</main>
+<script>
+var q=new URLSearchParams(location.search), code=q.get('code');
+if (code) {
+  document.getElementById('back').hidden=false;
+  document.getElementById('code').textContent=code;
+  history.replaceState(null,'',location.pathname);
+  document.getElementById('cp').onclick=function(){
+    var b=this, done=function(){ b.textContent='Copied'; b.classList.add('done'); };
+    if (navigator.clipboard) navigator.clipboard.writeText(code).then(done); else done();
+  };
+} else {
+  var owner=(q.get('owner')||'').replace(/[^A-Za-z0-9-]/g,''), name=(q.get('name')||'hermes-agent').replace(/[^A-Za-z0-9-]/g,'');
+  var home=owner ? 'https://github.com/'+owner : '{repo}';
+  document.getElementById('manifest').value=JSON.stringify({
+    name:name, url:home, description:'Hermes Agent: works on branches and pull requests.',
+    hook_attributes:{url:home, active:false},
+    redirect_url:location.origin+location.pathname, public:false,
+    default_permissions:{contents:'write', pull_requests:'write', issues:'write', workflows:'write',
+                         actions:'read', checks:'read', statuses:'read', metadata:'read'},
+    default_events:[]
+  });
+  document.getElementById('f').action='https://github.com/settings/apps/new';
+  document.getElementById('create').hidden=false;
+}
+</script>
+</body>
+</html>
+"""
+
 def generate_html():
     page = (PAGE.replace('{title}', 'Proxmox Scripts')
                 .replace('{hint}', ICON_COPY + ' Copy the command, paste it into the Proxmox shell and press Enter. '
@@ -166,6 +239,8 @@ def generate_html():
                 .replace('{repo}', REPO_URL))
     with open(OUTPUT_HTML, 'w') as out:
         out.write(page)
+    with open(os.path.join(OUT_DIR, 'github-app.html'), 'w') as out:
+        out.write(GITHUB_APP_HTML.replace('{repo}', REPO_URL))
 
 if __name__ == "__main__":
     os.makedirs(OUT_DIR, exist_ok=True)

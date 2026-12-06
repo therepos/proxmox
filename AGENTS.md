@@ -125,6 +125,16 @@ names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONN
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
 waits for the sign-in (device-code flow, so nothing has to reach the container).
 
+`setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
+ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
+owner. The script embeds the container helper `/opt/data/bin/hermes-github` (heredoc `HERMES_GITHUB_PY`) and rewrites it
+on each GitHub action; it mints installation tokens for the `gh` wrapper and git, and never prints secrets. Connect app
+links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts the app manifest
+(GitHub only takes it from a form) and shows the returned code; the helper exchanges it inside the container, so the
+private key never touches the host. The app has no Administration permission, so Protect repos asks for a short-lived
+owner token on stdin, uses it once and never saves it. Private repos on the free plan cannot have rulesets: leave them
+out of the app.
+
 `setup-hermes.sh` > Models > Local model runs the latest `setup-llama.sh` inside the GPU VM through the QEMU guest agent
 (systemd unit `hermes-llama`), so `setup-llama.sh` updates on its own. Keep its interface or change both together:
 `install -y` runs unattended and exits 10 when the VM needs a reboot (setup-hermes restarts it and runs again),
