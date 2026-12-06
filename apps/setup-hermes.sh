@@ -105,6 +105,10 @@ step() {
 # >>> menu
 declare -gA _MENU_LAST=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
+# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
+# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
+unset MENU_ROW MENU_FROM
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 _menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
 # On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
@@ -516,7 +520,7 @@ sandbox_vmid() { qm list 2>/dev/null | awk 'NR>1 && $2 == "hermes-sb" {print $1;
 run_sandbox() {
     local src
     src=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-sandbox.sh."; return 1; }
-    bash -c "$src" hermes-sandbox.sh "$@"
+    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash -c "$src" hermes-sandbox.sh "$@"
 }
 
 # Models > Local model lives in hermes-llm.sh (keeps this script under the bootstrap's size limit).
@@ -524,7 +528,7 @@ run_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     local src rc=0
     src=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-llm.sh."; return 1; }
-    HERMES_CTID="$EXISTING_CTID" bash -c "$src" hermes-llm.sh || rc=$?
+    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash -c "$src" hermes-llm.sh || rc=$?
     if (( rc == 20 )); then models_menu; fi
     return 0
 }
