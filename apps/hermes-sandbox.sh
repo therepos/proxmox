@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by setup-hermes.sh, menu option "Browser sandbox". Not run directly.
+# Run by setup-hermes.sh, menu option "Browser". Not run directly.
 # Name: Hermes Sandbox
 # Purpose: Sandbox VM for Hermes Agent: its browser runs there, cut off from the LAN
 # =============================================================================
@@ -880,7 +880,7 @@ action_guide() {
     echo "       It takes about 5 minutes; the sandbox holds nothing worth keeping."
     echo ""
     info "Hermes dashboard password"
-    echo "       Run setup-hermes.sh and choose Web dashboard."
+    echo "       Run setup-hermes.sh and choose Dashboard."
     echo ""
 }
 
