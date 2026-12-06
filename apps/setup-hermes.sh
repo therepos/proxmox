@@ -2192,8 +2192,8 @@ google_remove() {  # google_remove <names...>
 }
 
 google_menu() {
-    # Keep the helper and its skill current for people already connected (quietly; the menu works without it).
-    if pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GO_HELPER" 2>/dev/null; then
+    # Keep the helper and its skill current once Google is set up (quietly; the menu works without it).
+    if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
         ( google_helper_ready "$EXISTING_CTID" ) >/dev/null 2>&1 || true
     fi
     while true; do

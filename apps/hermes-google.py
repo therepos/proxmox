@@ -17,13 +17,19 @@
   hermes-google label    --account N --query Q --name L [--limit 500] [--yes]
   hermes-google rules    --account N              the person's approved sorting rules (JSON)
   hermes-google rules-set --account N             save rules (JSON on stdin) once the owner has approved them
-  hermes-google organize --account N [--max 300] [--yes]   sort inbox mail by the saved rules
+  hermes-google organize --account N [--max 300] [--yes] [--explain]   sort inbox mail by the saved rules
 
+Account "you" is the owner's own Gmail through the existing google-workspace sign-in (no second sign-in).
 Without --yes, archive/trash/label/organize only report what they would change.
-Rules: {"rules": [{"label": "@Bank", "from": ["dbs.com"], "subject": [], "category": "", "archive": false}, ...]}
-  from: sender domains or addresses (subdomains match); subject: words; category: promotions/social/updates/forums.
-  Every field given must match (any value within a field); the first matching rule wins; mail no rule matches
-  stays in the inbox. archive takes the mail out of the inbox after labelling.
+Rules: {"match": "first", "sweep": false, "rules": [{"labels": ["@Bank"], "from": ["dbs.com"], "archive": false}, ...]}
+  from: sender domains or addresses (subdomains match); from_has: text anywhere in the From line (from_has_all:
+  every text); subject: words (subject_not: none of these words);
+  category: promotions/social/updates/forums/personal. Every field given must match (any value within a field).
+  archive: out of the inbox after labelling. keep: leave matching mail in the inbox, untouched.
+  match "first" (default): the first matching rule decides. "all": labels of every matching rule add up until a
+  rule with "stop". fallback: rules tried only when nothing else matched. any: matches everything (a deliberate
+  catch-all; only when the owner asks for one). sweep: also archive inbox mail that already carries an archiving
+  label. Mail no rule matches stays in the inbox.
 Uses the Google app of Hermes' own google-workspace sign-in (google_client_secret.json).
 """
 import base64
@@ -122,11 +128,32 @@ def _http(method, url, data=None, headers=None, form=False):
     raise Fail("Google kept refusing the request; try again later")
 
 
-def access_token(name):
-    tok = _load(_path(name, "json"))
-    if not tok:
+OWN = "you"  # the owner's Gmail: the google-workspace skill's sign-in, used as it is
+OWN_TOKEN = os.path.join(DATA, "google_token.json")
+GMAIL_SCOPES = (SCOPE, "https://mail.google.com/")
+
+
+def _own():
+    tok = _load(OWN_TOKEN)
+    if not tok or not tok.get("refresh_token"):
         raise Fail("NOT_CONNECTED")
-    c = client()
+    scopes = tok.get("scopes") or tok.get("scope") or []
+    scopes = scopes.split() if isinstance(scopes, str) else scopes
+    if scopes and not any(x in scopes for x in GMAIL_SCOPES):
+        raise Fail("your Google sign-in has no permission to change Gmail; reconnect it (Google > Connect account)")
+    return tok
+
+
+def access_token(name):
+    if name == OWN:
+        tok = _own()
+        c = {"client_id": tok.get("client_id") or client()["client_id"],
+             "client_secret": tok.get("client_secret") or client()["client_secret"]}
+    else:
+        tok = _load(_path(name, "json"))
+        if not tok:
+            raise Fail("NOT_CONNECTED")
+        c = client()
     try:
         r = _http("POST", TOKEN, {"client_id": c["client_id"], "client_secret": c["client_secret"],
                                   "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"}, form=True)
@@ -187,7 +214,13 @@ class Gmail:
 
 
 # --- sign-in -----------------------------------------------------------------
+def _not_own(a):
+    if a.account == OWN:
+        raise Fail("your own Google sign-in is managed in setup-hermes.sh: Google > Connect account, then Enter")
+
+
 def cmd_auth_url(a):
+    _not_own(a)
     c = client()
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(16)
@@ -200,6 +233,7 @@ def cmd_auth_url(a):
 
 
 def cmd_exchange(a):
+    _not_own(a)
     pend = _load(_path(a.account, "pending"))
     if not pend:
         raise Fail("no sign-in in progress; get a new link")
@@ -225,6 +259,13 @@ def cmd_exchange(a):
 
 
 def cmd_status(a):
+    if a.account == OWN:
+        try:
+            g = Gmail(OWN)
+            print(f"CONNECTED {g.call('GET', 'profile').get('emailAddress', '')}")
+        except Fail as e:
+            print(str(e) if str(e) in ("NOT_CONNECTED", "EXPIRED", "NO_CLIENT") else f"ERROR {e}")
+        return
     tok = _load(_path(a.account, "json"))
     if not tok:
         print("NOT_CONNECTED")
@@ -244,6 +285,7 @@ def cmd_accounts(a):
 
 
 def cmd_remove(a):
+    _not_own(a)
     for ext in ("json", "pending", "rules"):
         try:
             os.remove(_path(a.account, ext))
@@ -311,25 +353,33 @@ def cmd_label(a):
 
 # --- rules-based sorting -------------------------------------------------------
 CATEGORIES = ("promotions", "social", "updates", "forums", "personal")
+LISTS = ("from", "from_has", "from_has_all", "subject", "subject_not")
 
 
 def _validate(data):
     if not isinstance(data, dict) or not isinstance(data.get("rules"), list) or not data["rules"]:
         raise Fail('rules must be {"rules": [ ... ]} with at least one rule')
+    mode = str(data.get("match", "first")).lower()
+    if mode not in ("first", "all"):
+        raise Fail('match must be "first" or "all"')
     clean = []
     for n, r in enumerate(data["rules"], 1):
-        if not isinstance(r, dict) or not str(r.get("label", "")).strip():
-            raise Fail(f"rule {n} has no label")
-        frm = [str(x).lower().strip() for x in r.get("from", []) if str(x).strip()]
-        subj = [str(x).lower().strip() for x in r.get("subject", []) if str(x).strip()]
+        if not isinstance(r, dict):
+            raise Fail(f"rule {n} is not an object")
+        labels = r.get("labels", [r["label"]] if r.get("label") else [])
+        labels = [str(x).strip() for x in (labels if isinstance(labels, list) else [labels]) if str(x).strip()]
+        c = {k: [str(x).lower().strip() for x in r.get(k, []) if str(x).strip()] for k in LISTS}
         cat = str(r.get("category", "")).lower().strip()
+        keep, anything = bool(r.get("keep")), bool(r.get("any"))
         if cat and cat not in CATEGORIES:
             raise Fail(f"rule {n}: category must be one of {', '.join(CATEGORIES)}")
-        if not (frm or subj or cat):
-            raise Fail(f"rule {n} matches everything; give it from, subject or category")
-        clean.append({"label": str(r["label"]).strip(), "from": frm, "subject": subj, "category": cat,
-                      "archive": bool(r.get("archive", False))})
-    return {"rules": clean}
+        if keep == bool(labels):
+            raise Fail(f"rule {n} needs labels, or \"keep\": true to leave mail in the inbox (not both)")
+        if not (any(c.values()) or cat or anything):
+            raise Fail(f"rule {n} matches everything; give it from, subject or category, or \"any\": true on purpose")
+        clean.append({"labels": labels, **c, "category": cat, "archive": bool(r.get("archive")), "keep": keep,
+                      "stop": bool(r.get("stop")), "fallback": bool(r.get("fallback")), "any": anything})
+    return {"match": mode, "sweep": bool(data.get("sweep")), "rules": clean}
 
 
 def _sender(frm):
@@ -338,15 +388,47 @@ def _sender(frm):
 
 
 def match(rule, frm, subject, gmail_labels):
+    if rule["any"]:
+        return True
     addr = _sender(frm)
     dom = addr.split("@", 1)[-1]
     if rule["from"] and not any(addr == f or dom == f or dom.endswith("." + f) for f in rule["from"]):
         return False
+    if rule["from_has"] and not any(w in frm.lower() for w in rule["from_has"]):
+        return False
+    if rule["from_has_all"] and not all(w in frm.lower() for w in rule["from_has_all"]):
+        return False
     if rule["subject"] and not any(w in subject.lower() for w in rule["subject"]):
+        return False
+    if rule["subject_not"] and any(w in subject.lower() for w in rule["subject_not"]):
         return False
     if rule["category"] and f"CATEGORY_{rule['category'].upper()}" not in gmail_labels:
         return False
     return True
+
+
+def decide(rs, frm, subject, gmail_labels):
+    """(labels, archive) for one message; ([], False) leaves it in the inbox untouched.
+    Rules run in order. match "first": the first matching rule decides. match "all": labels of every matching rule
+    add up until a rule with "stop". "keep" leaves the mail alone when it matches before any label. Rules marked
+    "fallback" run only when nothing else matched, first match wins."""
+    labels, archive = [], False
+    for r in (x for x in rs["rules"] if not x["fallback"]):
+        if not match(r, frm, subject, gmail_labels):
+            continue
+        if r["keep"]:
+            if not labels:
+                return [], False
+            continue
+        labels += r["labels"]
+        archive = archive or r["archive"]
+        if rs["match"] == "first" or r["stop"]:
+            break
+    if not labels:
+        for r in (x for x in rs["rules"] if x["fallback"]):
+            if match(r, frm, subject, gmail_labels):
+                return (([], False) if r["keep"] else (list(r["labels"]), r["archive"]))
+    return list(dict.fromkeys(labels)), archive
 
 
 def cmd_rules(a):
@@ -365,14 +447,13 @@ def cmd_rules_set(a):
 
 
 def cmd_organize(a):
-    rules = _load(_path(a.account, "rules"))
-    if not rules:
+    rs = _load(_path(a.account, "rules"))
+    if not rs:
         raise Fail(f"no rules saved for {a.account}; draft them from 'senders' and save with rules-set")
-    rules = _validate(rules)["rules"]
-    names = list(dict.fromkeys(r["label"] for r in rules))
+    rs = _validate(rs)
+    names = list(dict.fromkeys(x for r in rs["rules"] for x in r["labels"]))
     g = Gmail(a.account)
-    query = "in:inbox " + " ".join(f'-label:"{n}"' for n in names)
-    ids = g.ids(query, a.max)
+    ids = g.ids("in:inbox " + " ".join(f'-label:"{n}"' for n in names), a.max)
 
     def meta(i):
         r = g.call("GET", f"messages/{i}?format=metadata&metadataHeaders=From&metadataHeaders=Subject")
@@ -381,32 +462,47 @@ def cmd_organize(a):
 
     with concurrent.futures.ThreadPoolExecutor(8) as ex:
         rows = list(ex.map(meta, ids))
-    plan = {}  # (label, archive) -> ids
+    plan = {}  # (labels, archive) -> ids
     for i, frm, subj, labs in rows:
-        for r in rules:
-            if match(r, frm, subj, labs):
-                plan.setdefault((r["label"], r["archive"]), []).append(i)
-                break
+        labels, arch = decide(rs, frm, subj, labs)
+        if a.explain:
+            print(f"{', '.join(labels) + (' (archived)' if arch else '') if labels else 'stays in inbox':32}  "
+                  f"{frm[:40]:40}  {subj[:60]}")
+        if labels:
+            plan.setdefault((tuple(labels), arch), []).append(i)
+    # sweep: mail that already has an archiving label but is still in the inbox
+    swept = []
+    arch_labels = list(dict.fromkeys(x for r in rs["rules"] if r["archive"] for x in r["labels"]))
+    if rs["sweep"] and arch_labels:
+        swept = g.ids("in:inbox {" + " ".join(f'label:"{n}"' for n in arch_labels) + "}", 5000)
     sorted_n = sum(len(v) for v in plan.values())
     if not a.yes:
         print(f"Would sort {sorted_n} of {len(ids)} unsorted inbox messages for {a.account}; the rest stay in the inbox:")
-        for (lab, arch), v in sorted(plan.items(), key=lambda x: -len(x[1])):
-            print(f"  {len(v):5}  {lab}{' (archived)' if arch else ''}")
+        for (labs, arch), v in sorted(plan.items(), key=lambda x: -len(x[1])):
+            print(f"  {len(v):5}  {', '.join(labs)}{' (archived)' if arch else ''}")
+        if swept:
+            print(f"  {len(swept):5}  already labelled, still in the inbox: archived")
         print("Nothing changed. Run again with --yes once the owner has agreed.")
         return
     lab_ids = {n: g.label_id(n, create=True) for n in names}
-    for (lab, arch), v in plan.items():
-        g.modify(v, add=[lab_ids[lab]], remove=["INBOX"] if arch else [])
+    for (labs, arch), v in plan.items():
+        g.modify(v, add=[lab_ids[n] for n in labs], remove=["INBOX"] if arch else [])
+    if swept:
+        g.modify(swept, remove=["INBOX"])
     print(f"Gmail ({a.account}): Organised {sorted_n} new emails.")
 
 
 # --- skill for Hermes ----------------------------------------------------------
 SKILL_TEXT = """---
 name: gmail-accounts
-description: Read and tidy the Gmail of other people the owner has connected (for example mum), one sign-in per person. Use when a request names someone else's Gmail; the owner's own Gmail and Calendar stay with google-workspace.
+description: Sort and tidy Gmail by saved rules, for the owner (account "you") and for people the owner has connected (for example mum). Use for any request about Gmail sorting rules or labels, or about someone else's Gmail; reading the owner's mail and Calendar stay with google-workspace.
 ---
 
-# Gmail for other people's accounts
+# Gmail sorting rules, and other people's accounts
+
+Account `you` is the owner's own Gmail, through the sign-in google-workspace already has. Changing the owner's sorting
+(e.g. "file shopee under @Receipts") means editing `you`'s rules: show `rules --account you`, propose the change,
+save the whole updated list with `rules-set` only after the owner agrees, then run `organize --account you` (dry run).
 
 Connected people: `python /opt/data/bin/hermes-google accounts`. If the person is not listed, tell the owner to run
 setup-hermes.sh and choose Google > Connect account with that person's short name; they sign in themselves.
@@ -435,12 +531,14 @@ propose one search per group with its count, and apply only the groups the owner
 
 1. Draft rules from `senders` (inbox, `--max 1000`): one rule per group, e.g. banks -> `@Bank`, shops -> `@Shopping`
    with `"archive": true`, Gmail's promotions -> `{"label": "@Promos", "category": "promotions", "archive": true}`.
-   Format and matching: `python /opt/data/bin/hermes-google --help`. Keep mail from people, doctors, banks,
+   Format and matching: `python /opt/data/bin/hermes-google --help` (labels add up with "match": "all"; "keep",
+   "fallback", "any" and "sweep" exist for the owner's own style). Keep mail from people, doctors, banks,
    insurers and government in the inbox (no archive) unless the owner says otherwise. There is no catch-all: mail
    no rule matches stays in the inbox.
 2. Show the rules in plain words and ask. Save only what the owner approves:
    `python /opt/data/bin/hermes-google rules-set --account mum <<'EOF'` ... `EOF`
-3. Dry run: `python /opt/data/bin/hermes-google organize --account mum` and show the counts. Ask again.
+3. Dry run: `python /opt/data/bin/hermes-google organize --account mum` and show the counts (`--explain` lists each
+   message and where it would go). Ask again.
 4. Run it with `--yes`, then offer a daily scheduled job that runs exactly
    `python /opt/data/bin/hermes-google organize --account mum --yes` and reports its one-line result.
    Saved rules are the owner's standing yes for that command only; any new or changed rule needs asking again.
@@ -485,6 +583,7 @@ def main(argv):
     s.add_argument("--account", required=True)
     s.add_argument("--max", type=int, default=300)
     s.add_argument("--yes", action="store_true")
+    s.add_argument("--explain", action="store_true")
     a = p.parse_args(argv)
     funcs = {**simple, **named, "count": cmd_count, "search": cmd_search, "senders": cmd_senders,
              "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label, "rules": cmd_rules,

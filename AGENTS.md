@@ -139,9 +139,13 @@ installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it wr
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
 Gmail. Keep its interface or change both together: `accounts`, `status --account <n>` (`CONNECTED <email>`,
 `NOT_CONNECTED`, `EXPIRED`, `NO_CLIENT`, `ERROR ...`), `auth-url`, `exchange` (address on stdin), `remove`,
-`install-skill`, `rules`, `rules-set` (JSON on stdin), `organize`. Its Gmail commands change mail only with `--yes`,
+`install-skill`, `rules`, `rules-set` (JSON on stdin), `organize` (`--explain` lists each decision). Account `you` is
+the owner's Gmail through the skill's own sign-in (`google_token.json`, read only; needs its Gmail-modify scope), so
+the owner's sorting runs on the same engine as everyone else's (rules in `google_accounts/you.rules`). Its Gmail commands change mail only with `--yes`,
 never delete permanently (Trash), and the skill tells Hermes to show the dry run and ask first. `organize` sorts inbox
-mail by the person's saved rules (`<name>.rules`, first match wins, no catch-all: unmatched mail stays in the inbox);
+mail by the person's saved rules (`<name>.rules`; first match wins, or `"match": "all"` to add up labels with
+`stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
+mail stays in the inbox);
 approved rules are the one standing yes, for a daily `organize --yes` job. The Google menu refreshes the helper and
 skill when it opens, so existing installs get new commands.
 
