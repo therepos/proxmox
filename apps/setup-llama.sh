@@ -286,7 +286,7 @@ PRESETS=(
 )
 IFS='|' read -r _ HF_REPO MODEL_FILE_NAME MODEL_LABEL <<< "${PRESETS[0]}"
 DEFAULT_REPO="$HF_REPO"; PRESETS_DEFAULT_FILE="$MODEL_FILE_NAME"
-# Hermes asks for this name; it stays the same whichever model is loaded.
+# Name the server answers to and Hermes tells the model it is; set from the loaded file (model_slug).
 MODEL_ALIAS="local"
 # Folder of the official model, kept so existing downloads are reused.
 DEFAULT_SUBDIR="qwen3.6-35b-a3b"
@@ -538,7 +538,8 @@ step_storage() {
     restore_env; load_model_choice
     [[ -n "${LLM_PRESET:-}" ]] && use_preset "$LLM_PRESET"
     # A run by hand keeps the saved server name so Hermes keeps working; setup-hermes.sh moves it to the new one.
-    if [[ "${LLM_CALLER:-}" != "hermes" && -n "$(get_env MODEL_ALIAS)" ]]; then MODEL_ALIAS="$(get_env MODEL_ALIAS)"; fi
+    if [[ "${LLM_CALLER:-}" != "hermes" && -n "$(get_env MODEL_ALIAS)" ]]; then MODEL_ALIAS="$(get_env MODEL_ALIAS)"
+    else MODEL_ALIAS="$(model_slug "$MODEL_FILE_NAME")"; fi
     # setup-hermes.sh shows this label in Hermes's model list.
     [[ "$(get_env MODEL_LABEL)" == "$MODEL_LABEL" ]] || set_env MODEL_LABEL "$MODEL_LABEL"
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
@@ -1188,6 +1189,14 @@ fit_files() {
         echo "${name}|$(( sz / 1000000000 ))|$([[ "$name" == "$rec" ]] && echo rec)"; n=$((n + 1))
     done <<< "$files"
     (( n )) || return 3
+}
+
+# Model name from a GGUF file name, without the quantisation suffix: lower case, letters, digits, . and -.
+model_slug() {
+    local n="${1##*/}"; n="${n%.gguf}"; n="${n,,}"
+    n="$(sed -E 's/[-_.](ud-)?(i?q[0-9]+(_[a-z0-9]+)*|bf16|f16|f32|mxfp4)$//' <<< "$n")"
+    n="$(tr -c 'a-z0-9.\n-' '-' <<< "$n")"
+    echo "${n:-local}"
 }
 
 repo_from_input() { local r="${1#https://huggingface.co/}"; r="${r%%/tree/*}"; r="${r%%/blob/*}"; echo "${r%/}"; }
