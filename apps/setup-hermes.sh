@@ -1184,7 +1184,8 @@ gsetup() {  # gsetup <ctid> <setup.py args...>
 }
 
 google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavailable
-    gsetup "$1" --check 2>&1 | head -n 1 || true
+    local o; o="$(gsetup "$1" --check 2>&1 || true)"
+    grep -m1 -E '^(NOT_)?AUTHENTICATED' <<<"$o" || head -n 1 <<<"$o"
 }
 
 # Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
@@ -1700,6 +1701,7 @@ share_on() {
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
         || { echo "$out" | tail -5 | sed 's/^/       /'; warn "Restart failed."; return 1; }
     sleep 10
+    google_deps "$id" >/dev/null 2>&1 || true
     share_skill "$id" || warn "Could not write the shared-folder skill."
     if pct exec "$id" -- docker exec -u "$(hermes_uid "$id")" hermes sh -c \
         "mkdir -p ${SHARE_CT}/hermes && touch ${SHARE_CT}/hermes/.write-test && rm -f ${SHARE_CT}/hermes/.write-test" 2>/dev/null; then
@@ -1720,6 +1722,7 @@ share_off() {
     pct exec "$id" -- sed -i "\|- ${SHARE_CT}:${SHARE_CT}\$|d" "${DATA_DIR}/docker-compose.yml" 2>/dev/null || true
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
         || { echo "$out" | tail -5 | sed 's/^/       /'; warn "Restart failed."; }
+    google_deps "$id" >/dev/null 2>&1 || true
     pct exec "$id" -- docker exec hermes rm -rf "$SHARE_SKILL" 2>/dev/null || true
     share_acl "$id" "$path" off || true
     n=$(pct config "$id" | sed -n "s|^\(mp[0-9]*\): .*mp=${SHARE_CT}\(,.*\)\?$|\1|p" | head -1)
@@ -1778,6 +1781,7 @@ dash_apply() {
     out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
         || { echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
     sleep 10
+    google_deps "$ctid" >/dev/null 2>&1 || true
     if [[ -n "$DASH_ENABLE" ]]; then
         ip="$(ct_ip "$ctid")"
         ok "Dashboard is on: http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
@@ -2337,6 +2341,9 @@ google_menu() {
     if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
         ( google_helper_ready "$EXISTING_CTID" ) >/dev/null 2>&1 || true
     fi
+    # A recreated container loses the pip-installed Google libraries; put them back before checking.
+    [[ "$(google_status "$EXISTING_CTID")" == *AUTHENTICATED* ]] \
+        || google_deps "$EXISTING_CTID" >/dev/null 2>&1 || true
     while true; do
         banner "Google"
         local st; st="$(google_status "$EXISTING_CTID")"
