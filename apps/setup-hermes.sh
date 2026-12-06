@@ -1283,6 +1283,435 @@ action_outlook() {  # action_outlook [account]
     fi
 }
 
+# --- GitHub (Hermes as a GitHub App) -----------------------------------------
+# Hermes works on GitHub as its own app (<name>[bot]) so repo rules can block it
+# from main while the owner bypasses them. The app is created from a manifest on
+# the script page (GitHub only takes it from a form); the returned code is
+# exchanged inside the container, so the private key never touches the host.
+GH_APP_PAGE="https://therepos.github.io/proxmox/github-app.html"
+GH_HELPER="/opt/data/bin/hermes-github"
+
+hgh() {  # hgh <ctid> <hermes-github args...>
+    local id="$1"; shift
+    pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data/home hermes \
+        python "$GH_HELPER" "$@"
+}
+
+github_status() { hgh "$1" status 2>&1 | head -n 1 || true; }
+
+github_ready() {  # running container with the current helper installed
+    local id="$1"
+    [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
+        || fail "Container $id is not running. Start it with: pct start $id"
+    pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \
+        sh -c "mkdir -p /opt/data/bin && umask 022 && cat > $GH_HELPER && chmod 755 $GH_HELPER" <<'HERMES_GITHUB_PY' \
+        || fail "Could not install the GitHub helper in Hermes."
+#!/usr/bin/env python3
+"""Hermes as a GitHub App: tokens, connect, protect, disconnect. Never prints secrets.
+
+  hermes-github manifest <code>     finish app creation (GitHub manifest code), save id + key
+  hermes-github status              one line: CONNECTED ... / NO_APP / NOT_INSTALLED ... / ERROR ...
+  hermes-github check               app, permissions, installation, repos
+  hermes-github repos               repos the app can reach: name private protected
+  hermes-github protect             admin token on stdin (used once, never saved): add 'protect main' rule
+  hermes-github disconnect          uninstall the app from the account and delete local files
+  hermes-github install-gh          download the gh CLI and put the app-token wrapper in front of it
+  hermes-github setup-git           commit as <app>[bot] and push with app tokens
+  hermes-github token               print an installation token (for the gh wrapper; do not run by hand)
+  hermes-github get                 git credential helper
+"""
+import base64, io, json, os, platform, subprocess, sys, tarfile, time, urllib.error, urllib.request
+from pathlib import Path
+
+SECRETS = Path(os.environ.get("HERMES_SECRETS", "/opt/data/secrets"))
+CONF = SECRETS / "github_app.json"
+KEY = SECRETS / "github_app.pem"
+CACHE = SECRETS / "github_app_token.json"
+API = "https://api.github.com"
+BIN = Path(os.environ.get("HERMES_BIN", "/opt/data/bin"))
+SELF = BIN / "hermes-github"
+WRAPPER = """#!/bin/sh
+# gh as Hermes' GitHub App (setup-hermes.sh > GitHub). Token minted per call, cached ~1h.
+GH_TOKEN="$(%s token)" || { echo "gh: GitHub App not connected (setup-hermes.sh > GitHub)" >&2; exit 1; }
+export GH_TOKEN
+exec %s "$@"
+"""
+RULESET = "protect main"
+RULESET_BODY = {
+    "name": RULESET, "target": "branch", "enforcement": "active",
+    "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+    "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
+              {"type": "pull_request", "parameters": {
+                  "required_approving_review_count": 1, "dismiss_stale_reviews_on_push": False,
+                  "require_code_owner_review": False, "require_last_push_approval": False,
+                  "required_review_thread_resolution": False}}],
+}
+
+
+def _write_private(path, text):
+    SECRETS.mkdir(mode=0o700, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def b64(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def conf():
+    return json.loads(CONF.read_text())
+
+
+def app_jwt():
+    now = int(time.time())
+    head = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    body = b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(conf()["app_id"])}).encode())
+    msg = f"{head}.{body}".encode()
+    sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(KEY)], input=msg,
+                         capture_output=True, check=True).stdout
+    return f"{head}.{body}.{b64(sig)}"
+
+
+def api(method, path, auth=None, body=None):
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if auth:
+        headers["Authorization"] = auth
+    req = urllib.request.Request(API + path, method=method, headers=headers,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+        return json.loads(raw) if raw else {}
+
+
+def installation_id(jwt, refresh=False):
+    c = conf()
+    if c.get("installation_id") and not refresh:
+        return c["installation_id"]
+    insts = api("GET", "/app/installations", f"Bearer {jwt}")
+    if not insts:
+        return None
+    c["installation_id"] = insts[0]["id"]
+    _write_private(CONF, json.dumps(c))
+    return c["installation_id"]
+
+
+def token():
+    if CACHE.exists():
+        c = json.loads(CACHE.read_text())
+        if c.get("exp", 0) - 300 > time.time():
+            return c["token"]
+    jwt = app_jwt()
+    iid = installation_id(jwt)
+    if not iid:
+        raise SystemExit("NOT_INSTALLED: the GitHub App is not installed on any repository yet")
+    try:
+        t = api("POST", f"/app/installations/{iid}/access_tokens", f"Bearer {jwt}")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        iid = installation_id(jwt, refresh=True)  # reinstalled: new installation id
+        if not iid:
+            raise SystemExit("NOT_INSTALLED: the GitHub App is not installed on any repository yet")
+        t = api("POST", f"/app/installations/{iid}/access_tokens", f"Bearer {jwt}")
+    exp = time.mktime(time.strptime(t["expires_at"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    _write_private(CACHE, json.dumps({"token": t["token"], "exp": exp}))
+    return t["token"]
+
+
+def repos():
+    out, page = [], 1
+    while True:
+        r = api("GET", f"/installation/repositories?per_page=100&page={page}", f"token {token()}")
+        out += r["repositories"]
+        if len(out) >= r["total_count"] or not r["repositories"]:
+            return out
+        page += 1
+
+
+def protected(full_name, tok):
+    try:
+        rs = api("GET", f"/repos/{full_name}/rulesets", f"token {tok}")
+    except urllib.error.HTTPError:
+        return False
+    return any(r.get("name") == RULESET and r.get("enforcement") == "active" for r in rs)
+
+
+def cmd_manifest(code):
+    try:
+        a = api("POST", f"/app-manifests/{code.strip()}/conversions")
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"GitHub refused the code ({e.code}). It lasts one hour and works once; start again.")
+    _write_private(KEY, a["pem"])
+    _write_private(CONF, json.dumps({"app_id": a["id"], "app_slug": a["slug"], "owner": a["owner"]["login"]}))
+    if CACHE.exists():
+        CACHE.unlink()
+    print(f"{a['slug']} {a['owner']['login']}")
+
+
+def cmd_status():
+    if not CONF.exists() or not KEY.exists():
+        print("NO_APP: no GitHub App connected")
+        return 2
+    try:
+        c = conf()
+        if not installation_id(app_jwt(), refresh=True):
+            print(f"NOT_INSTALLED: {c['app_slug']} is not installed on any repository")
+            return 2
+        n = len(repos())
+    except urllib.error.HTTPError as e:
+        print(f"ERROR: GitHub returned {e.code}")
+        return 1
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"ERROR: {e.__class__.__name__}")
+        return 1
+    print(f"CONNECTED: {c['app_slug']}[bot], {n} repos")
+    return 0
+
+
+def cmd_check():
+    jwt = app_jwt()
+    a = api("GET", "/app", f"Bearer {jwt}")
+    print(f"App: {a['slug']} (id {a['id']}), owner {a['owner']['login']}")
+    print("Permissions: " + ", ".join(f"{k}={v}" for k, v in sorted(a["permissions"].items())))
+    iid = installation_id(jwt, refresh=True)
+    if not iid:
+        print("Installed: no")
+        return
+    inst = api("GET", f"/app/installations/{iid}", f"Bearer {jwt}")
+    print(f"Installed on: {inst['account']['login']} ({inst['repository_selection']} repositories)")
+    print(f"Repos: {len(repos())}")
+
+
+def cmd_repos():
+    tok = token()
+    for r in repos():
+        print(f"{r['name']} {'private' if r['private'] else 'public'} "
+              f"{'protected' if protected(r['full_name'], tok) else 'unprotected'}")
+
+
+def cmd_protect():
+    admin = sys.stdin.readline().strip()
+    if not admin:
+        raise SystemExit("No admin token given.")
+    tok = token()
+    done = made = 0
+    problems = []
+    for r in repos():
+        name = r["full_name"]
+        if protected(name, tok):
+            done += 1
+            continue
+        try:
+            api("POST", f"/repos/{name}/rulesets", f"token {admin}", RULESET_BODY)
+            made += 1
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode(errors="replace")
+            if "Upgrade to GitHub Pro" in msg:
+                problems.append(f"{r['name']}: private, the free plan cannot protect it. Remove it from the app.")
+            elif e.code in (401, 403, 404):
+                problems.append(f"{r['name']}: the token cannot change this repo's rules ({e.code}).")
+            else:
+                problems.append(f"{r['name']}: GitHub returned {e.code}.")
+    print(f"ADDED {made}")
+    print(f"ALREADY {done}")
+    for p in problems:
+        print(f"PROBLEM {p}")
+    return 1 if problems else 0
+
+
+def cmd_disconnect():
+    slug = ""
+    if CONF.exists() and KEY.exists():
+        slug = conf().get("app_slug", "")
+        try:
+            jwt = app_jwt()
+            iid = installation_id(jwt, refresh=True)
+            if iid:
+                api("DELETE", f"/app/installations/{iid}", f"Bearer {jwt}")
+        except (urllib.error.HTTPError, OSError, subprocess.CalledProcessError):
+            pass
+    for p in (KEY, CONF, CACHE):
+        if p.exists():
+            p.unlink()
+    print(slug)
+
+
+def cmd_install_gh():
+    BIN.mkdir(parents=True, exist_ok=True)
+    real = BIN / "gh-real"
+    if not real.exists():
+        arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine(), "amd64")
+        rel = api("GET", "/repos/cli/cli/releases/latest")
+        ver = rel["tag_name"].lstrip("v")
+        url = f"https://github.com/cli/cli/releases/download/v{ver}/gh_{ver}_linux_{arch}.tar.gz"
+        with urllib.request.urlopen(url, timeout=120) as r:
+            data = r.read()
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            member = next(m for m in t.getmembers() if m.name.endswith("/bin/gh"))
+            real.write_bytes(t.extractfile(member).read())
+        real.chmod(0o755)
+    wrapper = BIN / "gh"
+    wrapper.write_text(WRAPPER % (SELF, real))
+    wrapper.chmod(0o755)
+    print(subprocess.run([str(real), "--version"], capture_output=True, text=True).stdout.split("\n")[0])
+
+
+def _git(*args):
+    os.makedirs(os.path.expanduser("~"), exist_ok=True)
+    subprocess.run(["git", "config", "--global", *args], check=False)
+
+
+def cmd_setup_git():
+    slug = conf()["app_slug"]
+    uid = api("GET", f"/users/{slug}%5Bbot%5D")["id"]
+    _git("user.name", f"{slug}[bot]")
+    _git("user.email", f"{uid}+{slug}[bot]@users.noreply.github.com")
+    _git("--unset-all", "credential.https://github.com.helper")
+    _git("credential.https://github.com.helper", f"!{SELF}")
+    print(f"{slug}[bot]")
+
+
+def cmd_unset_git():
+    for k in ("user.name", "user.email", "credential.https://github.com.helper"):
+        _git("--unset-all", k)
+    wrapper = BIN / "gh"
+    if wrapper.exists() and "hermes-github" in wrapper.read_text(errors="replace"):
+        wrapper.unlink()
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        if cmd == "manifest" and len(sys.argv) == 3:
+            cmd_manifest(sys.argv[2])
+        elif cmd == "status":
+            sys.exit(cmd_status())
+        elif cmd == "check":
+            cmd_check()
+        elif cmd == "repos":
+            cmd_repos()
+        elif cmd == "protect":
+            sys.exit(cmd_protect())
+        elif cmd == "disconnect":
+            cmd_disconnect()
+            cmd_unset_git()
+        elif cmd == "install-gh":
+            cmd_install_gh()
+        elif cmd == "setup-git":
+            cmd_setup_git()
+        elif cmd == "token":
+            print(token())
+        elif cmd == "get":
+            req = dict(l.split("=", 1) for l in sys.stdin.read().splitlines() if "=" in l)
+            if req.get("host") == "github.com":
+                print(f"username=x-access-token\npassword={token()}")
+        elif cmd in ("store", "erase"):
+            pass
+        else:
+            sys.exit(__doc__)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"ERROR: GitHub returned {e.code}")
+HERMES_GITHUB_PY
+}
+
+action_github_connect() {
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
+    local id="$EXISTING_CTID" st owner code out slug
+    github_ready "$id"
+    st="$(github_status "$id")"
+
+    if [[ "$st" == NO_APP* ]]; then
+        read -r -p "  Your GitHub username: " owner </dev/tty
+        owner="${owner//[^A-Za-z0-9-]/}"
+        [[ -n "$owner" ]] || fail "No username given."
+        echo ""
+        banner "1. Create the app"
+        echo ""
+        echo "${GH_APP_PAGE}?owner=${owner}&name=${owner}-hermes"
+        echo ""
+        echo "  Open the link, click Create on GitHub, then Create GitHub App."
+        echo "  If the name is taken, change it on GitHub first."
+        echo "  The page then shows a code. Copy it."
+        echo ""
+        read -r -p "  Paste the code here: " code </dev/tty
+        code="${code//[^A-Za-z0-9]/}"
+        [[ -n "$code" ]] || fail "No code given. Run this option again."
+        out="$(hgh "$id" manifest "$code" 2>&1)" || fail "$out"
+        slug="${out%% *}"
+        ok "App created: ${slug}"
+        st="$(github_status "$id")"
+    fi
+
+    if [[ "$st" == NOT_INSTALLED* ]]; then
+        slug="$(hgh "$id" check 2>/dev/null | sed -n 's/^App: \([^ ]*\).*/\1/p' || true)"
+        echo ""
+        banner "2. Choose its repositories"
+        echo ""
+        echo "https://github.com/apps/${slug}/installations/new"
+        echo ""
+        echo "  Pick Only select repositories and add your public ones. A private repo"
+        echo "  on the free plan cannot get the protect-main rule, so leave it out."
+        echo ""
+        read -r -p "  Press Enter once it is installed: " _ </dev/tty
+        st="$(github_status "$id")"
+        [[ "$st" == CONNECTED* ]] || fail "Not installed yet ($st). Run this option again after installing."
+    fi
+
+    [[ "$st" == CONNECTED* ]] || fail "GitHub: $st"
+    hgh "$id" install-gh >>"$LOG_FILE" 2>&1 || fail "Could not install the gh CLI in Hermes. See $LOG_FILE"
+    hgh "$id" setup-git >>"$LOG_FILE" 2>&1 || fail "Could not set up git in Hermes. See $LOG_FILE"
+    ok "Hermes works on GitHub as ${st#CONNECTED: }"
+    info "Next: choose Protect repos so it cannot merge or push to main."
+}
+
+action_github_protect() {
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
+    local id="$EXISTING_CTID" st t out line
+    github_ready "$id"
+    st="$(github_status "$id")"
+    [[ "$st" == CONNECTED* ]] || fail "Connect the app first (GitHub: $st)."
+
+    echo "  Adds a 'protect main' rule to every repo the app can reach: changes to main"
+    echo "  need a pull request with one approval; you (repo admin) can bypass it."
+    echo ""
+    echo "  The app has no admin rights, so this needs a short-lived token of yours:"
+    echo "    1. https://github.com/settings/personal-access-tokens/new"
+    echo "    2. Expiration: 1 day. Repository access: All repositories."
+    echo "    3. Permissions: Administration -> Read and write. Generate token."
+    echo "  It is used once and never saved."
+    echo ""
+    read -r -s -p "  Paste the token (hidden): " t </dev/tty; echo ""
+    [[ -n "$t" ]] || fail "No token given."
+    out="$(printf '%s\n' "$t" | hgh "$id" protect 2>&1 || true)"
+    unset t
+    while IFS= read -r line; do
+        case "$line" in
+            "ADDED "*)   ok "Protected now: ${line#ADDED }" ;;
+            "ALREADY "*) ok "Already protected: ${line#ALREADY }" ;;
+            "PROBLEM "*) warn "${line#PROBLEM }" ;;
+            "") ;;
+            *)           warn "$line" ;;
+        esac
+    done <<<"$out"
+    info "Delete the token now: https://github.com/settings/personal-access-tokens"
+}
+
+action_github_disconnect() {
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
+    local id="$EXISTING_CTID" c slug
+    github_ready "$id"
+    read -r -p "  Remove the GitHub App from Hermes and your repos? [y/N]: " c </dev/tty
+    [[ "$c" =~ ^[Yy]$ ]] || return 0
+    slug="$(hgh "$id" disconnect 2>/dev/null || true)"
+    ok "GitHub App removed from Hermes."
+    [[ -n "$slug" ]] && info "Delete the app itself: https://github.com/settings/apps/${slug}/advanced"
+    return 0
+}
+
 action_uninstall_silent() {
     if [[ -n "$EXISTING_CTID" ]]; then
         pct stop "$EXISTING_CTID" 2>/dev/null || true
@@ -2397,6 +2826,26 @@ outlook_menu() {
     esac
 }
 
+github_menu() {
+    banner "GitHub"
+    local st=""
+    [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
+        && pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GH_HELPER" 2>/dev/null \
+        && st="$(github_status "$EXISTING_CTID")"
+    case "$st" in
+        CONNECTED*) ok "${st#CONNECTED: }" ;;
+        "")         info "Not connected" ;;
+        *)          info "${st#*: }" ;;
+    esac
+    menu "Connect app" "Protect repos" "Disconnect" "Back"
+    case "$CHOICE" in
+        "Connect app")   action_github_connect ;;
+        "Protect repos") action_github_protect ;;
+        Disconnect)      action_github_disconnect ;;
+        Back)            main_menu ;;
+    esac
+}
+
 backups_menu() {
     banner "Backups"
     if pct exec "$EXISTING_CTID" -- test -f "$GHB_CRON" 2>/dev/null; then ok "Nightly GitHub backup is on"
@@ -2427,7 +2876,7 @@ main_menu() {
     else
         warn "Stopped (CT $EXISTING_CTID). Start it with: pct start $EXISTING_CTID"
     fi
-    menu "Status" "Logs" "Update" "Models" "Telegram" "Gmail & Calendar" "Outlook" "Web dashboard" \
+    menu "Status" "Logs" "Update" "Models" "Telegram" "Gmail & Calendar" "Outlook" "GitHub" "Web dashboard" \
         "Browser sandbox" "Backups" "Reinstall" "Uninstall"
     case "$CHOICE" in
         Status)             action_status ;;
@@ -2437,6 +2886,7 @@ main_menu() {
         Telegram)           action_add_telegram ;;
         "Gmail & Calendar") google_menu ;;
         Outlook)            outlook_menu ;;
+        GitHub)             github_menu ;;
         "Web dashboard")    action_dashboard ;;
         "Browser sandbox")  run_sandbox ;;
         Backups)            backups_menu ;;
