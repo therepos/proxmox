@@ -503,6 +503,8 @@ description: Sort and tidy Gmail by saved rules, for the owner (account "you") a
 Account `you` is the owner's own Gmail, through the sign-in google-workspace already has. Changing the owner's sorting
 (e.g. "file shopee under @Receipts") means editing `you`'s rules: show `rules --account you`, propose the change,
 save the whole updated list with `rules-set` only after the owner agrees, then run `organize --account you` (dry run).
+If `/opt/data/scripts/outlook_auto_organize.py` exists, it sorts the owner's Outlook with these same `you` rules (Outlook's
+"Other" tab counts as promotions), so one `rules-set` changes both mailboxes; its dry run is `--dry-run`.
 
 Connected people: `python /opt/data/bin/hermes-google accounts`. If the person is not listed, tell the owner to run
 setup-hermes.sh and choose Google > Connect account with that person's short name; they sign in themselves.
