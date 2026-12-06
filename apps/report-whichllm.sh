@@ -111,8 +111,58 @@ retire_llmfit() {
 }
 
 # Other processes holding VRAM (e.g. llama-server) leave less room than the table assumes.
+# On the PVE host a GPU passed through to a VM is invisible: print "<vmid>|<vm name>|<gpu>" for the first one.
+passthrough_vm() {
+    [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null || return 1
+    local dev addr short gpu maps conf vmid
+    for dev in /sys/bus/pci/devices/*; do
+        [[ "$(cat "$dev/class" 2>/dev/null)" == 0x03* ]] || continue
+        case "$(cat "$dev/vendor" 2>/dev/null)" in 0x10de|0x1002) ;; *) continue ;; esac
+        addr="${dev##*/}"; short="${addr#0000:}"; short="${short%.*}"
+        gpu=$(lspci -s "$addr" 2>/dev/null | sed -e 's/^[^ ]* [^:]*: //' -e 's/.*\[\(.*\)\].*/\1/' || true)
+        maps=""
+        [[ -f /etc/pve/mapping/pci.cfg ]] && maps=$(awk -v a="$short" '
+            /^[^ \t#]/ { m=$1 } /path=/ && (index($0, "path=0000:" a) || index($0, "path=" a)) { print m }' \
+            /etc/pve/mapping/pci.cfg | sort -u || true)
+        for conf in /etc/pve/qemu-server/*.conf; do
+            [[ -f "$conf" ]] || continue
+            # Only the live config: snapshot sections start at the first [name] line.
+            awk -v a="$short" -v maps="$maps" '
+                /^\[/ { exit }
+                /^hostpci[0-9]+:/ {
+                    v=$0; sub(/^hostpci[0-9]+: */, "", v)
+                    if (index(v, "0000:" a) == 1 || index(v, a) == 1) { hit=1; exit }
+                    n=split(maps, m, "\n")
+                    for (i=1; i<=n; i++) if (m[i] != "" && match(v, "(^|,)mapping=" m[i] "(,|$)")) { hit=1; exit }
+                }
+                END { exit !hit }' "$conf" || continue
+            vmid="${conf##*/}"; vmid="${vmid%.conf}"
+            printf '%s|%s|%s\n' "$vmid" "$(awk '/^\[/ { exit } /^name:/ { print $2; exit }' "$conf")" "${gpu:-GPU at $short}"
+            return 0
+        done
+    done
+    return 1
+}
+
+# Tells where the GPU is when this machine has none; prints nothing when it has one.
+no_gpu_note() {
+    local pt
+    if pt=$(passthrough_vm); then
+        IFS='|' read -r PT_VM PT_NAME PT_GPU <<<"$pt"
+        warn "The GPU (${PT_GPU}) is passed through to VM ${PT_VM} (${PT_NAME}), so this host cannot use it."
+        echo "       To rank models for that GPU, run this script inside VM ${PT_VM}."
+        return 0
+    fi
+    return 1
+}
+
 gpu_note() {
-    command -v nvidia-smi &>/dev/null || { has_dgpu || info "No NVIDIA or AMD GPU found: ranking for CPU and RAM."; return 0; }
+    command -v nvidia-smi &>/dev/null || {
+        has_dgpu && return 0
+        no_gpu_note && { info "Ranking for this host's CPU and RAM."; return 0; }
+        info "No NVIDIA or AMD GPU found: ranking for CPU and RAM."
+        return 0
+    }
     local apps
     apps=$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null \
         | awk -F', *' '$2 > 1024 { n=$1; sub(".*/", "", n); printf "%s%s %.1f GiB", sep, n, $2/1024; sep=", " }' || true)
@@ -144,7 +194,7 @@ hw_flags() { HW=(); has_dgpu || HW=(--cpu-only); }
 cmd_best()    { hw_flags; run_whichllm "${HW[@]}" -n "$LIMIT" -c "$CONTEXT" --speed usable "$@"; }
 cmd_coding()  { hw_flags; run_whichllm "${HW[@]}" -n "$LIMIT" -c "$CONTEXT" --speed usable --profile coding "$@"; }
 cmd_fullgpu() {
-    has_dgpu || { warn "No NVIDIA or AMD GPU on this machine: no model can fit fully in VRAM."; return 0; }
+    has_dgpu || { no_gpu_note || warn "No NVIDIA or AMD GPU on this machine: no model can fit fully in VRAM."; return 0; }
     run_whichllm -n "$LIMIT" -c "$CONTEXT" --gpu-only "$@"
 }
 
