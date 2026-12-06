@@ -144,6 +144,8 @@ done
 
 # --- Menus: one keypress through the menu helper; long steps through step -----
 for f in "${APPS[@]}"; do
+    [[ "$f" == apps/report-* ]] || ! grep -qE '^\s*(echo "|hr\(\) *\{ *echo ")={5,}"' "$f" \
+        || bad "$f" "hand-made title line (====): use banner, one title per screen"
     grep -qE '^\s*echo "\s*(0\) Exit|q\) Quit)' "$f" \
         && bad "$f" "hand-written menu: use the menu helper (one keypress, no Enter)"
     grep -qE '^\s*step "' "$f" && ! grep -qx '# >>> steps' "$f" \

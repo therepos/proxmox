@@ -251,7 +251,7 @@ menu() {
 }
 # <<< menu
 
-hr() { echo "================================================================"; }
+hr() { echo "----------------------------------------------------------------"; }
 
 # Strict mode stops on any unexpected error; say so plainly instead of going quiet.
 trap 'printf "%s[FAIL]%s Stopped unexpectedly (line %s). Re-run the same command; finished steps are skipped. If it happens again, send this screen.\n" "$_CE" "$_C0" "$LINENO" >&2' ERR
@@ -1013,10 +1013,7 @@ print_connect() {
 # --- Actions -----------------------------------------------------------------
 action_install() {
     require_root; require_gpu_vm
-    echo ""
-    echo "Install / Repair"
-    hr
-    echo ""
+    banner "Install / Repair"
     info "Step 1/7  NVIDIA driver";        step_driver
     info "Step 2/7  Model storage";        step_storage
     info "Step 3/7  llama.cpp";            step_llama
