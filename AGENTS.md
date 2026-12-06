@@ -122,6 +122,11 @@ Google Drive is not offered: rclone's shared Google client is being retired and 
 `install -y` runs unattended and exits 10 when the VM needs a reboot (setup-hermes restarts it and runs again),
 settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALIAS`, `CTX`, `VISION`), and with
 `LLM_CALLER=hermes` it prints no API key.
+Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
+host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
+GGUF is chosen later in setup-llama's Model menu, which needs the GPU driver to check what fits.
+The VM's `/etc/llama/env` is the source of truth: Local model reads it from the VM and uses the host copy
+(`/mnt/sec/apps/llama/env`) only when the VM's guest agent does not answer.
 `setup-llama.sh` installs the model's vision file (mmproj) too. Step 5 tunes the split with it on the CPU, then loads
 it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays on the GPU only if the server survives
 with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets

@@ -1726,7 +1726,7 @@ llm_vm_ready() {
         echo "       In the Proxmox UI open VM $id > Console, log in and run:"
         echo "         sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
         echo "       Then run this again and choose Models > Local model."
-        return 1
+        return 3
     fi
 }
 
@@ -1745,7 +1745,7 @@ mkdir -p /var/lib/hermes-llama && printf "%s\n" "$1" > /var/lib/hermes-llama/run
 rm -f /var/lib/hermes-llama/rc; : > /var/log/hermes-llama.log
 u=$(id -nu 1000 2>/dev/null || true)
 systemd-run --unit=hermes-llama --collect --quiet -E HOME=/root -E LLM_CALLER=hermes \
-    ${3:+-E FORCE_COLOR=1} ${u:+-E SUDO_USER=$u} bash /var/lib/hermes-llama/run.sh "$2"'
+    ${3:+-E FORCE_COLOR=1} ${4:+-E LLM_PRESET=$4} ${u:+-E SUDO_USER=$u} bash /var/lib/hermes-llama/run.sh "$2"'
 # Prints the log lines after line $1, then "@@hermes <lines> <download %> <rc> <state>".
 # shellcheck disable=SC2016
 LLM_POLL='L=/var/log/hermes-llama.log
@@ -1790,7 +1790,7 @@ llm_follow() {
 llm_install() {
     local id="$1" boots=0
     while true; do
-        vm_exec "$id" bash -c "$LLM_LAUNCH" _ "$LLM_RUNNER" "$LLAMA_URL" "${FORCE_COLOR:-}" >/dev/null \
+        vm_exec "$id" bash -c "$LLM_LAUNCH" _ "$LLM_RUNNER" "$LLAMA_URL" "${FORCE_COLOR:-}" "${LLM_PRESET:-}" >/dev/null \
             || { warn "Could not start the install in VM $id."; return 1; }
         llm_follow "$id" || return 1
         case "$LLM_RC" in
@@ -1810,21 +1810,50 @@ llm_install() {
 }
 
 # Sets LLM_DATA from the GPU VM, installing the local LLM there first when it is missing.
+# Reads the local LLM settings from the VM, installing it first if needed.
+# Returns 3 when the VM cannot be reached, 1 when stopped.
 llm_from_vm() {
-    local id c
+    local id c rc=0
     llm_pick_vm || return 1
     id="$LLM_VM"
-    llm_vm_ready "$id" || return 1
+    llm_vm_ready "$id" || rc=$?
+    (( rc )) && return "$rc"
     if ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         if ! vm_exec "$id" systemctl is-active -q hermes-llama; then
             info "No local LLM in VM $id ($(vm_name "$id")) yet."
-            echo "       It runs Qwen3.6-35B-A3B on the VM's GPU: 20-40 min, 22 GB download."
+            echo "       It runs on the VM's GPU: 20-40 min, about 22 GB download."
             read -rp "  Install it now? [Y/n]: " c </dev/tty || c="n"
             [[ "$c" =~ ^[Nn] ]] && return 1
+            llm_choose_model || return 1
         fi
         llm_install "$id" || return 1
     fi
-    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
+    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 3; }
+}
+
+# Asks which model to install; sets LLM_PRESET. The list comes from setup-llama.sh.
+llm_choose_model() {
+    local src list name label rec reclabel opts=() c
+    LLM_PRESET=""
+    src="$(curl -fsSL --max-time 30 "${LLAMA_URL}?$(date +%s)" 2>/dev/null)" || return 0
+    list="$(bash -c "$src" setup-llama presets 2>/dev/null || true)"
+    [[ -n "$list" ]] || return 0
+    IFS='|' read -r rec reclabel <<<"$(head -n 1 <<<"$list")"
+    read -rp "  Model: ${reclabel} (recommended). Use it? [Y/n]: " c </dev/tty || c="y"
+    if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
+    while IFS='|' read -r name label; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
+    info "Models that run well on this setup:"
+    echo "       Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
+    menu "${opts[@]}" "Back"
+    case "$CHOICE" in
+        Back) return 1 ;;
+        *)    LLM_PRESET="$CHOICE" ;;
+    esac
+    if [[ "$LLM_PRESET" == Uncensored ]]; then
+        warn "Uncensored is a community version: it refuses less and may call tools less reliably."
+        echo "       Hermes can run commands, so text it reads (web pages, email) has more sway over it."
+    fi
+    ok "Model: ${LLM_PRESET}."
 }
 
 # Provider id for the local model: the alias's leading letters, never a built-in provider's name.
@@ -1900,8 +1929,15 @@ action_local_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     ensure_host_deps
     LLM_DATA=""
-    [[ -f "$LLM_ENV" ]] && LLM_DATA="$(cat "$LLM_ENV")"
-    [[ -n "$(llm_val LLAMA_API_KEY)" ]] || llm_from_vm || return 1
+    # The VM's settings are the source of truth; the host copy is a backup.
+    local rc=0
+    llm_from_vm || rc=$?
+    if (( rc == 3 )) && [[ -f "$LLM_ENV" ]]; then
+        warn "Using the copy of the local LLM settings saved on the host (${LLM_ENV})."
+        LLM_DATA="$(cat "$LLM_ENV")"
+    elif (( rc )); then
+        return 1
+    fi
     local key ip port model ctx base
     key="$(llm_val LLAMA_API_KEY)"; ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"
     model="$(llm_val MODEL_ALIAS)"; ctx="$(llm_val CTX)"
