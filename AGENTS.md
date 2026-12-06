@@ -14,6 +14,9 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   (`hermes-backup.sh`, `pve-nosub.sh`, `vm-disk.sh`), named after the `setup-<app>.sh` that owns it; another
   main script may call it too (`setup-vm.sh` > NVIDIA driver runs `pve-gpu.sh`). Each part is one lowercase
   word. Lint checks the names.
+- A script in `apps/` stays at or under 126000 bytes (lint): the bootstrap passes it as one argument, which Linux
+  caps at 131072 bytes. Move a large feature or embedded file out instead, e.g. `hermes-github.py`, the Python
+  helper setup-hermes downloads into the container (line 2 `# Run by setup-hermes.sh, ...`; lint checks only `.sh`).
 - A script is a main script only when users start it themselves. Host-only features belong to `setup-pve.sh`
   (`pve-*.sh`), anything that exists to serve a VM to `setup-vm.sh` (`vm-*.sh`); a script with a host side and
   a VM side detects where it runs and is offered in the menu of each side.
