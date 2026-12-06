@@ -368,6 +368,17 @@ setup_telegram() {
     banner "Step 2 of 4 - Connect Telegram"
     echo ""
     echo "  This is how you will talk to your assistant, from any device."
+    tg_steps
+    local c
+    read -p "  Set up Telegram now? [Y/n]: " c </dev/tty
+    if [[ "$c" =~ ^[Nn]$ ]]; then
+        warn "Skipping. You can add it later: run this again and choose Telegram."
+        return
+    fi
+    tg_connect
+}
+
+tg_steps() {
     echo ""
     echo "  On your phone:"
     echo "    1. Open Telegram, search for:  @BotFather"
@@ -376,13 +387,11 @@ setup_telegram() {
     echo "    4. BotFather replies with a token that looks like this:"
     echo "         123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     echo ""
-    local c
-    read -p "  Set up Telegram now? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then
-        warn "Skipping. You can add it later: run this again and choose Telegram."
-        return
-    fi
+}
 
+# Asks for the bot token, checks it, then pairs the owner's Telegram account (sets TG_TOKEN, TG_BOTNAME, TG_USERID).
+tg_connect() {
+    local c
     while :; do
         echo ""
         read -rp "  Paste the bot token: " TG_TOKEN </dev/tty
@@ -432,11 +441,11 @@ setup_telegram() {
 }
 
 setup_dashboard() {
-    banner "Step 3 of 4 - Web dashboard (optional)"
+    banner "Step 3 of 4 - Dashboard (optional)"
     echo ""
     echo "  The dashboard is a web page on your home network where you can"
     echo "  see logs, skills, memory and settings in a browser."
-    echo "  You can turn it on or off later (choose Web dashboard)."
+    echo "  You can turn it on or off later (choose Dashboard)."
     echo ""
     local c
     read -p "  Enable the web dashboard? [Y/n]: " c </dev/tty
@@ -533,9 +542,9 @@ run_sandbox() {
 run_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     local src rc=0
-    src=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-llm.sh."; return 1; }
+    src=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
     HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash -c "$src" hermes-llm.sh || rc=$?
-    if (( rc == 20 )); then menu_back; models_menu; fi
+    if (( rc == 20 )); then menu_back; fi
     return 0
 }
 
@@ -787,24 +796,59 @@ YAML
     if [[ -n "$(sandbox_vmid)" ]]; then
         # A reinstalled Hermes has a new key and maybe a new IP: reconnect the existing sandbox.
         info "Reconnecting Hermes to its sandbox..."
-        run_sandbox install || warn "Sandbox reconnect stopped. Run this again and choose Browser sandbox, then Install."
+        run_sandbox install || warn "Sandbox reconnect stopped. Run this again and choose Browser, then Install."
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
         echo "       cut off from your home network. Takes 5-10 minutes."
         local c
         read -rp "  Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
-            info "Later: run this again and choose Browser sandbox."
+            info "Later: run this again and choose Browser."
         else
-            run_sandbox install || warn "Sandbox setup stopped. Hermes works without it; run this again and choose Browser sandbox."
+            run_sandbox install || warn "Sandbox setup stopped. Hermes works without it; run this again and choose Browser."
         fi
     fi
 }
 
-action_add_telegram() {
+# Bot username of the saved token, empty when there is none or Telegram rejects it.
+tg_bot_name() {
+    local tok
+    tok=$(pct exec "$1" -- bash -c "grep -m1 '^TELEGRAM_BOT_TOKEN=' ${DATA_DIR}/data/.env 2>/dev/null | cut -d= -f2-" 2>/dev/null || true)
+    [[ -n "$tok" ]] || return 0
+    curl -fsS --max-time 10 "https://api.telegram.org/bot${tok}/getMe" 2>/dev/null | jq -r '.result.username // empty' 2>/dev/null || true
+}
+
+telegram_menu() {
+    while true; do
+        [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
+        ensure_host_deps
+        local id="$EXISTING_CTID" bot user
+        banner "Telegram"
+        bot="$(tg_bot_name "$id")"
+        user=$(pct exec "$id" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
+        if [[ -n "$bot" && -n "$user" ]]; then ok "Connected: @${bot}, only Telegram ID ${user} can use it"
+        elif [[ -n "$bot" ]]; then warn "Connected: @${bot}, but not paired, so nobody can use it. Connect bot pairs it."
+        elif pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+            warn "A bot token is saved, but Telegram does not accept it. Connect bot replaces it."
+        else info "Not connected. Telegram is how you talk to Hermes from any device."; fi
+        menu "Connect bot" "Back"
+        case "$CHOICE" in
+            "Connect bot") action_add_telegram "$bot" ;;
+            Back)          return ;;
+        esac
+    done
+}
+
+action_add_telegram() {  # action_add_telegram [current bot name]
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
     ensure_host_deps
-    setup_telegram
+    local c
+    if [[ -n "${1:-}" ]]; then
+        read -rp "  Already connected to @${1}. Connect a different bot or pair again? [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
+    fi
+    tg_steps
+    tg_connect
     [[ -z "$TG_TOKEN" ]] && { info "Nothing changed."; return; }
     PROVIDER_ENVVAR="_UNUSED_"; PROVIDER_KEY=""
     write_env "$EXISTING_CTID"
@@ -1266,6 +1310,8 @@ action_outlook() {  # action_outlook [account]
     outlook_ready "$id" || fail "Outlook is not set up in this Hermes yet. Ask Hermes on Telegram to set up Outlook mail."
 
     if [[ -z "$acct" ]]; then
+        local known; known="$(outlook_accounts "$id" | paste -sd, - | sed 's/,/, /g' || true)"
+        [[ -n "$known" ]] && echo "  Connected: ${known}. Enter one of these to reconnect it, or a new name to add someone."
         read -r -p "  Short name for this person (e.g. mum): " acct </dev/tty
         acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
     fi
@@ -1453,7 +1499,7 @@ action_uninstall() {
         warn "Hermes has a sandbox VM ($sb). It is useless without Hermes."
         local c=""
         read -rp "  Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. Remove it later: run this again and choose Browser sandbox, then Uninstall."
+        [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. Remove it later: run this again and choose Browser, then Uninstall."
     fi
     echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
     echo "  memory, skills, sessions, scheduled jobs and saved API keys."
@@ -1545,31 +1591,33 @@ dash_apply() {
 }
 
 action_dashboard() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-    local id="$EXISTING_CTID" user ip c
-    user="$(dash_user "$id")"
-    banner "Web dashboard"
-    if [[ -n "$user" ]]; then
-        ip="$(ct_ip "$id")"
-        ok "On: http://${ip:-<container-ip>}:${DASH_PORT}  (user ${user}, home network only)"
-        menu "Dashboard|[on]" "Change login" "Back"
-    else
-        info "Off. The dashboard shows logs, skills, memory and settings in a browser."
-        menu "Dashboard|[off]" "Back"
-    fi
-    case "$CHOICE" in
-        Dashboard)
-            if [[ -n "$user" ]]; then
-                read -rp "  Turn the dashboard off? [y/N]: " c </dev/tty || c=""
-                [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
-                DASH_ENABLE=""
-            else
-                DASH_ENABLE="1"; dash_login
-            fi
-            dash_apply "$id" ;;
-        "Change login") DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
-        Back)           main_menu ;;
-    esac
+    while true; do
+        [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
+        local id="$EXISTING_CTID" user ip c
+        user="$(dash_user "$id")"
+        banner "Dashboard"
+        if [[ -n "$user" ]]; then
+            ip="$(ct_ip "$id")"
+            ok "On: http://${ip:-<container-ip>}:${DASH_PORT}  (user ${user}, home network only)"
+            menu "Dashboard|[on]" "Change login" "Back"
+        else
+            info "Off. The dashboard shows logs, skills, memory and settings in a browser."
+            menu "Dashboard|[off]" "Back"
+        fi
+        case "$CHOICE" in
+            Dashboard)
+                if [[ -n "$user" ]]; then
+                    read -rp "  Turn the dashboard off? [y/N]: " c </dev/tty || c=""
+                    [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
+                    DASH_ENABLE=""
+                else
+                    DASH_ENABLE="1"; dash_login
+                fi
+                dash_apply "$id" ;;
+            "Change login") DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
+            Back)           return ;;
+        esac
+    done
 }
 
 # Status: one check per line (status only), a count, then "To fix:" steps.
@@ -1609,125 +1657,127 @@ doctor_lines() {
 }
 
 action_status() {
-    [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
-    local id="$EXISTING_CTID" ip up doc line prov model base host pname fb fbname api mark text n f
-    local -A apis=()
-    ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
-    banner "Hermes Status"
-    ip="$(ct_ip "$id")"
+    while true; do
+        [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
+        local id="$EXISTING_CTID" ip up doc line prov model base host pname fb fbname api mark text n f
+        local -A apis=()
+        ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
+        banner "Hermes Status"
+        ip="$(ct_ip "$id")"
 
-    if [[ "$(pct status "$id" 2>/dev/null)" != "status: running" ]]; then
-        st_fail "Container stopped (CT ${id})" "Container: start it with: pct start ${id}"
-        status_summary; return
-    fi
-    st_ok "Container running (CT ${id}${ip:+, ${ip}})"
-
-    up="$(pct exec "$id" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | head -n 1 || true)"
-    if [[ "$up" == Up* ]]; then st_ok "Hermes running (${up/Up /up })"
-    else st_fail "Hermes not running" "Hermes: choose Logs to see why, then Update to restart it."; status_summary; return; fi
-
-    [[ -n "${FORCE_COLOR:-}" ]] && printf '  Checking (about 20 seconds)...\r'
-    doc="$(doctor_lines "$id")"
-    [[ -n "${FORCE_COLOR:-}" ]] && printf '\033[2K'
-    while IFS=$'\t' read -r _ mark text; do
-        api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
-    done < <(grep -P '^API Connectivity\t' <<<"$doc" | grep -v 'IPv6' || true)
-
-    if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."
-    elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        st_warn "Telegram not paired" "Telegram: choose Telegram to finish pairing."
-    elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then
-        st_ok "Telegram connected"
-    else
-        st_fail "Telegram gateway not running" "Telegram: choose Logs to see why, then Update to restart Hermes."
-    fi
-
-    IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
-    fb="$(backup_model_get "$id")"
-    if [[ -n "$base" ]]; then
-        if curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
-            host="${base#*://}"; st_ok "Main model answers (${model}, local at ${host%%[:/]*})"
-        elif [[ -n "$fb" ]]; then
-            st_warn "Main model not answering (${model}, local); replies use the fallback" \
-                "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
-        else
-            st_fail "Main model not answering (${model}, local)" \
-                "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
+        if [[ "$(pct status "$id" 2>/dev/null)" != "status: running" ]]; then
+            st_fail "Container stopped (CT ${id})" "Container: start it with: pct start ${id}"
+            status_summary; return
         fi
-    else
-        pname="$(provider_name "$prov")"
-        line="${apis[${pname,,}]:-}"
-        if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
-        elif [[ "$line" == x\|* ]]; then
-            st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main model."
-        else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
-        [[ -n "$pname" ]] && unset "apis[${pname,,}]"
-    fi
+        st_ok "Container running (CT ${id}${ip:+, ${ip}})"
 
-    if [[ -n "$fb" ]]; then
-        fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
-        line="${apis[${fbname,,}]:-}"
-        if [[ "$line" == x\|* ]]; then
-            st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback model."
-        else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
-        unset "apis[${fbname,,}]"
-    elif [[ -n "$base" ]]; then
-        st_warn "No fallback model" "Fallback model: add one in Models > Fallback model, so replies work while the local model is off."
-    fi
+        up="$(pct exec "$id" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | head -n 1 || true)"
+        if [[ "$up" == Up* ]]; then st_ok "Hermes running (${up/Up /up })"
+        else st_fail "Hermes not running" "Hermes: choose Logs to see why, then Update to restart it."; status_summary; return; fi
 
-    for api in "${!apis[@]}"; do
-        line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
-        text="${line#x|}"; pname="${text%% API*}"
-        st_fail "${pname} API key rejected" \
-            "${pname} API key: replace it in Models > Main model"$'\n'"(skip if you no longer use ${pname} directly)."
+        [[ -n "${FORCE_COLOR:-}" ]] && printf '  Checking (about 20 seconds)...\r'
+        doc="$(doctor_lines "$id")"
+        [[ -n "${FORCE_COLOR:-}" ]] && printf '\033[2K'
+        while IFS=$'\t' read -r _ mark text; do
+            api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
+        done < <(grep -P '^API Connectivity\t' <<<"$doc" | grep -v 'IPv6' || true)
+
+        if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+            st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."
+        elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+            st_warn "Telegram not paired" "Telegram: choose Telegram to finish pairing."
+        elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then
+            st_ok "Telegram connected"
+        else
+            st_fail "Telegram gateway not running" "Telegram: choose Logs to see why, then Update to restart Hermes."
+        fi
+
+        IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
+        fb="$(backup_model_get "$id")"
+        if [[ -n "$base" ]]; then
+            if curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
+                host="${base#*://}"; st_ok "Main model answers (${model}, local at ${host%%[:/]*})"
+            elif [[ -n "$fb" ]]; then
+                st_warn "Main model not answering (${model}, local); replies use the fallback" \
+                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
+            else
+                st_fail "Main model not answering (${model}, local)" \
+                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
+            fi
+        else
+            pname="$(provider_name "$prov")"
+            line="${apis[${pname,,}]:-}"
+            if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
+            elif [[ "$line" == x\|* ]]; then
+                st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main model."
+            else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
+            [[ -n "$pname" ]] && unset "apis[${pname,,}]"
+        fi
+
+        if [[ -n "$fb" ]]; then
+            fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
+            line="${apis[${fbname,,}]:-}"
+            if [[ "$line" == x\|* ]]; then
+                st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback model."
+            else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
+            unset "apis[${fbname,,}]"
+        elif [[ -n "$base" ]]; then
+            st_warn "No fallback model" "Fallback model: add one in Models > Fallback model, so replies work while the local model is off."
+        fi
+
+        for api in "${!apis[@]}"; do
+            line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
+            text="${line#x|}"; pname="${text%% API*}"
+            st_fail "${pname} API key rejected" \
+                "${pname} API key: replace it in Models > Main model"$'\n'"(skip if you no longer use ${pname} directly)."
+        done
+
+        line="$(google_status "$id")"
+        if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
+        elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
+            st_fail "Google sign-in expired" "Google: sign in again in Google > Connect account."
+        fi
+
+        local jobs=0 bad=()
+        while IFS=$'\t' read -r n f; do
+            jobs=$((jobs + 1))
+            [[ -z "$f" || "${f,,}" == ok* || "${f,,}" == never* ]] || bad+=("$n")
+        done < <(hx "$id" cron list 2>/dev/null | awk '
+            /Name:/     { sub(/^.*Name: */, ""); name = $0 }
+            /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  "); print name "\t" a[2] }' || true)
+        if (( ${#bad[@]} )); then
+            st_warn "Scheduled jobs: ${jobs}, ${#bad[@]} failed (${bad[*]})" "Scheduled jobs: choose Logs to see why they failed."
+        elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
+
+        local size cfgbad
+        size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data" 2>/dev/null | awk '{print $1}' || true)"
+        cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$doc" | cut -f3 | head -n 1 || true)"
+        if [[ -n "$cfgbad" ]]; then
+            st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Full health report; Update often repairs it."
+        else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
+
+        if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
+            line="$(pct exec "$id" -- tail -n 1 "$GHB_LOG" 2>/dev/null || true)"
+            if [[ "${line,,}" == *fail* || "${line,,}" == *error* ]]; then
+                st_warn "Nightly backup failing" "Backup: check it in Backups > Nightly to GitHub."
+            else st_ok "Nightly backup to GitHub${line:+ (last: ${line:0:40})}"; fi
+        else
+            st_warn "No backup" "Backup: turn one on in Backups > Nightly to GitHub."
+        fi
+
+        local dash="off" sb
+        pct exec "$id" -- grep -q '^HERMES_DASHBOARD=1' "${DATA_DIR}/dashboard.env" 2>/dev/null \
+            && dash="http://${ip:-<container-ip>}:${DASH_PORT}"
+        sb="$(sandbox_vmid)"
+        info "Dashboard ${dash} · Sandbox ${sb:+VM }${sb:-none}"
+        status_summary
+
+        menu "Full health report" "Back"
+        case "$CHOICE" in
+            "Full health report") hx "$id" doctor 2>&1 | sed 's/^/  /' || true ;;
+            Back)                 return ;;
+        esac
     done
-
-    line="$(google_status "$id")"
-    if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
-    elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        st_fail "Google sign-in expired" "Google: sign in again in Gmail & Calendar > Connect account."
-    fi
-
-    local jobs=0 bad=()
-    while IFS=$'\t' read -r n f; do
-        jobs=$((jobs + 1))
-        [[ -z "$f" || "${f,,}" == ok* || "${f,,}" == never* ]] || bad+=("$n")
-    done < <(hx "$id" cron list 2>/dev/null | awk '
-        /Name:/     { sub(/^.*Name: */, ""); name = $0 }
-        /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  "); print name "\t" a[2] }' || true)
-    if (( ${#bad[@]} )); then
-        st_warn "Scheduled jobs: ${jobs}, ${#bad[@]} failed (${bad[*]})" "Scheduled jobs: choose Logs to see why they failed."
-    elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
-
-    local size cfgbad
-    size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data" 2>/dev/null | awk '{print $1}' || true)"
-    cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$doc" | cut -f3 | head -n 1 || true)"
-    if [[ -n "$cfgbad" ]]; then
-        st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Full health report; Update often repairs it."
-    else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
-
-    if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
-        line="$(pct exec "$id" -- tail -n 1 "$GHB_LOG" 2>/dev/null || true)"
-        if [[ "${line,,}" == *fail* || "${line,,}" == *error* ]]; then
-            st_warn "Nightly backup failing" "Backup: check it in Backups > Nightly to GitHub."
-        else st_ok "Nightly backup to GitHub${line:+ (last: ${line:0:40})}"; fi
-    else
-        st_warn "No backup" "Backup: turn one on in Backups > Nightly to GitHub."
-    fi
-
-    local dash="off" sb
-    pct exec "$id" -- grep -q '^HERMES_DASHBOARD=1' "${DATA_DIR}/dashboard.env" 2>/dev/null \
-        && dash="http://${ip:-<container-ip>}:${DASH_PORT}"
-    sb="$(sandbox_vmid)"
-    info "Dashboard ${dash} · Sandbox ${sb:+VM }${sb:-none}"
-    status_summary
-
-    menu "Full health report" "Back"
-    case "$CHOICE" in
-        "Full health report") hx "$id" doctor 2>&1 | sed 's/^/  /' || true ;;
-        Back)                 main_menu ;;
-    esac
 }
 
 status_summary() {
@@ -1900,7 +1950,7 @@ EOSH
     echo "       Terms           https://${host}/terms.html"
     echo "       Authorised domain: the root domain of ${host}"
     echo ""
-    echo "  4. Audience -> Publish app, then reconnect Google (choose Gmail & Calendar > Connect account)."
+    echo "  4. Audience -> Publish app, then reconnect Google (choose Google > Connect account)."
     echo ""
     echo "  Note: the container uses DHCP, so if its IP changes you must"
     echo "  update the Cloudflare route."
@@ -2048,82 +2098,99 @@ sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_
 
 # --- Menu --------------------------------------------------------------------
 models_menu() {
-    banner "Models"
-    local fb; fb="$(backup_model_get "$EXISTING_CTID")"
-    if [[ -n "$fb" ]]; then ok "Fallback: ${fb}"; else info "No fallback model"; fi
-    menu "Main model" "Local model" "Fallback model" "Back"
-    case "$CHOICE" in
-        "Main model")     action_change_provider ;;
-        "Local model")    run_llm ;;
-        "Fallback model") action_backup_model ;;
-        Back)             main_menu ;;
-    esac
+    while true; do
+        banner "Models"
+        local fb; fb="$(backup_model_get "$EXISTING_CTID")"
+        if [[ -n "$fb" ]]; then ok "Fallback: ${fb}"; else info "No fallback model"; fi
+        menu "Main model" "Local model" "Fallback model" "Back"
+        case "$CHOICE" in
+            "Main model")     action_change_provider ;;
+            "Local model")    run_llm ;;
+            "Fallback model") action_backup_model ;;
+            Back)             return ;;
+        esac
+    done
 }
 
 google_menu() {
-    banner "Gmail & Calendar"
-    local st; st="$(google_status "$EXISTING_CTID")"
-    info "Google: ${st:-unknown}"
-    menu "Connect account" "Consent pages" "Back"
-    case "$CHOICE" in
-        "Connect account") action_google ;;
-        "Consent pages")   action_consent_pages ;;
-        Back)              main_menu ;;
-    esac
+    while true; do
+        banner "Google"
+        local st; st="$(google_status "$EXISTING_CTID")"
+        case "$st" in
+            AUTHENTICATED*)     ok "Connected (Gmail, Calendar). One account at a time; connecting again replaces it." ;;
+            NOT_AUTHENTICATED*) info "Not connected. Gives Hermes your Gmail and Google Calendar." ;;
+            *)                  info "Google: ${st:-unknown}" ;;
+        esac
+        menu "Connect account" "Consent pages" "Back"
+        case "$CHOICE" in
+            "Connect account") action_google ;;
+            "Consent pages")   action_consent_pages ;;
+            Back)              return ;;
+        esac
+    done
 }
 
 outlook_menu() {
-    banner "Outlook"
-    local -a accts=() opts=()
-    local a
-    if outlook_ready "$EXISTING_CTID"; then
-        mapfile -t accts < <(outlook_accounts "$EXISTING_CTID")
-        if (( ${#accts[@]} )); then info "Connected: ${accts[*]}"; else info "No account connected"; fi
-    else
-        info "Not set up in this Hermes"
-    fi
-    for a in "${accts[@]}"; do opts+=("Reconnect ${a}"); done
-    menu "${opts[@]}" "Add account" "Back"
-    case "$CHOICE" in
-        "Add account") action_outlook ;;
-        Back)          main_menu ;;
-        *)             action_outlook "${CHOICE#Reconnect }" ;;
-    esac
+    while true; do
+        banner "Outlook"
+        local -a accts=() opts=()
+        local a
+        if outlook_ready "$EXISTING_CTID"; then
+            mapfile -t accts < <(outlook_accounts "$EXISTING_CTID")
+            case "${#accts[@]}" in
+                0) info "No account connected. Hermes can read and send Outlook mail for each person you add." ;;
+                1) ok "Connected: ${accts[0]}" ;;
+                *) a="${accts[*]}"; ok "Connected (${#accts[@]}): ${a// /, }" ;;
+            esac
+        else
+            info "Not set up in this Hermes"
+        fi
+        menu "Connect account" "Back"
+        case "$CHOICE" in
+            "Connect account") action_outlook ;;
+            Back)              return ;;
+        esac
+    done
 }
 
 github_menu() {
-    banner "GitHub"
-    local st=""
-    [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        && pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GH_HELPER" 2>/dev/null \
-        && st="$(github_status "$EXISTING_CTID")"
-    case "$st" in
-        CONNECTED*) ok "${st#CONNECTED: }" ;;
-        "")         info "Not connected" ;;
-        *)          info "${st#*: }" ;;
-    esac
-    menu "Connect app" "Protect repos" "Disconnect" "Back"
-    case "$CHOICE" in
-        "Connect app")   action_github_connect ;;
-        "Protect repos") action_github_protect ;;
-        Disconnect)      action_github_disconnect ;;
-        Back)            main_menu ;;
-    esac
+    while true; do
+        banner "GitHub"
+        local st=""
+        [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
+            && pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GH_HELPER" 2>/dev/null \
+            && st="$(github_status "$EXISTING_CTID")"
+        case "$st" in
+            CONNECTED*) ok "${st#CONNECTED: }" ;;
+            "")         info "Not connected" ;;
+            *)          info "${st#*: }" ;;
+        esac
+        menu "Connect app" "Protect repos" "Disconnect" "Back"
+        case "$CHOICE" in
+            "Connect app")   action_github_connect ;;
+            "Protect repos") action_github_protect ;;
+            Disconnect)      action_github_disconnect ;;
+            Back)            return ;;
+        esac
+    done
 }
 
 backups_menu() {
-    banner "Backups"
-    if pct exec "$EXISTING_CTID" -- test -f "$GHB_CRON" 2>/dev/null; then ok "Nightly GitHub backup is on"
-    else info "No nightly backup"; fi
-    menu "Save to file" "Nightly to GitHub" "Back"
-    case "$CHOICE" in
-        "Save to file")      action_backup || fail "Backup failed." ;;
-        "Nightly to GitHub") action_github_backup ;;
-        Back)                main_menu ;;
-    esac
+    while true; do
+        banner "Backups"
+        if pct exec "$EXISTING_CTID" -- test -f "$GHB_CRON" 2>/dev/null; then ok "Nightly GitHub backup is on"
+        else info "No nightly backup"; fi
+        menu "Save to file" "Nightly to GitHub" "Back"
+        case "$CHOICE" in
+            "Save to file")      action_backup || fail "Backup failed." ;;
+            "Nightly to GitHub") action_github_backup ;;
+            Back)                return ;;
+        esac
+    done
 }
 
 main_menu() {
+    EXISTING_CTID="$(find_ctid || true)"
     banner "Hermes Agent"
     if [[ -z "$EXISTING_CTID" ]]; then
         info "Not installed"
@@ -2141,23 +2208,23 @@ main_menu() {
     else
         warn "Stopped (CT $EXISTING_CTID). Start it with: pct start $EXISTING_CTID"
     fi
-    menu "Status" "Logs" "Update" "Models" "Telegram" "Gmail & Calendar" "Outlook" "GitHub" "Web dashboard" \
-        "Browser sandbox" "Backups" "Reinstall" "Uninstall"
+    menu "Status" "Logs" "Update" "Models" "Telegram" "Google" "Outlook" "GitHub" "Dashboard" \
+        "Browser" "Backups" "Reinstall" "Uninstall"
     case "$CHOICE" in
         Status)             action_status ;;
         Logs)               action_logs ;;
         Update)             action_update ;;
         Models)             models_menu ;;
-        Telegram)           action_add_telegram ;;
-        "Gmail & Calendar") google_menu ;;
+        Telegram)           telegram_menu ;;
+        Google)             google_menu ;;
         Outlook)            outlook_menu ;;
         GitHub)             github_menu ;;
-        "Web dashboard")    action_dashboard ;;
-        "Browser sandbox")  run_sandbox || { (( $? == 20 )) && { menu_back; main_menu; }; } ;;
+        Dashboard)          action_dashboard ;;
+        Browser)            run_sandbox || { [[ $? == 20 ]] && menu_back; true; } ;;
         Backups)            backups_menu ;;
         Reinstall)          action_install ;;
         Uninstall)          action_uninstall ;;
     esac
 }
 
-main_menu
+while true; do main_menu; done
