@@ -435,13 +435,18 @@ setup_dashboard() {
     banner "Step 3 of 4 - Web dashboard (optional)"
     echo ""
     echo "  The dashboard is a web page on your home network where you can"
-    echo "  see logs, skills, memory and settings in a browser. Telegram"
-    echo "  works fine without it. You can turn it on later (choose Web dashboard)."
+    echo "  see logs, skills, memory and settings in a browser."
+    echo "  You can turn it on or off later (choose Web dashboard)."
     echo ""
     local c
     read -p "  Enable the web dashboard? [Y/n]: " c </dev/tty
     if [[ "$c" =~ ^[Nn]$ ]]; then DASH_ENABLE=""; return; fi
     DASH_ENABLE="1"
+    dash_login
+    ok "Dashboard will be enabled for ${DASH_USER}."
+}
+
+dash_login() {
     read -p "  Dashboard username [admin]: " DASH_USER </dev/tty
     DASH_USER="${DASH_USER:-admin}"
     while :; do
@@ -449,7 +454,6 @@ setup_dashboard() {
         (( ${#DASH_PASS} >= 8 )) && break
         warn "Too short."
     done
-    ok "Dashboard will be enabled for ${DASH_USER}."
 }
 
 confirm_plan() {
@@ -1518,19 +1522,54 @@ action_uninstall() {
     echo ""
 }
 
-action_dashboard() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-    setup_dashboard
-    write_dashboard_env "$EXISTING_CTID"
-    pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null || fail "Restart failed."
+# Dashboard login user, empty when the dashboard is off.
+dash_user() {
+    pct exec "$1" -- sed -n 's/^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=//p' "${DATA_DIR}/dashboard.env" 2>/dev/null | head -1 || true
+}
+
+# Writes the dashboard settings and restarts Hermes with them.
+dash_apply() {
+    local ctid="$1" out ip
+    write_dashboard_env "$ctid"
+    info "Restarting Hermes..."
+    out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
+        || { echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
     sleep 10
     if [[ -n "$DASH_ENABLE" ]]; then
-        local ip; ip="$(ct_ip "$EXISTING_CTID")"
+        ip="$(ct_ip "$ctid")"
         ok "Dashboard is on: http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
-        echo "  Home network only. Do NOT expose this through Cloudflare."
+        echo "       Home network only. Do NOT expose this through Cloudflare."
     else
         ok "Dashboard is off."
     fi
+}
+
+action_dashboard() {
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
+    local id="$EXISTING_CTID" user ip c
+    user="$(dash_user "$id")"
+    banner "Web dashboard"
+    if [[ -n "$user" ]]; then
+        ip="$(ct_ip "$id")"
+        ok "On: http://${ip:-<container-ip>}:${DASH_PORT}  (user ${user}, home network only)"
+        menu "Dashboard|[on]" "Change login" "Back"
+    else
+        info "Off. The dashboard shows logs, skills, memory and settings in a browser."
+        menu "Dashboard|[off]" "Back"
+    fi
+    case "$CHOICE" in
+        Dashboard)
+            if [[ -n "$user" ]]; then
+                read -rp "  Turn the dashboard off? [y/N]: " c </dev/tty || c=""
+                [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
+                DASH_ENABLE=""
+            else
+                DASH_ENABLE="1"; dash_login
+            fi
+            dash_apply "$id" ;;
+        "Change login") DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
+        Back)           main_menu ;;
+    esac
 }
 
 # Status: one check per line (status only), a count, then "To fix:" steps.
