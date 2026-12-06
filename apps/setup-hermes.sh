@@ -1313,15 +1313,18 @@ st_ok()   { ok "$1"; ST_PASS=$((ST_PASS + 1)); }
 st_warn() { warn "$1"; ST_WARN=$((ST_WARN + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
 st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
 
-# Prints "provider<TAB>model<TAB>base_url" from the model: block of config.yaml.
+# Prints "provider<TAB>model<TAB>base_url" from config.yaml; base_url comes from providers.<provider> when model: has none.
 cfg_model() {
     pct exec "$1" -- awk '
-        /^model:/ { f = 1; next }
-        f && /^[^[:space:]]/ { exit }
-        f && $1 == "provider:" { p = $2 }
-        f && $1 == "default:"  { d = $2 }
-        f && $1 == "base_url:" { b = $2 }
-        END { gsub(/["\047]/, "", p); gsub(/["\047]/, "", d); gsub(/["\047]/, "", b); print p "\t" d "\t" b }' \
+        /^[^[:space:]#]/ { t = $1; s = "" }
+        t == "model:" && $1 == "provider:" { p = $2 }
+        t == "model:" && $1 == "default:"  { d = $2 }
+        t == "model:" && $1 == "base_url:" { b = $2 }
+        t == "providers:" && /^  [^[:space:]#]/ { s = $1; sub(/:$/, "", s) }
+        t == "providers:" && s != "" && $1 == "base_url:" { pb[s] = $2 }
+        END { gsub(/["\047]/, "", p); gsub(/["\047]/, "", d)
+              if (b == "" && (p in pb)) b = pb[p]
+              gsub(/["\047]/, "", b); print p "\t" d "\t" b }' \
         "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
 }
 
@@ -1377,7 +1380,7 @@ action_status() {
 
     IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
     fb="$(backup_model_get "$id")"
-    if [[ "$prov" == custom && -n "$base" ]]; then
+    if [[ -n "$base" ]]; then
         if curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
             host="${base#*://}"; st_ok "Main model answers (${model}, local at ${host%%[:/]*})"
         elif [[ -n "$fb" ]]; then
@@ -1404,7 +1407,7 @@ action_status() {
             st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback model."
         else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
         unset "apis[${fbname,,}]"
-    elif [[ "$prov" == custom ]]; then
+    elif [[ -n "$base" ]]; then
         st_warn "No fallback model" "Fallback model: add one in Models > Fallback model, so replies work while the local model is off."
     fi
 
@@ -1809,6 +1812,38 @@ llm_from_vm() {
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
 }
 
+# Provider id for the local model: the alias's leading letters, never a built-in provider's name.
+local_provider_id() {
+    local id="${1%%[^A-Za-z]*}"; id="${id,,}"
+    case "$id" in
+        "") id="local" ;;
+        anthropic|openai|openrouter|gemini|google|nous|xai|deepseek|mistral|minimax|kimi|moonshot|zai|custom|local|ollama)
+            id="${id}-local" ;;
+    esac
+    echo "$id"
+}
+
+# Deletes the named keys from the top-level model: block of config.yaml.
+cfg_model_unset() {
+    local ctid="$1" f="${DATA_DIR}/data/config.yaml" out; shift
+    out="$(pct exec "$ctid" -- awk -v keys="$*" '
+        BEGIN { n = split(keys, k, " "); for (i = 1; i <= n; i++) del[k[i] ":"] = 1 }
+        /^[^[:space:]#]/ { m = ($1 == "model:") }
+        m && ($1 in del) { next }
+        { print }' "$f" 2>/dev/null)" || return 0
+    [[ -n "$out" ]] || return 0
+    printf '%s\n' "$out" | pct exec "$ctid" -- bash -c 'cat > "$1"' _ "$f"
+}
+
+# True when config.yaml has providers.<id> with a base_url.
+cfg_has_provider() {
+    pct exec "$1" -- awk -v id="$2" '
+        /^[^[:space:]#]/ { t = $1; s = "" }
+        t == "providers:" && /^  [^[:space:]#]/ { s = $1; sub(/:$/, "", s) }
+        t == "providers:" && s == id && $1 == "base_url:" && $2 != "" { found = 1 }
+        END { exit !found }' "${DATA_DIR}/data/config.yaml" 2>/dev/null
+}
+
 action_local_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     ensure_host_deps
@@ -1832,15 +1867,31 @@ action_local_llm() {
     fi
     ok "Local model is online (${model})."
 
-    local ctid="$EXISTING_CTID"
+    local ctid="$EXISTING_CTID" pid pname
+    pid="$(local_provider_id "$model")"; pname="${pid^}"
     info "Pointing Hermes at it..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
-    hx "$ctid" config set model.provider custom >/dev/null 2>&1
+    # A named provider shows by name in /model instead of "Custom endpoint".
+    hx "$ctid" config set "providers.${pid}.name" "$pname" >/dev/null 2>&1
+    hx "$ctid" config set "providers.${pid}.base_url" "$base" >/dev/null 2>&1
+    hx "$ctid" config set "providers.${pid}.key_env" LLAMA_API_KEY >/dev/null 2>&1
+    hx "$ctid" config set "providers.${pid}.default_model" "$model" >/dev/null 2>&1
+    hx "$ctid" config set "providers.${pid}.context_length" "${ctx:-65536}" >/dev/null 2>&1
+    hx "$ctid" config set model.provider "$pid" >/dev/null 2>&1
     hx "$ctid" config set model.default "$model" >/dev/null 2>&1
-    hx "$ctid" config set model.base_url "$base" >/dev/null 2>&1
-    hx "$ctid" config set model.key_env LLAMA_API_KEY >/dev/null 2>&1
     hx "$ctid" config set model.context_length "${ctx:-65536}" >/dev/null 2>&1
-    ok "Hermes now uses the local model by default."
+    # model.base_url overrides the named provider; older installs set it.
+    cfg_model_unset "$ctid" base_url key_env
+    hx "$ctid" config set "model_aliases.${pid}.provider" "$pid" >/dev/null 2>&1
+    hx "$ctid" config set "model_aliases.${pid}.model" "$model" >/dev/null 2>&1
+    if ! cfg_has_provider "$ctid" "$pid"; then
+        pct exec "$ctid" -- bash -c "grep -q '^providers:' ${DATA_DIR}/data/config.yaml 2>/dev/null \
+            || printf '\nproviders:\n  %s:\n    name: %s\n    base_url: %s\n    key_env: LLAMA_API_KEY\n    default_model: %s\n    context_length: %s\n' \
+                '${pid}' '${pname}' '${base}' '${model}' '${ctx:-65536}' >> ${DATA_DIR}/data/config.yaml"
+        cfg_has_provider "$ctid" "$pid" \
+            || fail "Could not add the ${pname} provider to Hermes. Choose Logs, then run this again."
+    fi
+    ok "Hermes now uses the local model by default (${pname} in /model, or /model ${pid})."
     # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
     case "$(llm_val VISION)" in
         gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
