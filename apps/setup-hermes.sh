@@ -256,6 +256,8 @@ LLM_ENV="${LLM_ENV:-/mnt/sec/apps/llama/env}"
 LLM_SONNET="claude-sonnet-5-5"
 LLM_OPUS="claude-opus-5-5"
 GEMINI_MODEL="gemini-3.6-flash"
+OPENAI_MODEL="gpt-6.1-sol"
+OPENAI_STRONG="gpt-6-astra"
 # Fallback model: OpenRouter takes over a reply when the main model fails.
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
 
@@ -318,7 +320,7 @@ choose_provider() {
     case "$CHOICE" in
         Anthropic)  PROVIDER_LABEL="Anthropic";  PROVIDER_ENVVAR="ANTHROPIC_API_KEY";  PROVIDER_ID="anthropic";  PROVIDER_MODEL="claude-haiku-5-5" ;;
         Google)     PROVIDER_LABEL="Gemini";     PROVIDER_ENVVAR="GEMINI_API_KEY";     PROVIDER_ID="gemini";     PROVIDER_MODEL="$GEMINI_MODEL" ;;
-        OpenAI)     PROVIDER_LABEL="OpenAI";     PROVIDER_ENVVAR="OPENAI_API_KEY";     PROVIDER_ID="";           PROVIDER_MODEL="" ;;
+        OpenAI)     PROVIDER_LABEL="OpenAI";     PROVIDER_ENVVAR="OPENAI_API_KEY";     PROVIDER_ID="openai-api"; PROVIDER_MODEL="$OPENAI_MODEL" ;;
         OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="" ;;
     esac
 
@@ -339,6 +341,18 @@ choose_provider() {
             200)     ok "API key accepted." ;;
             401|403) fail "Anthropic rejected that key (HTTP $code). Copy it again and re-run." ;;
             000)     warn "Could not reach Anthropic to check. Continuing." ;;
+            *)       warn "Unexpected reply while checking key (HTTP $code). Continuing." ;;
+        esac
+    elif [[ "$PROVIDER_ENVVAR" == "OPENAI_API_KEY" ]]; then
+        info "Checking the key with OpenAI..."
+        local code
+        # The key reaches curl on stdin, never on a command line.
+        code=$(printf 'header = "Authorization: Bearer %s"\n' "$PROVIDER_KEY" | curl -s -o /dev/null -w '%{http_code}' \
+            --max-time 20 -K - https://api.openai.com/v1/models 2>/dev/null || echo 000)
+        case "$code" in
+            200)     ok "API key accepted." ;;
+            401|403) fail "OpenAI rejected that key (HTTP $code). Copy it again and re-run." ;;
+            000)     warn "Could not reach OpenAI to check. Continuing." ;;
             *)       warn "Unexpected reply while checking key (HTTP $code). Continuing." ;;
         esac
     else
@@ -1850,6 +1864,7 @@ saved_cloud_routes() {
     local names
     names="$(pct exec "$1" -- sed -nE 's/^([A-Z_]+)=.+/\1/p' "${DATA_DIR}/data/.env" 2>/dev/null || true)"
     if grep -qx ANTHROPIC_API_KEY <<<"$names"; then echo "anthropic|Anthropic|${LLM_SONNET}"; fi
+    if grep -qx OPENAI_API_KEY <<<"$names"; then echo "openai-api|OpenAI|${OPENAI_MODEL}"; fi
     if grep -qx OPENROUTER_API_KEY <<<"$names"; then echo "openrouter|OpenRouter|${BACKUP_MODEL}"; fi
     if grep -qxE 'GEMINI_API_KEY|GOOGLE_API_KEY' <<<"$names"; then echo "gemini|Google|${GEMINI_MODEL}"; fi
     return 0
@@ -1946,8 +1961,16 @@ action_local_llm() {
         hx "$ctid" config set model_aliases.opus.provider anthropic >/dev/null 2>&1
         hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS" >/dev/null 2>&1
         ok "Claude shortcuts set: /model sonnet --once (judgement), /model opus --once (hard analysis)."
-    else
-        info "No Anthropic key in Hermes, so no Claude shortcuts. Add one later: choose Models > Main model."
+    fi
+    if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        hx "$ctid" config set model_aliases.sol.provider openai-api >/dev/null 2>&1
+        hx "$ctid" config set model_aliases.sol.model "$OPENAI_MODEL" >/dev/null 2>&1
+        hx "$ctid" config set model_aliases.astra.provider openai-api >/dev/null 2>&1
+        hx "$ctid" config set model_aliases.astra.model "$OPENAI_STRONG" >/dev/null 2>&1
+        ok "OpenAI shortcuts set: /model sol --once (judgement), /model astra --once (hard analysis)."
+    fi
+    if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        info "No Anthropic or OpenAI key in Hermes, so no cloud shortcuts. Add one later: choose Models > Main model."
     fi
     local_fallback "$ctid" "$pid" "$prev"
 
@@ -1957,6 +1980,9 @@ action_local_llm() {
     echo "  Done. Hermes works on your own GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
+    fi
+    if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        echo "  In any chat, put /model sol --once or /model astra --once before a question that needs OpenAI."
     fi
     echo "  /model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main model."
     echo ""
@@ -2031,7 +2057,7 @@ action_backup_model() {
     case "$CHOICE" in
         OpenRouter) ;;
         Back) return ;;
-        Anthropic|Google)
+        Anthropic|OpenAI|Google)
             r="${routes[$CHOICE]:-}"; [[ -n "$r" ]] || return
             p="${r%%|*}"; m="${r#*|}"
             if [[ "$cur" == "${m} (${p})" ]]; then ok "Fallback already set to ${cur}. Nothing to change."; return; fi
