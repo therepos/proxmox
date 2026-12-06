@@ -126,6 +126,11 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
+`setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
+`/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
+not tool steps) and `tools.tool_search.enabled false` (local models write the deferred-tool call as text instead of
+making it, so every tool is offered directly).
+
 `setup-hermes.sh` > Shared folder bind-mounts a host folder (`/mnt/sec/media/shared` offered with `[Y/n]`, `n` asks
 for another under `/mnt`, `/media` or `/srv`, since the ACL is applied recursively) into the LXC and the
 Hermes container as `/mnt/shared` (an `mpN` entry plus one compose volume line), gives Hermes' host UID (100000 + its
