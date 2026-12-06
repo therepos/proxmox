@@ -1839,7 +1839,7 @@ llm_choose_model() {
     list="$(bash -c "$src" setup-llama presets 2>/dev/null || true)"
     [[ -n "$list" ]] || return 0
     IFS='|' read -r rec reclabel <<<"$(head -n 1 <<<"$list")"
-    read -rp "  Model: ${reclabel} (recommended). Use it? [Y/n]: " c </dev/tty || c="y"
+    read -rp "  Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
     if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
     while IFS='|' read -r name label; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
     info "Models that run well on this setup:"
@@ -1956,7 +1956,8 @@ action_local_llm() {
     ok "Local model is online (${model})."
 
     local ctid="$EXISTING_CTID" pid pname prev
-    pid="$(local_provider_id "$model")"; pname="${pid^}"
+    # The display name follows the loaded model; the id and alias stay fixed so switching models never breaks Hermes.
+    pid="$(local_provider_id "$model")"; pname="$(llm_val MODEL_LABEL)"; pname="${pname:-${pid^}}"
     prev="$(cfg_model "$ctid")"
     info "Pointing Hermes at it..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
@@ -1975,12 +1976,12 @@ action_local_llm() {
     hx "$ctid" config set "model_aliases.${pid}.model" "$model" >/dev/null 2>&1
     if ! cfg_has_provider "$ctid" "$pid"; then
         pct exec "$ctid" -- bash -c "grep -q '^providers:' ${DATA_DIR}/data/config.yaml 2>/dev/null \
-            || printf '\nproviders:\n  %s:\n    name: %s\n    base_url: %s\n    key_env: LLAMA_API_KEY\n    default_model: %s\n    context_length: %s\n' \
+            || printf '\nproviders:\n  %s:\n    name: \"%s\"\n    base_url: %s\n    key_env: LLAMA_API_KEY\n    default_model: %s\n    context_length: %s\n' \
                 '${pid}' '${pname}' '${base}' '${model}' '${ctx:-65536}' >> ${DATA_DIR}/data/config.yaml"
         cfg_has_provider "$ctid" "$pid" \
             || fail "Could not add the ${pname} provider to Hermes. Choose Logs, then run this again."
     fi
-    ok "Hermes now uses the local model by default (${pname} in /model, or /model ${pid})."
+    ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
     # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
     case "$(llm_val VISION)" in
         gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
