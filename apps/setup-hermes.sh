@@ -1860,16 +1860,6 @@ llm_choose_model() {
     ok "Model: ${LLM_PRESET}."
 }
 
-# Provider id for the local model: the alias's leading letters, never a built-in provider's name.
-local_provider_id() {
-    local id="${1%%[^A-Za-z]*}"; id="${id,,}"
-    case "$id" in
-        "") id="local" ;;
-        anthropic|openai|openai-api|openrouter|gemini|google|nous|xai|deepseek|mistral|minimax|kimi|moonshot|zai|custom|ollama|lmstudio)
-            id="${id}-local" ;;
-    esac
-    echo "$id"
-}
 
 # Deletes the named keys from the top-level model: block of config.yaml.
 cfg_model_unset() {
@@ -2085,8 +2075,8 @@ llm_point_hermes() {
     ok "Local model is online (${model})."
 
     local ctid="$EXISTING_CTID" pid pname prev
-    # The display name follows the loaded model; the id and alias stay fixed so switching models never breaks Hermes.
-    pid="$(local_provider_id "$model")"; pname="$(llm_val MODEL_LABEL)"; pname="${pname:-${pid^}}"
+    # Provider and /model shortcut stay "local"; the model name and display name follow the loaded model.
+    pid="local"; pname="$(llm_val MODEL_LABEL)"; pname="${pname:-$model}"
     prev="$(cfg_model "$ctid")"
     info "Pointing Hermes at it..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."

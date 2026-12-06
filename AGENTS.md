@@ -132,8 +132,9 @@ Once installed, Models > Local model offers Switch model and Repair (re-runs `in
 lists the files that fit; both run in the VM through the guest agent (`wget` of the latest script). The switch itself is
 `setup-llama.sh switch <preset>` or `switch <repo> <file>` (no questions; exit 1 when it rolled back), run in the
 background like install (`LLM_ARGS`), after which setup-hermes points Hermes at the new model.
-The server name (`MODEL_ALIAS`) is `local` whatever is loaded. A run by hand keeps a saved older name so Hermes keeps
-working; a run from setup-hermes moves it to `local`, and setup-hermes then drops the old provider and alias entries.
+The server name (`MODEL_ALIAS`) comes from the loaded file without its quantisation (`model_slug`), so Hermes can tell
+the model what it is. A run by hand keeps a saved name so Hermes keeps working; a run from setup-hermes sets the new one,
+and setup-hermes then updates Hermes and drops provider and alias entries of an older id for the same server.
 The VM's `/etc/llama/env` is the source of truth: Local model reads it from the VM and uses the host copy
 (`/mnt/sec/apps/llama/env`) only when the VM's guest agent does not answer.
 `setup-llama.sh` installs the model's vision file (mmproj) too. Step 5 tunes the split with it on the CPU, then loads
@@ -141,11 +142,10 @@ it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays 
 with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
-Models > Local model registers the server as a named provider under `providers:` (id = the model alias's leading
-letters, `-local` added when that is a built-in provider's name), with a `/model <id>` alias, and removes `model.base_url`,
+Models > Local model registers the server as the named provider `local` under `providers:`, with a `/model local`
+alias pointing at the current server name, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
-The provider's display name is `MODEL_LABEL`, refreshed on every run; the id, alias and `MODEL_ALIAS` stay fixed, so a
-model switched in setup-llama keeps Hermes working and only the name waits for the next Local model run.
+The provider's display name is `MODEL_LABEL`, refreshed on every run.
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
 model that was main before, else another saved key. Models > Fallback model lists every provider with a saved key, plus
 OpenRouter (which can take a new key).
