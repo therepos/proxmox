@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh?$(date +%s))"
 # Name: Llama
-# Purpose: Local LLM server (llama.cpp)
+# Purpose: Installs Local LLM server (llama.cpp)
 # =============================================================================
 # Usage (run inside the GPU VM, e.g. VM 200 — not on the Proxmox host or in an LXC):
 #   (no args)        menu
