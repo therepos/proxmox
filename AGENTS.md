@@ -95,6 +95,10 @@ App data (`/mnt/sec/apps`) belongs to `setup-backup.sh` (restic, to a USB drive 
 (including "backups unreachable", so callers never start an app empty by mistake). Snapshots use the fixed host
 `homelab` so a rebuilt VM finds them; an empty folder is never backed up, so it can never become the latest copy.
 Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in place by a restore.
+Settings > GitHub repositories (`setup-backup.sh`) keeps a mirror clone of every repository the owner's read-only token
+lists in `/mnt/sec/apps/github/<owner>/<name>.git`, updated at the start of each run, so it is backed up and restored
+like an app. A repository missing from a complete list moves to `deleted/` (and back when it returns); a failed list
+or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
 `setup-hermes.sh` > Models > Local model runs the latest `setup-llama.sh` inside the GPU VM through the QEMU guest agent
