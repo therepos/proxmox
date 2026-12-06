@@ -2192,6 +2192,10 @@ google_remove() {  # google_remove <names...>
 }
 
 google_menu() {
+    # Keep the helper and its skill current for people already connected (quietly; the menu works without it).
+    if pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GO_HELPER" 2>/dev/null; then
+        ( google_helper_ready "$EXISTING_CTID" ) >/dev/null 2>&1 || true
+    fi
     while true; do
         banner "Google"
         local st; st="$(google_status "$EXISTING_CTID")"

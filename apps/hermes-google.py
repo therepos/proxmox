@@ -15,8 +15,15 @@
   hermes-google archive  --account N --query Q [--limit 500] [--yes]   take out of the inbox
   hermes-google trash    --account N --query Q [--limit 500] [--yes]   move to Trash (kept 30 days)
   hermes-google label    --account N --query Q --name L [--limit 500] [--yes]
+  hermes-google rules    --account N              the person's approved sorting rules (JSON)
+  hermes-google rules-set --account N             save rules (JSON on stdin) once the owner has approved them
+  hermes-google organize --account N [--max 300] [--yes]   sort inbox mail by the saved rules
 
-Without --yes, archive/trash/label only report what they would change.
+Without --yes, archive/trash/label/organize only report what they would change.
+Rules: {"rules": [{"label": "@Bank", "from": ["dbs.com"], "subject": [], "category": "", "archive": false}, ...]}
+  from: sender domains or addresses (subdomains match); subject: words; category: promotions/social/updates/forums.
+  Every field given must match (any value within a field); the first matching rule wins; mail no rule matches
+  stays in the inbox. archive takes the mail out of the inbox after labelling.
 Uses the Google app of Hermes' own google-workspace sign-in (google_client_secret.json).
 """
 import base64
@@ -237,7 +244,7 @@ def cmd_accounts(a):
 
 
 def cmd_remove(a):
-    for ext in ("json", "pending"):
+    for ext in ("json", "pending", "rules"):
         try:
             os.remove(_path(a.account, ext))
         except FileNotFoundError:
@@ -302,6 +309,97 @@ def cmd_label(a):
     _change(a, f"label '{a.name}'", lambda g, ids: g.modify(ids, add=[g.label_id(a.name, create=True)]))
 
 
+# --- rules-based sorting -------------------------------------------------------
+CATEGORIES = ("promotions", "social", "updates", "forums", "personal")
+
+
+def _validate(data):
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list) or not data["rules"]:
+        raise Fail('rules must be {"rules": [ ... ]} with at least one rule')
+    clean = []
+    for n, r in enumerate(data["rules"], 1):
+        if not isinstance(r, dict) or not str(r.get("label", "")).strip():
+            raise Fail(f"rule {n} has no label")
+        frm = [str(x).lower().strip() for x in r.get("from", []) if str(x).strip()]
+        subj = [str(x).lower().strip() for x in r.get("subject", []) if str(x).strip()]
+        cat = str(r.get("category", "")).lower().strip()
+        if cat and cat not in CATEGORIES:
+            raise Fail(f"rule {n}: category must be one of {', '.join(CATEGORIES)}")
+        if not (frm or subj or cat):
+            raise Fail(f"rule {n} matches everything; give it from, subject or category")
+        clean.append({"label": str(r["label"]).strip(), "from": frm, "subject": subj, "category": cat,
+                      "archive": bool(r.get("archive", False))})
+    return {"rules": clean}
+
+
+def _sender(frm):
+    m = re.search(r"[\w.+-]+@([\w-]+\.)+[\w-]+", frm.lower())
+    return m.group(0) if m else frm.lower()
+
+
+def match(rule, frm, subject, gmail_labels):
+    addr = _sender(frm)
+    dom = addr.split("@", 1)[-1]
+    if rule["from"] and not any(addr == f or dom == f or dom.endswith("." + f) for f in rule["from"]):
+        return False
+    if rule["subject"] and not any(w in subject.lower() for w in rule["subject"]):
+        return False
+    if rule["category"] and f"CATEGORY_{rule['category'].upper()}" not in gmail_labels:
+        return False
+    return True
+
+
+def cmd_rules(a):
+    r = _load(_path(a.account, "rules"))
+    print(json.dumps(r, indent=2) if r else "NO_RULES")
+
+
+def cmd_rules_set(a):
+    try:
+        data = json.loads(sys.stdin.read())
+    except ValueError as e:
+        raise Fail(f"rules are not valid JSON: {e}")
+    data = _validate(data)
+    _save(_path(a.account, "rules"), data)
+    print(f"SAVED {len(data['rules'])} rules for {a.account}")
+
+
+def cmd_organize(a):
+    rules = _load(_path(a.account, "rules"))
+    if not rules:
+        raise Fail(f"no rules saved for {a.account}; draft them from 'senders' and save with rules-set")
+    rules = _validate(rules)["rules"]
+    names = list(dict.fromkeys(r["label"] for r in rules))
+    g = Gmail(a.account)
+    query = "in:inbox " + " ".join(f'-label:"{n}"' for n in names)
+    ids = g.ids(query, a.max)
+
+    def meta(i):
+        r = g.call("GET", f"messages/{i}?format=metadata&metadataHeaders=From&metadataHeaders=Subject")
+        h = {x["name"]: x["value"] for x in r.get("payload", {}).get("headers", [])}
+        return i, h.get("From", ""), h.get("Subject", ""), r.get("labelIds", [])
+
+    with concurrent.futures.ThreadPoolExecutor(8) as ex:
+        rows = list(ex.map(meta, ids))
+    plan = {}  # (label, archive) -> ids
+    for i, frm, subj, labs in rows:
+        for r in rules:
+            if match(r, frm, subj, labs):
+                plan.setdefault((r["label"], r["archive"]), []).append(i)
+                break
+    sorted_n = sum(len(v) for v in plan.values())
+    if not a.yes:
+        print(f"Would sort {sorted_n} of {len(ids)} unsorted inbox messages for {a.account}; the rest stay in the inbox:")
+        for (lab, arch), v in sorted(plan.items(), key=lambda x: -len(x[1])):
+            print(f"  {len(v):5}  {lab}{' (archived)' if arch else ''}")
+        print("Nothing changed. Run again with --yes once the owner has agreed.")
+        return
+    lab_ids = {n: g.label_id(n, create=True) for n in names}
+    for (lab, arch), v in plan.items():
+        g.modify(v, add=[lab_ids[lab]], remove=["INBOX"] if arch else [])
+    print(f"Gmail ({a.account}): Organised {sorted_n} new emails.")
+
+
 # --- skill for Hermes ----------------------------------------------------------
 SKILL_TEXT = """---
 name: gmail-accounts
@@ -323,7 +421,8 @@ Every command takes `--account <name>` and a Gmail search (`--query`), the same 
 
 Rules:
 1. Never change mail without the owner's yes for that exact search. Run the command without `--yes` first: it only
-   reports the count and examples. Show those, ask, and only then repeat it with `--yes`.
+   reports the count and examples. Show those, ask, and only then repeat it with `--yes`. The one standing yes is a
+   scheduled `organize --yes` with rules the owner approved (below).
 2. Prefer archive over trash. Never trash anything from people (family, banks, government, doctors, receipts) unless
    asked by name.
 3. Work in batches (`--limit 500`, the default) and report what changed after each one.
@@ -331,6 +430,20 @@ Rules:
 
 Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
 propose one search per group with its count, and apply only the groups the owner approves.
+
+## Daily sorting into labels (like the owner's own organizer)
+
+1. Draft rules from `senders` (inbox, `--max 1000`): one rule per group, e.g. banks -> `@Bank`, shops -> `@Shopping`
+   with `"archive": true`, Gmail's promotions -> `{"label": "@Promos", "category": "promotions", "archive": true}`.
+   Format and matching: `python /opt/data/bin/hermes-google --help`. Keep mail from people, doctors, banks,
+   insurers and government in the inbox (no archive) unless the owner says otherwise. There is no catch-all: mail
+   no rule matches stays in the inbox.
+2. Show the rules in plain words and ask. Save only what the owner approves:
+   `python /opt/data/bin/hermes-google rules-set --account mum <<'EOF'` ... `EOF`
+3. Dry run: `python /opt/data/bin/hermes-google organize --account mum` and show the counts. Ask again.
+4. Run it with `--yes`, then offer a daily scheduled job that runs exactly
+   `python /opt/data/bin/hermes-google organize --account mum --yes` and reports its one-line result.
+   Saved rules are the owner's standing yes for that command only; any new or changed rule needs asking again.
 """
 
 
@@ -343,7 +456,8 @@ def cmd_install_skill(a):
 
 def main(argv):
     import argparse
-    p = argparse.ArgumentParser(prog="hermes-google")
+    p = argparse.ArgumentParser(prog="hermes-google", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     simple = {"accounts": cmd_accounts, "install-skill": cmd_install_skill}
     named = {"status": cmd_status, "auth-url": cmd_auth_url, "exchange": cmd_exchange, "remove": cmd_remove,
@@ -365,9 +479,16 @@ def main(argv):
         s.add_argument("--yes", action="store_true")
         if n == "label":
             s.add_argument("--name", required=True)
+    for n in ("rules", "rules-set"):
+        sub.add_parser(n).add_argument("--account", required=True)
+    s = sub.add_parser("organize")
+    s.add_argument("--account", required=True)
+    s.add_argument("--max", type=int, default=300)
+    s.add_argument("--yes", action="store_true")
     a = p.parse_args(argv)
     funcs = {**simple, **named, "count": cmd_count, "search": cmd_search, "senders": cmd_senders,
-             "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label}
+             "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label, "rules": cmd_rules,
+             "rules-set": cmd_rules_set, "organize": cmd_organize}
     try:
         funcs[a.cmd](a)
     except Fail as e:
