@@ -120,6 +120,9 @@ for f in "${APPS[@]}"; do
     else
         bad "$f" "name must be setup-<app>.sh, report-<subject>.sh or <app>-<whatitdoes>.sh"
     fi
+    # bash -c "$(wget ...)" passes the whole script as one argument, which Linux caps at 131072 bytes.
+    (( $(wc -c < "$f") <= 126000 )) \
+        || bad "$f" "over 126000 bytes; bash -c \"\$(wget ...)\" fails at 131072. Move a feature to a supporting script."
     grep -q 'set -euo pipefail' "$f"   || bad "$f" "missing 'set -euo pipefail'"
     grep -qx '# >>> admonition' "$f" || bad "$f" "missing admonition block"
     [[ "$(sed -n 3p "$f")" =~ ^#\ Name:\ [^\ ] ]] || bad "$f" "line 3 must be '# Name: <display name>'"
