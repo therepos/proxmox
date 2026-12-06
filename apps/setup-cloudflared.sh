@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-cloudflared.sh?$(date +%s))"
 # Name: Cloudflared
-# Purpose: Install / Update / Uninstall Cloudflared tunnel LXC on Proxmox
+# Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
 
 set -euo pipefail
