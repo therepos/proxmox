@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-llmfit.sh?$(date +%s))"
-# Name: Report LLMfit
-# Purpose: Recommend local LLMs that fit.
+# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-whichllm.sh?$(date +%s))"
+# Name: Report WhichLLM
+# Purpose: Rank the best local LLMs this machine can run, by benchmarks and speed.
 # =============================================================================
 # Usage:
-#   report-llmfit.sh                  menu (with no terminal: same as fit)
-#   report-llmfit.sh fit              ranked table of models that fit
-#   report-llmfit.sh agent            only models with tool-use support (Hermes)
-#   report-llmfit.sh perfect          only models that fit fully in VRAM
-#   report-llmfit.sh uncensored       only abliterated / uncensored models
-#   report-llmfit.sh system           detected GPU / VRAM / RAM
-#   report-llmfit.sh uninstall        remove llmfit (add --all to remove uv too)
-#   report-llmfit.sh <other>          passed straight through to llmfit
+#   report-whichllm.sh                  menu (with no terminal: same as best)
+#   report-whichllm.sh best             best models at a usable speed
+#   report-whichllm.sh coding           best models for coding and agents
+#   report-whichllm.sh fullgpu          only models that fit fully in VRAM
+#   report-whichllm.sh uncensored       only abliterated / uncensored models
+#   report-whichllm.sh hardware         detected GPU, VRAM, RAM and bandwidth
+#   report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
+#   report-whichllm.sh <other>          passed straight through to whichllm
 # =============================================================================
 
 set -euo pipefail
@@ -64,7 +64,7 @@ menu() {
 }
 # <<< menu
 
-SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/report-llmfit.sh"
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/report-whichllm.sh"
 
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
@@ -84,7 +84,8 @@ shortcut_toggle() {
 }
 # <<< shortcut
 
-LIMIT="${LIMIT:-8}"
+LIMIT="${LIMIT:-10}"
+CONTEXT="${CONTEXT:-32k}"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 UV_BIN="$HOME/.local/bin"
 
@@ -99,9 +100,19 @@ ensure_uv() {
     ok "uv installed: $(uv --version | head -1)"
 }
 
-# Other processes holding VRAM (e.g. llama-server) leave less room than llmfit's table assumes.
+# This script replaced report-llmfit.sh: drop its shortcut (its URL is gone) and its cached package.
+retire_llmfit() {
+    [[ -f "$SHORTCUT_RC" ]] && grep -q '^report-llmfit() ' "$SHORTCUT_RC" && {
+        sed -i '/^report-llmfit() /d' "$SHORTCUT_RC"
+        info "Removed the old 'report-llmfit' shortcut."
+    }
+    command -v uv &>/dev/null && { uv cache clean llmfit >/dev/null 2>&1 || true; }
+    return 0
+}
+
+# Other processes holding VRAM (e.g. llama-server) leave less room than the table assumes.
 gpu_note() {
-    command -v nvidia-smi &>/dev/null || { warn "nvidia-smi not found — llmfit will size against CPU/RAM only"; return 0; }
+    command -v nvidia-smi &>/dev/null || { info "No NVIDIA GPU found: ranking for CPU and RAM."; return 0; }
     local apps
     apps=$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null \
         | awk -F', *' '$2 > 1024 { n=$1; sub(".*/", "", n); printf "%s%s %.1f GiB", sep, n, $2/1024; sep=", " }' || true)
@@ -109,34 +120,37 @@ gpu_note() {
     return 0
 }
 
-run_llmfit() {
+run_whichllm() {
     ensure_uv
+    retire_llmfit
     gpu_note
-    info "uvx llmfit $*"
-    uvx llmfit "$@"
+    info "uvx whichllm@latest $*"
+    uvx whichllm@latest "$@"
 }
 
-llmfit_cached() {
+whichllm_cached() {
     command -v uv &>/dev/null || return 1
     local d; d=$(uv cache dir 2>/dev/null || true)
-    [[ -n "$d" ]] && compgen -G "$d/archive-v0/*/llmfit*" >/dev/null 2>&1
+    [[ -n "$d" ]] && compgen -G "$d/archive-v0/*/whichllm*" >/dev/null 2>&1
 }
 
 # --- Commands ----------------------------------------------------------------
-cmd_fit()     { run_llmfit fit -n "$LIMIT" "$@"; }
-cmd_agent()   { run_llmfit fit --tool-use -n "$LIMIT" "$@"; }
-cmd_perfect() { run_llmfit fit --perfect -n "$LIMIT" "$@"; }
+# --speed usable hides models under 8 tok/s; --context-length sizes the KV cache.
+cmd_best()    { run_whichllm -n "$LIMIT" -c "$CONTEXT" --speed usable "$@"; }
+cmd_coding()  { run_whichllm -n "$LIMIT" -c "$CONTEXT" --speed usable --profile coding "$@"; }
+cmd_fullgpu() { run_whichllm -n "$LIMIT" -c "$CONTEXT" --gpu-only "$@"; }
 
-# llmfit has no uncensored filter: rank everything, keep matching names, cut to LIMIT.
+# whichllm has no uncensored filter: rank a long list, keep matching names, cut to LIMIT.
 cmd_uncensored() {
     ensure_uv
+    retire_llmfit
     gpu_note
-    info "uvx llmfit fit -n 5000 (names matching abliterated / heretic / uncensored)"
-    uvx llmfit fit -n 5000 "$@" | awk -v lim="$LIMIT" '
-        !body { if ($0 ~ /^Found [0-9]+ compatible/) next; print; if ($0 ~ /^├/) body=1; next }
-        /^╰/  { if (!n) print "│ (none fit this machine)"; print; body=2; next }
-        body == 1 { if (n < lim && tolower($0) ~ /abliterat|heretic|uncensor/) { print; n++ } next }
-        { print }'
+    info "uvx whichllm@latest -n 500 --profile any --markdown (names matching abliterated / heretic / uncensored)"
+    uvx whichllm@latest -n 500 -c "$CONTEXT" --profile any --markdown "$@" | awk -v lim="$LIMIT" '
+        /^\|/ { if (++t <= 2) { print; next }
+                if (n < lim && tolower($0) ~ /abliterat|heretic|uncensor/) { print; n++ } next }
+        t && !done { done=1; if (!n) print "(none fit this machine)" }
+        END { if (!t) print "(no models listed)"; else if (!done && !n) print "(none fit this machine)" }'
 }
 
 remove_uv() {
@@ -152,10 +166,12 @@ remove_uv() {
 }
 
 cmd_uninstall() {
+    retire_llmfit
     if command -v uv &>/dev/null; then
-        uv cache clean llmfit >/dev/null 2>&1 || true
+        uv cache clean whichllm >/dev/null 2>&1 || true
     fi
-    ok "Removed llmfit"
+    rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/whichllm"
+    ok "Removed whichllm"
     shortcut_on && { shortcut_toggle; }
     if [[ "${1:-}" == "--all" ]]; then
         remove_uv
@@ -167,7 +183,7 @@ cmd_uninstall() {
 
 uninstall_menu() {
     local c=""
-    read -rp "  Remove llmfit from this machine? [y/N]: " c </dev/tty || c=""
+    read -rp "  Remove whichllm from this machine? [y/N]: " c </dev/tty || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing removed."; return 0; }
     if command -v uv &>/dev/null; then
         read -rp "  Also remove uv (skip if you use uv for anything else)? [y/N]: " c </dev/tty || c=""
@@ -181,16 +197,20 @@ uninstall_menu() {
 settings_menu() {
     local n=""
     while true; do
-        banner "LLMfit > Settings"
-        info "Models listed per table: $LIMIT"
-        menu "Count|models listed per table [$LIMIT]" \
-             "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
+        banner "WhichLLM > Settings"
+        info "Models listed: $LIMIT  ·  context: $CONTEXT  ·  shortcut: $(shortcut_state)"
+        menu "Models listed" "Context" "Shortcut" "Back"
         case "$CHOICE" in
-            Count)
+            "Models listed")
                 read -rp "  Models to list [$LIMIT]: " n </dev/tty || n=""
                 if [[ -z "$n" ]]; then :
                 elif [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 200 )); then LIMIT="$n"; ok "Listing $LIMIT models."
                 else warn "Enter a number from 1 to 200."; fi ;;
+            Context)
+                read -rp "  Context length, e.g. 8k, 32k, 128k [$CONTEXT]: " n </dev/tty || n=""
+                if [[ -z "$n" ]]; then :
+                elif [[ "${n,,}" =~ ^[0-9]+k?$ ]]; then CONTEXT="${n,,}"; ok "Sizing for $CONTEXT context."
+                else warn "Enter a number, optionally ending in k."; fi ;;
             Shortcut) shortcut_toggle ;;
             Back)     return 0 ;;
         esac
@@ -200,22 +220,16 @@ settings_menu() {
 main_menu() {
     local state
     while true; do
-        banner "LLMfit"
-        if llmfit_cached; then state="llmfit ready"; else state="llmfit not downloaded yet (first run takes a few seconds)"; fi
-        info "$state  ·  listing $LIMIT models"
-        menu "Fit|models that fit, ranked" \
-             "Agent|tool-use models only (Hermes)" \
-             "Perfect|models that fit fully in VRAM" \
-             "Uncensored|abliterated / uncensored models only" \
-             "System|detected GPU, VRAM and RAM" \
-             "Settings" \
-             "Uninstall|remove llmfit (and optionally uv)"
+        banner "WhichLLM"
+        if whichllm_cached; then state="whichllm ready"; else state="whichllm not downloaded yet (first run takes a few seconds)"; fi
+        info "$state  ·  listing $LIMIT models  ·  context $CONTEXT"
+        menu "Best" "Coding" "Full GPU" "Uncensored" "Hardware" "Settings" "Uninstall"
         case "$CHOICE" in
-            Fit)        cmd_fit || warn "llmfit exited with an error." ;;
-            Agent)      cmd_agent || warn "llmfit exited with an error." ;;
-            Perfect)    cmd_perfect || warn "llmfit exited with an error." ;;
-            Uncensored) cmd_uncensored || warn "llmfit exited with an error." ;;
-            System)     run_llmfit system || warn "llmfit exited with an error." ;;
+            Best)       cmd_best || warn "whichllm exited with an error." ;;
+            Coding)     cmd_coding || warn "whichllm exited with an error." ;;
+            "Full GPU") cmd_fullgpu || warn "whichllm exited with an error." ;;
+            Uncensored) cmd_uncensored || warn "whichllm exited with an error." ;;
+            Hardware)   run_whichllm hardware || warn "whichllm exited with an error." ;;
             Settings)   settings_menu ;;
             Uninstall)  uninstall_menu ;;
         esac
@@ -224,13 +238,13 @@ main_menu() {
 
 # --- Main --------------------------------------------------------------------
 case "${1:-}" in
-    "")          if { true </dev/tty; } 2>/dev/null; then main_menu; else cmd_fit; fi ;;
-    fit)         shift; cmd_fit "$@" ;;
-    agent)       shift; cmd_agent "$@" ;;
-    perfect)     shift; cmd_perfect "$@" ;;
+    "")          if { true </dev/tty; } 2>/dev/null; then main_menu; else cmd_best; fi ;;
+    best)        shift; cmd_best "$@" ;;
+    coding)      shift; cmd_coding "$@" ;;
+    fullgpu)     shift; cmd_fullgpu "$@" ;;
     uncensored)  shift; cmd_uncensored "$@" ;;
-    system)      shift; run_llmfit system "$@" ;;
+    hardware)    shift; run_whichllm hardware "$@" ;;
     uninstall)   shift; cmd_uninstall "$@" ;;
-    -h|--help)   sed -n '5,13p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
-    *)           run_llmfit "$@" ;;
+    -h|--help)   sed -n '6,14p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
+    *)           run_whichllm "$@" ;;
 esac
