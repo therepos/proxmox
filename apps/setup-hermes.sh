@@ -633,6 +633,14 @@ set_model() {
     fi
 }
 
+# Chats show replies only, and every tool is offered directly: local models mishandle the tool-search step.
+CHAT_DEFAULTS_MARK="${DATA_DIR}/.chat-defaults-1"
+chat_defaults() {
+    hx "$1" config set display.tool_progress off >/dev/null 2>&1 || true
+    hx "$1" config set tools.tool_search.enabled false >/dev/null 2>&1 || true
+    pct exec "$1" -- touch "$CHAT_DEFAULTS_MARK" 2>/dev/null || true
+}
+
 enable_telegram_platform() {
     # The setup wizard stores the token but does not add a platforms: block,
     # so the gateway starts with "no messaging platforms enabled". Set it here.
@@ -766,6 +774,7 @@ YAML
     write_dashboard_env "$ctid"
     enable_telegram_platform "$ctid"
     set_model "$ctid"
+    chat_defaults "$ctid"
 
     info "Restarting to apply settings..."
     pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
@@ -921,6 +930,8 @@ action_update() {
     fi
     info "Taking a backup first..."
     action_backup || fail "Backup failed, so the update was stopped. Your data was not touched."
+    # Older installs get the chat defaults once; later changes by the owner are kept.
+    pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     info "Downloading the latest version..."
     # Docker installs do not support `hermes update`; pull a new image instead.
     if ! pct exec "$EXISTING_CTID" -- bash -c "
