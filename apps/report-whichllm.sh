@@ -205,11 +205,33 @@ cmd_uncensored() {
     gpu_note
     hw_flags
     info "uvx whichllm@latest ${HW[*]} -n 500 --profile any --markdown (names matching abliterated / heretic / uncensored)"
-    uvx whichllm@latest "${HW[@]}" -n 500 -c "$CONTEXT" --profile any --markdown "$@" | awk -v lim="$LIMIT" '
-        /^\|/ { if (++t <= 2) { print; next }
-                if (n < lim && tolower($0) ~ /abliterat|heretic|uncensor/) { print; n++ } next }
-        t && !done { done=1; if (!n) print "(none fit this machine)" }
-        END { if (!t) print "(no models listed)"; else if (!done && !n) print "(none fit this machine)" }'
+    uvx whichllm@latest "${HW[@]}" -n 500 -c "$CONTEXT" --profile any --markdown "$@" | uncensored_table
+}
+
+# Markdown rows in, matching models out as an aligned table (Rank is whichllm's overall rank).
+uncensored_table() {
+    awk -v lim="$LIMIT" -v mw=56 '
+        function trim(s) { gsub(/^ +| +$/, "", s); return s }
+        function cell(name) { return (name in col) ? c[col[name]] : "-" }
+        !/^\|/ { next }
+        { line = $0; sub(/^\| */, "", line); sub(/ *\|$/, "", line); nc = split(line, c, / \| /)
+          for (i = 1; i <= nc; i++) c[i] = trim(c[i]) }
+        !hdr { hdr = 1; for (i = 1; i <= nc; i++) col[c[i]] = i; next }
+        c[1] ~ /^-+$/ { next }
+        { m = cell("Model"); if (m ~ /^\[/) { sub(/^\[/, "", m); sub(/\]\(.*$/, "", m) }
+          if (n >= lim || tolower(m) !~ /abliterat|heretic|uncensor/) next
+          if (length(m) > mw) m = substr(m, 1, mw - 3) "..."
+          n++; r[n, 1] = cell("#"); r[n, 2] = m; r[n, 3] = cell("Params"); r[n, 4] = cell("Quant")
+          r[n, 5] = cell("Fit"); r[n, 6] = cell("Speed"); r[n, 7] = cell("Score") }
+        END {
+            if (!hdr) { print "(none fit this machine)"; exit }
+            if (!n) { print "(none fit this machine)"; exit }
+            split("Rank|Model|Params|Quant|Fit|Speed|Score", h, "|")
+            for (j = 1; j <= 7; j++) { w[j] = length(h[j]); for (i = 1; i <= n; i++) if (length(r[i, j]) > w[j]) w[j] = length(r[i, j]) }
+            for (j = 1; j <= 7; j++) printf "  %-*s", w[j], h[j]; print ""
+            for (j = 1; j <= 7; j++) { d = sprintf("%*s", w[j], ""); gsub(/ /, "-", d); printf "  %s", d }; print ""
+            for (i = 1; i <= n; i++) { for (j = 1; j <= 7; j++) printf "  %-*s", w[j], r[i, j]; print "" }
+        }'
 }
 
 remove_uv() {
