@@ -9,7 +9,7 @@
 #   setup-backup restore <app>     Restore one app's data: exit 0 restored, 3 no backup, other failure
 #
 # Stored on this machine (root only, mode 600):
-#   /etc/setup-backup/backup.env   Backup password, time, destinations and what to back up
+#   /etc/setup-backup/backup.env   Backup password, GitHub token, time, destinations and what to back up
 #   /etc/setup-backup/rclone.conf  OneDrive sign-in
 #   /etc/homelab/mail.env          Alert email settings (shared with setup-portainer.sh)
 # Backups: <USB drive>/homelab-backup and OneDrive:/homelab-backup (restic repositories)
@@ -32,6 +32,9 @@ SNAP_HOST="homelab"            # fixed, so a rebuilt VM finds its old snapshots
 BACKUP_TIME_DEFAULT="03:00"
 UNIT="setup-backup"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
+MIRROR_DIR="${MIRROR_DIR:-$APPS_DIR/github}"   # copies of the owner's GitHub repositories, backed up like an app
+GITHUB_API="${GITHUB_API:-https://api.github.com}"
+GITHUB_GIT="${GITHUB_GIT:-https://github.com}"
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
 # Re-downloadable or throwaway data, never backed up
 EXCLUDES="${EXCLUDES:-.cache
@@ -39,7 +42,7 @@ $APPS_DIR/comfyui/models
 $APPS_DIR/comfyui/python
 $APPS_DIR/comfyui/cache
 $APPS_DIR/ollama/models}"
-export APPS_DIR RCLONE_CONFIG STATE_DIR USB_MNT REPO_NAME SNAP_HOST EXCLUDES
+export APPS_DIR RCLONE_CONFIG STATE_DIR USB_MNT REPO_NAME SNAP_HOST EXCLUDES MIRROR_DIR GITHUB_API GITHUB_GIT
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
@@ -288,6 +291,93 @@ def send_mail(subject, body):
         s.login(E["SMTP_USERNAME"], E["SMTP_PASSWORD"]); s.send_message(m)
     return True
 
+# ---- GitHub repositories ----
+MIRROR = E.get("MIRROR_DIR", "")
+
+def gh_api(path):
+    import urllib.error, urllib.request
+    req = urllib.request.Request(E["GITHUB_API"] + path, headers={
+        "Authorization": "Bearer " + E.get("GITHUB_BACKUP_TOKEN", ""), "Accept": "application/vnd.github+json",
+        "User-Agent": "setup-backup"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r: return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403): raise Fail(f"GitHub did not accept the token ({e.code})")
+        raise Fail(f"GitHub answered {e.code}")
+    except (OSError, ValueError) as e:
+        raise Fail(f"GitHub not reachable ({getattr(e, 'reason', e)})")
+
+def gh_repos():
+    """owner/name of every repository the token's user owns, alone or through an organization."""
+    import re
+    out = set(); page = 1
+    while True:
+        got = gh_api(f"/user/repos?affiliation=owner,organization_member&per_page=100&page={page}")
+        for r in got:
+            n = r.get("full_name", "")
+            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*", n) and not n.startswith("deleted/"):
+                out.add(n)
+        if len(got) < 100: return sorted(out)
+        page += 1
+
+def git(*args, cwd=None):
+    import base64
+    auth = base64.b64encode(("x-access-token:" + E.get("GITHUB_BACKUP_TOKEN", "")).encode()).decode()
+    env = dict(E, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="2",       # the token never reaches argv or the disk
+               GIT_CONFIG_KEY_0="http.extraHeader", GIT_CONFIG_VALUE_0="Authorization: Basic " + auth,
+               GIT_CONFIG_KEY_1="safe.directory", GIT_CONFIG_VALUE_1="*")
+    r = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=3600)
+    if r.returncode != 0:
+        err = [l.strip() for l in r.stderr.splitlines() if l.strip()]
+        raise Fail(([l for l in err if l.startswith(("fatal:", "error:"))] or err or [f"git exit {r.returncode}"])[0][:200])
+
+def mirror():
+    """Update the copies; returns (summary, repositories that left GitHub this run)."""
+    if not shutil.which("git"): raise Fail("git is not installed")
+    if not os.path.isdir(APPS): raise Fail(f"{APPS} is missing (is /mnt/sec mounted?)")
+    want = gh_repos()
+    if not want: raise Fail("the token sees no repositories")
+    gone_dir = os.path.join(MIRROR, "deleted")
+    new = []; errors = []; gone = []
+    for full in want:
+        dst = os.path.join(MIRROR, full + ".git"); old = os.path.join(gone_dir, full + ".git")
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if not os.path.isdir(dst) and os.path.isdir(old):                          # it is back on GitHub
+                os.rename(old, dst)
+                if not os.listdir(os.path.dirname(old)): os.rmdir(os.path.dirname(old))
+            if os.path.isdir(dst):
+                git("fetch", "--prune", "--quiet", "origin", cwd=dst)
+            else:
+                tmp = dst + ".part"; shutil.rmtree(tmp, ignore_errors=True)
+                git("clone", "--mirror", "--quiet", f"{E['GITHUB_GIT']}/{full}.git", tmp)
+                os.rename(tmp, dst); new.append(full)
+        except (Fail, OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"{full}: {e}")
+    # GitHub's list was complete, so a copy that is not on it left GitHub: keep it under deleted/
+    for owner in sorted(os.listdir(MIRROR)):
+        od = os.path.join(MIRROR, owner)
+        if owner == "deleted" or owner.startswith(".") or not os.path.isdir(od): continue
+        for d in sorted(os.listdir(od)):
+            full = f"{owner}/{d[:-4]}"
+            if not d.endswith(".git") or full in want: continue
+            tgt = os.path.join(gone_dir, owner, d)
+            os.makedirs(os.path.dirname(tgt), exist_ok=True); shutil.rmtree(tgt, ignore_errors=True)
+            os.rename(os.path.join(od, d), tgt); gone.append(full)
+        if not os.listdir(od): os.rmdir(od)
+    detail = f"{len(want)} repositories"
+    if new and len(new) < len(want): detail += f", new: {' '.join(new)}"
+    if gone: detail += f", no longer on GitHub (kept in deleted/): {' '.join(gone)}"
+    if errors: raise Fail("; ".join(errors[:5]) + (f" and {len(errors) - 5} more" if len(errors) > 5 else ""))
+    return detail, gone
+
+def a_github_check():
+    print(f"{gh_api('/user').get('login', '?')}, {len(gh_repos())} repositories")
+
+def a_github_mirror():
+    detail, _ = mirror()
+    ok(f"GitHub: {detail}, in {MIRROR}")
+
 # ---- Backup ----
 def reachable(dest):
     if dest == "usb":
@@ -341,7 +431,18 @@ def a_run():
     if datetime.date.today().isoweekday() == 7 and E.get("NIGHTLY") == "1":
         for c in (["restic", "self-update"], ["rclone", "selfupdate"]):
             if shutil.which(c[0]): subprocess.run(c, capture_output=True)
-    lines = []; failed = []
+    lines = []; failed = []; gone = []
+    if E.get("GITHUB_BACKUP_TOKEN"):                # first, so tonight's copies are in tonight's backup
+        try:
+            detail, gone = mirror()
+            lines.append(line("Saved", 0.0, f"GitHub: {detail}"))
+            if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
+            else: ok(f"GitHub: {detail}")
+        except Exception as e:
+            msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
+            lines.append(line("Failed", 0.0, f"GitHub: {msg}")); failed.append(("github", msg))
+            if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
+            else: warn(f"GitHub: {msg}")
     for d in ds:
         try:
             mb, detail = backup_dest(d)
@@ -357,13 +458,18 @@ def a_run():
     if failed:
         hints = []
         for d, msg in failed:
-            if "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
+            if d == "github":
+                if "token" in msg: hints.append("Run setup-backup → Settings → GitHub repositories → Change token.")
+            elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-backup → Settings → Destinations → Reconnect OneDrive.")
             elif "password" in msg.lower(): hints.append("Run setup-backup → Settings → Change backup password.")
         try: send_mail(f"[{host}] App data backup FAILED", "\n".join(lines) + ("\n\nFix: " + " ".join(hints) if hints else "") + "\n")
         except Exception as m: print(f"alert email failed too: {m}", file=sys.stderr)
         sys.exit(1)
+    if gone and E.get("NIGHTLY") == "1":
+        try: send_mail(f"[{host}] GitHub repository no longer on GitHub", "Its copy is kept in " + os.path.join(MIRROR, "deleted") + ":\n" + "\n".join(gone) + "\n")
+        except Exception as m: print(f"email failed: {m}", file=sys.stderr)
     if E.get("NIGHTLY") == "1" and time.time() - state().get("last_ok_mail", 0) > 7 * 86400 - 3600:
         try:
             if send_mail(f"[{host}] App data backups OK", "App data backup is working.\n" + "\n".join(lines) + "\n"):
@@ -515,6 +621,8 @@ def main():
         elif a[0] == "key-id": a_key_id(a[1])
         elif a[0] == "key-add": a_key_add(a[1])
         elif a[0] == "key-remove": a_key_remove(a[1], a[2])
+        elif a[0] == "github-check": a_github_check()
+        elif a[0] == "github-mirror": a_github_mirror()
         elif a[0] == "mail-test":
             if not send_mail(f"[{os.uname().nodename}] Test alert", "Alert email is working.\n"): raise Fail("Email settings incomplete")
             print("Test email sent")
@@ -671,7 +779,7 @@ for cand in (t, ):
 # --- Configuration -------------------------------------------------------------------
 save_conf(){
   write_env "$CONF" "BACKUP_PASSWORD=${BACKUP_PASSWORD:-}" "BACKUP_TIME=$BACKUP_TIME" "DESTS=${DESTS:-}" \
-    "USB_UUID=${USB_UUID:-}" \
+    "USB_UUID=${USB_UUID:-}" "GITHUB_BACKUP_TOKEN=${GITHUB_BACKUP_TOKEN:-}" \
     "SKIP_APPS_usb=${SKIP_APPS_usb:-}" "FOLDERS_usb=${FOLDERS_usb:-}" \
     "SKIP_APPS_onedrive=${SKIP_APPS_onedrive:-}" "FOLDERS_onedrive=${FOLDERS_onedrive:-}"
 }
@@ -797,6 +905,40 @@ pick_items(){ # pick_items <dest>: toggle apps, add/remove folders
   done
 }
 
+# --- GitHub repositories ----------------------------------------------------------------
+github_state(){ if [[ -n "${GITHUB_BACKUP_TOKEN:-}" ]]; then printf on; else printf off; fi; }
+github_toggle(){
+  if [[ -z "${GITHUB_BACKUP_TOKEN:-}" ]]; then github_token; return 0; fi
+  menu "Change token" "Turn off" "Back"
+  case "$CHOICE" in
+    "Change token") github_token ;;
+    "Turn off")
+      yesno "Stop copying your GitHub repositories? (the copies in $MIRROR_DIR are kept)" n || { info "Cancelled."; return 0; }
+      GITHUB_BACKUP_TOKEN=""; export GITHUB_BACKUP_TOKEN; save_conf
+      ok "GitHub repositories are no longer copied" ;;
+    "Back") return 0 ;;
+  esac
+}
+github_token(){ # ask for a token, check it, then copy everything once
+  local t who
+  cat <<EOF
+  Each night, before the backup, every repository you own is copied to
+  $MIRROR_DIR and backed up like an app.
+  It needs a GitHub token that can only read:
+    github.com → Settings → Developer settings → Fine-grained tokens → Generate new token
+    Resource owner: the account that holds your repositories
+    Repository access: All repositories      Permissions → Contents: Read-only
+EOF
+  t="$(ask_secret '  GitHub token (Enter cancels)')"
+  [[ -n "$t" ]] || { info "Cancelled."; return 0; }
+  who="$(GITHUB_BACKUP_TOKEN="$t" engine github-check)" || { warn "Nothing changed. Check the token and try again."; return 0; }
+  command -v git >/dev/null || { info "Installing git…"; apt-get install -y -qq git >/dev/null || fail "Could not install git"; }
+  GITHUB_BACKUP_TOKEN="$t"; export GITHUB_BACKUP_TOKEN; save_conf
+  ok "GitHub accepted the token: $who"
+  info "Copying them now…"
+  engine github-mirror || warn "Not everything was copied; the nightly backup tries again"
+}
+
 # --- Nightly timer --------------------------------------------------------------------------
 timer_on(){ systemctl is-enabled "$UNIT.timer" >/dev/null 2>&1; }
 timer_enable(){
@@ -918,10 +1060,11 @@ menu_dests(){
 menu_settings(){
   echo "Settings:"
   menu "Destinations|$(for d in ${DESTS:-}; do printf '%s  ' "$(label "$d")"; done)" "What to back up" \
-       "Change backup password" "Change backup time" "Change alert email" \
+       "GitHub repositories|[$(github_state)]" "Change backup password" "Change backup time" "Change alert email" \
        "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
   case "$CHOICE" in
     "Destinations")    menu_dests ;;
+    "GitHub repositories") github_toggle ;;
     "What to back up") local d; for d in $DESTS; do pick_items "$d"; done; save_conf; ok "Saved" ;;
     "Change backup password")
        local np d; local -A old=()
@@ -953,6 +1096,9 @@ guide(){
   Where      USB drive: $USB_MNT/$REPO_NAME   OneDrive: /$REPO_NAME
              Encrypted restic backups; the files are not readable without the password.
   What       Each folder in $APPS_DIR, plus folders you add. Skipped: models, caches.
+  GitHub     Settings → GitHub repositories copies your repositories to $MIRROR_DIR
+             each night. A repository that leaves GitHub is kept in deleted/.
+             To use a copy: git clone $MIRROR_DIR/<owner>/<name>.git
   When       Nightly at ${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}. Keeps 7 daily, 4 weekly, 6 monthly versions.
   Check      View log, or the weekly "Backups OK" email.
   Restore    One app: Restore in this menu.
@@ -1044,7 +1190,7 @@ fi
 load_env "$CONF"
 load_env "$MAIL_CONF"
 BACKUP_TIME="${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}"
-export BACKUP_PASSWORD DESTS SKIP_APPS_usb FOLDERS_usb SKIP_APPS_onedrive FOLDERS_onedrive
+export BACKUP_PASSWORD DESTS SKIP_APPS_usb FOLDERS_usb SKIP_APPS_onedrive FOLDERS_onedrive GITHUB_BACKUP_TOKEN
 command -v python3 >/dev/null || fail "python3 not found"
 
 run_action(){
