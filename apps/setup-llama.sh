@@ -13,6 +13,8 @@
 #   new-key          replace the API key; prints the one command Hermes needs
 #   model            switch model (official, uncensored or any GGUF); Hermes needs no change
 #   presets          list the built-in models, recommended first
+#   fits <repo>      GGUF files in a Hugging Face repo that fit this VM
+#   switch <model>   switch without questions: a preset name, or <repo> <file>
 #   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
 #   resume           load the model again
 #   uninstall        remove server + settings; asks separately about the model file
@@ -281,9 +283,11 @@ PRESETS=(
     "Uncensored|HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive|Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf|Qwen3.6-35B-A3B Uncensored (HauhauCS)"
 )
 IFS='|' read -r _ HF_REPO MODEL_FILE_NAME MODEL_LABEL <<< "${PRESETS[0]}"
-DEFAULT_REPO="$HF_REPO"
+DEFAULT_REPO="$HF_REPO"; PRESETS_DEFAULT_FILE="$MODEL_FILE_NAME"
 # Hermes asks for this name; it stays the same whichever model is loaded.
-MODEL_ALIAS="qwen3.6-35b-a3b"
+MODEL_ALIAS="local"
+# Folder of the official model, kept so existing downloads are reused.
+DEFAULT_SUBDIR="qwen3.6-35b-a3b"
 MIN_FREE_GB=30
 # Largest image size in tokens (bigger images are scaled down), so the GPU check covers every image.
 IMAGE_MAX_TOKENS=4096
@@ -418,10 +422,34 @@ use_preset() {
     warn "Unknown model '${1}'; using ${MODEL_LABEL}."
 }
 
-# Prints the presets as "Name|label", recommended first.
+# Prints the presets as "Name|label|state", recommended first; state is running, downloaded or empty.
 list_presets() {
-    local p name label
-    for p in "${PRESETS[@]}"; do IFS='|' read -r name _ _ label <<< "$p"; echo "${name}|${label}"; done
+    local p name repo file label state cur=""
+    [[ -f "$ENV_FILE" ]] && cur="$(get_env MODEL_REPO)|$(get_env MODEL_FILE)"
+    [[ "$cur" == "|" ]] && is_installed && cur="${DEFAULT_REPO}|${PRESETS_DEFAULT_FILE}"
+    for p in "${PRESETS[@]}"; do
+        IFS='|' read -r name repo file label <<< "$p"; state=""
+        if [[ "$cur" == "${repo}|${file}" ]]; then state="running"
+        elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then state="downloaded"; fi
+        echo "${name}|${label}|${state}"
+    done
+}
+
+# Non-interactive switch for setup-hermes.sh: "switch <preset>" or "switch <repo> <file>". Returns 1 if it rolled back.
+action_switch() {
+    local p name repo file label
+    require_root; require_gpu_vm; YES=1
+    is_installed || fail "Not installed yet."
+    if [[ -n "${2:-}" ]]; then
+        repo="$(repo_from_input "$1")"; file="$2"; label="${file##*/}"; label="${repo##*/} (${label%.gguf})"
+        [[ "${LLM_CALLER:-}" == "hermes" ]] || not_qwen_warning "$repo"
+        switch_model "$repo" "$file" "$label" || exit 1; return
+    fi
+    for p in "${PRESETS[@]}"; do
+        IFS='|' read -r name repo file label <<< "$p"
+        [[ "${name,,}" == "${1,,}" ]] && { switch_model "$repo" "$file" "$label" || exit 1; return; }
+    done
+    fail "Unknown model '${1:-}'."
 }
 
 # Saved model choice overrides the default preset.
@@ -433,7 +461,7 @@ load_model_choice() {
 model_root() { if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then echo "${MOUNT_POINT}/models"; else echo "${APP_DIR}/models"; fi; }
 # The official model keeps its original folder so existing downloads are reused.
 model_subdir() { # model_subdir repo
-    if [[ "$1" == "$DEFAULT_REPO" ]]; then echo "$MODEL_ALIAS"; return; fi
+    if [[ "$1" == "$DEFAULT_REPO" ]]; then echo "$DEFAULT_SUBDIR"; return; fi
     local n="${1##*/}"; n="${n%-GGUF}"; n="${n%-gguf}"; echo "${n,,}"
 }
 model_file_path() { echo "$(model_root)/$(model_subdir "$1")/$2"; } # repo file
@@ -507,6 +535,8 @@ step_storage() {
     fi
     restore_env; load_model_choice
     [[ -n "${LLM_PRESET:-}" ]] && use_preset "$LLM_PRESET"
+    # A run by hand keeps the saved server name so Hermes keeps working; setup-hermes.sh moves it to the new one.
+    if [[ "${LLM_CALLER:-}" != "hermes" && -n "$(get_env MODEL_ALIAS)" ]]; then MODEL_ALIAS="$(get_env MODEL_ALIAS)"; fi
     # setup-hermes.sh shows this label in Hermes's model list.
     [[ "$(get_env MODEL_LABEL)" == "$MODEL_LABEL" ]] || set_env MODEL_LABEL "$MODEL_LABEL"
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
@@ -1113,7 +1143,7 @@ switch_model() { # switch_model repo file label
     info "${label}"
     echo "       ${repo}/${file}${size:+, $(( size / 1000000000 )) GB}"
     [[ -s "$path" ]] && echo "       Already downloaded."
-    echo "       Hermes keeps working: same address, key and model name."
+    echo "       Hermes keeps the same address and key. While it switches, Hermes replies with its fallback model."
     ask_yn "Switch to this model?" y || { info "Cancelled."; return 0; }
     if ! is_installed; then
         HF_REPO="$repo"; MODEL_FILE_NAME="$file"; MODEL_LABEL="$label"; action_install; return 0
@@ -1125,46 +1155,74 @@ switch_model() { # switch_model repo file label
          action_install ); then
         rm -f "$ENV_FILE.prev"
         ok "Switched to ${label}."
-        info "If Hermes uses this model: on the Proxmox host run setup-hermes.sh and choose Models > Local model,"
-        echo "       so Hermes shows the new name and matches its image setting."
+        if [[ "${LLM_CALLER:-}" != "hermes" ]]; then
+            info "If Hermes uses this model: on the Proxmox host run setup-hermes.sh and choose Models > Local model,"
+            echo "       so Hermes shows the new name and matches its image setting."
+        fi
     else
         if [[ -f "$ENV_FILE.prev" ]]; then mv -f "$ENV_FILE.prev" "$ENV_FILE"; backup_env; fi
         systemctl start "$SERVICE" 2>/dev/null || true
         warn "Could not switch; the previous model is running again."
+        return 1
     fi
 }
 
 # Pick a .gguf from any public Hugging Face repo. Split and vision (mmproj) files are not listed;
 # install fetches the repo's vision file by itself.
-custom_model() {
-    local repo files vram ram rec="" line name sz opts=() i
-    read -rp "  Hugging Face repo (owner/name): " repo </dev/tty || repo=""
-    repo="${repo#https://huggingface.co/}"; repo="${repo%%/tree/*}"; repo="${repo%/}"
-    [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { warn "Use the form owner/name."; return 0; }
+# Prints the GGUF files in a repo that fit this VM: "@@fit <gpu GB> <ram GB>", then "file|GB|rec" (rec marks
+# the largest file within GPU + 4 GB). Returns 2 for a bad or empty repo, 3 when nothing fits.
+fit_files() {
+    local repo="$1" files vram ram rec="" name sz n=0
+    [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 2
     files="$(curl -fsSL --max-time 30 "https://huggingface.co/api/models/${repo}/tree/main?recursive=true" \
         | jq -r '.[] | select(.type=="file") | select(.path|test("\\.gguf$")) | select(.path|test("mmproj|-of-[0-9]+\\.gguf$")|not)
                  | "\(.path)|\(.lfs.size // .size)"' 2>/dev/null | sort -t'|' -k2 -n || true)"
-    [[ -n "$files" ]] || { warn "No single-file GGUF models found in ${repo} (or it is private / misspelt)."; return 0; }
+    [[ -n "$files" ]] || return 2
     vram=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)
     vram=$(( ${vram:-0} / 1024 )); ram=$(free -g | awk '/^Mem:/ {print $2}')
-    # Largest file within GPU + 4 GB (rest goes to RAM) is the recommended pick.
     while IFS='|' read -r name sz; do
         (( sz / 1000000000 <= vram + 4 )) && rec="$name"
     done <<< "$files"
+    echo "@@fit ${vram} ${ram}"
     while IFS='|' read -r name sz; do
         (( sz / 1000000000 > vram + ram - 8 )) && continue
-        line="${name##*/}|$(( sz / 1000000000 )) GB"; [[ "$name" == "$rec" ]] && line+="  recommended"
-        opts+=("$line")
+        echo "${name}|$(( sz / 1000000000 ))|$([[ "$name" == "$rec" ]] && echo rec)"; n=$((n + 1))
     done <<< "$files"
-    (( ${#opts[@]} )) || { warn "None of the files in ${repo} fit this VM (${vram} GB GPU + ${ram} GB RAM)."; return 0; }
+    (( n )) || return 3
+}
+
+repo_from_input() { local r="${1#https://huggingface.co/}"; r="${r%%/tree/*}"; r="${r%%/blob/*}"; echo "${r%/}"; }
+
+custom_model() {
+    local repo out rc=0 vram ram name gb rec opts=() line
+    read -rp "  Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
+    repo="$(repo_from_input "$repo")"
+    out="$(fit_files "$repo")" || rc=$?
+    case "$rc" in
+        0) ;;
+        2) warn "No single-file GGUF models found in ${repo:-that repo} (or it is private / misspelt; use owner/name)."; return 0 ;;
+        *) read -r _ vram ram <<< "$(head -n 1 <<< "$out")"
+           warn "None of the files in ${repo} fit this VM (${vram} GB GPU + ${ram} GB RAM)."; return 0 ;;
+    esac
+    read -r _ vram ram <<< "$(head -n 1 <<< "$out")"
+    while IFS='|' read -r name gb rec; do
+        line="${name##*/}|${gb} GB"; [[ -n "$rec" ]] && line+="  recommended"
+        opts+=("$line")
+    done < <(tail -n +2 <<< "$out")
     info "Files that fit this VM (${vram} GB GPU + ${ram} GB RAM):"
     menu "${opts[@]}" "Back"
     case "$CHOICE" in
         Back) return 0 ;;
-        *)  while IFS='|' read -r name sz; do [[ "${name##*/}" == "$CHOICE" ]] && break; done <<< "$files"
-            warn "Sampling settings are tuned for Qwen, and Hermes needs working tool calls (the test step shows it)."
-            switch_model "$repo" "$name" "${repo##*/} (${CHOICE%.gguf})" ;;
+        *)  while IFS='|' read -r name gb rec; do [[ "${name##*/}" == "$CHOICE" ]] && break; done < <(tail -n +2 <<< "$out")
+            not_qwen_warning "$repo"
+            switch_model "$repo" "$name" "${repo##*/} (${CHOICE%.gguf})" || true ;;
     esac
+}
+
+not_qwen_warning() {
+    [[ "${1,,}" == *qwen* ]] && return 0
+    warn "This is not a Qwen model, so the reply settings may not suit it."
+    echo "       Hermes needs working tool calls; the test at the end shows whether they work."
 }
 
 delete_model() {
@@ -1208,7 +1266,7 @@ model_menu() {
                     IFS='|' read -r name repo file label <<< "$p"
                     [[ "$label" == "$CHOICE" ]] || continue
                     if [[ "$repo|$file" == "$cur" ]] && is_installed; then info "Already running ${label}."
-                    else switch_model "$repo" "$file" "$label"; fi
+                    else switch_model "$repo" "$file" "$label" || true; fi
                 done ;;
         esac
     done
@@ -1367,6 +1425,8 @@ case "${1:-}" in
     "")         main_menu ;;
     model)      model_menu ;;
     presets)    list_presets ;;
+    fits)       rc=0; fit_files "$(repo_from_input "${2:-}")" || rc=$?; exit "$rc" ;;
+    switch)     action_switch "${2:-}" "${3:-}" ;;
     install)    action_install ;;
     status)     action_status ;;
     pause)      action_pause ;;
