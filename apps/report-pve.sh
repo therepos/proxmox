@@ -739,10 +739,17 @@ _llama_get() { # path; the API key reaches curl on stdin, never on a command lin
         curl -fsS -m 8 -K - "http://127.0.0.1:${port:-8080}$1" 2>&1 || true
 }
 _yaml_block() { awk -v k="$1:" '$0 ~ "^"k {f=1; print; next} f && /^[^[:space:]#]/ {f=0} f' "$2" 2>/dev/null; }
+_hermes_route() { # "provider<TAB>model<TAB>base_url"; base_url from providers.<provider> when model: has none
+    awk '/^[^[:space:]#]/ {t=$1; s=""}
+        t == "model:" && $1 == "provider:" {p=$2} t == "model:" && $1 == "default:" {m=$2}
+        t == "model:" && $1 == "base_url:" {b=$2}
+        t == "providers:" && /^  [^[:space:]#]/ {s=$1; sub(/:$/, "", s)}
+        t == "providers:" && s != "" && $1 == "base_url:" {pb[s]=$2}
+        END { if (b == "" && (p in pb)) b = pb[p]; if (p m b != "") printf "%s\t%s\t%s\n", p, m, b }' \
+        "$HERMES_DATA/config.yaml" 2>/dev/null | tr -d "'\""
+}
 _hermes_model() { # "provider / model / base_url" from config.yaml
-    _yaml_block model "$HERMES_DATA/config.yaml" | awk '
-        $1 == "provider:" {p=$2} $1 == "default:" {m=$2} $1 == "base_url:" {b=$2}
-        END { if (p m b != "") printf "%s / %s%s\n", p ? p : "?", m ? m : "?", b ? " / " b : "" }' | tr -d "'\""
+    _hermes_route | awk -F'\t' '{ printf "%s / %s%s\n", $1 ? $1 : "?", $2 ? $2 : "?", $3 ? " / " $3 : "" }'
 }
 
 # --- Guest: health summary ---------------------------------------------------
@@ -1163,7 +1170,7 @@ guest_hermes() {
     echo ""
     echo "---- Main model (provider / model / base_url) ----"
     show "$(_hermes_model)" "(no model block in config.yaml)"
-    base=$(_yaml_block model "$cfg" | awk '$1 == "base_url:" {print $2; exit}' | tr -d "'\"")
+    base=$(_hermes_route | cut -f3 || true)
     if [[ -n "$base" ]]; then
         printf '%-14s %s\n' "endpoint:" "$(_fetch "${base%/v1}/health" | head -c 200)"
     fi

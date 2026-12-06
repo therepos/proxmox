@@ -127,6 +127,9 @@ it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays 
 with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
+Models > Local model registers the server as a named provider under `providers:` (id = the model alias's leading
+letters, `-local` added when that is a built-in provider's name), with a `/model <id>` alias, and removes `model.base_url`,
+which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
 
 `setup-gitlab.sh` keeps its settings in the compose file it writes (`<data>/compose/docker-compose.yml`); every change
 rewrites that file. The registry, SSH and the CI runner always use the VM's LAN address. Settings > Domain moves only
