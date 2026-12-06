@@ -288,6 +288,35 @@ button_remove() {
     ok "$1 removed."
 }
 
+rm_button_files() { local f; for f in "$@"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done; }
+
+# This script's buttons, then (separately confirmed) buttons made by hand in Webmin.
+# setup-llama.sh's buttons (17901000xx) are left to that script.
+remove_all() {
+    local b c="" f id title mine=() mine_names=() own=() own_names=()
+    for b in "${BUTTONS[@]}"; do button_on "$b" && { mine+=("$(button_file "$b")"); mine_names+=("$b"); }; done
+    for f in "$WEBMIN_CUSTOM"/*.cmd; do
+        [[ -f "$f" ]] || continue
+        id="${f##*/}"; id="${id%.cmd}"
+        [[ " ${BUTTON_IDS[*]} " == *" $id "* || "$id" == 17901000?? ]] && continue
+        title=$(sed -n 2p "$f"); own+=("$f"); own_names+=("${title:-$id}")
+    done
+    if (( ${#mine[@]} == 0 && ${#own[@]} == 0 )); then info "No buttons to remove."; return 0; fi
+
+    if (( ${#mine[@]} )); then
+        read -rp "  Remove ${#mine[@]} button(s) added here ($(IFS=,; echo "${mine_names[*]}" | sed 's/,/, /g'))? [y/N]: " c </dev/tty || c=""
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "Removed ${#mine[@]} button(s)."
+        else info "Kept the buttons added here."; fi
+    fi
+    if (( ${#own[@]} )); then
+        c=""
+        read -rp "  Also remove ${#own[@]} button(s) made by hand in Webmin ($(IFS='|'; echo "${own_names[*]}" | sed 's/|/, /g'))? [y/N]: " c </dev/tty || c=""
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Removed ${#own[@]} hand-made button(s)."
+        else info "Kept the hand-made buttons."; fi
+    fi
+    return 0
+}
+
 cmd_buttons() {
     local b
     is_installed || fail "Webmin is not installed. Run this again and choose Install."
@@ -355,10 +384,11 @@ buttons_menu() {
         info "Buttons appear in Webmin > Tools > Custom Commands."
         opts=()
         for b in "${BUTTONS[@]}"; do opts+=("$b|[$(button_state "$b")]"); done
-        menu "${opts[@]}" "Back"
+        menu "${opts[@]}" "Remove all" "Back"
         case "$CHOICE" in
-            Back) return 0 ;;
-            *)    if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi ;;
+            "Remove all") remove_all ;;
+            Back)         return 0 ;;
+            *)            if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi ;;
         esac
     done
 }
