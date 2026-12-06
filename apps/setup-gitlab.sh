@@ -159,7 +159,7 @@ services:
         pages_external_url '__PAGES__'
         gitlab_pages['enable'] = true
         gitlab_pages['namespace_in_path'] = true
-        gitlab_pages['listen_proxy'] = 'localhost:8092'
+        gitlab_pages['listen_proxy'] = 'localhost:8190'
         gitlab_pages['internal_gitlab_server'] = 'http://localhost'
         pages_nginx['enable'] = true
         pages_nginx['listen_port'] = 8090
@@ -425,6 +425,10 @@ action_status() {
     if [[ "$st" == "healthy" ]]; then
         if curl -fsS --max-time 15 -o /dev/null "http://127.0.0.1:${PORT_WEB}/users/sign_in" 2>/dev/null; then good "Web page answers at $(lan_url)"
         else bad "Web page does not answer at $(lan_url)" "Choose Install to repair it."; fi
+    fi
+    if [[ "$st" == "healthy" ]]; then
+        if docker exec gitlab gitlab-ctl status sidekiq 2>/dev/null | grep -q '^run:'; then good "Background jobs are running"
+        else bad "Background jobs are not running: pipelines and emails will not start" "Choose Install to repair it."; fi
     fi
     if has_domain; then
         if curl -fsS --max-time 20 -o /dev/null "$(web_url)/users/sign_in" 2>/dev/null; then good "$(web_url) answers"

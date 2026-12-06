@@ -108,6 +108,11 @@ with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; se
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
 
+`setup-gitlab.sh` keeps its settings in the compose file it writes (`<data>/compose/docker-compose.yml`); every change
+rewrites that file. The registry, SSH and the CI runner always use the VM's LAN address. Settings > Domain moves only
+the web and Pages addresses to https names served by a Cloudflare Tunnel (plain http to ports 3028 and 8090). Pages runs
+with `namespace_in_path`, so every site sits under one address and no wildcard DNS is needed.
+
 ## Reports
 
 `report-pve.sh` is the only report script. On the host it pipes its own text (the `-c` string or the file; a download
