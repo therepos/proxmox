@@ -112,7 +112,7 @@ retire_llmfit() {
 
 # Other processes holding VRAM (e.g. llama-server) leave less room than the table assumes.
 gpu_note() {
-    command -v nvidia-smi &>/dev/null || { info "No NVIDIA GPU found: ranking for CPU and RAM."; return 0; }
+    command -v nvidia-smi &>/dev/null || { has_dgpu || info "No NVIDIA or AMD GPU found: ranking for CPU and RAM."; return 0; }
     local apps
     apps=$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null \
         | awk -F', *' '$2 > 1024 { n=$1; sub(".*/", "", n); printf "%s%s %.1f GiB", sep, n, $2/1024; sep=", " }' || true)
@@ -134,19 +134,28 @@ whichllm_cached() {
     [[ -n "$d" ]] && compgen -G "$d/archive-v0/*/whichllm*" >/dev/null 2>&1
 }
 
+has_dgpu() { command -v nvidia-smi &>/dev/null || command -v rocm-smi &>/dev/null; }
+
+# whichllm takes an iGPU of unknown bandwidth as the GPU and estimates 0 tok/s, so rank for CPU without one.
+hw_flags() { HW=(); has_dgpu || HW=(--cpu-only); }
+
 # --- Commands ----------------------------------------------------------------
 # --speed usable hides models under 8 tok/s; --context-length sizes the KV cache.
-cmd_best()    { run_whichllm -n "$LIMIT" -c "$CONTEXT" --speed usable "$@"; }
-cmd_coding()  { run_whichllm -n "$LIMIT" -c "$CONTEXT" --speed usable --profile coding "$@"; }
-cmd_fullgpu() { run_whichllm -n "$LIMIT" -c "$CONTEXT" --gpu-only "$@"; }
+cmd_best()    { hw_flags; run_whichllm "${HW[@]}" -n "$LIMIT" -c "$CONTEXT" --speed usable "$@"; }
+cmd_coding()  { hw_flags; run_whichllm "${HW[@]}" -n "$LIMIT" -c "$CONTEXT" --speed usable --profile coding "$@"; }
+cmd_fullgpu() {
+    has_dgpu || { warn "No NVIDIA or AMD GPU on this machine: no model can fit fully in VRAM."; return 0; }
+    run_whichllm -n "$LIMIT" -c "$CONTEXT" --gpu-only "$@"
+}
 
 # whichllm has no uncensored filter: rank a long list, keep matching names, cut to LIMIT.
 cmd_uncensored() {
     ensure_uv
     retire_llmfit
     gpu_note
-    info "uvx whichllm@latest -n 500 --profile any --markdown (names matching abliterated / heretic / uncensored)"
-    uvx whichllm@latest -n 500 -c "$CONTEXT" --profile any --markdown "$@" | awk -v lim="$LIMIT" '
+    hw_flags
+    info "uvx whichllm@latest ${HW[*]} -n 500 --profile any --markdown (names matching abliterated / heretic / uncensored)"
+    uvx whichllm@latest "${HW[@]}" -n 500 -c "$CONTEXT" --profile any --markdown "$@" | awk -v lim="$LIMIT" '
         /^\|/ { if (++t <= 2) { print; next }
                 if (n < lim && tolower($0) ~ /abliterat|heretic|uncensor/) { print; n++ } next }
         t && !done { done=1; if (!n) print "(none fit this machine)" }
