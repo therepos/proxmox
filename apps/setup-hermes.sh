@@ -255,6 +255,7 @@ PAGES_DIR="/opt/hermes-pages"
 LLM_ENV="${LLM_ENV:-/mnt/sec/apps/llama/env}"
 LLM_SONNET="claude-sonnet-5-5"
 LLM_OPUS="claude-opus-5-5"
+GEMINI_MODEL="gemini-3.6-flash"
 # Fallback model: OpenRouter takes over a reply when the main model fails.
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
 
@@ -316,7 +317,7 @@ choose_provider() {
         "OpenAI|GPT       platform.openai.com" "OpenRouter|many      openrouter.ai"
     case "$CHOICE" in
         Anthropic)  PROVIDER_LABEL="Anthropic";  PROVIDER_ENVVAR="ANTHROPIC_API_KEY";  PROVIDER_ID="anthropic";  PROVIDER_MODEL="claude-haiku-5-5" ;;
-        Google)     PROVIDER_LABEL="Gemini";     PROVIDER_ENVVAR="GEMINI_API_KEY";     PROVIDER_ID="gemini";     PROVIDER_MODEL="gemini-3.6-flash" ;;
+        Google)     PROVIDER_LABEL="Gemini";     PROVIDER_ENVVAR="GEMINI_API_KEY";     PROVIDER_ID="gemini";     PROVIDER_MODEL="$GEMINI_MODEL" ;;
         OpenAI)     PROVIDER_LABEL="OpenAI";     PROVIDER_ENVVAR="OPENAI_API_KEY";     PROVIDER_ID="";           PROVIDER_MODEL="" ;;
         OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="" ;;
     esac
@@ -1330,7 +1331,7 @@ cfg_model() {
 
 provider_name() {
     case "${1,,}" in
-        anthropic) echo "Anthropic" ;; openrouter) echo "OpenRouter" ;; openai) echo "OpenAI" ;;
+        anthropic) echo "Anthropic" ;; openrouter) echo "OpenRouter" ;; openai|openai-api) echo "OpenAI" ;;
         nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;; *) echo "$1" ;;
     esac
 }
@@ -1844,6 +1845,42 @@ cfg_has_provider() {
         END { exit !found }' "${DATA_DIR}/data/config.yaml" 2>/dev/null
 }
 
+# Cloud routes Hermes has a key for, as "provider|Label|model", best fallback first.
+saved_cloud_routes() {
+    local names
+    names="$(pct exec "$1" -- sed -nE 's/^([A-Z_]+)=.+/\1/p' "${DATA_DIR}/data/.env" 2>/dev/null || true)"
+    if grep -qx ANTHROPIC_API_KEY <<<"$names"; then echo "anthropic|Anthropic|${LLM_SONNET}"; fi
+    if grep -qx OPENROUTER_API_KEY <<<"$names"; then echo "openrouter|OpenRouter|${BACKUP_MODEL}"; fi
+    if grep -qxE 'GEMINI_API_KEY|GOOGLE_API_KEY' <<<"$names"; then echo "gemini|Google|${GEMINI_MODEL}"; fi
+    return 0
+}
+
+# Offers a fallback for the local model: Claude Sonnet, else the cloud model used before, else another saved key.
+local_fallback() {
+    local ctid="$1" pid="$2" pp pm pb routes route="" p label m c
+    [[ -n "$(backup_model_get "$ctid")" ]] && return 0
+    IFS=$'\t' read -r pp pm pb <<<"$3"
+    routes="$(saved_cloud_routes "$ctid")"
+    route="$(grep '^anthropic|' <<<"$routes" || true)"
+    # The model Hermes ran before this step, if it was a cloud provider (no base_url).
+    if [[ -z "$route" && -n "$pp" && -n "$pm" && -z "$pb" && "$pp" != "$pid" && "$pp" != custom ]]; then
+        route="${pp}|$(provider_name "$pp")|${pm}"
+    fi
+    [[ -n "$route" ]] || route="$(head -n 1 <<<"$routes")"
+    if [[ -z "$route" ]]; then
+        warn "No safety net if the VM is down: choose Models > Fallback model to add one."
+        return 0
+    fi
+    IFS='|' read -r p label m <<<"$route"
+    read -rp "  If the local model is down, answer with ${m} (${label})? [Y/n]: " c </dev/tty || c="y"
+    if [[ "$c" =~ ^[Nn] ]]; then
+        info "No fallback set. Add one later: choose Models > Fallback model."
+        return 0
+    fi
+    backup_model_set "$ctid" "$p" "$m" || { warn "Could not set the fallback model."; return 0; }
+    ok "Safety net: if the VM is down, the turn goes to ${m} (${label}) instead of failing."
+}
+
 action_local_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     ensure_host_deps
@@ -1867,8 +1904,9 @@ action_local_llm() {
     fi
     ok "Local model is online (${model})."
 
-    local ctid="$EXISTING_CTID" pid pname
+    local ctid="$EXISTING_CTID" pid pname prev
     pid="$(local_provider_id "$model")"; pname="${pid^}"
+    prev="$(cfg_model "$ctid")"
     info "Pointing Hermes at it..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
     # A named provider shows by name in /model instead of "Custom endpoint".
@@ -1901,27 +1939,26 @@ action_local_llm() {
                  info "This local model reads text only, so Hermes handles images the usual way." ;;
     esac
 
-    # Claude stays one command away, and catches the turn if the VM is down.
-    if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=' "${DATA_DIR}/data/.env" 2>/dev/null; then
+    # Claude stays one command away.
+    if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         hx "$ctid" config set model_aliases.sonnet.provider anthropic >/dev/null 2>&1
         hx "$ctid" config set model_aliases.sonnet.model "$LLM_SONNET" >/dev/null 2>&1
         hx "$ctid" config set model_aliases.opus.provider anthropic >/dev/null 2>&1
         hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS" >/dev/null 2>&1
-        pct exec "$ctid" -- bash -c "grep -q '^fallback_providers:' ${DATA_DIR}/data/config.yaml 2>/dev/null \
-            || printf '\nfallback_providers:\n  - provider: anthropic\n    model: ${LLM_SONNET}\n' >> ${DATA_DIR}/data/config.yaml"
         ok "Claude shortcuts set: /model sonnet --once (judgement), /model opus --once (hard analysis)."
-        ok "Safety net: if the VM is down, the turn goes to Claude Sonnet instead of failing."
     else
-        warn "No Anthropic key in Hermes, so no Claude shortcuts. Add one later: choose Models > Main model."
-        [[ -n "$(backup_model_get "$ctid")" ]] || warn "No safety net if the VM is down: choose Models > Fallback model to add one."
+        info "No Anthropic key in Hermes, so no Claude shortcuts. Add one later: choose Models > Main model."
     fi
+    local_fallback "$ctid" "$pid" "$prev"
 
     pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
     smoke_test "$ctid" || return 1
     echo ""
-    echo "  Done. Hermes works on your own GPU for free. In any chat, put"
-    echo "    /model sonnet --once   or   /model opus --once"
-    echo "  before a question that needs Claude. To go back to Claude for everything: choose Models > Main model."
+    echo "  Done. Hermes works on your own GPU for free."
+    if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
+    fi
+    echo "  /model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main model."
     echo ""
 }
 
@@ -1973,7 +2010,8 @@ openrouter_check() {
 action_backup_model() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
     ensure_host_deps
-    local ctid="$EXISTING_CTID" cur saved key c rc=0 target
+    local ctid="$EXISTING_CTID" cur saved key c rc=0 target r p label m opts=()
+    local -A routes=()
     target="${BACKUP_MODEL} (openrouter)"
     banner "Fallback model"
     cur="$(backup_model_get "$ctid")"
@@ -1981,20 +2019,36 @@ action_backup_model() {
     echo ""
     echo "  If the main model fails during a reply (local GPU VM down, provider"
     echo "  outage), Hermes retries that reply on the fallback. It costs nothing"
-    echo "  until it is used. You need an OpenRouter API key with credits:"
+    echo "  until it is used. Pick a provider Hermes already has a key for, or"
+    echo "  OpenRouter, which needs an API key with credits:"
     echo "    1. openrouter.ai > Settings > Credits: add credits (card or USDC)"
     echo "    2. openrouter.ai > Keys > New key: set a credit limit, copy the key"
-    menu "OpenRouter|${BACKUP_MODEL}, pay per use" "Remove|no fallback" "Back"
+    while IFS='|' read -r p label m; do
+        [[ -z "$p" || "$p" == openrouter ]] && continue
+        routes["$label"]="${p}|${m}"; opts+=("${label}|${m}, saved key")
+    done < <(saved_cloud_routes "$ctid")
+    menu "${opts[@]}" "OpenRouter|${BACKUP_MODEL}, pay per use" "Remove|no fallback" "Back"
     case "$CHOICE" in
         OpenRouter) ;;
         Back) return ;;
+        Anthropic|Google)
+            r="${routes[$CHOICE]:-}"; [[ -n "$r" ]] || return
+            p="${r%%|*}"; m="${r#*|}"
+            if [[ "$cur" == "${m} (${p})" ]]; then ok "Fallback already set to ${cur}. Nothing to change."; return; fi
+            pct exec "$ctid" -- cp "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
+            backup_model_set "$ctid" "$p" "$m" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
+            [[ "$(backup_model_get "$ctid")" == "${m} (${p})" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
+            info "Restarting Hermes..."
+            pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
+            ok "Fallback set: if the main model fails, Hermes answers with ${m} via ${CHOICE}."
+            return ;;
         Remove)
             [[ -z "$cur" ]] && { info "No fallback model set. Nothing to do."; return; }
             read -rp "  Remove the fallback model? [y/N]: " c </dev/tty || c="n"
             [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return; }
             backup_model_clear "$ctid" || fail "Could not edit config.yaml."
             pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-            ok "Fallback model removed. The OpenRouter key stays saved; delete it at openrouter.ai > Keys if unused."
+            ok "Fallback model removed. Its API key stays saved in Hermes."
             return ;;
     esac
 
