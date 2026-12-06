@@ -325,7 +325,7 @@ step_webmin() {
         ok "Webmin is already installed. Skipping."
         return 0
     fi
-    run_remote setup-webmin.sh
+    run_remote setup-webmin.sh install -y
 }
 
 step_docker() {

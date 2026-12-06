@@ -45,7 +45,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
-  column (`"Status|what it shows"`); group related options in a submenu instead.
+  column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
+  turns something on or off shows its state beside its name (`"Shortcut|[on]"`); choosing it flips it, and turning
+  off something the user set up asks `[y/N]` first.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
@@ -59,6 +61,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   `Use these? [Y/n]`; only on `n` prompt per field, Enter keeping the default. Do recommended steps without asking.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.
+- Webmin buttons (Tools > Custom Commands) are `/etc/webmin/custom/<id>.cmd` files with fixed IDs per script
+  (`setup-llama.sh` 17901000xx, `setup-webmin.sh` 17902000xx), so re-runs update them. Each command is one `sh` line;
+  a button that cannot work on that machine says why when clicked instead of being hidden.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash -c "$src"`: `bash -c "$(wget ...)"` succeeds on a failed download.
 - Main scripts run again later (like `setup-pve.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`

@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh?$(date +%s))"
 # Name: Webmin
-# Purpose: Installs webmin.
+# Purpose: Installs Webmin and adds its Custom Commands buttons.
 # =============================================================================
-# Note:
-#   Safe to re-run: skips what is already done; temp files move to /var/tmp/.webmin only if /tmp is a RAM disk
-#   Behind a domain: referer=<domain> in /etc/webmin/config
-#   Terminal behind a proxy: redirect_host=<domain> and redirect_port=443 in /etc/webmin/miniserv.conf, then systemctl restart webmin
+# Usage:
+#   setup-webmin.sh                 menu (with no terminal: same as install)
+#   setup-webmin.sh install [-y]    install or repair Webmin
+#   setup-webmin.sh buttons         add every button
 # =============================================================================
 
 set -euo pipefail
 
-# --- Helpers -----------------------------------------------------------------
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[1;32m'; _CI=$'\033[1;36m'; _CW=$'\033[1;33m'; _CE=$'\033[1;31m'; _C0=$'\033[0m'
@@ -35,53 +34,369 @@ row() {
 }
 # <<< admonition
 
-[[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
-
-banner "Webmin - Automated Install"
-echo ""
-
-if dpkg -s webmin >/dev/null 2>&1; then
-    ok "Webmin already installed."
-else
-    info "Updating package index..."
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    ok "Package index updated."
-
-    info "Setting up Webmin repository..."
-    bash <(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh) --force \
-        >/dev/null 2>&1 || fail "Failed to add Webmin repo."
-    ok "Webmin repository added."
-
-    info "Installing Webmin..."
-    apt-get install -y -qq webmin --install-recommends > /dev/null 2>&1 || fail "Webmin install failed."
-    ok "Webmin installed."
-fi
-
-# Webmin warns when its temp files sit on a RAM-backed /tmp (PVE 9 default)
-WEBMIN_TMP=/var/tmp/.webmin
-if grep -qx "tempdir=${WEBMIN_TMP}" /etc/webmin/config; then
-    ok "Webmin temp files already on disk."
-elif [[ "$(findmnt -n -o FSTYPE /tmp 2>/dev/null)" != tmpfs ]]; then
-    ok "/tmp is on disk; Webmin temp files left as they are."
-else
-    info "Moving Webmin temp files to disk (restarts Webmin; a Webmin terminal session will close)..."
-    mkdir -p "$WEBMIN_TMP" && chmod 700 "$WEBMIN_TMP"
-    if grep -q '^tempdir=' /etc/webmin/config; then
-        sed -i "s|^tempdir=.*|tempdir=${WEBMIN_TMP}|" /etc/webmin/config
-    else
-        echo "tempdir=${WEBMIN_TMP}" >> /etc/webmin/config
+# >>> menu
+menu() {
+  local o name desc i=1 w=0 pick
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
+  echo ""
+  for o in "$@"; do
+    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
+    else printf '  %d) %s\n' "$i" "$name"; fi
+    i=$((i + 1))
+  done
+  echo "  0) Exit"
+  echo ""
+  while true; do
+    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
+    [[ "$pick" == "0" ]] && exit 0
+    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
+      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
     fi
-    systemctl restart webmin
-    ok "Webmin temp files: ${WEBMIN_TMP}"
-fi
+    warn "Choose a number from 0 to $#."
+  done
+}
+# <<< menu
 
-SERVER_IP=$(hostname -I | awk '{print $1}')
+[[ $EUID -eq 0 ]] || fail "Run as root."
 
-banner "Install Complete"
-echo ""
-echo "  Web UI        https://${SERVER_IP}:10000"
-echo "  Login         Use your system root credentials."
-echo ""
-echo "  A self-signed certificate warning is expected."
-echo ""
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh"
+
+# >>> shortcut
+SHORTCUT_RC="${HOME:-/root}/.bashrc"
+shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
+shortcut_line() {
+  # shellcheck disable=SC2016  # expanded when the shortcut runs
+  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+}
+shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
+shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_toggle() {
+  local was=0; shortcut_on && was=1
+  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
+  if (( was )); then ok "Shortcut removed."; return 0; fi
+  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
+}
+# <<< shortcut
+
+GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
+WEBMIN_CUSTOM="/etc/webmin/custom"
+WEBMIN_TMP="/var/tmp/.webmin"
+MEDIA="/mnt/sec/media"
+# Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
+BUTTONS=("GPU Status" "IP Status" "Get SystemInfo" "Get Storage")
+BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004)
+
+is_installed() { dpkg -s webmin &>/dev/null; }
+is_running() { systemctl is-active --quiet webmin 2>/dev/null; }
+is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null; }
+web_url() {
+    local port ip
+    port=$(awk -F= '/^port=/ { print $2; exit }' /etc/webmin/miniserv.conf 2>/dev/null || true)
+    ip=$(hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+    printf 'https://%s:%s' "${ip:-<this-machine>}" "${port:-10000}"
+}
+tmp_on_ram() { [[ "$(findmnt -n -o FSTYPE /tmp 2>/dev/null || true)" == tmpfs ]]; }
+tmp_moved() { grep -qx "tempdir=${WEBMIN_TMP}" /etc/webmin/config 2>/dev/null; }
+
+# --- Install -----------------------------------------------------------------
+do_install() {
+    if is_installed; then
+        ok "Webmin already installed."
+    else
+        export DEBIAN_FRONTEND=noninteractive
+        info "Updating package index..."
+        apt-get update -qq
+        info "Adding the Webmin repository..."
+        bash <(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh) --force \
+            >/dev/null 2>&1 || fail "Could not add the Webmin repository. Check the internet connection and choose Install again."
+        info "Installing Webmin..."
+        apt-get install -y -qq webmin --install-recommends >/dev/null 2>&1 \
+            || fail "Webmin install failed. Choose Install again; if it fails again, run: apt-get install webmin"
+        ok "Webmin installed."
+    fi
+
+    # Webmin warns when its temp files sit on a RAM-backed /tmp (PVE 9 default)
+    if tmp_moved; then
+        ok "Webmin temp files already on disk."
+    elif ! tmp_on_ram; then
+        ok "/tmp is on disk; Webmin temp files left as they are."
+    else
+        info "Moving Webmin temp files to disk (restarts Webmin; a Webmin terminal session will close)..."
+        mkdir -p "$WEBMIN_TMP" && chmod 700 "$WEBMIN_TMP"
+        if grep -q '^tempdir=' /etc/webmin/config; then
+            sed -i "s|^tempdir=.*|tempdir=${WEBMIN_TMP}|" /etc/webmin/config
+        else
+            echo "tempdir=${WEBMIN_TMP}" >> /etc/webmin/config
+        fi
+        systemctl restart webmin
+        ok "Webmin temp files: ${WEBMIN_TMP}"
+    fi
+
+    is_running || { systemctl start webmin 2>/dev/null || true; }
+    refresh_buttons
+    ok "Webmin ready: $(web_url) (log in as root)"
+}
+
+# --- Buttons -----------------------------------------------------------------
+button_id() {
+    local i
+    for i in "${!BUTTONS[@]}"; do [[ "${BUTTONS[$i]}" == "$1" ]] && { printf '%s' "${BUTTON_IDS[$i]}"; return 0; }; done
+    return 1
+}
+button_file() { printf '%s/%s.cmd' "$WEBMIN_CUSTOM" "$(button_id "$1")"; }
+button_on() { [[ -f "$(button_file "$1")" ]]; }
+button_state() { if button_on "$1"; then printf on; else printf off; fi; }
+
+# On the PVE host a GPU passed through to a VM is invisible: print "<vmid>|<vm name>|<gpu>" for the first one.
+passthrough_vm() {
+    is_proxmox_host || return 1
+    local dev addr short gpu maps conf vmid
+    for dev in /sys/bus/pci/devices/*; do
+        [[ "$(cat "$dev/class" 2>/dev/null)" == 0x03* ]] || continue
+        case "$(cat "$dev/vendor" 2>/dev/null)" in 0x10de|0x1002) ;; *) continue ;; esac
+        addr="${dev##*/}"; short="${addr#0000:}"; short="${short%.*}"
+        gpu=$(lspci -s "$addr" 2>/dev/null | sed -e 's/^[^ ]* [^:]*: //' -e 's/.*\[\(.*\)\].*/\1/' || true)
+        maps=""
+        [[ -f /etc/pve/mapping/pci.cfg ]] && maps=$(awk -v a="$short" '
+            /^[^ \t#]/ { m=$1 } /path=/ && (index($0, "path=0000:" a) || index($0, "path=" a)) { print m }' \
+            /etc/pve/mapping/pci.cfg | sort -u || true)
+        for conf in /etc/pve/qemu-server/*.conf; do
+            [[ -f "$conf" ]] || continue
+            # Only the live config: snapshot sections start at the first [name] line.
+            awk -v a="$short" -v maps="$maps" '
+                /^\[/ { exit }
+                /^hostpci[0-9]+:/ {
+                    v=$0; sub(/^hostpci[0-9]+: */, "", v)
+                    if (index(v, "0000:" a) == 1 || index(v, a) == 1) { hit=1; exit }
+                    n=split(maps, m, "\n")
+                    for (i=1; i<=n; i++) if (m[i] != "" && match(v, "(^|,)mapping=" m[i] "(,|$)")) { hit=1; exit }
+                }
+                END { exit !hit }' "$conf" || continue
+            vmid="${conf##*/}"; vmid="${vmid%.conf}"
+            printf '%s|%s|%s\n' "$vmid" "$(awk '/^\[/ { exit } /^name:/ { print $2; exit }' "$conf")" "${gpu:-GPU at $short}"
+            return 0
+        done
+    done
+    return 1
+}
+
+# The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
+# filled in here; refresh_buttons rewrites them on every run.
+button_cmd() {
+    local msg pt vm name ifc url args note
+    case "$1" in
+        "GPU Status")
+            msg="No NVIDIA GPU visible on this machine."
+            if pt=$(passthrough_vm); then
+                IFS='|' read -r vm name _ <<<"$pt"
+                msg="No GPU visible here: it is passed through to VM ${vm} (${name}). Click GPU Status in the Webmin of that VM."
+            fi
+            printf "if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi dmon -s pucvmet -c 5; else echo '%s'; fi" "$msg" ;;
+        "IP Status")
+            ifc=$(ip route show default 2>/dev/null | awk '{ print $5; exit }' || true)
+            if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
+            printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo 'arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
+                "$args" "$note" ;;
+        "Get SystemInfo")
+            url="${GITHUB_BASE}/report-pve.sh"; args=""; note=""
+            if ! is_proxmox_host; then
+                args=" guest"
+                note="echo 'Reports only this machine. Click Get SystemInfo on the Proxmox host to cover every guest.'; echo; "
+            fi
+            # shellcheck disable=SC2016  # expanded when the button runs
+            printf '%sif src=$(wget -qLO- %s?$(date +%%s)); then bash -c "$src" report-pve.sh%s; else echo %s; fi' \
+                "$note" "$url" "$args" "'Could not download report-pve.sh: check the internet connection.'" ;;
+        "Get Storage")
+            printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA" ;;
+    esac
+}
+
+# <id>.cmd: the command, the title, then "user raw su order noshow usermin timeout clear format".
+# Returns 0 when the file changed.
+write_button() {
+    local f new
+    f=$(button_file "$1")
+    new="$(printf '%s\n%s\nroot 0 0 0 0 0 0 0 -' "$(button_cmd "$1")" "$1")"
+    [[ -f "$f" && "$(cat "$f")" == "$new" ]] && return 1
+    mkdir -p "$WEBMIN_CUSTOM"
+    printf '%s\n' "$new" > "$f"; chmod 600 "$f"
+}
+
+ensure_arpscan() {
+    command -v arp-scan &>/dev/null && return 0
+    info "Installing arp-scan (IP Status uses it)..."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get install -y -qq arp-scan >/dev/null 2>&1 \
+        || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq arp-scan >/dev/null 2>&1; } \
+        || { warn "Could not install arp-scan: IP Status will say so. Choose Install again later."; return 0; }
+    ok "arp-scan installed."
+}
+
+# Keeps buttons that are on in step with this machine (and with this script's latest commands).
+refresh_buttons() {
+    local b
+    [[ -d /etc/webmin ]] || return 0
+    for b in "${BUTTONS[@]}"; do
+        button_on "$b" || continue
+        [[ "$b" == "IP Status" ]] && ensure_arpscan
+        write_button "$b" || true
+    done
+}
+
+# The user's own buttons with the same title (made by hand before this script added them).
+own_copies() {
+    local f id title
+    for f in "$WEBMIN_CUSTOM"/*.cmd; do
+        [[ -f "$f" ]] || continue
+        id="${f##*/}"; id="${id%.cmd}"
+        [[ " ${BUTTON_IDS[*]} " == *" $id "* ]] && continue
+        title=$(sed -n 2p "$f")
+        [[ "${title,,}" == "${1,,}" ]] && printf '%s\n' "$f"
+    done
+    return 0
+}
+
+button_add() {
+    local c f copies=()
+    [[ "$1" == "IP Status" ]] && ensure_arpscan
+    write_button "$1" || true
+    mapfile -t copies < <(own_copies "$1")
+    if (( ${#copies[@]} )); then
+        c=n
+        if { true </dev/tty; } 2>/dev/null; then
+            read -rp "  You already have a '$1' button. Replace it with this one? [Y/n]: " c </dev/tty || c=n
+        fi
+        if [[ ! "$c" =~ ^[Nn]$ ]]; then
+            for f in "${copies[@]}"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done
+            ok "Your own '$1' button removed."
+        else
+            info "Kept your own '$1' button as well."
+        fi
+    fi
+    ok "$1 added: Webmin > Tools > Custom Commands."
+}
+
+button_remove() {
+    local c="" f
+    read -rp "  Remove the $1 button? [y/N]: " c </dev/tty || c=""
+    [[ "$c" =~ ^[Yy]$ ]] || { info "Kept $1."; return 0; }
+    f=$(button_file "$1")
+    rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"
+    ok "$1 removed."
+}
+
+cmd_buttons() {
+    local b
+    is_installed || fail "Webmin is not installed. Run this again and choose Install."
+    for b in "${BUTTONS[@]}"; do button_on "$b" || button_add "$b"; done
+    refresh_buttons
+}
+
+# --- Screens -----------------------------------------------------------------
+action_status() {
+    local pass=0 warns=0 fails=0 fixes=() i b on=() off=()
+    banner "Webmin > Status"
+    good() { ok "$1"; pass=$((pass + 1)); }
+    soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
+    bad()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; fails=$((fails + 1)); fixes+=("$2"); }
+
+    if ! is_installed; then
+        info "Webmin is not installed. Choose Install."
+        return 0
+    fi
+    good "Webmin is installed"
+    if is_running; then good "Webmin is running at $(web_url)"
+    else bad "Webmin is not running" "Choose Install to start and repair it."; fi
+    if tmp_moved || ! tmp_on_ram; then good "Webmin temp files are on disk"
+    else soso "Webmin temp files are on a RAM disk: Webmin warns about it" "Choose Install to move them to disk."; fi
+    if button_on "IP Status" && ! command -v arp-scan &>/dev/null; then
+        soso "IP Status is on but arp-scan is missing" "Choose Install to install arp-scan."
+    fi
+
+    for b in "${BUTTONS[@]}"; do if button_on "$b"; then on+=("$b"); else off+=("$b"); fi; done
+    info "Buttons on: $(IFS=,; echo "${on[*]:-none}" | sed 's/,/, /g')  ·  off: $(IFS=,; echo "${off[*]:-none}" | sed 's/,/, /g')"
+    echo ""
+    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    if (( ${#fixes[@]} )); then
+        echo ""
+        echo "  To fix:"
+        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
+    fi
+    echo ""
+}
+
+action_guide() {
+    is_installed || { info "Webmin is not installed. Choose Install."; return 0; }
+    banner "Webmin > Guide"
+    echo ""
+    echo "  Open        $(web_url)"
+    echo "  User        root, with this machine's root password"
+    echo "              A self-signed certificate warning is expected."
+    echo "  Buttons     Tools > Custom Commands. Add or remove them under Buttons here."
+    echo ""
+    echo "  Behind a domain   add referer=<domain> to /etc/webmin/config"
+    echo "  Terminal behind a proxy"
+    echo "              add redirect_host=<domain> and redirect_port=443 to /etc/webmin/miniserv.conf,"
+    echo "              then: systemctl restart webmin"
+    echo ""
+    echo "  Undo        apt-get purge webmin"
+    echo ""
+}
+
+buttons_menu() {
+    local b opts
+    is_installed || { info "Webmin is not installed. Choose Install first."; return 0; }
+    refresh_buttons
+    while true; do
+        banner "Webmin > Buttons"
+        info "Buttons appear in Webmin > Tools > Custom Commands."
+        opts=()
+        for b in "${BUTTONS[@]}"; do opts+=("$b|[$(button_state "$b")]"); done
+        menu "${opts[@]}" "Back"
+        case "$CHOICE" in
+            Back) return 0 ;;
+            *)    if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi ;;
+        esac
+    done
+}
+
+settings_menu() {
+    while true; do
+        banner "Webmin > Settings"
+        info "Shortcut: type '$(shortcut_name)' in a new shell to run the latest version of this script."
+        menu "Shortcut|[$(shortcut_state)]" "Back"
+        case "$CHOICE" in
+            Shortcut) shortcut_toggle ;;
+            Back)     return 0 ;;
+        esac
+    done
+}
+
+main_menu() {
+    while true; do
+        banner "Webmin"
+        if ! is_installed; then info "Webmin is not installed."
+        elif is_running; then ok "Webmin running  ·  $(web_url)"
+        else warn "Webmin is installed but not running. Choose Install to repair it."; fi
+        menu "Install" "Status" "Buttons" "Guide" "Settings"
+        case "$CHOICE" in
+            Install)  do_install ;;
+            Status)   action_status ;;
+            Buttons)  buttons_menu ;;
+            Guide)    action_guide ;;
+            Settings) settings_menu ;;
+        esac
+    done
+}
+
+# --- Main --------------------------------------------------------------------
+case "${1:-}" in
+    "")         if { true </dev/tty; } 2>/dev/null; then main_menu; else do_install; fi ;;
+    install)    do_install ;;
+    buttons)    cmd_buttons ;;
+    -h|--help)  sed -n '6,9p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
+    *)          fail "Unknown command '$1'. Run with --help to see the commands." ;;
+esac
