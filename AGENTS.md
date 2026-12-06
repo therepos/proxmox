@@ -133,6 +133,9 @@ which would override it; Status and `report-pve.sh` read the base URL from `prov
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
 model that was main before, else another saved key. Models > Fallback model lists every provider with a saved key, plus
 OpenRouter (which can take a new key).
+Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
+`openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
+adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
 
 `setup-gitlab.sh` keeps its settings in the compose file it writes (`<data>/compose/docker-compose.yml`); every change
 rewrites that file. The registry, SSH and the CI runner always use the VM's LAN address. Settings > Domain moves only
