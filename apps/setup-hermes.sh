@@ -1180,6 +1180,62 @@ google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavail
     gsetup "$1" --check 2>&1 | head -n 1 || true
 }
 
+# Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
+GO_HELPER="/opt/data/bin/hermes-google"
+GO_HELPER_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-google.py"
+hgo() {  # hgo <ctid> <hermes-google args...>
+    local id="$1"; shift
+    pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python "$GO_HELPER" "$@"
+}
+google_others() { hgo "$1" accounts 2>/dev/null || true; }
+
+# Installs the latest helper and the gmail-accounts skill that tells Hermes how to use it.
+google_helper_ready() {
+    local id="$1" src
+    src="$(wget -qLO- "${GO_HELPER_URL}?$(date +%s)")" && [[ -n "$src" ]] || fail "Could not download hermes-google.py."
+    printf '%s\n' "$src" | pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \
+        sh -c "mkdir -p /opt/data/bin && umask 022 && cat > $GO_HELPER && chmod 755 $GO_HELPER" \
+        || fail "Could not install the Google helper in Hermes."
+    hgo "$id" install-skill >/dev/null || fail "Could not add the gmail-accounts skill to Hermes."
+}
+
+# Connect account for someone else: same steps as the owner's sign-in, saved under their name.
+action_google_other() {  # action_google_other <name>
+    local id="$EXISTING_CTID" name="$1" st url code out c
+    [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
+        || fail "Container $id is not running. Start it with: pct start $id"
+    pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" \
+        || { warn "Connect your own account first (press Enter at the name); it sets up the Google app."; return 0; }
+    google_helper_ready "$id"
+    st="$(hgo "$id" status --account "$name" || true)"
+    if [[ "$st" == CONNECTED* ]]; then
+        read -rp "  ${name} is connected (${st#CONNECTED }). Sign in again? [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy]$ ]] || return 0
+    fi
+    url="$(hgo "$id" auth-url --account "$name" 2>/dev/null | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
+    [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
+    echo ""
+    echo "  1. ${name} opens this link and signs in with their own Google account:"
+    echo ""
+    echo "$url"
+    echo ""
+    echo "  2. If Google warns the app is unverified: Advanced -> Go to ... (unsafe)."
+    echo "  3. Tick every box and Continue."
+    echo "  4. The browser ends on a 'site can't be reached' page at http://localhost:1/..."
+    echo "     That is expected. Copy the WHOLE address from the address bar."
+    echo ""
+    read -r -p "  Paste the address here: " code </dev/tty
+    code="${code//[[:space:]]/}"
+    [[ -n "$code" ]] || { info "Nothing changed."; return 0; }
+    out="$(printf '%s' "$code" | hgo "$id" exchange --account "$name" 2>&1 || true)"
+    if [[ "$out" == CONNECTED* ]]; then
+        ok "Connected ${name} (${out#CONNECTED })."
+        echo "       Ask Hermes on Telegram, e.g. \"show who fills ${name}'s inbox\"; it asks before changing any mail."
+    else
+        warn "Google did not connect ${name}: ${out#ERROR }"
+    fi
+}
+
 # The image's venv has no pip. Some Hermes versions pin exact Google library
 # versions and install them with pip, so --check fails even when (newer)
 # libraries are present, and anything installed is lost when the container is
@@ -2112,18 +2168,49 @@ models_menu() {
     done
 }
 
+google_connect() {
+    local name
+    read -r -p "  Whose account? Press Enter for yours, or a short name for someone else (e.g. mum): " name </dev/tty || name=""
+    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "$name" in
+        ""|you|me) action_google ;;
+        *) [[ "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || { warn "Use lowercase letters, digits, - or _ (e.g. mum)."; return 0; }
+           action_google_other "$name" ;;
+    esac
+}
+
+google_remove() {  # google_remove <names...>
+    local c
+    menu "$@" "Back"
+    case "$CHOICE" in
+        Back) return 0 ;;
+        *)  read -rp "  Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
+            [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
+            hgo "$EXISTING_CTID" remove --account "$CHOICE" >/dev/null && ok "Removed ${CHOICE}. Their mail is untouched."
+            echo "       ${CHOICE} can also remove Hermes at myaccount.google.com/permissions." ;;
+    esac
+}
+
 google_menu() {
     while true; do
         banner "Google"
         local st; st="$(google_status "$EXISTING_CTID")"
-        case "$st" in
-            AUTHENTICATED*)     ok "Connected (Gmail, Calendar). One account at a time; connecting again replaces it." ;;
-            NOT_AUTHENTICATED*) info "Not connected. Gives Hermes your Gmail and Google Calendar." ;;
-            *)                  info "Google: ${st:-unknown}" ;;
-        esac
-        menu "Connect account" "Consent pages" "Back"
+        local -a who=() others=()
+        [[ "$st" == AUTHENTICATED* ]] && who+=("you")
+        mapfile -t others < <(google_others "$EXISTING_CTID")
+        who+=("${others[@]}")
+        if (( ${#who[@]} )); then
+            local list="${who[*]}"; ok "Connected: ${list// /, }"
+        elif [[ "$st" == NOT_AUTHENTICATED* || -z "$st" ]]; then
+            info "Not connected. Gives Hermes your Gmail and Calendar, and the Gmail of anyone you add."
+        else
+            info "Google: ${st}"
+        fi
+        if (( ${#others[@]} )); then menu "Connect account" "Remove account" "Consent pages" "Back"
+        else menu "Connect account" "Consent pages" "Back"; fi
         case "$CHOICE" in
-            "Connect account") action_google ;;
+            "Connect account") google_connect ;;
+            "Remove account")  google_remove "${others[@]}" ;;
             "Consent pages")   action_consent_pages ;;
             Back)              return ;;
         esac

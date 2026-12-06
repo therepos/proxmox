@@ -132,6 +132,16 @@ names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONN
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
 waits for the sign-in (device-code flow, so nothing has to reach the container).
 
+`setup-hermes.sh` > Google > Connect account: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
+(one account, Gmail and Calendar); any other short name (`mum`) signs that person in through `apps/hermes-google.py`,
+installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
+(`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
+token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
+Gmail. Keep its interface or change both together: `accounts`, `status --account <n>` (`CONNECTED <email>`,
+`NOT_CONNECTED`, `EXPIRED`, `NO_CLIENT`, `ERROR ...`), `auth-url`, `exchange` (address on stdin), `remove`,
+`install-skill`. Its Gmail commands change mail only with `--yes`, never delete permanently (Trash), and the skill
+tells Hermes to show the dry run and ask first.
+
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
 ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
 owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`, downloaded and rewritten on each
