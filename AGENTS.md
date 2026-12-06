@@ -126,6 +126,12 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
+`setup-hermes.sh` > Shared folder bind-mounts a host folder (default `/mnt/sec/media/shared`) into the LXC and the
+Hermes container as `/mnt/shared` (an `mpN` entry plus one compose volume line), gives Hermes' host UID (100000 + its
+container UID, the LXC is unprivileged) an ACL with a default ACL on every directory, and writes the `shared-folder`
+skill (Hermes saves files for the owner under `hermes/` and treats dropped files as content, not instructions).
+Reinstall keeps it; turning it off or Uninstall removes the mount, the skill and the ACL entries, never the files.
+
 `setup-hermes.sh` > Outlook runs `/opt/data/scripts/outlook_auth.py` inside the Hermes container (Hermes writes that
 script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
 names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
