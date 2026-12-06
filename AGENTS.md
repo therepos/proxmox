@@ -15,7 +15,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   main script may call it too (`setup-vm.sh` > NVIDIA driver runs `pve-gpu.sh`). Each part is one lowercase
   word. Lint checks the names.
 - A script in `apps/` stays at or under 126000 bytes (lint): the bootstrap passes it as one argument, which Linux
-  caps at 131072 bytes. Move a large feature or embedded file out instead, e.g. `hermes-github.py`, the Python
+  caps at 131072 bytes. Move a large feature or embedded file out instead, e.g. `hermes-llm.sh`, or `hermes-github.py`, the Python
   helper setup-hermes downloads into the container (line 2 `# Run by setup-hermes.sh, ...`; lint checks only `.sh`).
 - A script is a main script only when users start it themselves. Host-only features belong to `setup-pve.sh`
   (`pve-*.sh`), anything that exists to serve a VM to `setup-vm.sh` (`vm-*.sh`); a script with a host side and
@@ -130,15 +130,17 @@ waits for the sign-in (device-code flow, so nothing has to reach the container).
 
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
 ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
-owner. The script embeds the container helper `/opt/data/bin/hermes-github` (heredoc `HERMES_GITHUB_PY`) and rewrites it
-on each GitHub action; it mints installation tokens for the `gh` wrapper and git, and never prints secrets. Connect app
+owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`, downloaded and rewritten on each
+GitHub action; it mints installation tokens for the `gh` wrapper and git, and never prints secrets. Connect app
 links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts the app manifest
 (GitHub only takes it from a form) and shows the returned code; the helper exchanges it inside the container, so the
 private key never touches the host. The app has no Administration permission, so Protect repos asks for a short-lived
 owner token on stdin, uses it once and never saves it. Private repos on the free plan cannot have rulesets: leave them
 out of the app.
 
-`setup-hermes.sh` > Models > Local model runs the latest `setup-llama.sh` inside the GPU VM through the QEMU guest agent
+`setup-hermes.sh` > Models > Local model runs `hermes-llm.sh` (with `HERMES_CTID`; exit 20 means Back, so setup-hermes
+shows Models again), which holds all local-model code and repeats the few Hermes helpers it needs. It runs the latest
+`setup-llama.sh` inside the GPU VM through the QEMU guest agent
 (systemd unit `hermes-llama`), so `setup-llama.sh` updates on its own. Keep its interface or change both together:
 `install -y` runs unattended and exits 10 when the VM needs a reboot (setup-hermes restarts it and runs again),
 settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALIAS`, `MODEL_LABEL`, `CTX`, `VISION`), and with

@@ -247,19 +247,15 @@ DASH_USER=""
 DASH_PASS=""
 
 SANDBOX_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-sandbox.sh"
-LLAMA_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh"
+LLM_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-llm.sh"
 
 PAGES_PORT=8088
 PAGES_DIR="/opt/hermes-pages"
 
-# Local LLM on the GPU VM (installed by setup-llama.sh). The VM saves its address and
-# API key to this file on the shared drive, so this host can connect Hermes with no typing.
-LLM_ENV="${LLM_ENV:-/mnt/sec/apps/llama/env}"
+# Default cloud models (hermes-llm.sh keeps its own copy).
 LLM_SONNET="claude-sonnet-5-5"
-LLM_OPUS="claude-opus-5-5"
 GEMINI_MODEL="gemini-3.6-flash"
 OPENAI_MODEL="gpt-6.1-sol"
-OPENAI_STRONG="gpt-6-astra"
 # Fallback model: OpenRouter takes over a reply when the main model fails.
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
 
@@ -521,6 +517,16 @@ run_sandbox() {
     local src
     src=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-sandbox.sh."; return 1; }
     bash -c "$src" hermes-sandbox.sh "$@"
+}
+
+# Models > Local model lives in hermes-llm.sh (keeps this script under the bootstrap's size limit).
+run_llm() {
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
+    local src rc=0
+    src=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-llm.sh."; return 1; }
+    HERMES_CTID="$EXISTING_CTID" bash -c "$src" hermes-llm.sh || rc=$?
+    if (( rc == 20 )); then models_menu; fi
+    return 0
 }
 
 # Files in the data dir belong to the Hermes user, not root. docker exec runs as
@@ -1857,229 +1863,7 @@ EOSH
 }
 
 
-# --- Local LLM ---------------------------------------------------------------
-llm_val() { { grep "^$1=" <<<"$LLM_DATA" || true; } | cut -d= -f2- | tr -d "'"; }
-
-# Runs a command in VM $1 through the QEMU guest agent: prints its output, returns its
-# exit code (125 when the agent does not answer).
-vm_exec() {
-    local id="$1" j; shift
-    j=$(qm guest exec "$id" --timeout 120 -- "$@" 2>/dev/null) || return 125
-    jq -j '."out-data" // ""' <<<"$j"
-    return "$(jq -r '.exitcode // 1' <<<"$j")"
-}
-vm_name() { qm config "$1" 2>/dev/null | awk '/^name:/ {print $2}'; }
-vm_agent_up() { qm guest cmd "$1" ping >/dev/null 2>&1; }
-
-llm_wait_agent() { # llm_wait_agent vmid seconds
-    local id="$1" t=0
-    info "Waiting for VM $id to answer..."
-    until vm_agent_up "$id"; do
-        sleep 5; t=$((t + 5))
-        (( t >= $2 )) && return 1
-    done
-    ok "VM $id is up."
-}
-
-# Sets LLM_VM to the VM with a GPU passed through (asks when there are several).
-llm_pick_vm() {
-    local id vms=() opts=()
-    while read -r id; do
-        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' && vms+=("$id")
-    done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
-    if (( ${#vms[@]} == 0 )); then
-        warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
-        echo "       Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local model."
-        return 1
-    fi
-    if (( ${#vms[@]} == 1 )); then LLM_VM="${vms[0]}"; return 0; fi
-    for id in "${vms[@]}"; do opts+=("VM $id|$(vm_name "$id")"); done
-    info "Which VM runs the local LLM?"
-    menu "${opts[@]}" "Back"
-    case "$CHOICE" in
-        Back) return 1 ;;
-        *)    LLM_VM="${CHOICE#VM }" ;;
-    esac
-}
-
-# Starts VM $1 if needed and makes sure this host can run commands in it.
-llm_vm_ready() {
-    local id="$1" c
-    if ! qm config "$id" 2>/dev/null | grep -qE '^agent:.*(^|[ ,:])(1|enabled=1)'; then
-        warn "VM $id has the QEMU guest agent turned off, so this host cannot run commands in it."
-        read -rp "  Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Nn] ]] && return 1
-        qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
-        if qm status "$id" 2>/dev/null | grep -q running; then
-            qm reboot "$id" --timeout 300 >/dev/null 2>&1 || { warn "Could not restart VM $id. Restart it, then run this again."; return 1; }
-        fi
-    fi
-    if ! qm status "$id" 2>/dev/null | grep -q running; then
-        read -rp "  VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Nn] ]] && return 1
-        qm start "$id" >/dev/null || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
-    fi
-    vm_agent_up "$id" && return 0
-    if ! llm_wait_agent "$id" 180; then
-        warn "VM $id does not answer this host (its guest agent is not installed or not running)."
-        echo "       In the Proxmox UI open VM $id > Console, log in and run:"
-        echo "         sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
-        echo "       Then run this again and choose Models > Local model."
-        return 3
-    fi
-}
-
-# Runs setup-llama.sh install -y inside the VM as a systemd unit, so it survives this
-# shell; a run already in progress is followed instead of started again.
-# shellcheck disable=SC2016  # expanded inside the VM
-LLM_RUNNER='#!/bin/bash
-exec >>/var/log/hermes-llama.log 2>&1
-rc=0
-src=$(wget -qLO- "$1?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download setup-llama.sh. Is the VM online?"; rc=1; }
-[ "$rc" = 0 ] && { bash -c "$src" setup-llama ${LLM_ARGS:-install} -y || rc=$?; }
-echo "$rc" > /var/lib/hermes-llama/rc'
-# shellcheck disable=SC2016
-LLM_LAUNCH='systemctl is-active -q hermes-llama && exit 0
-mkdir -p /var/lib/hermes-llama && printf "%s\n" "$1" > /var/lib/hermes-llama/run.sh || exit 1
-rm -f /var/lib/hermes-llama/rc; : > /var/log/hermes-llama.log
-u=$(id -nu 1000 2>/dev/null || true)
-systemd-run --unit=hermes-llama --collect --quiet -E HOME=/root -E LLM_CALLER=hermes \
-    ${3:+-E FORCE_COLOR=1} ${4:+-E LLM_PRESET=$4} ${5:+-E "LLM_ARGS=$5"} ${u:+-E SUDO_USER=$u} bash /var/lib/hermes-llama/run.sh "$2"'
-# Prints the log lines after line $1, then "@@hermes <lines> <download %> <rc> <state>".
-# shellcheck disable=SC2016
-LLM_POLL='L=/var/log/hermes-llama.log
-t=$(wc -l < "$L" 2>/dev/null || echo 0)
-[ "$t" -gt "$1" ] && sed -n "$(($1 + 1)),${t}p" "$L" | sed "s/.*\r//"
-p=""; [ -n "$(tail -c1 "$L" 2>/dev/null)" ] && p=$(tail -c 200 "$L" | tr "\r" "\n" | tail -n1 | grep -o "[0-9.]*%" | tail -n1)
-rc=$(cat /var/lib/hermes-llama/rc 2>/dev/null || true)
-echo "@@hermes $t ${p:--} ${rc:--} $(systemctl is-active hermes-llama 2>/dev/null || true)"'
-
-# Shows the install log as it grows; sets LLM_RC to setup-llama.sh's exit code.
-llm_follow() {
-    local id="$1" n=0 out line meta t p rc st last="" lastt=0 miss=0 final=0
-    LLM_RC=1
-    while true; do
-        if ! out=$(vm_exec "$id" bash -c "$LLM_POLL" _ "$n"); then
-            miss=$((miss + 1))
-            (( miss > 60 )) && { warn "Lost contact with VM $id. Run this again and choose Models > Local model to follow the install."; return 1; }
-            sleep 5; continue
-        fi
-        miss=0; meta=""
-        while IFS= read -r line; do
-            if [[ "$line" == "@@hermes "* ]]; then meta="$line"; else printf '%s\n' "$line"; fi
-        done <<<"$out"
-        [[ -z "$meta" ]] && { sleep 5; continue; }
-        read -r _ t p rc st <<<"$meta"
-        [[ "$t" =~ ^[0-9]+$ ]] && n="$t"
-        if [[ "$p" != "-" && -n "$p" && "$p" != "$last" ]] && { [[ -z "$last" ]] || (( SECONDS - lastt >= 30 )); }; then
-            info "Downloading the model: $p"; last="$p"; lastt=$SECONDS
-        fi
-        if [[ -n "$rc" && "$rc" != "-" ]]; then
-            (( final )) && { LLM_RC="$rc"; return 0; }
-            final=1; continue
-        fi
-        if [[ "$st" != "active" && "$st" != "activating" ]]; then
-            (( final )) && { warn "The install in VM $id stopped without finishing. Run this again and choose Models > Local model."; return 1; }
-            final=1; continue
-        fi
-        sleep 5
-    done
-}
-
-llm_install() { llm_run "$1" install && ok "Local model installed in VM $1."; }
-
-# Runs a setup-llama.sh command in the VM in the background and follows it; restarts the VM when it asks.
-llm_run() {
-    local id="$1" args="$2" boots=0
-    while true; do
-        vm_exec "$id" bash -c "$LLM_LAUNCH" _ "$LLM_RUNNER" "$LLAMA_URL" "${FORCE_COLOR:-}" "${LLM_PRESET:-}" "$args" >/dev/null \
-            || { warn "Could not start setup-llama.sh in VM $id."; return 1; }
-        llm_follow "$id" || return 1
-        case "$LLM_RC" in
-            0)  return 0 ;;
-            10) boots=$((boots + 1))
-                (( boots > 2 )) && { warn "VM $id still needs a reboot after two restarts. Check the NVIDIA driver in the VM."; return 1; }
-                info "Restarting VM $id to load the NVIDIA driver..."
-                qm reboot "$id" --timeout 300 >/dev/null 2>&1 \
-                    || { warn "Could not restart VM $id. Restart it, then run this again and choose Models > Local model."; return 1; }
-                sleep 10
-                llm_wait_agent "$id" 300 || { warn "VM $id did not come back. Check it in the Proxmox UI."; return 1; } ;;
-            *)  warn "The local LLM install stopped (exit $LLM_RC); the messages above say why."
-                echo "       Run this again and choose Models > Local model; finished steps are skipped."
-                return 1 ;;
-        esac
-    done
-}
-
-# Sets LLM_DATA from the GPU VM, installing the local LLM there first when it is missing.
-# Reads the local LLM settings from the VM, installing it first if needed.
-# Returns 3 when the VM cannot be reached, 1 when stopped.
-llm_from_vm() {
-    local id c rc=0
-    llm_pick_vm || return 1
-    id="$LLM_VM"
-    llm_vm_ready "$id" || rc=$?
-    (( rc )) && return "$rc"
-    if ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
-        if ! vm_exec "$id" systemctl is-active -q hermes-llama; then
-            info "No local LLM in VM $id ($(vm_name "$id")) yet."
-            echo "       It runs on the VM's GPU: 20-40 min, about 22 GB download."
-            read -rp "  Install it now? [Y/n]: " c </dev/tty || c="n"
-            [[ "$c" =~ ^[Nn] ]] && return 1
-            llm_choose_model || return 1
-        fi
-        llm_install "$id" || return 1
-    fi
-    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 3; }
-}
-
-# Asks which model to install; sets LLM_PRESET. The list comes from setup-llama.sh.
-llm_choose_model() {
-    local src list name label rec reclabel opts=() c
-    LLM_PRESET=""
-    src="$(curl -fsSL --max-time 30 "${LLAMA_URL}?$(date +%s)" 2>/dev/null)" || return 0
-    list="$(bash -c "$src" setup-llama presets 2>/dev/null || true)"
-    [[ -n "$list" ]] || return 0
-    IFS='|' read -r rec reclabel <<<"$(head -n 1 <<<"$list")"
-    read -rp "  Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
-    if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
-    while IFS='|' read -r name label; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
-    info "Models that run well on this setup:"
-    echo "       Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
-    menu "${opts[@]}" "Back"
-    case "$CHOICE" in
-        Back) return 1 ;;
-        *)    LLM_PRESET="$CHOICE" ;;
-    esac
-    if [[ "$LLM_PRESET" == Uncensored ]]; then
-        warn "Uncensored is a community version: it refuses less and may call tools less reliably."
-        echo "       Hermes can run commands, so text it reads (web pages, email) has more sway over it."
-    fi
-    ok "Model: ${LLM_PRESET}."
-}
-
-
-# Deletes the named keys from the top-level model: block of config.yaml.
-cfg_model_unset() {
-    local ctid="$1" f="${DATA_DIR}/data/config.yaml" out; shift
-    out="$(pct exec "$ctid" -- awk -v keys="$*" '
-        BEGIN { n = split(keys, k, " "); for (i = 1; i <= n; i++) del[k[i] ":"] = 1 }
-        /^[^[:space:]#]/ { m = ($1 == "model:") }
-        m && ($1 in del) { next }
-        { print }' "$f" 2>/dev/null)" || return 0
-    [[ -n "$out" ]] || return 0
-    printf '%s\n' "$out" | pct exec "$ctid" -- bash -c 'cat > "$1"' _ "$f"
-}
-
-# True when config.yaml has providers.<id> with a base_url.
-cfg_has_provider() {
-    pct exec "$1" -- awk -v id="$2" '
-        /^[^[:space:]#]/ { t = $1; s = "" }
-        t == "providers:" && /^  [^[:space:]#]/ { s = $1; sub(/:$/, "", s) }
-        t == "providers:" && s == id && $1 == "base_url:" && $2 != "" { found = 1 }
-        END { exit !found }' "${DATA_DIR}/data/config.yaml" 2>/dev/null
-}
-
+# --- Fallback model ----------------------------------------------------------
 # Cloud routes Hermes has a key for, as "provider|Label|model", best fallback first.
 saved_cloud_routes() {
     local names
@@ -2091,263 +1875,6 @@ saved_cloud_routes() {
     return 0
 }
 
-# Offers a fallback for the local model: Claude Sonnet, else the cloud model used before, else another saved key.
-local_fallback() {
-    local ctid="$1" pid="$2" pp pm pb routes route="" p label m c
-    [[ -n "$(backup_model_get "$ctid")" ]] && return 0
-    IFS=$'\t' read -r pp pm pb <<<"$3"
-    routes="$(saved_cloud_routes "$ctid")"
-    route="$(grep '^anthropic|' <<<"$routes" || true)"
-    # The model Hermes ran before this step, if it was a cloud provider (no base_url).
-    if [[ -z "$route" && -n "$pp" && -n "$pm" && -z "$pb" && "$pp" != "$pid" && "$pp" != custom ]]; then
-        route="${pp}|$(provider_name "$pp")|${pm}"
-    fi
-    [[ -n "$route" ]] || route="$(head -n 1 <<<"$routes")"
-    if [[ -z "$route" ]]; then
-        warn "No safety net if the VM is down: choose Models > Fallback model to add one."
-        return 0
-    fi
-    IFS='|' read -r p label m <<<"$route"
-    read -rp "  If the local model is down, answer with ${m} (${label})? [Y/n]: " c </dev/tty || c="y"
-    if [[ "$c" =~ ^[Nn] ]]; then
-        info "No fallback set. Add one later: choose Models > Fallback model."
-        return 0
-    fi
-    backup_model_set "$ctid" "$p" "$m" || { warn "Could not set the fallback model."; return 0; }
-    ok "Safety net: if the VM is down, the turn goes to ${m} (${label}) instead of failing."
-}
-
-# Deletes <top>.<key> (a two-space-indented block) from config.yaml.
-cfg_drop_entry() {
-    local ctid="$1" f="${DATA_DIR}/data/config.yaml" out
-    # A section left empty is removed too, so it never becomes null.
-    out="$(pct exec "$ctid" -- awk -v top="$2:" -v key="$3:" '
-        /^[^[:space:]#]/ { if (hold != "") hold = ""; t = $1; d = 0; if (t == top) { hold = $0; next } }
-        t == top && /^  [^[:space:]#]/ { d = ($1 == key) }
-        d { next }
-        t == top && hold != "" && /^[[:space:]]/ { print hold; hold = "" }
-        { print }' "$f" 2>/dev/null)" || return 0
-    [[ -n "$out" ]] || return 0
-    printf '%s\n' "$out" | pct exec "$ctid" -- bash -c 'cat > "$1"' _ "$f"
-}
-
-# Runs a quick setup-llama.sh command in the VM and prints its output; keeps its exit code.
-llm_vm_cmd() {
-    local id="$1"; shift
-    # shellcheck disable=SC2016
-    vm_exec "$id" bash -c 'src=$(wget -qLO- "$1?$(date +%s)") && [ -n "$src" ] || exit 99; shift; bash -c "$src" setup-llama "$@"' \
-        _ "$LLAMA_URL" "$@"
-}
-
-local_model_menu() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    ensure_host_deps
-    local id rc=0 label
-    llm_pick_vm || return 0
-    id="$LLM_VM"
-    llm_vm_ready "$id" || rc=$?
-    (( rc == 1 )) && return 0
-    if (( rc )) || ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
-        action_local_llm; return
-    fi
-    banner "Models > Local model"
-    label="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${MODEL_LABEL:-$MODEL_ALIAS}"' || true)"
-    if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} in VM ${id}"
-    else warn "Stopped: ${label} in VM ${id}. Repair starts it."; fi
-    menu "Switch model" "Repair" "Back"
-    case "$CHOICE" in
-        "Switch model") llm_switch "$id" ;;
-        Repair)         llm_repair "$id" ;;
-        Back)           models_menu ;;
-    esac
-}
-
-# Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
-llm_repair() {
-    local id="$1"
-    info "Checking the local LLM in VM ${id}. This runs in the VM; you can watch it here."
-    LLM_PRESET=""
-    llm_run "$id" install || { warn "The repair in VM ${id} stopped; the messages above say why."; return 1; }
-    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
-    info "Updating Hermes..."
-    llm_point_hermes
-}
-
-# Switch model: built-in models or any Hugging Face GGUF that fits; setup-llama.sh does the work in the VM.
-llm_switch() {
-    local id="$1" list name label state opts=() args="" repo out rc=0 vram ram file gb rec fb c
-    banner "Models > Local model > Switch model"
-    list="$(llm_vm_cmd "$id" presets || true)"
-    while IFS='|' read -r name label state; do
-        [[ -n "$name" ]] && opts+=("${name}|${label}${state:+   ${state}}")
-    done <<<"$list"
-    menu "${opts[@]}" "Other model|any GGUF from Hugging Face" "Back"
-    case "$CHOICE" in
-        Back) return 0 ;;
-        "Other model")
-            info "Find a model on huggingface.co (search \"GGUF\"), then copy its name from the page title,"
-            echo "       for example: unsloth/gpt-oss-20b-GGUF"
-            read -rp "  Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
-            [[ -n "$repo" ]] || return 0
-            out="$(llm_vm_cmd "$id" fits "$repo")" || rc=$?
-            read -r _ vram ram <<<"$(head -n 1 <<<"$out")"
-            case "$rc" in
-                0) ;;
-                3) warn "None of the files in ${repo} fit VM ${id} (${vram} GB GPU + ${ram} GB RAM)."; return 0 ;;
-                *) warn "No single-file GGUF models found in ${repo} (or it is private / misspelt)."; return 0 ;;
-            esac
-            opts=()
-            while IFS='|' read -r file gb rec; do
-                opts+=("${file##*/}|${gb} GB${rec:+  recommended}")
-            done < <(tail -n +2 <<<"$out")
-            info "Files that fit VM ${id} (${vram} GB GPU + ${ram} GB RAM):"
-            menu "${opts[@]}" "Back"
-            case "$CHOICE" in
-                Back) return 0 ;;
-                *)    while IFS='|' read -r file gb rec; do [[ "${file##*/}" == "$CHOICE" ]] && break; done < <(tail -n +2 <<<"$out") ;;
-            esac
-            repo="${repo#https://huggingface.co/}"; repo="${repo%%/tree/*}"; repo="${repo%%/blob/*}"; repo="${repo%/}"
-            if [[ "${repo,,}" != *qwen* ]]; then
-                warn "This is not a Qwen model, so the reply settings may not suit it."
-                echo "       Hermes needs working tool calls; the test at the end shows whether they work."
-            fi
-            label="${repo##*/} (${CHOICE%.gguf})"; args="switch ${repo} ${file}" ;;
-        *)
-            while IFS='|' read -r name label state; do [[ "$name" == "$CHOICE" ]] && break; done <<<"$list"
-            [[ "$state" == running ]] && { info "Already running ${label}."; return 0; }
-            args="switch ${CHOICE}" ;;
-    esac
-
-    echo ""
-    info "${label}"
-    fb="$(backup_model_get "$EXISTING_CTID")"
-    if [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
-    else warn "No fallback model: Hermes cannot reply for a few minutes while it switches."; fi
-    read -rp "  Switch to this model? [Y/n]: " c </dev/tty || c="y"
-    [[ "$c" =~ ^[Nn] ]] && { info "Nothing changed."; return 0; }
-
-    info "Switching VM ${id}. This runs in the VM; you can watch it here."
-    LLM_PRESET=""
-    if ! llm_run "$id" "$args"; then
-        warn "Could not switch; the previous model is running again."
-        return 1
-    fi
-    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
-    info "Updating Hermes..."
-    llm_point_hermes
-}
-
-action_local_llm() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    ensure_host_deps
-    LLM_DATA=""
-    # The VM's settings are the source of truth; the host copy is a backup.
-    local rc=0
-    llm_from_vm || rc=$?
-    if (( rc == 3 )) && [[ -f "$LLM_ENV" ]]; then
-        warn "Using the copy of the local LLM settings saved on the host (${LLM_ENV})."
-        LLM_DATA="$(cat "$LLM_ENV")"
-    elif (( rc )); then
-        return 1
-    fi
-    llm_point_hermes
-}
-
-# Points Hermes at the local model described by LLM_DATA, then tests it.
-llm_point_hermes() {
-    local key ip port model ctx base
-    key="$(llm_val LLAMA_API_KEY)"; ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"
-    model="$(llm_val MODEL_ALIAS)"; ctx="$(llm_val CTX)"
-    if [[ -z "$ip" && -r /dev/tty ]]; then
-        # Settings saved by an older setup-llama.sh have no address; ask once.
-        read -rp "  GPU VM IP address (shown by 'setup-llama.sh > Status'): " ip </dev/tty
-    fi
-    [[ -n "$key" && -n "$ip" && -n "$port" && -n "$model" ]] \
-        || fail "The local LLM settings are incomplete. In the GPU VM, run setup-llama.sh and choose Install."
-    base="http://${ip}:${port}/v1"
-
-    info "Checking the local model at ${base}..."
-    if ! curl -fsS --max-time 5 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
-        fail "The local model is not answering at ${base}. Is the GPU VM running? (In the VM: setup-llama.sh > Status)"
-    fi
-    ok "Local model is online (${model})."
-
-    local ctid="$EXISTING_CTID" pid pname prev
-    # Provider and /model shortcut stay "local"; the model name and display name follow the loaded model.
-    pid="local"; pname="$(llm_val MODEL_LABEL)"; pname="${pname:-$model}"
-    prev="$(cfg_model "$ctid")"
-    info "Pointing Hermes at it..."
-    hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
-    # A named provider shows by name in /model instead of "Custom endpoint".
-    hx "$ctid" config set "providers.${pid}.name" "$pname" >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.base_url" "$base" >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.key_env" LLAMA_API_KEY >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.default_model" "$model" >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.context_length" "${ctx:-65536}" >/dev/null 2>&1
-    hx "$ctid" config set model.provider "$pid" >/dev/null 2>&1
-    hx "$ctid" config set model.default "$model" >/dev/null 2>&1
-    hx "$ctid" config set model.context_length "${ctx:-65536}" >/dev/null 2>&1
-    # model.base_url overrides the named provider; older installs set it.
-    cfg_model_unset "$ctid" base_url key_env
-    local oldp oldb
-    IFS=$'\t' read -r oldp _ oldb <<<"$prev"
-    if [[ -n "$oldp" && "$oldp" != "$pid" && "$oldb" == "$base" ]]; then
-        cfg_drop_entry "$ctid" providers "$oldp"; cfg_drop_entry "$ctid" model_aliases "$oldp"
-    fi
-    hx "$ctid" config set "model_aliases.${pid}.provider" "$pid" >/dev/null 2>&1
-    hx "$ctid" config set "model_aliases.${pid}.model" "$model" >/dev/null 2>&1
-    if ! cfg_has_provider "$ctid" "$pid"; then
-        pct exec "$ctid" -- bash -c "grep -q '^providers:' ${DATA_DIR}/data/config.yaml 2>/dev/null \
-            || printf '\nproviders:\n  %s:\n    name: \"%s\"\n    base_url: %s\n    key_env: LLAMA_API_KEY\n    default_model: %s\n    context_length: %s\n' \
-                '${pid}' '${pname}' '${base}' '${model}' '${ctx:-65536}' >> ${DATA_DIR}/data/config.yaml"
-        cfg_has_provider "$ctid" "$pid" \
-            || fail "Could not add the ${pname} provider to Hermes. Choose Logs, then run this again."
-    fi
-    ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
-    # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
-    case "$(llm_val VISION)" in
-        gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
-                     && ok "Images go straight to the local model." \
-                     || warn "Could not turn on image reading in Hermes." ;;
-        off)     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
-                 info "This local model reads text only, so Hermes handles images the usual way." ;;
-    esac
-
-    # Claude stays one command away.
-    if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        hx "$ctid" config set model_aliases.sonnet.provider anthropic >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.sonnet.model "$LLM_SONNET" >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.opus.provider anthropic >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS" >/dev/null 2>&1
-        ok "Claude shortcuts set: /model sonnet --once (judgement), /model opus --once (hard analysis)."
-    fi
-    if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        hx "$ctid" config set model_aliases.sol.provider openai-api >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.sol.model "$OPENAI_MODEL" >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.astra.provider openai-api >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.astra.model "$OPENAI_STRONG" >/dev/null 2>&1
-        ok "OpenAI shortcuts set: /model sol --once (judgement), /model astra --once (hard analysis)."
-    fi
-    if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        info "No Anthropic or OpenAI key in Hermes, so no cloud shortcuts. Add one later: choose Models > Main model."
-    fi
-    local_fallback "$ctid" "$pid" "$prev"
-
-    pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-    smoke_test "$ctid" || return 1
-    echo ""
-    echo "  Done. Hermes works on your own GPU for free."
-    if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
-    fi
-    if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        echo "  In any chat, put /model sol --once or /model astra --once before a question that needs OpenAI."
-    fi
-    echo "  /model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main model."
-    echo ""
-}
-
-# --- Fallback model ----------------------------------------------------------
 # Prints the first fallback as "<model> (<provider>)", or nothing.
 backup_model_get() {
     pct exec "$1" -- awk '
@@ -2482,7 +2009,7 @@ models_menu() {
     menu "Main model" "Local model" "Fallback model" "Back"
     case "$CHOICE" in
         "Main model")     action_change_provider ;;
-        "Local model")    local_model_menu ;;
+        "Local model")    run_llm ;;
         "Fallback model") action_backup_model ;;
         Back)             main_menu ;;
     esac
