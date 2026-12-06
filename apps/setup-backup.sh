@@ -6,6 +6,7 @@
 # Usage:
 #   setup-backup                   Interactive menu (Docker VM; on the PVE host: pass a USB drive to the VM)
 #   setup-backup run               Back up now (what the nightly timer runs)
+#   setup-backup run usb           Back up to the USB drive only (runs when the drive is plugged in)
 #   setup-backup restore <app>     Restore one app's data: exit 0 restored, 3 no backup, other failure
 #
 # Stored on this machine (root only, mode 600):
@@ -32,6 +33,7 @@ SNAP_HOST="homelab"            # fixed, so a rebuilt VM finds its old snapshots
 BACKUP_TIME_DEFAULT="03:00"
 UNIT="setup-backup"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
+PLUG_RULE="${PLUG_RULE:-/etc/udev/rules.d/99-setup-backup.rules}"
 MIRROR_DIR="${MIRROR_DIR:-$APPS_DIR/github}"   # copies of the owner's GitHub repositories, backed up like an app
 GITHUB_API="${GITHUB_API:-https://api.github.com}"
 GITHUB_GIT="${GITHUB_GIT:-https://github.com}"
@@ -424,15 +426,42 @@ def backup_dest(dest):
     if errors: raise Fail("; ".join(errors) + (f" (saved: {detail})" if marks else ""))
     return added / 1e6, detail
 
-def a_run():
+def usb_present():
+    try: os.listdir(E["USB_MNT"])              # triggers the automount
+    except OSError: pass
+    return os.path.isdir(repo("usb"))
+
+def usb_reminder(host):
+    """One email when the unplugged drive has not been updated for 30 days, then weekly."""
+    st = state(); now = time.time()
+    last = st.get("usb_last_ok") or st.get("usb_since")
+    if not last: save_state(usb_since=now); return
+    if E.get("NIGHTLY") != "1" or now - last < 30 * 86400 or now - st.get("usb_reminded", 0) < 7 * 86400 - 3600: return
+    when = datetime.datetime.fromtimestamp(last).strftime("%Y-%m-%d")
+    try:
+        if send_mail(f"[{host}] Plug in the backup drive", f"The USB drive has not been updated since {when}.\n"
+                     "Plug it into the server: the backup starts by itself and an email tells you when it is safe to unplug.\n"):
+            save_state(usb_reminded=now)
+    except Exception as m: print(f"reminder email failed: {m}", file=sys.stderr)
+
+def verify(dest):
+    """Every 30 days, read back a sample of the backup to prove it can be restored."""
+    if time.time() - state().get(f"checked_{dest}", 0) < 30 * 86400: return
+    try: restic(dest, "check", "--read-data-subset=2%")
+    except Fail as e: raise Fail(f"saved, but the backup failed its monthly check: {e}")
+    save_state(**{f"checked_{dest}": time.time()})
+
+def a_run(only=""):
     host = os.uname().nodename
-    ds = dests()
+    plugged = only == "usb" and E.get("PLUGGED") == "1"     # started by plugging the drive in
+    ds = [d for d in dests() if not only or d == only]
     if not ds: raise Fail("No backup destination set up")
-    if datetime.date.today().isoweekday() == 7 and E.get("NIGHTLY") == "1":
+    if plugged and time.time() - state().get("usb_last_ok", 0) < 3600: return
+    if datetime.date.today().isoweekday() == 7 and E.get("NIGHTLY") == "1" and not only:
         for c in (["restic", "self-update"], ["rclone", "selfupdate"]):
             if shutil.which(c[0]): subprocess.run(c, capture_output=True)
     lines = []; failed = []; gone = []
-    if E.get("GITHUB_BACKUP_TOKEN"):                # first, so tonight's copies are in tonight's backup
+    if E.get("GITHUB_BACKUP_TOKEN") and not only:   # first, so tonight's copies are in tonight's backup
         try:
             detail, gone = mirror()
             lines.append(line("Saved", 0.0, f"GitHub: {detail}"))
@@ -444,8 +473,14 @@ def a_run():
             if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
             else: warn(f"GitHub: {msg}")
     for d in ds:
+        if d == "usb" and not only and len(ds) > 1 and not usb_present():
+            usb_reminder(host)                # the drive is kept unplugged: not a failure
+            if E.get("NIGHTLY") != "1": info("USB drive: not connected, skipped. Plug it in and it updates by itself.")
+            continue
         try:
             mb, detail = backup_dest(d)
+            save_state(**{f"{d}_last_ok": time.time()})
+            verify(d)
             lines.append(line("Saved", mb, f"{LABEL[d]}: {detail}"))
             if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
             else: ok(f"{LABEL[d]}: saved {mb:.1f} MB ({detail})")
@@ -463,14 +498,19 @@ def a_run():
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-backup → Settings → Destinations → Reconnect OneDrive.")
+            elif "monthly check" in msg: hints.append("Run setup-backup → Back up now. If it fails again, that drive or OneDrive folder is damaged: replace it and set it up again.")
             elif "password" in msg.lower(): hints.append("Run setup-backup → Settings → Change backup password.")
         try: send_mail(f"[{host}] App data backup FAILED", "\n".join(lines) + ("\n\nFix: " + " ".join(hints) if hints else "") + "\n")
         except Exception as m: print(f"alert email failed too: {m}", file=sys.stderr)
         sys.exit(1)
+    if plugged:
+        subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
+        try: send_mail(f"[{host}] USB drive updated, safe to unplug", "\n".join(lines) + "\n")
+        except Exception as m: print(f"email failed: {m}", file=sys.stderr)
     if gone and E.get("NIGHTLY") == "1":
         try: send_mail(f"[{host}] GitHub repository no longer on GitHub", "Its copy is kept in " + os.path.join(MIRROR, "deleted") + ":\n" + "\n".join(gone) + "\n")
         except Exception as m: print(f"email failed: {m}", file=sys.stderr)
-    if E.get("NIGHTLY") == "1" and time.time() - state().get("last_ok_mail", 0) > 7 * 86400 - 3600:
+    if E.get("NIGHTLY") == "1" and not only and time.time() - state().get("last_ok_mail", 0) > 7 * 86400 - 3600:
         try:
             if send_mail(f"[{host}] App data backups OK", "App data backup is working.\n" + "\n".join(lines) + "\n"):
                 save_state(last_ok_mail=time.time())
@@ -610,7 +650,7 @@ def a_key_remove(dest, kid):
 def main():
     a = sys.argv[1:] or [""]
     try:
-        if a[0] == "run": a_run()
+        if a[0] == "run": a_run(a[1] if len(a) > 1 else "")
         elif a[0] == "status": a_status()
         elif a[0] == "restore": a_restore(a[1])
         elif a[0] == "backed-up": a_backed_up()
@@ -722,9 +762,40 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
   ls "$USB_MNT" >/dev/null 2>&1 || true
   mountpoint -q "$USB_MNT" || fail "Could not mount $dev at $USB_MNT"
   USB_UUID="$uuid"
+  plug_enable
   ok "USB drive: $model, $(human "$size") ($fs), $(df -h --output=avail "$USB_MNT" | tail -1 | tr -d ' ') free"
 }
+plug_enable(){ # plugging the drive in starts a backup to it; quiet when already in place
+  [[ -n "${USB_UUID:-}" ]] && command -v systemctl >/dev/null && command -v udevadm >/dev/null || return 0
+  local svc="$UNIT_DIR/$UNIT-usb.service" unit rule
+  unit="[Unit]
+Description=Back up to the USB drive when it is plugged in (setup-backup)
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=$APPS_DIR
+[Service]
+Type=oneshot
+Environment=NIGHTLY=1
+Environment=PLUGGED=1
+ExecStartPre=/bin/sleep 20
+ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- \"$SCRIPT_URL?\$\$(date +%%s)\") || { echo \"Failed   0.0 MB  could not download setup-backup.sh from GitHub\"; exit 1; }; exec bash -c \"\$\$src\" setup-backup run usb'"
+  rule="ACTION==\"add\", SUBSYSTEM==\"block\", ENV{ID_FS_UUID}==\"$USB_UUID\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}+=\"$UNIT-usb.service\""
+  [[ "$(cat "$svc" 2>/dev/null)" == "$unit" && "$(cat "$PLUG_RULE" 2>/dev/null)" == "$rule" ]] && return 0
+  printf '%s\n' "$unit" >"$svc"; printf '%s\n' "$rule" >"$PLUG_RULE"
+  systemctl daemon-reload; udevadm control --reload 2>/dev/null || true
+}
+plug_disable(){
+  [[ -e "$PLUG_RULE" || -e "$UNIT_DIR/$UNIT-usb.service" ]] || return 0
+  rm -f "$PLUG_RULE" "$UNIT_DIR/$UNIT-usb.service"
+  systemctl daemon-reload 2>/dev/null || true; udevadm control --reload 2>/dev/null || true
+}
+run_backup(){ # run_backup [usb]: one backup at a time
+  mkdir -p "$STATE_DIR"
+  ( flock -w 14400 9 || { echo "Failed   0.0 MB  another backup was still running after 4 hours"; exit 1; }
+    engine run "$@" ) 9>"$STATE_DIR/lock"
+}
 remove_usb_mount(){
+  plug_disable
   systemctl stop "$(automount_unit)" 2>/dev/null || true
   umount "$USB_MNT" 2>/dev/null || true
   sed -i "\|[[:space:]]${USB_MNT}[[:space:]]|d" "$FSTAB"
@@ -1011,6 +1082,7 @@ flow_setup(){
   local d
   for d in $DESTS; do printf '  %-10s %s\n' "$(label "$d"):" "$(summary "$d")"; done
   echo "  Nightly    ${BACKUP_TIME}, keeps 7 daily, 4 weekly, 6 monthly versions"
+  has_dest usb && echo "  USB drive  Updated whenever it is plugged in; an email says when it is safe to unplug"
   echo ""
   if ! yesno "Use these?" y; then
     for d in $DESTS; do pick_items "$d"; done
@@ -1020,7 +1092,7 @@ flow_setup(){
   need_mail
   timer_enable
   info "First backup now (the first one takes longest)…"
-  engine run || warn "First backup had problems; see above"
+  run_backup || warn "First backup had problems; see above"
 }
 
 pick_restore(){
@@ -1104,7 +1176,10 @@ guide(){
   Restore    One app: Restore in this menu.
              New server: setup-portainer.sh → Restore → Settings and app data
              (it asks for this backup's password once).
-  Unplugging The USB drive is safe to unplug 10 minutes after a backup; it reconnects by itself.
+  USB drive  Keep it unplugged in a safe place. Plug it in now and then: the backup starts by itself
+             and an email says when it is safe to unplug. A reminder comes after 30 days without one.
+             Left connected, it is updated every night as well.
+  Checks     Once a month a sample of each backup is read back; you get an email only if it fails.
   Undo       Uninstall in this menu. Backups on the drive and OneDrive are kept.
 EOF
 }
@@ -1192,12 +1267,14 @@ load_env "$MAIL_CONF"
 BACKUP_TIME="${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}"
 export BACKUP_PASSWORD DESTS SKIP_APPS_usb FOLDERS_usb SKIP_APPS_onedrive FOLDERS_onedrive GITHUB_BACKUP_TOKEN
 command -v python3 >/dev/null || fail "python3 not found"
+has_dest usb && plug_enable   # installs made before plug-in backups get them on the next run
 
 run_action(){
   case "$1" in
     run)
       configured || fail "Not set up yet; run setup-backup in a terminal"
-      need_restic; engine run ;;
+      [[ "${2:-}" == "" || "${2:-}" == usb ]] || fail "Usage: setup-backup run [usb]"
+      need_restic; run_backup ${2:+"$2"} ;;
     restore)
       [[ -n "${2:-}" ]] || fail "Usage: setup-backup restore <app>"
       [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "Not an app name: $2"
@@ -1240,7 +1317,7 @@ main_menu(){
   else info "Nightly backup: OFF (${st})"; toggle="Turn on nightly backup"; fi
   menu "Back up now" "Restore" "$toggle" "View log" "Settings" "Guide" "Uninstall"
   case "$CHOICE" in
-    "Back up now") need_restic; engine run || true ;;
+    "Back up now") need_restic; run_backup || true ;;
     "Restore")     need_restic; pick_restore ;;
     "$toggle")     if timer_on; then timer_disable; else need_mail; timer_enable; fi ;;
     "View log")    view_log ;;
