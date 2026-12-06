@@ -39,10 +39,13 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   line 4 `# Purpose: <one line>` (the docs generator reads both), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
 - Then `set -euo pipefail`, the shared blocks, and `[[ $EUID -eq 0 ]] || fail "Run as root."`.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail and banner, `menu` = the menu helper, `shortcut` = below). Never edit inside the
+  `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail and banner, `menu` = the menu helper, `shortcut` = below,
+  `steps` = progress of long installs). Never edit inside the
   markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces.
+- Colours are the 16 standard terminal colours, the same as therepos/windows: banner Cyan, `[INFO]` Gray, `[WARN]`
+  Yellow, `[FAIL]` Red, `[ OK ]` Green, rules and dimmed options DarkGray.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
   column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
@@ -53,9 +56,18 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
 - Menus use the helper: `menu "Install" "Status|what it shows" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
-  It numbers the options, adds `0) Exit` (0 only ever exits) and the prompt. In submenus put `Back` last.
-  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch.
-  New menus must use it; convert hand-written menus when you next edit that script. Confirm destructive actions.
+  It shows each key as a White block (keys 1-9, then a-z), `Back` and `0 Exit` as DarkGray blocks (0 only ever exits),
+  and `Choose 0-N [last]:`; one keypress picks, Enter picks the last choice. In submenus put `Back` last.
+  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Never print a menu by hand
+  (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
+- A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own first banner replaces it.
+  When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`,
+  so the result is the last thing on screen. A banner inside an action is a plain heading.
+- Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
+- Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
+  `step "Label" cmd...` (steps block): one live line with the bar, `x of y`, spinner and time; `[ OK ] Label  m:ss`
+  when done; on failure `[FAIL]`, the last log lines and the log path. A step runs in a subshell: it must not prompt
+  or set variables the script needs, and its `ok`/`warn` lines go to the log, so wrap commands, not whole features.
 - Read input with `</dev/tty`; with no tty, take the safe default.
 - Users are non-technical: ask only what has no safe default. Show the recommended settings with one
   `Use these? [Y/n]`; only on `n` prompt per field, Enter keeping the default. Do recommended steps without asking.
@@ -152,7 +164,7 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 ## Before pushing
 
 - `scripts/lint.sh --fix --changed origin/main` must pass. `--fix` repairs the bootstrap, the shared blocks and
-  old `q) Quit` menus; fix the rest by hand. Options combine. `--changed` checks every script when
+  missing shared-block markers; fix the rest by hand. Options combine. `--changed` checks every script when
   `sync-blocks.sh`, `lint.sh` or `ci-lint.yml` changed.
 - CI checks changed scripts on every PR and push (every script weekly, on a manual run, or when those files
   change) and pushes safe fixes to the PR branch, never to `main`.
