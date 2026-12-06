@@ -226,6 +226,10 @@ across both halves. They read llama.cpp from `setup-llama.sh`'s layout (`/etc/ll
 `/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step when those change.
 `collect` passes every section through `_redact`, so new sections need no masking of their own; `.env` files are
 listed by variable name only, and of the Hermes log only warnings and errors are kept (it can hold chat text).
+The Hermes section also shows its compose file, the shared folder as Hermes sees it (`rw`/`ro`/`off`), every scheduled
+job (schedule, script or agent, model, last status, failure streak; never the prompt), each connected account's status
+line from the Google, Outlook and GitHub helpers, rule counts, memory sizes against their limits (never the text), and
+skills by category; the overview line adds the shared folder and failing jobs.
 SECRET LOCATIONS (host and each guest) says where the masked values live: path, mode, owner and setting names,
 never values. It finds settings files holding a secret-looking key, whole-file secrets (`*.pw`, `rclone.conf`,
 SSH private keys, `/etc/pve/priv`) and containers with a secret in their environment; an installer that stores
