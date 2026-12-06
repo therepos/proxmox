@@ -279,8 +279,8 @@ settings_menu() {
     local n=""
     while true; do
         banner "WhichLLM > Settings"
-        info "Models listed: $LIMIT  ·  context: $CONTEXT  ·  shortcut: $(shortcut_state)"
-        menu "Models listed" "Context" "Shortcut" "Back"
+        info "Models listed: $LIMIT  ·  context: $CONTEXT"
+        menu "Models listed" "Context" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             "Models listed")
                 read -rp "  Models to list [$LIMIT]: " n </dev/tty || n=""
