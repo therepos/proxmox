@@ -135,7 +135,7 @@ step() {
 
 # >>> menu
 declare -gA _MENU_LAST=()
-_MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_ROW=""; _ROW=""
+_MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 _menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
 # On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
@@ -176,17 +176,19 @@ _menu_footer() {
   done
 }
 # Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
-# A banner inside an action only replaces the "Title > Choice" banner when nothing came after it.
+# An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
+# came after it, so a screen never shows two titles; later banners in an action are headings.
 _menu_banner() {
-  local printed=1
+  local printed=1 first="$_MENU_FIRST"
+  _MENU_FIRST=0
   if (( _MENU_PENDING )); then
     _menu_row
     [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
     if [[ "$1" == "$_MENU_FROM" ]]; then
       (( printed )) && _menu_footer
       _MENU_PENDING=0; _menu_clear
-    elif (( ! printed )); then
-      _menu_clear
+    elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
+      printed=0; _menu_clear
     fi
   elif (( _MENU_BACK )); then
     _MENU_BACK=0; _menu_clear
@@ -240,7 +242,7 @@ menu() {
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
   _MENU_LAST[$title]="$CHOICE"
-  _MENU_FROM="$title"; _MENU_PENDING=1
+  _MENU_FROM="$title"; _MENU_PENDING=1; _MENU_FIRST=1
   _menu_clear
   _MENU_TITLE="${title:+$title > }$CHOICE"
   _banner "$_MENU_TITLE"
