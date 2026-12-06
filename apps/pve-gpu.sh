@@ -65,15 +65,19 @@ for _arg in "$@"; do [[ "$_arg" == "-y" || "$_arg" == "--yes" ]] && NONINTERACTI
 
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
-  _CK=$'\033[1;32m'; _CI=$'\033[1;36m'; _CW=$'\033[1;33m'; _CE=$'\033[1;31m'; _C0=$'\033[0m'
+  _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
-banner() { local l='================================================='; printf '\n%s\n  %s\n%s\n' "$l" "$*" "$l"; }
+_RULE='================================================='
+_banner() { printf '\n%s%s%s\n%s  %s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$_C0" "$_CB" "$_RULE" "$_C0"; }
+# With the menu block, a banner after a result first waits for Menu/Exit, then starts a clean screen.
+banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -85,28 +89,182 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_step_line() {
+  local f=$'|/-\\' bar='' left='' fill=0 width=30
+  if (( STEP_TOTAL > 0 )); then
+    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
+    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
+    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
+    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
+      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  else
+    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  fi
+}
+step() {
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  _step_tty && live=1
+  if (( live )); then
+    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
+    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    info "$label"
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    fr=$(( fr + 1 )); sleep 0.25
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  if (( rc == 0 )); then
+    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 # >>> menu
+declare -gA _MENU_LAST=()
+_MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_ROW=""; _ROW=""
+if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
+_menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
+# On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
+# lets tee catch up before the screen is cleared or the cursor is read.
+_menu_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_menu_clear() { _menu_tty || return 0; [[ -t 1 ]] || sleep 0.2; printf '\033[H\033[2J' >/dev/tty; }
+# Cursor row into _ROW (empty when the terminal does not answer)
+_menu_row() {
+  local _a _b; _ROW=""
+  _menu_tty || return 0
+  [[ -t 1 ]] || sleep 0.2
+  printf '\033[6n' >/dev/tty
+  # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
+  IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
+}
+# One keypress into the named variable: "" for Enter, ESC for arrow and other escape keys
+_menu_read() {
+  local -n _k="$1"; local _r
+  IFS= read -rsn1 _k </dev/tty || exit 0
+  if [[ "$_k" == $'\033' ]]; then
+    while IFS= read -rsn1 -t 0.05 _r </dev/tty; do :; done
+    _k=ESC
+  fi
+}
+# Drop an Enter typed out of habit so it does not reach the next prompt
+_menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
+_menu_footer() {
+  local k
+  printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
+  printf '  %s %sMenu%s   %s %sExit%s\n\n' "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
+  while true; do
+    _menu_read k
+    case "$k" in
+      0) echo 0; exit 0 ;;
+      1|"") echo 1; _menu_drain; return 0 ;;
+    esac
+  done
+}
+# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# A banner inside an action only replaces the "Title > Choice" banner when nothing came after it.
+_menu_banner() {
+  local printed=1
+  if (( _MENU_PENDING )); then
+    _menu_row
+    [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
+    if [[ "$1" == "$_MENU_FROM" ]]; then
+      (( printed )) && _menu_footer
+      _MENU_PENDING=0; _menu_clear
+    elif (( ! printed )); then
+      _menu_clear
+    fi
+  elif (( _MENU_BACK )); then
+    _MENU_BACK=0; _menu_clear
+  fi
+  _banner "$1"
+  _MENU_TITLE="$1"
+  if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
+  return 0
+}
 menu() {
-  local o name desc i=1 w=0 pick
+  local o name desc i=1 w=0 n=$# k key def="" defkey="" last range pick=""
+  local title="$_MENU_TITLE" keys="123456789abcdefghijklmnopqrstuvwxyz"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  _MENU_PENDING=0; _MENU_BACK=0
+  last="${_MENU_LAST[$title]:-}"
   for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
   echo ""
   for o in "$@"; do
     name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
-    if [[ -n "$desc" ]]; then printf '  %d) %-*s  %s\n' "$i" "$w" "$name" "$desc"
-    else printf '  %d) %s\n' "$i" "$name"; fi
+    key="${keys:i-1:1}"
+    [[ -n "$last" && "$name" == "$last" ]] && { def=$i; defkey="$key"; }
+    if [[ "$name" == Back ]]; then
+      printf '  %s %s%s%s\n' "$(_menu_key "$key" "$_MX")" "$_CD" "$name" "$_C0"
+    elif [[ -n "$desc" ]]; then
+      printf '  %s %s%-*s%s  %s%s%s\n' "$(_menu_key "$key")" "$_CH" "$w" "$name" "$_C0" "$_CD" "$desc" "$_C0"
+    else
+      printf '  %s %s%s%s\n' "$(_menu_key "$key")" "$_CH" "$name" "$_C0"
+    fi
     i=$((i + 1))
   done
-  echo "  0) Exit"
-  echo ""
+  printf '  %s %sExit%s\n\n' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  if (( n <= 9 )); then range="0-$n"
+  elif (( n == 10 )); then range="0-9, a"
+  else range="0-9, a-${keys:n-1:1}"; fi
+  printf '  %sChoose %s%s:%s ' "$_CH" "$range" "${defkey:+ [$defkey]}" "$_C0"
   while true; do
-    read -rp "  Choose [0-$#]: " pick </dev/tty || exit 0
-    [[ "$pick" == "0" ]] && exit 0
-    if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= $# )); then
-      CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"; return 0
+    _menu_read k
+    if [[ -z "$k" ]]; then
+      [[ -n "$def" ]] && { pick="$def"; k="$defkey"; break; }
+      continue
     fi
-    warn "Choose a number from 0 to $#."
+    [[ "$k" == 0 ]] && { echo 0; exit 0; }
+    k="${k,,}"
+    [[ "$k" == ESC || "$k" == [[:space:]] ]] && continue
+    o="${keys%%"$k"*}"
+    if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); break; fi
   done
+  echo "$k"
+  _menu_drain
+  CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
+  if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
+  _MENU_LAST[$title]="$CHOICE"
+  _MENU_FROM="$title"; _MENU_PENDING=1
+  _menu_clear
+  _MENU_TITLE="${title:+$title > }$CHOICE"
+  _banner "$_MENU_TITLE"
+  _menu_row; _MENU_ROW="$_ROW"
+  return 0
 }
 # <<< menu
 # Back-compat aliases used within this script:
@@ -259,28 +417,21 @@ detect_nvidia_gpu_addrs() {
 choose_gpu() {
   mapfile -t GPUS < <(detect_nvidia_gpu_addrs)
   [[ ${#GPUS[@]} -gt 0 ]] || die "No NVIDIA GPU found on this host."
+  CHOSEN_GPU="${GPUS[0]}"
   if [[ ${#GPUS[@]} -eq 1 ]] || [[ "$NONINTERACTIVE" == "1" ]]; then
     [[ "$NONINTERACTIVE" == "1" ]] && [[ ${#GPUS[@]} -gt 1 ]] && info "(auto) Selecting first GPU: ${GPUS[0]}"
-    echo "${GPUS[0]}"
-    return
+    return 0
   fi
 
-  echo >&2
-  echo "Detected NVIDIA GPU(s):" >&2
-  local i=1 g
+  info "Detected NVIDIA GPUs. Choose one."
+  local g opts=()
   for g in "${GPUS[@]}"; do
-    echo "  [$i] ${g#0000:} ($(lspci -s "${g#0000:}" | sed -E 's/^[0-9a-fA-F:.]+ //'))" >&2
-    i=$((i+1))
+    opts+=("${g#0000:}|$(lspci -s "${g#0000:}" | sed -E 's/^[0-9a-fA-F:.]+ //')")
   done
-
-  while true; do
-    read -r -p "Choose GPU number [1-${#GPUS[@]}] (default 1): " pick
-    pick="${pick:-1}"
-    [[ "$pick" =~ ^[0-9]+$ ]] || { warn "Enter a number."; continue; }
-    (( pick >= 1 && pick <= ${#GPUS[@]} )) || { warn "Out of range."; continue; }
-    echo "${GPUS[$((pick-1))]}"
-    return
-  done
+  menu "${opts[@]}"
+  case "$CHOICE" in
+    *) for g in "${GPUS[@]}"; do if [[ "${g#0000:}" == "$CHOICE" ]]; then CHOSEN_GPU="$g"; fi; done ;;
+  esac
 }
 
 gpu_model_for_addr() {
@@ -611,83 +762,23 @@ remove_vfio_module_lines_we_added() {
 
 # --- VM menu -----------------------------------------------------------------
 prompt_vmid_menu() {
-  local q="$1"
-  mapfile -t MENU < <(qm list 2>/dev/null | tail -n +2 | while read -r vmid name status _; do
-    [[ -n "$vmid" ]] && echo "$vmid|$name|$status"
-  done)
+  local q="$1" vmid name status opts=()
+  TARGET="__EXIT__"
+  while read -r vmid name status _; do
+    [[ -n "$vmid" ]] && opts+=("VM $vmid|$name  [$status]")
+  done < <(qm list 2>/dev/null | tail -n +2)
 
-  # FIX: filter out any empty entries from mapfile
-  local clean=()
-  local entry
-  for entry in "${MENU[@]}"; do
-    [[ -n "$entry" ]] && clean+=("$entry")
-  done
-  MENU=("${clean[@]+"${clean[@]}"}")
-
-  echo >&2
-  echo "$q" >&2
-
-  if [[ ${#MENU[@]} -eq 0 ]]; then
+  if [[ ${#opts[@]} -eq 0 ]]; then
     warn "No VMs found. Create a VM in Proxmox first."
-    echo "__EXIT__"
-    return
+    return 0
   fi
 
-  # Single VM: explicit prompt
-  if [[ ${#MENU[@]} -eq 1 ]]; then
-    local vmid name status rest
-    vmid="${MENU[0]%%|*}"
-    rest="${MENU[0]#*|}"
-    name="${rest%%|*}"
-    status="${rest#*|}"
-    echo "Only one VM detected: $vmid ($name) [$status]" >&2
-    echo >&2
-    echo "0) Exit" >&2
-    echo "F) Free/Unbind GPU from any VM" >&2
-    echo "1) Assign GPU to VM $vmid ($name)" >&2
-    while true; do
-      read -r -p "Choice (0, F, or 1): " pick
-      pick="${pick:-0}"
-      case "${pick^^}" in
-        0) echo "__EXIT__"; return ;;
-        F) echo "__FREE__"; return ;;
-        1) echo "$vmid"; return ;;
-        *) warn "Enter 0, F, or 1." ;;
-      esac
-    done
-  fi
-
-  echo "Select an option:" >&2
-  echo "  0) Exit" >&2
-  echo "  F) Free/Unbind GPU from any VM" >&2
-  echo >&2
-  echo "Or select a VM:" >&2
-  echo "  #  VMID   Status    Name" >&2
-  echo "  -- -----  --------  -------------------------" >&2
-
-  local i=1 row vmid name status rest
-  for row in "${MENU[@]}"; do
-    vmid="${row%%|*}"
-    rest="${row#*|}"
-    name="${rest%%|*}"
-    status="${rest#*|}"
-    printf "  %-2s %-5s  %-8s  %s\n" "$i" "$vmid" "$status" "$name" >&2
-    i=$((i+1))
-  done
-
-  while true; do
-    read -r -p "Choice (0, F, or 1-${#MENU[@]}): " pick
-    pick="${pick:-0}"
-    case "${pick^^}" in
-      0) echo "__EXIT__"; return ;;
-      F) echo "__FREE__"; return ;;
-    esac
-    [[ "$pick" =~ ^[0-9]+$ ]] || { warn "Enter 0, F, or a number."; continue; }
-    (( pick >= 1 && pick <= ${#MENU[@]} )) || { warn "Out of range."; continue; }
-    vmid="${MENU[$((pick-1))]%%|*}"
-    echo "$vmid"
-    return
-  done
+  info "$q"
+  menu "Free GPU|unbind it from any VM" "${opts[@]}"
+  case "$CHOICE" in
+    "Free GPU") TARGET="__FREE__" ;;
+    *)          TARGET="${CHOICE#VM }" ;;
+  esac
 }
 
 # --- VM bind/switch helpers --------------------------------------------------
@@ -826,7 +917,7 @@ start_vm_with_wait() {
 
 # --- Modes -------------------------------------------------------------------
 mode_status() {
-  local gpu; gpu="$(choose_gpu)"
+  local gpu; choose_gpu; gpu="$CHOSEN_GPU"
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   echo
@@ -881,7 +972,7 @@ mode_status() {
 
 mode_snapshot() {
   local out="/root/gpu-preflight-${TS}.txt"
-  local gpu; gpu="$(choose_gpu)"
+  local gpu; choose_gpu; gpu="$CHOSEN_GPU"
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   {
@@ -937,7 +1028,7 @@ mode_snapshot() {
 }
 
 mode_enable() {
-  local gpu; gpu="$(choose_gpu)"
+  local gpu; choose_gpu; gpu="$CHOSEN_GPU"
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   echo
@@ -1041,7 +1132,7 @@ mode_bind() {
     die "IOMMU is not active. Choose Enable (and reboot if instructed)."
   fi
 
-  local gpu; gpu="$(choose_gpu)"
+  local gpu; choose_gpu; gpu="$CHOSEN_GPU"
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   echo
@@ -1103,7 +1194,7 @@ mode_bind() {
     fi
     info "Target: ${target//__FREE__/Free GPU (unbind)}"
   else
-    target="$(prompt_vmid_menu "What do you want to do with the GPU?")"
+    prompt_vmid_menu "What do you want to do with the GPU?"; target="$TARGET"
   fi
 
   if [[ "$target" == "__EXIT__" ]]; then
@@ -1250,7 +1341,7 @@ mode_revert() {
 
   # Optional: remove GPU from VMs
   if prompt_yn "Also remove GPU from all VMs (hostpci entries)?"; then
-    local gpu; gpu="$(choose_gpu)"
+    local gpu; choose_gpu; gpu="$CHOSEN_GPU"
     mapfile -t FUNCS < <(sibling_functions "$gpu")
 
     # FIX: filter empties
@@ -1619,13 +1710,12 @@ mode_driver_install() {
   say "Found: ${GPU_MODEL}"
 
   # Install prerequisites
-  info "Installing prerequisites..."
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq ubuntu-drivers-common curl gnupg2 ca-certificates > /dev/null 2>&1
+  steps 0 /var/log/pve-gpu.log
+  step "Updating package lists" apt-get update -qq
+  step "Installing prerequisites" apt-get install -y -qq ubuntu-drivers-common curl gnupg2 ca-certificates
   # binutils provides 'nm', used by the glibc compatibility guard (desktop only).
   [[ "${GPU_PROFILE}" == "desktop" ]] && apt-get install -y -qq binutils > /dev/null 2>&1
-  say "Prerequisites installed."
 
   # Install NVIDIA driver
   local NEEDS_REBOOT=false
@@ -1679,8 +1769,8 @@ mode_driver_install() {
       | tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
 
     apt-get update -qq
-    apt-get install -y -qq nvidia-container-toolkit > /dev/null 2>&1
-    say "NVIDIA Container Toolkit installed."
+    steps 0 /var/log/pve-gpu.log
+    step "Installing NVIDIA Container Toolkit" apt-get install -y -qq nvidia-container-toolkit
 
     info "Configuring Docker to use NVIDIA runtime..."
     nvidia-ctk runtime configure --runtime=docker > /dev/null 2>&1

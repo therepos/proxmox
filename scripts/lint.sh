@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   scripts/lint.sh                    check all scripts, change nothing
-#   scripts/lint.sh --fix              also fix bootstrap, admonition, menu
+#   scripts/lint.sh --fix              also fix bootstrap, shared blocks
 #   scripts/lint.sh --changed <base>   only scripts changed since <base>
 # =============================================================================
 set -uo pipefail
@@ -78,17 +78,15 @@ if (( FIX )); then
         fi
     done
     for f in "${APPS[@]}"; do
-        [[ "$f" == apps/setup-* ]] || continue
-        if grep -qE '^\s*echo "\s*q\) Quit' "$f"; then
-            sed -i -E 's/^(\s*echo "\s*)q\) Quit/\10) Exit/; s/^(\s*)q\|Q\)/\10|q|Q)/' "$f"
-            echo "[FIX ] $f: q) Quit -> 0) Exit"
-        fi
-    done
-    for f in "${APPS[@]}"; do
         if grep -qE '^\s*menu "' "$f" && ! grep -qx '# >>> menu' "$f"; then
             awk '{print} /^# <<< admonition$/{print "# >>> menu"; print "# <<< menu"}' "$f" > "$f.tmp"
             cat "$f.tmp" > "$f" && rm -f "$f.tmp"
             echo "[FIX ] $f: added menu block"
+        fi
+        if grep -qE '^\s*step "' "$f" && ! grep -qx '# >>> steps' "$f"; then
+            awk '{print} /^# <<< admonition$/{print "# >>> steps"; print "# <<< steps"}' "$f" > "$f.tmp"
+            cat "$f.tmp" > "$f" && rm -f "$f.tmp"
+            echo "[FIX ] $f: added steps block"
         fi
     done
     scripts/sync-blocks.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
@@ -142,9 +140,14 @@ done
 for f in "${APPS[@]}"; do
     [[ "$f" == apps/setup-* ]] || continue
     grep -q 'EUID' "$f"                     || bad "$f" "missing root check"
-    grep -qE '^\s*echo "\s*q\) Quit' "$f"   && bad "$f" "menu uses 'q) Quit'; use '0) Exit' (scripts/lint.sh --fix)"
-    grep -nE '^\s*echo "\s*0\) ' "$f" | grep -vE '0\) Exit' | while IFS= read -r m; do
-        echo "$f:${m%%:*}"; done | grep -q . && bad "$f" "'0)' must be Exit; use the next number for Back"
+done
+
+# --- Menus: one keypress through the menu helper; long steps through step -----
+for f in "${APPS[@]}"; do
+    grep -qE '^\s*echo "\s*(0\) Exit|q\) Quit)' "$f" \
+        && bad "$f" "hand-written menu: use the menu helper (one keypress, no Enter)"
+    grep -qE '^\s*step "' "$f" && ! grep -qx '# >>> steps' "$f" \
+        && bad "$f" "calls step but has no steps block (scripts/lint.sh --fix)"
 done
 
 # --- Shared-block copies match the source (all scripts; fast) ----------------
