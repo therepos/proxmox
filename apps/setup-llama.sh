@@ -12,6 +12,7 @@
 #   thinking on|off  model thinks before answering (smarter) or not (faster)
 #   new-key          replace the API key; prints the one command Hermes needs
 #   model            switch model (official, uncensored or any GGUF); Hermes needs no change
+#   presets          list the built-in models, recommended first
 #   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
 #   resume           load the model again
 #   uninstall        remove server + settings; asks separately about the model file
@@ -404,6 +405,25 @@ get_env() { { grep -s "^$1=" "$ENV_FILE" || true; } | cut -d= -f2- | tr -d "'"; 
 
 is_installed() { [[ -f "$UNIT_FILE" && -f "$ENV_FILE" ]]; }
 
+# Picks a preset by name (LLM_PRESET from setup-hermes.sh) and saves it as the model choice.
+use_preset() {
+    local p name repo file label
+    for p in "${PRESETS[@]}"; do
+        IFS='|' read -r name repo file label <<< "$p"
+        [[ "${name,,}" == "${1,,}" ]] || continue
+        HF_REPO="$repo"; MODEL_FILE_NAME="$file"; MODEL_LABEL="$label"
+        set_env MODEL_REPO "$repo"; set_env MODEL_FILE "$file"; set_env MODEL_LABEL "$label"
+        return 0
+    done
+    warn "Unknown model '${1}'; using ${MODEL_LABEL}."
+}
+
+# Prints the presets as "Name|label", recommended first.
+list_presets() {
+    local p name label
+    for p in "${PRESETS[@]}"; do IFS='|' read -r name _ _ label <<< "$p"; echo "${name}|${label}"; done
+}
+
 # Saved model choice overrides the default preset.
 load_model_choice() {
     local r f; r="$(get_env MODEL_REPO)"; f="$(get_env MODEL_FILE)"
@@ -486,6 +506,7 @@ step_storage() {
         run_remote vm-share.sh mount || true
     fi
     restore_env; load_model_choice
+    [[ -n "${LLM_PRESET:-}" ]] && use_preset "$LLM_PRESET"
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
         MODEL_DIR="${MOUNT_POINT}/models/$(model_subdir "$HF_REPO")"
         ok "Model storage: ${MODEL_DIR} (host drive, survives a VM rebuild)"
@@ -1341,6 +1362,7 @@ set -- "${ARGS[@]+"${ARGS[@]}"}"
 case "${1:-}" in
     "")         main_menu ;;
     model)      model_menu ;;
+    presets)    list_presets ;;
     install)    action_install ;;
     status)     action_status ;;
     pause)      action_pause ;;
