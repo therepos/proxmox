@@ -1125,6 +1125,8 @@ switch_model() { # switch_model repo file label
          action_install ); then
         rm -f "$ENV_FILE.prev"
         ok "Switched to ${label}."
+        info "If Hermes uses this model: on the Proxmox host run setup-hermes.sh and choose Models > Local model,"
+        echo "       so Hermes shows the new name and matches its image setting."
     else
         if [[ -f "$ENV_FILE.prev" ]]; then mv -f "$ENV_FILE.prev" "$ENV_FILE"; backup_env; fi
         systemctl start "$SERVICE" 2>/dev/null || true
