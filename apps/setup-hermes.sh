@@ -1682,6 +1682,8 @@ EOF
 share_on() {
     local id="$1" path="$2" n=0 out
     [[ -d "$path" ]] || { warn "Folder not found: $path"; return 1; }
+    path="$(realpath -e "$path")"
+    [[ "$path" =~ ^/(mnt|media|srv)/[^/] ]] || { warn "Choose a data folder under /mnt, /media or /srv, not ${path}."; return 1; }
     if [[ -z "$(share_path "$id")" ]]; then
         while pct config "$id" | grep -q "^mp${n}:"; do n=$((n + 1)); done
         pct set "$id" "-mp${n}" "${path},mp=${SHARE_CT}" >/dev/null || { warn "Could not add the folder to CT $id."; return 1; }
@@ -1745,9 +1747,15 @@ action_shared() {
                     [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; continue; }
                     share_off "$id"
                 else
-                    path="$SHARE_HOST"
-                    if [[ ! -d "$path" ]]; then
+                    path=""
+                    if [[ -d "$SHARE_HOST" ]]; then
+                        info "Recommended folder: ${SHARE_HOST}"
+                        read -rp "  Use this? [Y/n]: " c </dev/tty || c=""
+                        [[ "$c" =~ ^[Nn] ]] || path="$SHARE_HOST"
+                    fi
+                    if [[ -z "$path" ]]; then
                         read -rp "  Folder on this host to share: " path </dev/tty || path=""
+                        path="${path%/}"
                         [[ -n "$path" ]] || { info "Nothing changed."; continue; }
                     fi
                     share_on "$id" "$path" || true
