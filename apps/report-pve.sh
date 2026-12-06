@@ -748,6 +748,38 @@ _hermes_route() { # "provider<TAB>model<TAB>base_url"; base_url from providers.<
         END { if (b == "" && (p in pb)) b = pb[p]; if (p m b != "") printf "%s\t%s\t%s\n", p, m, b }' \
         "$HERMES_DATA/config.yaml" 2>/dev/null | tr -d "'\""
 }
+_hermes_uid() { stat -c %u "$HERMES_DATA" 2>/dev/null || echo 10000; }
+_hermes_py() { # python inside the Hermes container, as the Hermes user; code on stdin
+    timeout 25 docker exec -i -u "$(_hermes_uid)" hermes sh -c \
+        'p=/opt/hermes/.venv/bin/python; [ -x "$p" ] || p=python3; exec "$p" - "$@"' _ "$@" 2>&1
+}
+_hermes_shared() { # rw / ro / off: setup-hermes > Shared folder, as Hermes sees it
+    mountpoint -q /mnt/shared 2>/dev/null || { echo off; return 0; }
+    timeout 10 docker exec -u "$(_hermes_uid)" hermes sh -c \
+        'test -w /mnt/shared && echo rw || { test -r /mnt/shared && echo ro || echo "not in container"; }' 2>/dev/null || echo "?"
+}
+_hermes_jobs() { # one line per scheduled job; "brief" prints only the totals
+    [[ -f "$HERMES_DATA/cron/jobs.json" ]] || { echo "(no scheduled jobs)"; return 0; }
+    _hermes_py "${1:-full}" <<'PY_JOBS'
+import json, sys
+jobs = json.load(open("/opt/data/cron/jobs.json")).get("jobs", [])
+bad = [j for j in jobs if j.get("enabled") and (j.get("last_status") not in (None, "ok") or j.get("failure_streak"))]
+if sys.argv[1] == "brief":
+    print(f"{len(jobs)} jobs, {len(bad)} failing")
+    raise SystemExit
+for j in jobs:
+    s = j.get("schedule", {}).get("display") or j.get("schedule_display") or "?"
+    run = f"script {j['script']}" if j.get("script") else "agent"
+    run += " only" if j.get("no_agent") else (f" + agent ({j.get('model') or 'main model'})" if j.get("script") else f" ({j.get('model') or 'main model'})")
+    state = "on" if j.get("enabled") else "off"
+    if j.get("state") not in (None, "scheduled"):
+        state += f"/{j['state']}"
+    last = f"{j.get('last_status') or 'never run'} {str(j.get('last_run_at') or '')[:16]}".strip()
+    fail = j.get("last_failure") or {}
+    extra = f"  last failure {str(fail.get('at', ''))[:16]}: {str(fail.get('detail', ''))[:80]}" if fail else ""
+    print(f"{j.get('name', j.get('id'))}: {s}  {state}  {run}  last {last}  streak {j.get('failure_streak', 0)}{extra}")
+PY_JOBS
+}
 _hermes_model() { # "provider / model / base_url" from config.yaml
     _hermes_route | awk -F'\t' '{ printf "%s / %s%s\n", $1 ? $1 : "?", $2 ? $2 : "?", $3 ? " / " $3 : "" }'
 }
@@ -1176,13 +1208,78 @@ guest_hermes() {
     fi
     echo ""
     echo "---- config.yaml (secrets redacted) ----"
-    show "$(grep -Ev '^[[:space:]]*(#|$)' "$cfg" 2>/dev/null | head -300)" "(no config.yaml)"
+    show "$(grep -Ev '^[[:space:]]*(#|$)' "$cfg" 2>/dev/null | head -600)" "(no config.yaml)"
+    echo ""
+    echo "---- docker-compose.yml (secrets redacted) ----"
+    show "$(grep -Ev '^[[:space:]]*(#|$)' "${HERMES_DATA%/data}/docker-compose.yml" 2>/dev/null)" "(no compose file)"
     echo ""
     echo "---- .env (names only) ----"
     show "$(sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$HERMES_DATA/.env" 2>/dev/null | paste -sd' ' -)" "(no .env)"
     echo ""
-    echo "---- Skills / plugins / cron ----"
-    for d in skills plugins cron; do
+    echo "---- Shared folder ----"
+    d=$(_hermes_shared)
+    case "$d" in
+        off) echo "off (setup-hermes > Shared folder)" ;;
+        *)   echo "$(findmnt -rn -o SOURCE /mnt/shared 2>/dev/null | head -1) -> /mnt/shared, Hermes: $d" ;;
+    esac
+    [[ -f "$HERMES_DATA/skills/productivity/shared-folder/SKILL.md" ]] && echo "skill: shared-folder present"
+    echo ""
+    echo "---- Scheduled jobs (prompts left out) ----"
+    show "$(_hermes_jobs)" "(none)"
+    echo ""
+    echo "---- Connected accounts ----"
+    if has docker && docker inspect hermes &>/dev/null; then
+        _hermes_py <<'PY_ACCOUNTS'
+import os, subprocess
+def run(*a):  # all output lines; [0] is the status line
+    try:
+        r = subprocess.run(list(a), capture_output=True, text=True, timeout=20)
+        return (r.stdout.strip() or r.stderr.strip()).splitlines() or ["?"]
+    except Exception as e:
+        return [f"ERROR {e.__class__.__name__}"]
+import re
+def names(out):  # account names, or none when the command printed a status such as NO_APP or ERROR
+    if out and out[0].split() and re.match(r"^[A-Z_]+:?$", out[0].split()[0]):
+        return []
+    return [x for x in " ".join(out).replace(",", " ").split() if re.fullmatch(r"[a-z0-9_-]{1,32}", x)]
+py, d = "/opt/hermes/.venv/bin/python", "/opt/data"
+py = py if os.path.exists(py) else "python3"
+hg, ol, gh = f"{d}/bin/hermes-google", f"{d}/scripts/outlook_auth.py", f"{d}/bin/hermes-github"
+print("google (you):", "sign-in saved" if os.path.exists(f"{d}/google_token.json") else "not connected",
+      "|", run(py, hg, "status", "--account", "you")[0] if os.path.exists(hg) else "helper not installed")
+if os.path.exists(hg):
+    for n in names(run(py, hg, "accounts")):
+        print(f"google ({n}):", run(py, hg, "status", "--account", n)[0])
+    rd = f"{d}/google_accounts"
+    for f in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
+        if f.endswith(".rules"):
+            import json
+            try:
+                print(f"rules ({f[:-6]}):", len(json.load(open(f"{rd}/{f}")).get("rules", [])), "rules")
+            except Exception as e:
+                print(f"rules ({f[:-6]}): unreadable ({e.__class__.__name__})")
+if os.path.exists(ol):
+    for n in names(run(py, ol, "accounts")):
+        print(f"outlook ({n}):", run(py, ol, "status", "--account", n)[0])
+else:
+    print("outlook: not set up")
+print("github:", run(py, gh, "status")[0] if os.path.exists(gh) else "not set up")
+PY_ACCOUNTS
+    fi
+    echo ""
+    echo "---- Memory (sizes only) ----"
+    for d in MEMORY USER; do
+        [[ -f "$HERMES_DATA/memories/$d.md" ]] && printf '%-10s %s chars\n' "$d.md" "$(wc -m < "$HERMES_DATA/memories/$d.md")"
+    done
+    printf '%-10s %s\n' "limits:" "$(sed -nE 's/^[[:space:]]+(memory_char_limit|user_char_limit):[[:space:]]*/\1=/p' "$cfg" | paste -sd' ' - | grep . || echo 'default (2200 / 1375)')"
+    [[ -d "$HERMES_DATA/pending/memory" ]] && printf '%-10s %s\n' "queued:" "$(find "$HERMES_DATA/pending/memory" -type f | wc -l) memory updates waiting"
+    echo ""
+    echo "---- Skills (category: names) ----"
+    show "$(find "$HERMES_DATA/skills" -mindepth 2 -maxdepth 3 -name SKILL.md -printf '%P\n' 2>/dev/null \
+        | sed 's|/SKILL.md$||' | awk -F/ '{ c = NF > 1 ? $1 : "-"; n = $NF; a[c] = a[c] " " n } END { for (c in a) print c ":" a[c] }' | sort)" "(none)"
+    echo ""
+    echo "---- Scripts, helpers, plugins ----"
+    for d in scripts bin plugins; do
         [[ -d "$HERMES_DATA/$d" ]] && printf '%-10s %s\n' "$d:" "$(ls -1 "$HERMES_DATA/$d" 2>/dev/null | paste -sd' ' -)"
     done
     echo ""
@@ -1340,7 +1437,7 @@ guest_map() {
             echo "llama.cpp: $(systemctl is-active llama 2>/dev/null | grep . || echo '?')  model $(_llama_val MODEL_ALIAS | grep . || echo '?')  ctx $(_llama_val CTX | grep . || echo '?')  vision $(_llama_val VISION | grep . || echo '?')  port $(_llama_val PORT | grep . || echo 8080)"
         fi
         if [[ -f "$HERMES_DATA/config.yaml" ]]; then
-            echo "hermes: $(_hermes_model | grep . || echo 'model not set')"
+            echo "hermes: $(_hermes_model | grep . || echo 'model not set')  shared $(_hermes_shared)  $(has docker && _hermes_jobs brief 2>/dev/null | tail -1)"
         fi
         if has docker; then
             docker ps --format 'docker: {{.Names}}  {{.Image}}  {{.Status}}' 2>/dev/null || echo "docker: installed, daemon not reachable"
