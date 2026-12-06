@@ -120,7 +120,7 @@ Google Drive is not offered: rclone's shared Google client is being retired and 
 `setup-hermes.sh` > Models > Local model runs the latest `setup-llama.sh` inside the GPU VM through the QEMU guest agent
 (systemd unit `hermes-llama`), so `setup-llama.sh` updates on its own. Keep its interface or change both together:
 `install -y` runs unattended and exits 10 when the VM needs a reboot (setup-hermes restarts it and runs again),
-settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALIAS`, `CTX`, `VISION`), and with
+settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALIAS`, `MODEL_LABEL`, `CTX`, `VISION`), and with
 `LLM_CALLER=hermes` it prints no API key.
 Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
@@ -135,6 +135,8 @@ when another provider becomes the main model.
 Models > Local model registers the server as a named provider under `providers:` (id = the model alias's leading
 letters, `-local` added when that is a built-in provider's name), with a `/model <id>` alias, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
+The provider's display name is `MODEL_LABEL`, refreshed on every run; the id, alias and `MODEL_ALIAS` stay fixed, so a
+model switched in setup-llama keeps Hermes working and only the name waits for the next Local model run.
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
 model that was main before, else another saved key. Models > Fallback model lists every provider with a saved key, plus
 OpenRouter (which can take a new key).

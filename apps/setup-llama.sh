@@ -507,6 +507,8 @@ step_storage() {
     fi
     restore_env; load_model_choice
     [[ -n "${LLM_PRESET:-}" ]] && use_preset "$LLM_PRESET"
+    # setup-hermes.sh shows this label in Hermes's model list.
+    [[ "$(get_env MODEL_LABEL)" == "$MODEL_LABEL" ]] || set_env MODEL_LABEL "$MODEL_LABEL"
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
         MODEL_DIR="${MOUNT_POINT}/models/$(model_subdir "$HF_REPO")"
         ok "Model storage: ${MODEL_DIR} (host drive, survives a VM rebuild)"
