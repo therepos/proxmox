@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-tailscale.sh?$(date +%s))"
 # Name: Tailscale
-# Purpose: Install / Update / Uninstall Tailscale subnet router LXC on Proxmox
+# Purpose: Installs Tailscale subnet router LXC on Proxmox.
 # =============================================================================
 
 set -euo pipefail
