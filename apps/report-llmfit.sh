@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-llmfit.sh?$(date +%s))"
 # Name: Report LLMfit
-# Purpose: Recommend local LLMs that fit this machine.
+# Purpose: Recommend local LLMs that fit.
 # =============================================================================
 # Usage:
 #   report-llmfit.sh                  menu (with no terminal: same as fit)
