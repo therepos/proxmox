@@ -100,15 +100,22 @@ installed() { [[ -f "$COMPOSE_FILE" ]]; }
 dc()        { docker compose -p gitlab -f "$COMPOSE_FILE" "$@"; }
 random_str() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
 
-# The address GitLab was installed with (it is baked into GitLab's links), else this VM's LAN IP.
+# The quoted value of a "<setting> '<value>'" line in the compose file.
+conf_val() { sed -n "s/^ *$1 '\([^']*\)'.*/\1/p" "$COMPOSE_FILE" 2>/dev/null | head -n 1 || true; }
+
+# The home-network address GitLab was installed with, else this VM's LAN IP.
 gitlab_host() {
     local h=""
-    installed && h=$(sed -n "s/^ *external_url 'http:\/\/\(.*\):${PORT_WEB}'.*/\1/p" "$COMPOSE_FILE" | head -n 1 || true)
+    installed && h=$(conf_val registry_external_url | sed -E 's|^http://(.*):[0-9]+$|\1|' || true)
     [[ -n "$h" ]] || h="${GITLAB_HOST:-}"
     [[ -n "$h" ]] || h=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
     printf '%s' "${h:-localhost}"
 }
-web_url() { printf 'http://%s:%s' "$(gitlab_host)" "$PORT_WEB"; }
+lan_url()    { printf 'http://%s:%s' "$(gitlab_host)" "$PORT_WEB"; }
+web_url()    { local u=""; installed && u=$(conf_val external_url); printf '%s' "${u:-$(lan_url)}"; }
+pages_url()  { local u=""; installed && u=$(conf_val pages_external_url); printf '%s' "${u:-http://$(gitlab_host):${PORT_PAGES}}"; }
+has_domain() { [[ "$(web_url)" == https://* ]]; }
+image_tag()  { sed -n 's|^ *image: gitlab/gitlab-ce:||p' "$COMPOSE_FILE" 2>/dev/null | head -n 1 || true; }
 
 ctr_running() { [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]; }
 health()      { docker inspect --format '{{.State.Health.Status}}' gitlab 2>/dev/null || echo "missing"; }
@@ -117,9 +124,13 @@ runner_registered() { grep -qs '^\[\[runners\]\]' "$RUNNER_CONF"; }
 registry_trusted()  { grep -qs "\"$(gitlab_host):${PORT_REGISTRY}\"" /etc/docker/daemon.json; }
 
 # --- Compose file ------------------------------------------------------------
-write_compose() {  # write_compose <image tag> <host>
+# With a domain, Cloudflare serves https and forwards plain http to this VM.
+write_compose() {  # write_compose <image tag> <host> [web url] [pages url]
+    local web="${3:-http://$2:${PORT_WEB}}" pages="${4:-http://$2:${PORT_PAGES}}" proto=http ssl=off
+    [[ "$web" == https://* ]] && { proto=https; ssl=on; }
     mkdir -p "$(dirname "$COMPOSE_FILE")" "${DATA_DIR}"/{config,logs,data} "${DATA_DIR}/runner/config"
-    sed -e "s|__TAG__|$1|g" -e "s|__HOST__|$2|g" -e "s|__DATA__|${DATA_DIR}|g" > "$COMPOSE_FILE" <<'YML'
+    sed -e "s|__TAG__|$1|g" -e "s|__HOST__|$2|g" -e "s|__DATA__|${DATA_DIR}|g" -e "s|__WEB__|${web}|g" \
+        -e "s|__PAGES__|${pages}|g" -e "s|__PROTO__|${proto}|g" -e "s|__SSL__|${ssl}|g" > "$COMPOSE_FILE" <<'YML'
 # Written by setup-gitlab.sh. Change settings through its menu, not here.
 services:
   gitlab:
@@ -130,11 +141,13 @@ services:
     environment:
       GITLAB_OMNIBUS_CONFIG: |
         # External access
-        external_url 'http://__HOST__:3028'
+        external_url '__WEB__'
         nginx['listen_port'] = 80
         nginx['listen_https'] = false
+        nginx['proxy_set_headers'] = { 'X-Forwarded-Proto' => '__PROTO__', 'X-Forwarded-Ssl' => '__SSL__' }
 
-        # SSH
+        # SSH (home network)
+        gitlab_rails['gitlab_ssh_host'] = '__HOST__'
         gitlab_rails['gitlab_shell_ssh_port'] = 2224
 
         # Container Registry
@@ -142,12 +155,16 @@ services:
         registry_nginx['listen_port'] = 5050
         registry_nginx['listen_https'] = false
 
-        # GitLab Pages
-        pages_external_url 'http://__HOST__:8090'
+        # GitLab Pages: every site under one address (<address>/<user>/<project>), no wildcard DNS
+        pages_external_url '__PAGES__'
         gitlab_pages['enable'] = true
-        gitlab_pages['listen_proxy'] = '0.0.0.0:8090'
-        gitlab_pages['external_http'] = ['0.0.0.0:8090']
-        pages_nginx['enable'] = false
+        gitlab_pages['namespace_in_path'] = true
+        gitlab_pages['listen_proxy'] = 'localhost:8092'
+        gitlab_pages['internal_gitlab_server'] = 'http://localhost'
+        pages_nginx['enable'] = true
+        pages_nginx['listen_port'] = 8090
+        pages_nginx['listen_https'] = false
+        pages_nginx['proxy_set_headers'] = { 'X-Forwarded-Proto' => '__PROTO__', 'X-Forwarded-Ssl' => '__SSL__' }
 
         # Performance tuning (reduce memory for small instances)
         puma['workers'] = 2
@@ -316,7 +333,7 @@ configure_gitlab() {
         --data "description=gitlab-runner" --data "run_untagged=true" 2>/dev/null || true)
     rtoken=$(grep -oE '"token":"[^"]+"' <<<"$out" | cut -d'"' -f4 || true)
     if [[ -n "$rtoken" ]] && docker exec gitlab-runner gitlab-runner register --non-interactive \
-            --url "$(web_url)" --token "$rtoken" --executor docker --docker-image "docker:latest" \
+            --url "$(lan_url)" --clone-url "$(lan_url)" --token "$rtoken" --executor docker --docker-image "docker:latest" \
             --docker-privileged --docker-volumes "/var/run/docker.sock:/var/run/docker.sock" >/dev/null 2>&1; then
         docker restart gitlab-runner >/dev/null 2>&1 || true
         ok "CI runner registered: pipelines work out of the box."
@@ -386,7 +403,7 @@ action_install() {
 }
 
 action_status() {
-    local pass=0 warns=0 fails=0 fixes=() st ver i
+    local pass=0 warns=0 fails=0 fixes=() st ver i code
     banner "Status"
     good() { ok "$1"; pass=$((pass + 1)); }
     soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
@@ -406,8 +423,15 @@ action_status() {
         *)        bad "GitLab is not running" "Choose Install to start and repair it." ;;
     esac
     if [[ "$st" == "healthy" ]]; then
-        if curl -fsS --max-time 15 -o /dev/null "http://127.0.0.1:${PORT_WEB}/users/sign_in" 2>/dev/null; then good "Web page answers at $(web_url)"
-        else bad "Web page does not answer at $(web_url)" "Choose Install to repair it."; fi
+        if curl -fsS --max-time 15 -o /dev/null "http://127.0.0.1:${PORT_WEB}/users/sign_in" 2>/dev/null; then good "Web page answers at $(lan_url)"
+        else bad "Web page does not answer at $(lan_url)" "Choose Install to repair it."; fi
+    fi
+    if has_domain; then
+        if curl -fsS --max-time 20 -o /dev/null "$(web_url)/users/sign_in" 2>/dev/null; then good "$(web_url) answers"
+        else soso "$(web_url) does not answer" "Choose Settings, Domain, Cloudflare settings and add the GitLab address to your tunnel."; fi
+        code=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$(pages_url)/" 2>/dev/null || true)
+        if [[ "$code" =~ ^[234] ]]; then good "$(pages_url) answers"
+        else soso "$(pages_url) does not answer" "Choose Settings, Domain, Cloudflare settings and add the Pages address to your tunnel."; fi
     fi
     if ctr_running gitlab-runner; then good "CI runner is running"
     else bad "CI runner is not running" "Choose Install to start it."; fi
@@ -439,7 +463,7 @@ action_guide() {
     pw=$(docker exec gitlab sh -c "sed -n 's/^Password: //p' /etc/gitlab/initial_root_password" 2>/dev/null || true)
     banner "Guide"
     echo ""
-    echo "  Open        http://${host}:${PORT_WEB}"
+    echo "  Open        $(web_url)"
     echo "  User        root"
     if [[ -n "$pw" ]]; then
         echo "  Password    ${pw}"
@@ -452,7 +476,8 @@ action_guide() {
     echo "              Pipelines run on the built-in runner; nothing else to set up."
     echo "  Git (SSH)   ssh://git@${host}:${PORT_SSH}/<user>/<project>.git"
     echo "  Registry    docker login ${host}:${PORT_REGISTRY}"
-    echo "  Pages       http://${host}:${PORT_PAGES}"
+    echo "  Pages       $(pages_url)/<user>/<project>"
+    has_domain || echo "  Own domain  Choose Settings, then Domain (needs a Cloudflare Tunnel)."
     echo ""
     echo "  Data        ${DATA_DIR} (included in the nightly backup of setup-backup.sh"
     echo "              when it sits under /mnt/sec/apps)"
@@ -575,11 +600,85 @@ action_uninstall() {
     fi
 }
 
+# --- Domain ------------------------------------------------------------------
+tunnel_hint() {
+    local host
+    host=$(gitlab_host)
+    echo ""
+    echo "  In Cloudflare, open your tunnel's Public hostnames and add these two:"
+    echo "    $(web_url | sed 's|^https://||')  ->  http://${host}:${PORT_WEB}"
+    echo "    $(pages_url | sed 's|^https://||')  ->  http://${host}:${PORT_PAGES}"
+    echo ""
+}
+
+apply_address() {  # apply_address [web url] [pages url]; none = home network only
+    local tag host
+    tag=$(image_tag); host=$(gitlab_host)
+    [[ -n "$tag" ]] || fail "Could not read GitLab's version from ${COMPOSE_FILE}."
+    write_compose "$tag" "$host" "${1:-}" "${2:-}"
+    info "Restarting GitLab with the new address..."
+    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
+    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
+}
+
+ask_name() {  # ask_name <label> <default>: prints a valid host name
+    local v
+    read -rp "  $1 [$2]: " v </dev/tty || v=""
+    v=$(tr 'A-Z' 'a-z' <<<"${v:-$2}" | sed -E 's|^https?://||; s|/.*$||')
+    [[ "$v" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || fail "'$v' is not a name like gitlab.example.com."
+    printf '%s' "$v"
+}
+
+domain_menu() {
+    local d web pages c
+    installed || { info "GitLab is not installed. Choose Install."; return 0; }
+    while true; do
+        banner "Domain"
+        if has_domain; then
+            ok "GitLab uses $(web_url)."
+            menu "Change domain" "Remove domain" "Cloudflare settings" "Back"
+        else
+            info "GitLab is reachable on your home network only."
+            menu "Set domain" "Back"
+        fi
+        case "$CHOICE" in
+            "Set domain"|"Change domain")
+                echo "  For a domain managed by Cloudflare, with a Cloudflare Tunnel (cloudflared)."
+                read -rp "  Your domain, like example.com (Enter cancels): " d </dev/tty || d=""
+                d=$(tr 'A-Z' 'a-z' <<<"$d" | sed -E 's|^https?://||; s|/.*$||')
+                [[ -n "$d" ]] || { info "Cancelled."; continue; }
+                [[ "$d" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$d' is not a domain like example.com."; continue; }
+                web="gitlab.${d}"; pages="pages.${d}"
+                echo ""
+                echo "  GitLab  https://${web}"
+                echo "  Pages   https://${pages}"
+                echo ""
+                read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+                if [[ "$c" =~ ^[Nn] ]]; then
+                    web=$(ask_name "GitLab address" "$web")
+                    pages=$(ask_name "Pages address" "$pages")
+                    [[ "$web" != "$pages" ]] || { warn "GitLab and Pages need two different addresses."; continue; }
+                fi
+                apply_address "https://${web}" "https://${pages}"
+                ok "GitLab now uses https://${web}."
+                tunnel_hint ;;
+            "Remove domain")
+                read -rp "  Put GitLab back on your home network only? [y/N]: " c </dev/tty || c=n
+                [[ "$c" =~ ^[Yy] ]] || { info "Cancelled."; continue; }
+                apply_address
+                ok "GitLab is back on $(web_url)." ;;
+            "Cloudflare settings") tunnel_hint ;;
+            Back) return 0 ;;
+        esac
+    done
+}
+
 settings_menu() {
     while true; do
         banner "Settings"
-        menu "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
+        menu "Domain" "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
         case "$CHOICE" in
+            Domain)   domain_menu ;;
             Shortcut) shortcut_toggle ;;
             Back)     return 0 ;;
         esac
