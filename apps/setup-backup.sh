@@ -1532,8 +1532,7 @@ view_log(){ # last 20 results, newest last
 
 # --- Flows ---------------------------------------------------------------------------------
 choose_dests(){ # sets WANT to "usb onedrive" etc.
-  menu "USB drive and OneDrive|recommended: everything on the drive, apps also off-site" \
-       "USB drive only" "OneDrive only"
+  menu "USB drive and OneDrive" "USB drive only" "OneDrive only"
   case "$CHOICE" in
     "USB drive and OneDrive") WANT="usb onedrive" ;;
     "USB drive only")         WANT="usb" ;;
