@@ -184,6 +184,8 @@ menu() {
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
   done
   MENU_DEFAULT=""
+  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=1
   if (( n <= 9 )); then range="0-$n"
   elif (( n == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:n-1:1}"; fi
