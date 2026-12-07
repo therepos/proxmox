@@ -51,10 +51,11 @@ BLOCK
 #   menu "Install" "Status" "Shortcut|[on]" "Back"
 #   case "$CHOICE" in Install) ... ;; Status) ... ;; Back) ... ;; esac
 # Keys 1-9 then a-z, "0 Exit" and the prompt are generated. Up/Down move a highlight that starts
-# on the last choice; Space picks the highlighted row and Enter picks it too, unless MENU_DEFAULT
-# names the option Enter picks ([n] in the prompt). A choice other than Back clears the screen
-# under a "Title > Choice" banner; when the loop comes back to the same banner after output,
-# "1 Menu / 0 Exit" shows first, so the result stays on screen. 0 or no terminal exits.
+# on the last choice (with MENU_DEFAULT and no last choice, on row 1); Space picks the highlighted
+# row and Enter picks it too, unless MENU_DEFAULT names the option Enter picks ([n] in the prompt).
+# A choice other than Back clears the screen under a "Title > Choice" banner; when the loop comes
+# back to the same banner after output, "1 Menu / 0 Exit" shows first, so the result stays on
+# screen. 0 or no terminal exits.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_menu=$(cat <<'BLOCK'
 declare -gA _MENU_LAST=()
@@ -167,6 +168,8 @@ menu() {
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
   done
   MENU_DEFAULT=""
+  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=1
   if (( n <= 9 )); then range="0-$n"
   elif (( n == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:n-1:1}"; fi

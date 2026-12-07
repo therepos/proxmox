@@ -62,9 +62,10 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   It shows each key as a White block (keys 1-9, then a-z), `Back` and `0 Exit` as DarkGray blocks (0 only ever exits),
   and `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move a highlight (reverse video,
   `>` without colours) that starts on the last choice and is redrawn in place; Space picks the highlighted row and
-  Enter picks it too, so Enter repeats the last choice. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter
-  pick that option instead, so in a checklist Space toggles the highlighted item and Enter finishes. In submenus put
-  `Back` last.
+  Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
+  does nothing. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead, so in a
+  checklist Space toggles the highlighted item and Enter finishes; there the highlight starts on row 1 when there is
+  no last choice, so Space works at once. In submenus put `Back` last.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
