@@ -1371,7 +1371,7 @@ pick_items(){ # checklist: a key turns one item on or off, All and None change m
     case "$CHOICE" in
       "Done")
         (( on )) && return 0
-        NOTE="Nothing is chosen. Choose at least one, or turn off nightly backup in the main menu." ;;
+        NOTE="Nothing is chosen. Choose at least one." ;;
       "Back") page=-1 ;;
       "All")
         mapfile -t items < <(for it in "${shown[@]}"; do [[ "$(lvl_get "${it%%|*}" "${it#*|}")" == off ]] && echo "$it"; done || true)
