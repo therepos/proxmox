@@ -114,7 +114,7 @@ A restore confirms first, stops the app, restores, always starts it again, and s
 App data (`/mnt/sec/apps`) belongs to `setup-backup.sh` (restic, to a USB drive and/or OneDrive; too large for git):
 `setup-backup.sh restore <app>` exits 0 when restored, 3 when it has no backup for that app, anything else on failure
 (including "backups unreachable", so callers never start an app empty by mistake). Snapshots use the fixed host
-`homelab` so a rebuilt VM finds them; an empty folder is never backed up, so it can never become the latest copy.
+`proxmox` so a rebuilt VM finds them; an empty folder is never backed up, so it can never become the latest copy.
 Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in place by a restore.
 `setup-backup.sh` runs on the machine that holds the data (the PVE host, or a VM) with the same menu. On a host it
 freezes containers inside guests through `qm guest exec`/`pct exec` (matched by the `/apps/<name>` tail of their bind
