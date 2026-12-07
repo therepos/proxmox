@@ -204,13 +204,14 @@ _menu_banner() {
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
 }
+# MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist).
 menu() {
   local o name desc i=1 w=0 n=$# k key def="" defkey="" last range pick=""
   local title="$_MENU_TITLE" keys="123456789abcdefghijklmnopqrstuvwxyz"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
   (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
-  last="${_MENU_LAST[$title]:-}"
+  last="${MENU_DEFAULT:-${_MENU_LAST[$title]:-}}"; MENU_DEFAULT=""
   for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
   echo ""
   for o in "$@"; do

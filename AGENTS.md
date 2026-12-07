@@ -63,6 +63,12 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   and `Choose 0-N [last]:`; one keypress picks, Enter picks the last choice. In submenus put `Back` last.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
+- Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
+  states: one key turns one item on or off (`"name|[on]  size"`) and redraws the list, `All` and `None` change every
+  item, the status line counts what is on, and `MENU_DEFAULT=Done` on the line before `menu` makes Enter finish.
+  Changes save as they are made. A second property of the items gets its own short checklist (`USB drive only`).
+- Menus loop: the main menu until `0 Exit`, a submenu until `Back`, so changing several things never needs another
+  run. What users change often (what and where to back up) sits in the main menu, not under Settings.
 - One title per screen. A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own
   first banner replaces it (only blank lines may come before it), so an action has at most that one title banner.
   Never draw a title by hand (`echo` plus a `====` line; lint checks).
@@ -120,8 +126,13 @@ Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in pla
 freezes containers inside guests through `qm guest exec`/`pct exec` (matched by the `/apps/<name>` tail of their bind
 mounts), and copies host settings without keys into `/mnt/sec/apps/proxmox`. Containers of an app are paused for the
 copy, or stopped when one runs a database image. Every item (app, media folder, added folder) has one level: both
-destinations, USB drive only, or off, stored as `SKIP_APPS_<dest>`/`FOLDERS_<dest>`. Menus hold at most 35 options:
-long lists go through `choose_long`. Restore offers the newest or an older copy, one file (to `/mnt/sec/restored`,
+destinations, USB drive only, or off, stored as `SKIP_APPS_<dest>`/`FOLDERS_<dest>`; new app folders are backed up,
+new media folders are not until chosen. What to back up is the checklist (over 30 items group the apps in ranges):
+turning an item on puts it everywhere, or on the USB drive only when it would not fit in 80% of OneDrive's free space
+(apps first, then photos, documents, the rest), and `USB drive only` sets that by hand. Where to back up holds
+`USB drive|[on]` and `OneDrive|[on]`: turning one on gives it what is backed up now, turning one off says what is no
+longer backed up and asks first, and the last one cannot be turned off (Uninstall does that). Menus hold at most 35
+options: long lists go through `choose_long`. Restore offers the newest or an older copy, one file (to `/mnt/sec/restored`,
 never over live data) and a test that reads a copy back in full (`restic dump` to nowhere).
 The USB drive is meant to stay unplugged: a udev rule on its filesystem UUID starts `setup-backup-usb.service`
 (`setup-backup.sh run usb`) when it is plugged in, which backs up, unmounts and emails "safe to unplug". A run with another
