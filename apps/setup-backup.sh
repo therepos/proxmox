@@ -4,7 +4,7 @@
 # Purpose: Encrypted backup of app data and chosen folders.
 # =============================================================================
 # Usage:
-#   setup-backup                   Interactive menu (Docker VM; on the PVE host: pass a USB drive to the VM)
+#   setup-backup                   Interactive menu (on the machine that holds the data: the PVE host, or a VM)
 #   setup-backup run               Back up now (what the nightly timer runs)
 #   setup-backup run usb           Back up to the USB drive only (runs when the drive is plugged in)
 #   setup-backup restore <app>     Restore one app's data: exit 0 restored, 3 no backup, other failure
@@ -257,7 +257,8 @@ write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
 # shellcheck disable=SC1090  # env file path is a runtime argument
 load_env(){ [[ -f "$1" ]] && { set -a; . "$1"; set +a; }; return 0; }
 
-is_pve(){ [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
+is_pve(){ [[ "${IS_PVE:-}" == 1 ]] || { [[ -z "${IS_PVE:-}" ]] && { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }; }; }
+if is_pve; then IS_PVE=1; else IS_PVE=0; fi; export IS_PVE
 
 # --- Engine: restic runs, container pausing, restore, mail ---------------------
 engine(){ # engine <action> [args]  — secrets are passed via environment, never argv
@@ -353,24 +354,104 @@ def excl_args(path):
         elif x.startswith(path.rstrip("/") + "/"): a.append(f"--exclude={x}")
     return a
 
-# ---- Docker ----
-def containers_using(path):
-    """Running containers with a bind mount at or below path."""
-    if not shutil.which("docker"): return []
-    r = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True)
-    ids = r.stdout.split()
-    if not ids: return []
-    info = json.loads(subprocess.run(["docker", "inspect", *ids], capture_output=True, text=True).stdout or "[]")
-    p = path.rstrip("/")
+# ---- Docker, on this machine and inside Proxmox guests ----
+import re, shlex
+PVE = E.get("IS_PVE") == "1"
+DBIMG = re.compile(r"postgres|postgis|pgvector|timescale|mariadb|mysql|mongo|redis|valkey|couchdb|influx|clickhouse|elastic|meili", re.I)
+LIST = ("command -v docker >/dev/null 2>&1 || exit 0; docker ps -q | xargs -r docker inspect "
+        "--format '{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Source}};{{end}}'")
+
+def guests():
+    """Running VMs and containers of this Proxmox host: [("qm"|"pct", id)]."""
     out = []
-    for c in info:
-        for m in c.get("Mounts", []):
-            s = (m.get("Source") or "").rstrip("/")
-            if s == p or s.startswith(p + "/"):
-                out.append(c["Name"].lstrip("/")); break
+    if not PVE: return out
+    for kind, col in (("qm", 2), ("pct", 1)):
+        r = subprocess.run([kind, "list"], capture_output=True, text=True)
+        for l in r.stdout.splitlines()[1:]:
+            f = l.split()
+            if len(f) > col and f[0].isdigit() and f[col] == "running": out.append((kind, f[0]))
     return out
 
-def docker(*args): subprocess.run(["docker", *args], capture_output=True)
+def gexec(where, script, timeout=60):
+    """Run a shell line here (where is None) or in a guest; its output, or None when it failed."""
+    try:
+        if where is None:
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=timeout)
+            return r.stdout if r.returncode == 0 else None
+        kind, gid = where
+        if kind == "pct":
+            r = subprocess.run(["pct", "exec", gid, "--", "sh", "-c", script], capture_output=True, text=True, timeout=timeout)
+            return r.stdout if r.returncode == 0 else None
+        r = subprocess.run(["qm", "guest", "exec", gid, "--timeout", str(timeout), "--", "sh", "-c", script],
+                           capture_output=True, text=True, timeout=timeout + 30)
+        j = json.loads(r.stdout or "{}")
+        return j.get("out-data", "") if r.returncode == 0 and j.get("exitcode") == 0 else None
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        return None
+
+_ctrs = None
+def all_containers():
+    """[(where, name, image, [bind sources])] for every running container that can be reached."""
+    global _ctrs
+    if _ctrs is None:
+        _ctrs = []
+        for where in [None] + guests():
+            for l in (gexec(where, LIST) or "").splitlines():
+                f = l.split("|")
+                if len(f) == 3: _ctrs.append((where, f[0].lstrip("/"), f[1], [x for x in f[2].split(";") if x]))
+    return _ctrs
+
+def containers_using(path):
+    """Running containers with a bind mount at or below path (a guest may mount the share elsewhere)."""
+    p = path.rstrip("/"); a = APPS.rstrip("/")
+    tail = f"/{os.path.basename(a)}/{os.path.basename(p)}/" if p.startswith(a + "/") else None
+    out = []
+    for c in all_containers():
+        for s in c[3]:
+            s = s.rstrip("/")
+            if s == p or s.startswith(p + "/") or (c[0] and tail and tail in s + "/"):
+                out.append(c); break
+    return out
+
+def docker(c, *args):
+    gexec(c[0], "docker " + " ".join(shlex.quote(x) for x in (*args, c[1])), timeout=180)
+
+def quiesce(path):
+    """Freeze the apps using path: stopped when one is a database (a clean copy), else paused."""
+    cs = sorted(containers_using(path), key=lambda c: bool(DBIMG.search(c[2])))     # databases last
+    mode = "stop" if any(DBIMG.search(c[2]) for c in cs) else "pause"
+    for c in cs: docker(c, *(("stop", "-t", "60") if mode == "stop" else ("pause",)))
+    return cs, mode
+
+def resume(cs, mode):
+    for c in reversed(cs): docker(c, "start" if mode == "stop" else "unpause")
+
+# ---- Proxmox settings ----
+PVE_FILES = ["/etc/pve/storage.cfg", "/etc/pve/datacenter.cfg", "/etc/pve/jobs.cfg", "/etc/pve/user.cfg",
+             "/etc/pve/qemu-server", "/etc/pve/lxc", "/etc/pve/firewall", "/etc/pve/mapping",
+             "/etc/network/interfaces", "/etc/fstab", "/etc/hosts", "/etc/hostname", "/etc/modules", "/etc/modprobe.d",
+             "/etc/default/grub", "/etc/kernel/cmdline", "/etc/udev/rules.d", "/etc/vzdump.conf",
+             "/etc/apt/sources.list", "/etc/apt/sources.list.d", "/var/spool/cron/crontabs/root"]
+
+def pve_settings():
+    """Copy this host's settings (no keys or passwords) into the apps folder, where they are backed up like an app."""
+    if not PVE or not os.path.isdir(APPS): return
+    root = E.get("PVE_ROOT", ""); dst = os.path.join(APPS, "proxmox"); tmp = dst + ".new"
+    shutil.rmtree(tmp, ignore_errors=True)
+    for f in PVE_FILES:
+        src = root + f; to = tmp + f
+        try:
+            if os.path.isdir(src): shutil.copytree(src, to, copy_function=shutil.copy2, dirs_exist_ok=True)
+            elif os.path.isfile(src): os.makedirs(os.path.dirname(to), exist_ok=True); shutil.copy2(src, to)
+        except OSError: pass
+    if not os.path.isdir(tmp): return
+    with open(os.path.join(tmp, "README.txt"), "w") as f:
+        f.write("Settings of this Proxmox host, copied before each backup. Each file sits under its original path.\n"
+                "To reuse one on a rebuilt host, copy it back to that path (a VM is etc/pve/qemu-server/<id>.conf).\n")
+    os.utime(os.path.join(tmp, "README.txt"), (0, 0))        # a fixed date: an unchanged copy stays unchanged
+    old = dst + ".old"; shutil.rmtree(old, ignore_errors=True)
+    if os.path.isdir(dst): os.rename(dst, old)
+    os.rename(tmp, dst); shutil.rmtree(old, ignore_errors=True)
 
 # ---- State and mail ----
 def state():
@@ -506,8 +587,7 @@ def backup_dest(dest):
     for name, path in its:
         if not os.path.isdir(path) or not has_files(path):
             empty.append(name); continue            # never let an empty folder become the latest backup
-        paused = containers_using(path)
-        for c in paused: docker("pause", c)
+        frozen, mode = quiesce(path)
         try:
             tag = f"app:{name}" if path.startswith(APPS.rstrip("/") + "/") else "folder"
             s, rc = restic(dest, "backup", path, "--json", "--host", E["SNAP_HOST"], "--tag", tag, *excl_args(path),
@@ -515,12 +595,12 @@ def backup_dest(dest):
         except Fail as e:
             errors.append(f"{name}: {e}"); continue
         finally:
-            for c in paused: docker("unpause", c)
+            resume(frozen, mode)
         if rc == 3: errors.append(f"{name}: some files could not be read (rest saved)")
         added += s.get("data_added", 0)
         if path not in seen: marks.append("+" + name)
         elif s.get("files_new", 0) or s.get("files_changed", 0): marks.append("~" + name)
-    keep = ["--host", E["SNAP_HOST"], "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"]
+    keep = ["--host", E["SNAP_HOST"], "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "12", "--keep-yearly", "3"]
     if datetime.date.today().isoweekday() == 7 or E.get("PRUNE") == "1": keep.append("--prune")
     try: restic(dest, "forget", *keep)
     except Fail as e: errors.append(f"cleanup: {e}")
@@ -564,6 +644,9 @@ def a_run(only=""):
         for c in (["restic", "self-update"], ["rclone", "selfupdate"]):
             if shutil.which(c[0]): subprocess.run(c, capture_output=True)
     lines = []; failed = []; gone = []
+    if not only:
+        try: pve_settings()
+        except Exception as e: warn(f"Proxmox settings not copied: {e}")
     if E.get("GITHUB_BACKUP_TOKEN") and not only:   # first, so tonight's copies are in tonight's backup
         try:
             detail, gone = mirror()
@@ -665,11 +748,16 @@ def cache_dirs(path):
         if "CACHEDIR.TAG" in fs: out.append(d); dirs[:] = []
     return out
 
-def a_restore(target):
+def a_restore(target, dest="", sid=""):
     path = target if target.startswith("/") else os.path.join(APPS, target)
     path = path.rstrip("/")
     name = os.path.basename(path)
-    d, snap = latest(path)
+    if sid:                                  # an older copy chosen by the user
+        d = dest; reachable(d)
+        snap = next((x for x in json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]")
+                     if x["id"].startswith(sid)), None)
+    else:
+        d, snap = latest(path)
     if not snap:
         info(f"No backup of {name}"); sys.exit(3)
     when = snap["time"][:16].replace("T", " ")
@@ -679,7 +767,7 @@ def a_restore(target):
             raise Fail(f"Not restored: {name} (a destination was unreachable)")
     tmp = os.path.join(os.path.dirname(path), f".restore-{name}")
     stopped = containers_using(path)
-    for c in stopped: docker("stop", c)
+    for c in stopped: docker(c, "stop", "-t", "60")
     try:
         shutil.rmtree(tmp, ignore_errors=True)
         r = restic(d, "restore", snap["id"], "--target", tmp, check=False)
@@ -696,7 +784,7 @@ def a_restore(target):
         if r.returncode != 0: raise Fail(short(r.stderr) or "copy failed")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-        for c in stopped: docker("start", c)
+        for c in reversed(stopped): docker(c, "start")
     ok(f"Restored {name} from {LABEL[d]} ({when})")
     kept = [x for x in EXCL if x.startswith(path + "/")]
     if kept: info("Not in backups, kept as they were: " + ", ".join(os.path.relpath(x, path) for x in kept))
@@ -714,6 +802,72 @@ def a_backed_up():
         d, s = latest(p)
         n = os.path.basename(p) if p.startswith(APPS.rstrip("/") + "/") else p
         if s: print(f"{n}\t{p}\t{s['time'][:16].replace('T', ' ')}\t{LABEL[d]}")
+
+def a_versions(path):
+    """id<TAB>time<TAB>destination for every kept copy of path, newest first."""
+    rows = []
+    for d in dests():
+        try:
+            reachable(d)
+            for x in json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]"):
+                rows.append((x["time"][:16].replace("T", " "), x["id"][:8], d))
+        except Fail: continue
+    for when, sid, d in sorted(rows, reverse=True)[:30]: print(f"{sid}\t{when}\t{LABEL[d]}\t{d}")
+
+def a_find(path, pattern):
+    """Files and folders in the newest copy of path whose name contains pattern."""
+    d, snap = latest(path)
+    if not snap: raise Fail("No backup found")
+    r = restic(d, "find", "--json", "--ignore-case", "--snapshot", snap["id"], f"*{pattern}*")
+    n = 0
+    for grp in json.loads(r.stdout or "[]"):
+        for m in grp.get("matches", []):
+            if m["path"].startswith(path.rstrip("/") + "/") and n < 30:
+                print(f"{m['path']}\t{d}\t{snap['id'][:8]}"); n += 1
+
+def a_extract(dest, sid, item, out):
+    """Restore one file or folder next to the live data, never over it."""
+    reachable(dest); os.makedirs(out, exist_ok=True)
+    r = restic(dest, "restore", sid, "--target", out, "--include", item, check=False)
+    if r.returncode != 0 or not os.path.exists(out + item): raise Fail(short(r.stderr) or "restore failed")
+    ok(f"Restored to {out + item}")
+
+def a_test(path):
+    """Read the newest copy back in full (to nowhere): proves every file in it can be restored."""
+    d, snap = latest(path)
+    if not snap: raise Fail("No backup found")
+    when = snap["time"][:16].replace("T", " ")
+    try: st = json.loads(restic(d, "stats", snap["id"], "--json").stdout or "{}")
+    except Fail as e: raise Fail(f"The copy from {when} on {LABEL[d]} is damaged: {e}")
+    total = st.get("total_size", 0) or 1; done = 0
+    env = dict(E, RESTIC_PASSWORD=E.get("BACKUP_PASSWORD", ""))
+    ef = tempfile.TemporaryFile(mode="w+")
+    pr = subprocess.Popen(["restic", "-r", repo(d), "--no-cache" if d == "usb" else "--cleanup-cache", "dump", snap["id"], path],
+                          env=env, stdout=subprocess.PIPE, stderr=ef)
+    while True:
+        chunk = pr.stdout.read(4 << 20)
+        if not chunk: break
+        done += len(chunk)
+        if TTY: sys.stderr.write(f"\r       Reading back: {min(100, 100 * done // total):3d}%  ({gb(done)})   ")
+    pr.wait(); ef.seek(0); err = ef.read(); ef.close()
+    if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+    if pr.returncode != 0: raise Fail(f"The copy from {when} on {LABEL[d]} is damaged: {short(err)}")
+    ok(f"Test passed: the whole copy from {when} on {LABEL[d]} ({gb(st.get('total_size', 0))}) was read back without errors")
+
+def a_sizes_of(paths):
+    for p in paths:
+        b, _ = walk_size(p) if os.path.isdir(p) else (0, 0)
+        print(f"{p}\t{b}")
+
+def a_free(dest):
+    """Free bytes on a destination, or nothing when unknown."""
+    try:
+        if dest == "usb": print(shutil.disk_usage(E["USB_MNT"]).free)
+        else:
+            r = subprocess.run(["rclone", "about", "onedrive:", "--json"], capture_output=True, text=True, timeout=60)
+            f = json.loads(r.stdout or "{}").get("free")
+            if f is not None: print(int(f))
+    except Exception: pass
 
 def a_sizes(dest):
     for n, p in items(dest):
@@ -755,7 +909,13 @@ def main():
     try:
         if a[0] == "run": a_run(a[1] if len(a) > 1 else "")
         elif a[0] == "status": a_status()
-        elif a[0] == "restore": a_restore(a[1])
+        elif a[0] == "restore": a_restore(*a[1:4])
+        elif a[0] == "versions": a_versions(a[1])
+        elif a[0] == "find": a_find(a[1], a[2])
+        elif a[0] == "extract": a_extract(a[1], a[2], a[3], a[4])
+        elif a[0] == "test": a_test(a[1])
+        elif a[0] == "sizes-of": a_sizes_of(a[1:])
+        elif a[0] == "free": a_free(a[1])
         elif a[0] == "backed-up": a_backed_up()
         elif a[0] == "sizes": a_sizes(a[1])
         elif a[0] == "check-repo": a_check_repo(a[1])
@@ -790,6 +950,7 @@ gh_latest(){ # gh_latest owner/repo -> version without the v
   printf '%s' "${u##*v}"
 }
 need_restic(){
+  command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null || fail "Could not install rsync"
   command -v restic >/dev/null && return
   info "Installing restic…"
   command -v curl >/dev/null && command -v bunzip2 >/dev/null || apt-get install -y -qq curl bzip2 >/dev/null
@@ -832,10 +993,14 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
   local rows=() r dev size fs uuid model mnt
   mapfile -t rows < <(usb_parts)
   if (( ${#rows[@]} == 0 )); then
-    warn "No USB drive found in this VM."
-    info "Plug it into the server, then on the Proxmox host run:"
-    echo "       bash -c \"\$(wget -qLO- $SCRIPT_URL?\$(date +%s))\""
-    echo "       and choose Pass USB drive to VM. Then run this again."
+    if is_pve; then
+      warn "No USB drive found. Plug it into the server and try again."
+      info "If it was given to a VM: Settings → USB drive for a VM → Remove USB drive from VM."
+    else
+      warn "No USB drive found in this VM."
+      info "Plug it into the server, then on the Proxmox host run this script and choose"
+      echo "       Settings → USB drive for a VM → Pass USB drive to VM. Then run this again."
+    fi
     return 1
   fi
   # largest partition with a filesystem
@@ -1022,60 +1187,165 @@ setup_mail(){
 }
 
 # --- What to back up -------------------------------------------------------------------
-summary(){ # summary <dest> -> "N apps (+ M folders), SIZE"
-  local n=0 f=0 total=0 name path bytes
-  while IFS=$'\t' read -r name path bytes; do
-    [[ -z "$name" ]] && continue
-    if [[ "$path" == "$APPS_DIR/"* ]]; then n=$((n + 1)); else f=$((f + 1)); fi
-    total=$((total + bytes))
-  done < <(engine sizes "$1")
-  printf '%d apps%s, %s' "$n" "$( (( f )) && printf ' + %d folder(s)' "$f")" "$(human "$total")"
+MEDIA_DIR="${MEDIA_DIR:-/mnt/sec/media}"
+declare -A SIZE=()     # path -> bytes, measured once per run
+measure(){ # measure <path>...: fill SIZE for paths not measured yet
+  local need=() p b
+  for p in "$@"; do [[ -n "${SIZE[$p]:-}" ]] || need+=("$p"); done
+  (( ${#need[@]} )) || return 0
+  while IFS=$'\t' read -r p b; do [[ -n "$p" ]] && SIZE[$p]="$b"; done < <(engine sizes-of "${need[@]}")
+}
+list_has(){ [[ "|${!1:-}|" == *"|$2|"* ]]; }
+list_add(){ list_has "$1" "$2" || printf -v "$1" '%s' "${!1:+${!1}|}$2"; export "${1?}"; }
+list_del(){ local v; v="$(tr '|' '\n' <<<"${!1:-}" | grep -vxF "$2" | paste -sd'|' || true)"; printf -v "$1" '%s' "$v"; export "${1?}"; }
+
+# An item is an app folder (app <name>) or any other folder (dir <path>).
+# Its level says where it is backed up: both, usb, onedrive or off.
+lvl_get(){ # lvl_get app|dir <name|path>
+  local u=0 o=0
+  if [[ "$1" == app ]]; then
+    has_dest usb && ! list_has SKIP_APPS_usb "$2" && u=1
+    has_dest onedrive && ! list_has SKIP_APPS_onedrive "$2" && o=1
+  else
+    has_dest usb && list_has FOLDERS_usb "$2" && u=1
+    has_dest onedrive && list_has FOLDERS_onedrive "$2" && o=1
+  fi
+  case "$u$o" in 11) echo both ;; 10) echo usb ;; 01) echo onedrive ;; *) echo off ;; esac
+}
+lvl_set(){ # lvl_set app|dir <name|path> both|usb|onedrive|off
+  local d
+  for d in usb onedrive; do
+    has_dest "$d" || continue
+    if [[ "$3" == both || "$3" == "$d" ]]; then
+      if [[ "$1" == app ]]; then list_del "SKIP_APPS_$d" "$2"; else list_add "FOLDERS_$d" "$2"; fi
+    else
+      if [[ "$1" == app ]]; then list_add "SKIP_APPS_$d" "$2"; else list_del "FOLDERS_$d" "$2"; fi
+    fi
+  done
+}
+lvl_label(){
+  if has_dest usb && has_dest onedrive; then
+    case "$1" in both) echo "Everywhere" ;; usb) echo "USB drive only" ;; onedrive) echo "OneDrive only" ;; *) echo "Not backed up" ;; esac
+  else
+    case "$1" in off) echo "Not backed up" ;; *) echo "Backed up" ;; esac
+  fi
+}
+lvl_next(){
+  if has_dest usb && has_dest onedrive; then
+    case "$1" in both) echo usb ;; usb) echo off ;; *) echo both ;; esac
+  else
+    case "$1" in off) echo "$DESTS" ;; *) echo off ;; esac
+  fi
+}
+all_items(){ # "app|<name>" and "dir|<path>" lines: every app, chosen folder and media folder
+  local n p
+  for n in $(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort); do echo "app|$n"; done
+  { tr '|' '\n' <<<"${FOLDERS_usb:-}|${FOLDERS_onedrive:-}"
+    find "$MEDIA_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null; } | grep -v '^$' | sort -u | sed 's/^/dir|/' || true
+}
+item_path(){ if [[ "$1" == app ]]; then echo "$APPS_DIR/$2"; else echo "$2"; fi; }
+
+default_levels(){ # first setup: apps everywhere; media on the drive, and on OneDrive while it fits (photos first)
+  local items=() it kind name p free used=0 rank rows=()
+  mapfile -t items < <(all_items)
+  info "Measuring folder sizes…"
+  for it in "${items[@]}"; do measure "$(item_path "${it%%|*}" "${it#*|}")"; done
+  for it in "${items[@]}"; do [[ "$it" == app\|* ]] && used=$((used + ${SIZE[$APPS_DIR/${it#*|}]:-0})); done
+  free="$(has_dest onedrive && engine free onedrive || true)"
+  for it in "${items[@]}"; do
+    [[ "$it" == dir\|* ]] || continue
+    p="${it#*|}"
+    case "${p,,}" in *photo*|*picture*|*image*) rank=1 ;; *doc*|*book*|*paper*) rank=2 ;; *) rank=3 ;; esac
+    rows+=("$rank"$'\t'"${SIZE[$p]:-0}"$'\t'"$p")
+  done
+  while IFS=$'\t' read -r rank kind p; do      # kind holds the size here
+    [[ -n "$p" ]] || continue
+    if has_dest onedrive && { [[ -z "$free" ]] || (( used + kind < free * 8 / 10 )); }; then
+      lvl_set dir "$p" both; used=$((used + kind))
+    elif has_dest usb; then lvl_set dir "$p" usb
+    fi
+  done < <(printf '%s\n' "${rows[@]:-}" | sort -t$'\t' -k1,1n -k2,2n)
 }
 
-pick_items(){ # pick_items <dest>: toggle apps, add/remove folders
-  local d="$1" var_s="SKIP_APPS_$1" var_f="FOLDERS_$1"
+show_levels(){ # one line per level: what is in it and how big
+  local items=() it kind name p l lv total names n
+  mapfile -t items < <(all_items)
+  for it in "${items[@]}"; do measure "$(item_path "${it%%|*}" "${it#*|}")"; done
+  for lv in both usb onedrive off; do
+    total=0; names=""; n=0
+    for it in "${items[@]}"; do
+      kind="${it%%|*}"; name="${it#*|}"; p="$(item_path "$kind" "$name")"
+      [[ "$(lvl_get "$kind" "$name")" == "$lv" ]] || continue
+      total=$((total + ${SIZE[$p]:-0}))
+      if [[ "$kind" == app ]]; then n=$((n + 1)); else names+="${names:+, }${name##*/}"; fi
+    done
+    (( n )) && names="$n apps${names:+, $names}"
+    [[ -n "$names" ]] && printf '  %-15s %s  (%s)\n' "$(lvl_label "$lv")" "$names" "$(human "$total")"
+  done
+  return 0
+}
+
+choose_long(){ # like menu … "Back" for a list of any length: a long list is first split into ranges
+  local all=("$@") per=30 i last groups=()
+  if (( ${#all[@]} <= per )); then
+    menu "${all[@]}" "Back"
+    case "$CHOICE" in *) return 0 ;; esac
+  fi
+  for (( i = 0; i < ${#all[@]}; i += per )); do
+    last=$(( i + per - 1 < ${#all[@]} ? i + per - 1 : ${#all[@]} - 1 ))
+    groups+=("${all[i]%%|*} … ${all[last]%%|*}")
+  done
+  menu "${groups[@]}" "Back"
+  case "$CHOICE" in Back) return 0 ;; esac
+  for (( i = 0; i < ${#groups[@]}; i++ )); do [[ "${groups[i]}" == "$CHOICE" ]] && break; done
+  menu "${all[@]:i*per:per}" "Back"
+  case "$CHOICE" in *) return 0 ;; esac
+}
+
+pick_items(){ # choose the level of every item; choosing one moves it to the next level
+  local items=() apps=() dirs=() opts=() it name p i last on per=30 page=-1
   while true; do
-    local skip="|${!var_s:-}|" all=() i=1 n p b in x
-    echo ""; echo "What to back up to $(label "$d"):"
-    local nm
-    for nm in $(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort); do
-      all+=("app|$nm")
+    mapfile -t items < <(all_items); apps=(); dirs=(); opts=()
+    for it in "${items[@]}"; do
+      measure "$(item_path "${it%%|*}" "${it#*|}")"
+      if [[ "$it" == app\|* ]]; then apps+=("${it#*|}"); else dirs+=("${it#*|}"); fi
     done
-    local fl=(); IFS='|' read -ra fl <<<"${!var_f:-}"
-    for p in "${fl[@]}"; do [[ -n "$p" ]] && all+=("dir|$p"); done
-    local sizes saved="${!var_s:-}"           # sizes of every app, skipped ones too
-    printf -v "$var_s" '%s' ""; sizes="$(engine sizes "$d")"; printf -v "$var_s" '%s' "$saved"
-    for x in "${all[@]}"; do
-      n="${x#*|}"
-      if [[ "$x" == app\|* ]]; then p="$APPS_DIR/$n"; else p="$n"; fi
-      b="$(awk -F'\t' -v p="$p" '$2==p{print $3}' <<<"$sizes")"
-      if [[ "$x" == app\|* ]]; then
-        printf '  %2d) [%s] %-24s %s\n' "$i" "$([[ "$skip" == *"|$n|"* ]] && echo ' ' || echo x)" "$n" "$(human "${b:-0}")"
+    (( ${#apps[@]} > 20 )) || page=-2          # few apps: listed with the folders
+    if (( page >= 0 )); then                    # one range of a long app list
+      for name in "${apps[@]:page*per:per}"; do
+        opts+=("$name|[$(lvl_label "$(lvl_get app "$name")")]  $(human "${SIZE[$APPS_DIR/$name]:-0}")")
+      done
+      opts+=("Back")
+    else
+      if (( page == -2 )); then
+        for name in "${apps[@]}"; do
+          opts+=("$name|[$(lvl_label "$(lvl_get app "$name")")]  $(human "${SIZE[$APPS_DIR/$name]:-0}")")
+        done
       else
-        printf '  %2d) [x] %-24s %s\n' "$i" "$n" "$(human "${b:-0}")"
+        for (( i = 0; i < ${#apps[@]}; i += per )); do
+          last=$(( i + per - 1 < ${#apps[@]} ? i + per - 1 : ${#apps[@]} - 1 )); on=0
+          for name in "${apps[@]:i:per}"; do [[ "$(lvl_get app "$name")" == off ]] || on=$((on + 1)); done
+          opts+=("Apps ${apps[i]} … ${apps[last]}|[$on of $((last - i + 1)) backed up]")
+        done
       fi
-      i=$((i + 1))
-    done
-    echo "  Skipped everywhere: $(tr '\n' ' ' <<<"$EXCLUDES" | sed "s|$APPS_DIR/||g")"
-    read -rp "  Numbers to switch on/off, a = add a folder, Enter = done: " in </dev/tty || return 0
-    [[ -z "$in" ]] && return 0
-    if [[ "$in" == a ]]; then
-      p="$(ask '  Folder to back up, e.g. /mnt/sec/media/photos')"
-      [[ -d "$p" ]] || { warn "Not a folder: $p"; continue; }
-      p="${p%/}"; printf -v "$var_f" '%s' "${!var_f:+${!var_f}|}$p"; export "${var_f?}"; continue
+      for p in "${dirs[@]}"; do opts+=("$p|[$(lvl_label "$(lvl_get dir "$p")")]  $(human "${SIZE[$p]:-0}")"); done
+      opts+=("Add a folder" "Done")
     fi
-    for x in $in; do
-      [[ "$x" =~ ^[0-9]+$ ]] && (( x >= 1 && x <= ${#all[@]} )) || continue
-      local it="${all[$((x - 1))]}"; n="${it#*|}"
-      if [[ "$it" == app\|* ]]; then
-        if [[ "$skip" == *"|$n|"* ]]; then skip="${skip//|$n|/|}"; else skip="$skip$n|"; fi
-      else
-        local nf; nf="$(tr '|' '\n' <<<"${!var_f}" | grep -vxF "$n" | paste -sd'|' || true)"
-        printf -v "$var_f" '%s' "$nf"; export "${var_f?}"
-      fi
-    done
-    skip="$(tr '|' '\n' <<<"$skip" | grep -v '^$' | paste -sd'|' || true)"
-    printf -v "$var_s" '%s' "$skip"; export "${var_s?}"
+    menu_back; banner "What to back up"
+    info "Choose an item to change where it is backed up."
+    menu "${opts[@]}"
+    case "$CHOICE" in
+      "Done") return 0 ;;
+      "Back") page=-1 ;;
+      "Add a folder")
+        p="$(ask '  Folder to back up, e.g. /mnt/sec/media/photos')"; p="${p%/}"
+        [[ -d "$p" ]] || { warn "Not a folder: $p"; sleep 2; continue; }
+        if has_dest usb; then lvl_set dir "$p" usb; else lvl_set dir "$p" both; fi ;;
+      "Apps "*" … "*)
+        for (( i = 0; i * per < ${#apps[@]}; i++ )); do [[ "$CHOICE" == "Apps ${apps[i*per]} … "* ]] && page=$i; done ;;
+      /*) lvl_set dir "$CHOICE" "$(lvl_next "$(lvl_get dir "$CHOICE")")" ;;
+      *)  lvl_set app "$CHOICE" "$(lvl_next "$(lvl_get app "$CHOICE")")" ;;
+    esac
   done
 }
 
@@ -1182,16 +1452,14 @@ flow_setup(){
   banner "Backup: set up"
   connect
   echo ""
-  local d
-  for d in $DESTS; do printf '  %-10s %s\n' "$(label "$d"):" "$(summary "$d")"; done
-  echo "  Nightly    ${BACKUP_TIME}, keeps 7 daily, 4 weekly, 6 monthly versions"
-  has_dest usb && echo "  USB drive  Updated whenever it is plugged in; an email says when it is safe to unplug"
+  [[ -n "${FOLDERS_usb:-}${FOLDERS_onedrive:-}" ]] || default_levels
+  show_levels
+  echo "  Nightly         ${BACKUP_TIME}; older copies are kept for 3 years"
+  has_dest usb && echo "  USB drive       Updated whenever it is plugged in; an email says when it is safe to unplug"
   echo ""
-  if ! yesno "Use these?" y; then
-    for d in $DESTS; do pick_items "$d"; done
-  fi
-  has_dest usb && info "To add other folders to the USB drive (e.g. photos): Settings → What to back up"
+  yesno "Use these?" y || pick_items
   save_conf
+  other_backups
   need_mail
   timer_enable
   info "First backup now (the first one takes longest)…"
@@ -1204,14 +1472,41 @@ pick_restore(){
   mapfile -t rows < <(engine backed-up)
   (( ${#rows[@]} )) || { warn "No backups found"; return; }
   for r in "${rows[@]}"; do IFS=$'\t' read -r name path when where <<<"$r"; opts+=("$name|$when, $where"); done
-  menu "${opts[@]}" "Back"
+  choose_long "${opts[@]}"
+  [[ "$CHOICE" == "Back" ]] && return 0
+  for r in "${rows[@]}"; do IFS=$'\t' read -r name path when where <<<"$r"; [[ "$name" == "$CHOICE" ]] && break; done
+  info "Newest copy of $name: $when, $where"
+  menu "Restore the newest copy" "Restore an older copy" "Get back one file or folder" "Test this backup" "Back"
   case "$CHOICE" in
-    "Back") return ;;
-    *) for r in "${rows[@]}"; do IFS=$'\t' read -r name path when where <<<"$r"
-         [[ "$name" == "$CHOICE" ]] && break; done
-       warn "This replaces $path with the backup from $when ($where). Its containers stop while it restores."
-       yesno "Continue?" n || { info "Cancelled."; return; }
-       engine restore "$path" || true ;;
+    "Restore the newest copy")
+      warn "This replaces $path with the copy from $when ($where). Its apps stop while it restores."
+      yesno "Continue?" n || { info "Cancelled."; return 0; }
+      engine restore "$path" || true ;;
+    "Restore an older copy")
+      local vs=() v sid vwhen vlabel vdest
+      mapfile -t vs < <(engine versions "$path"); opts=()
+      (( ${#vs[@]} )) || { warn "No copies found"; return 0; }
+      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen vlabel vdest <<<"$v"; opts+=("$vwhen  $vlabel"); done
+      choose_long "${opts[@]}"
+      [[ "$CHOICE" == "Back" ]] && return 0
+      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen vlabel vdest <<<"$v"; [[ "$vwhen  $vlabel" == "$CHOICE" ]] && break; done
+      warn "This replaces $path with the copy from $vwhen ($vlabel). Its apps stop while it restores."
+      yesno "Continue?" n || { info "Cancelled."; return 0; }
+      engine restore "$path" "$vdest" "$sid" || true ;;
+    "Get back one file or folder")
+      local q ms=() m item mdest msid out
+      q="$(ask '  Part of its name')"; [[ -n "$q" ]] || return 0
+      mapfile -t ms < <(engine find "$path" "$q"); opts=()
+      (( ${#ms[@]} )) || { warn "Nothing named like '$q' in the newest copy"; return 0; }
+      for m in "${ms[@]}"; do opts+=("${m%%$'\t'*}"); done
+      choose_long "${opts[@]}"
+      [[ "$CHOICE" == "Back" ]] && return 0
+      for m in "${ms[@]}"; do IFS=$'\t' read -r item mdest msid <<<"$m"; [[ "$item" == "$CHOICE" ]] && break; done
+      out="${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}/$(date +%Y%m%d-%H%M)"
+      engine extract "$mdest" "$msid" "$item" "$out" || true
+      info "The live data was not touched. Copy what you need from there, then delete the folder." ;;
+    "Test this backup") engine test "$path" || true ;;
+    "Back") return 0 ;;
   esac
 }
 
@@ -1234,13 +1529,15 @@ menu_dests(){
 
 menu_settings(){
   echo "Settings:"
-  menu "Destinations|$(for d in ${DESTS:-}; do printf '%s  ' "$(label "$d")"; done)" "What to back up" \
-       "GitHub repositories|[$(github_state)]" "Change backup password" "Change backup time" "Change alert email" \
-       "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
+  local opts=("Destinations" "What to back up" "GitHub repositories|[$(github_state)]" "Change backup password"
+              "Change backup time" "Change alert email")
+  is_pve && opts+=("USB drive for a VM")
+  menu "${opts[@]}" "Shortcut|[$(shortcut_state)]" "Back"
   case "$CHOICE" in
+    "USB drive for a VM") host_menu ;;
     "Destinations")    menu_dests ;;
     "GitHub repositories") github_toggle ;;
-    "What to back up") local d; for d in $DESTS; do pick_items "$d"; done; save_conf; ok "Saved" ;;
+    "What to back up") pick_items; save_conf; ok "Saved" ;;
     "Change backup password")
        local np d; local -A old=()
        np="$(ask_new_secret 'New backup password')"
@@ -1270,13 +1567,17 @@ guide(){
   cat <<EOF
   Where      USB drive: $USB_MNT/$REPO_NAME   OneDrive: /$REPO_NAME
              Encrypted restic backups; the files are not readable without the password.
-  What       Each folder in $APPS_DIR, plus folders you add. Skipped: models, caches.
+  What       Each app folder in $APPS_DIR and the folders in $MEDIA_DIR, each backed up
+             everywhere, to the USB drive only, or not at all (Settings → What to back up).
+             Apps are paused while they are copied; apps with a database are stopped for that moment.
+             On a Proxmox host its own settings are saved too, as the app "proxmox". Skipped: models, caches.
   GitHub     Settings → GitHub repositories copies your repositories to $MIRROR_DIR
              each night. A repository that leaves GitHub is kept in deleted/.
              To use a copy: git clone $MIRROR_DIR/<owner>/<name>.git
-  When       Nightly at ${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}. Keeps 7 daily, 4 weekly, 6 monthly versions.
+  When       Nightly at ${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}. Keeps 7 daily, 4 weekly, 12 monthly and 3 yearly copies.
   Check      View log, or the weekly "Backups OK" email.
-  Restore    One app: Restore in this menu.
+  Restore    Restore in this menu: the newest or an older copy, one file or folder, or a test
+             that reads a backup back in full without changing anything.
              New server: setup-portainer.sh → Restore → Settings and app data
              (it asks for this backup's password once).
   USB drive  Keep it unplugged in a safe place. Plug it in now and then: the backup starts by itself
@@ -1308,14 +1609,23 @@ usb_devices(){ # VID:PID<TAB>name for USB mass-storage devices
     done
   done | sort -u
 }
-host_menu(){
-  banner "Backup (Proxmox host)"
-  info "Backups run on the Docker VM. Here you can give it the USB drive."
-  menu "Pass USB drive to VM|the VM sees the drive; it reconnects after unplugging" "Remove USB drive from VM"
+host_menu(){ # only for backups that run inside a VM instead of on this host
+  banner "USB drive for a VM"
+  info "Gives the drive to a VM that runs its own backup. This host can then no longer use it."
+  menu "Pass USB drive to VM" "Remove USB drive from VM" "Back"
   case "$CHOICE" in
     "Pass USB drive to VM")     host_pass ;;
     "Remove USB drive from VM") host_unpass ;;
+    "Back") return 0 ;;
   esac
+}
+other_backups(){ # warn when a VM of this host also runs the nightly backup
+  is_pve || return 0
+  local id
+  for id in $(qm list 2>/dev/null | awk '$3=="running"{print $1}'); do
+    qm guest exec "$id" --timeout 15 -- systemctl is-enabled "$UNIT.timer" 2>/dev/null | grep -q '"out-data" *: *"enabled' || continue
+    warn "VM $id also runs this backup every night. Keep one: in that VM run setup-backup and choose Turn off nightly backup."
+  done
 }
 pick_vm(){ # sets VMID
   local opts=() r
@@ -1359,11 +1669,6 @@ host_unpass(){
 
 # --- Main --------------------------------------------------------------------------------------
 [[ $EUID -eq 0 ]] || fail "Run as root (or via sudo)."
-
-if is_pve; then
-  have_tty || fail "Run this on the Docker VM. On the Proxmox host it only passes a USB drive to the VM."
-  host_menu; exit 0
-fi
 
 load_env "$CONF"
 load_env "$MAIL_CONF"
