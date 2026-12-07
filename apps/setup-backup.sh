@@ -1073,6 +1073,10 @@ remove_usb_mount(){
 # --- OneDrive ----------------------------------------------------------------------
 setup_onedrive(){
   need_rclone
+  if [[ -s "$RCLONE_CONFIG" ]] && timeout 60 rclone --config "$RCLONE_CONFIG" about onedrive: >/dev/null 2>&1; then
+    ok "OneDrive already connected"
+    return 0
+  fi
   echo ""
   info "OneDrive needs a one-time sign-in from a computer with a browser."
   echo "       On your Windows PC, open PowerShell and paste this line:"
@@ -1102,10 +1106,21 @@ for cand in (t, ):
     print(json.dumps(j))' "$tok")" && break
     warn "That is not the token line. Copy the line that starts with {\"access_token\"."
   done
+  _menu_drain   # drop the rest of a multi-line paste, so it cannot answer the next question
   mkdir -p "$CONF_DIR"; chmod 700 "$CONF_DIR"
   info "Connecting to OneDrive…"
+  # rclone's own pick of drive can be one that fails, and then it asks again forever: name the main drive
+  local drive
+  drive="$(python3 -c '
+import json, sys, urllib.request
+req = urllib.request.Request("https://graph.microsoft.com/v1.0/me/drive",
+                             headers={"Authorization": "Bearer " + json.loads(sys.argv[1])["access_token"]})
+d = json.load(urllib.request.urlopen(req, timeout=30))
+print(d["id"], d["driveType"])' "$tok" 2>/dev/null)" \
+    || { warn "OneDrive did not accept the sign-in. Run the PowerShell line again for a fresh token."; return 1; }
   rclone --config "$RCLONE_CONFIG" config delete onedrive >/dev/null 2>&1 || true
-  rclone --config "$RCLONE_CONFIG" config create onedrive onedrive token "$tok" config_refresh_token false \
+  timeout 120 rclone --config "$RCLONE_CONFIG" config create onedrive onedrive token "$tok" config_refresh_token false \
+    config_type onedrive config_driveid "${drive% *}" drive_id "${drive% *}" drive_type "${drive#* }" \
     </dev/null >/dev/null 2>&1 || true
   chmod 600 "$RCLONE_CONFIG" 2>/dev/null || true
   if ! rclone --config "$RCLONE_CONFIG" about onedrive: >/dev/null 2>&1; then
