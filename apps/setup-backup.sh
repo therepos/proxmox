@@ -1269,9 +1269,9 @@ od_fits(){ # od_fits <bytes>: OneDrive can take this much more (also when its fr
   if [[ "$OD_FREE" == "?" ]]; then info "Checking free space on OneDrive…"; OD_FREE="$(engine free onedrive </dev/null || true)"; fi
   [[ -z "$OD_FREE" ]] || (( OD_ADDED + $1 <= OD_FREE * 8 / 10 ))
 }
-turn_on(){ # turn_on default|asked <item>...: back up everywhere, but what would not fit on OneDrive stays on the drive
-  local mode="$1" it rank size kind name p rows=() big=() tight=() free
-  shift; (( $# )) || return 0
+turn_on(){ # turn_on <item>...: back up everywhere, but what would not fit on OneDrive stays on the drive
+  local it rank size kind name p rows=() big=() tight=() free
+  (( $# )) || return 0
   measure_items "$@"
   for it in "$@"; do               # apps first, then photos, documents, the rest; smaller first
     p="$(item_path "${it%%|*}" "${it#*|}")"
@@ -1283,19 +1283,14 @@ turn_on(){ # turn_on default|asked <item>...: back up everywhere, but what would
     [[ -n "$it" ]] || continue
     kind="${it%%|*}"; name="${it#*|}"
     if ! has_dest onedrive || od_fits "$size"; then lvl_set "$kind" "$name" both
-    elif has_dest usb || [[ "$mode" == default && "$kind" == dir ]]; then
-      if has_dest usb; then lvl_set "$kind" "$name" usb; else lvl_set "$kind" "$name" off; fi
-      big+=("${name##*/}"); continue
+    elif has_dest usb; then lvl_set "$kind" "$name" usb; big+=("${name##*/}"); continue
     else lvl_set "$kind" "$name" both; tight+=("${name##*/}")
     fi
     has_dest onedrive && OD_ADDED=$((OD_ADDED + size))
   done < <(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k1,1n -k2,2n)
   (( ${#big[@]} + ${#tight[@]} )) || return 0
   free="$(human "$OD_FREE") free"
-  if (( ${#big[@]} )); then
-    if has_dest usb; then NOTE="Too big for OneDrive ($free), so on the USB drive only: $(list_text "${big[@]}")"
-    else NOTE="Too big for OneDrive ($free), not backed up: $(list_text "${big[@]}")"; fi
-  fi
+  (( ${#big[@]} )) && NOTE="Too big for OneDrive ($free), so on the USB drive only: $(list_text "${big[@]}")"
   (( ${#tight[@]} )) && NOTE+="${NOTE:+. }May not fit on OneDrive ($free): $(list_text "${tight[@]}")"
   return 0
 }
@@ -1307,26 +1302,6 @@ turn_off(){ # turn_off <item>...
     lvl_set "${it%%|*}" "${it#*|}" off
   done
 }
-default_levels(){ local items=(); mapfile -t items < <(all_items); turn_on default "${items[@]}"; }
-
-show_levels(){ # one line per level: what is in it and how big
-  local items=() it kind name p lv total names n
-  mapfile -t items < <(all_items)
-  measure_items "${items[@]}"
-  for lv in both usb onedrive off; do
-    total=0; names=""; n=0
-    for it in "${items[@]}"; do
-      kind="${it%%|*}"; name="${it#*|}"; p="$(item_path "$kind" "$name")"
-      [[ "$(lvl_get "$kind" "$name")" == "$lv" ]] || continue
-      total=$((total + ${SIZE[$p]:-0}))
-      if [[ "$kind" == app ]]; then n=$((n + 1)); else names+="${names:+, }${name##*/}"; fi
-    done
-    (( n )) && names="$n apps${names:+, $names}"
-    [[ -n "$names" ]] && printf '  %-15s %s  (%s)\n' "$(lvl_label "$lv")" "$names" "$(human "$total")"
-  done
-  return 0
-}
-
 choose_long(){ # like menu … "Back" for a list of any length: a long list is first split into ranges
   local all=("$@") per=30 i last groups=()
   if (( ${#all[@]} <= per )); then
@@ -1388,6 +1363,7 @@ pick_items(){ # checklist: a key turns one item on or off, All and None change m
     fi
     menu_back; banner "$title"
     if [[ -n "$NOTE" ]]; then warn "$NOTE"; NOTE=""
+    elif (( ! on )); then info "Choose what to back up: a key turns an item on or off."
     elif has_dest usb && has_dest onedrive; then info "$on of ${#items[@]} backed up: $(human "$ub") to the USB drive, $(human "$od") to OneDrive"
     else info "$on of ${#items[@]} backed up ($(human "$bytes"))"; fi
     if (( page >= 0 )); then MENU_DEFAULT=Back; else MENU_DEFAULT=Done; fi
@@ -1399,7 +1375,7 @@ pick_items(){ # checklist: a key turns one item on or off, All and None change m
       "Back") page=-1 ;;
       "All")
         mapfile -t items < <(for it in "${shown[@]}"; do [[ "$(lvl_get "${it%%|*}" "${it#*|}")" == off ]] && echo "$it"; done || true)
-        turn_on asked "${items[@]}" ;;
+        turn_on "${items[@]}" ;;
       "None") turn_off "${shown[@]}" ;;
       "USB drive only") pick_usb_only ;;
       "Add a folder")
@@ -1407,11 +1383,11 @@ pick_items(){ # checklist: a key turns one item on or off, All and None change m
         if [[ -z "$p" ]]; then :
         elif [[ "$p" != /* || ! -d "$p" ]]; then NOTE="Not a folder: $p"
         elif [[ "$p/" == "$APPS_DIR/"* ]]; then NOTE="App folders are in the list already"
-        else turn_on asked "dir|$p"; fi ;;
+        else turn_on "dir|$p"; fi ;;
       "Apps "*" … "*)
         for (( i = 0; i * per < ${#apps[@]}; i++ )); do [[ "$CHOICE" == "Apps ${apps[i*per]} … "* ]] && page=$i; done ;;
-      /*) if [[ "$(lvl_get dir "$CHOICE")" == off ]]; then turn_on asked "dir|$CHOICE"; else turn_off "dir|$CHOICE"; fi ;;
-      *)  if [[ "$(lvl_get app "$CHOICE")" == off ]]; then turn_on asked "app|$CHOICE"; else turn_off "app|$CHOICE"; fi ;;
+      /*) if [[ "$(lvl_get dir "$CHOICE")" == off ]]; then turn_on "dir|$CHOICE"; else turn_off "dir|$CHOICE"; fi ;;
+      *)  if [[ "$(lvl_get app "$CHOICE")" == off ]]; then turn_on "app|$CHOICE"; else turn_off "app|$CHOICE"; fi ;;
     esac
     save_conf
   done
@@ -1552,16 +1528,14 @@ connect(){ # connect: destinations and password only (used before a restore)
 }
 
 flow_setup(){
+  local items=()
   banner "Backup: set up"
   connect
   echo ""
-  [[ -n "${FOLDERS_usb:-}${FOLDERS_onedrive:-}" ]] || default_levels
-  show_levels
-  echo "  Nightly         ${BACKUP_TIME}; older copies are kept for 3 years"
-  has_dest usb && echo "  USB drive       Updated whenever it is plugged in; an email says when it is safe to unplug"
-  [[ -n "$NOTE" ]] && { warn "$NOTE"; NOTE=""; }
-  echo ""
-  yesno "Use these?" y || { pick_items; menu_back; banner "Backup: set up"; }
+  if [[ -z "${FOLDERS_usb:-}${FOLDERS_onedrive:-}${SKIP_APPS_usb:-}${SKIP_APPS_onedrive:-}" ]]; then
+    mapfile -t items < <(all_items); turn_off "${items[@]}"   # apps are on unless skipped
+  fi
+  pick_items; menu_back; banner "Backup: set up"
   save_conf
   other_backups
   need_mail
@@ -1646,7 +1620,7 @@ dest_toggle(){ # turn a destination off, or on with the items that are backed up
   prepare_dest "$d" || { warn "$(label "$d") not turned on"; return 0; }
   for it in "${off[@]}"; do lvl_set "${it%%|*}" "${it#*|}" off; done
   if [[ "$d" == usb ]]; then for it in "${on[@]}"; do lvl_set "${it%%|*}" "${it#*|}" both; done
-  else turn_on asked "${on[@]}"; fi
+  else turn_on "${on[@]}"; fi
   save_conf
   ok "$(label "$d") turned on for the ${#on[@]} items you back up; the next backup copies them there"
   [[ -n "$NOTE" ]] && { warn "$NOTE"; NOTE=""; }
@@ -1707,7 +1681,8 @@ guide(){
   cat <<EOF
   Where      USB drive: $USB_MNT/$REPO_NAME   OneDrive: /$REPO_NAME   (turn each on or off in Where to back up)
              Encrypted restic backups; the files are not readable without the password.
-  What       Each app folder in $APPS_DIR and the folders in $MEDIA_DIR you choose in What to back up.
+  What       The app folders in $APPS_DIR and folders in $MEDIA_DIR you choose in What to back up.
+             App folders added later are backed up too.
              A folder too big for OneDrive stays on the USB drive only; USB drive only changes that.
              Apps are paused while they are copied; apps with a database are stopped for that moment.
              On a Proxmox host its own settings are saved too, as the app "proxmox". Skipped: models, caches.
