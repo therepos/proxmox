@@ -13,7 +13,7 @@
 #   /etc/setup-backup/backup.env   Backup password, GitHub token, time, destinations and what to back up
 #   /etc/setup-backup/rclone.conf  OneDrive sign-in
 #   /etc/homelab/mail.env          Alert email settings (shared with setup-portainer.sh)
-# Backups: <USB drive>/homelab-backup and OneDrive:/homelab-backup (restic repositories)
+# Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
 
 set -euo pipefail
@@ -28,8 +28,8 @@ PORTAINER_BACKUP_ENV="/etc/portainer-setup/backup.env"
 STATE_DIR="${STATE_DIR:-/var/lib/setup-backup}"
 USB_MNT="${USB_MNT:-/mnt/backup}"
 FSTAB="${FSTAB:-/etc/fstab}"
-REPO_NAME="homelab-backup"
-SNAP_HOST="homelab"            # fixed, so a rebuilt VM finds its old snapshots
+REPO_NAME="proxmox"
+SNAP_HOST="proxmox"            # fixed, so a rebuilt VM finds its old snapshots
 BACKUP_TIME_DEFAULT="03:00"
 UNIT="setup-backup"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
@@ -1010,7 +1010,7 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
     IFS=$'\t' read -r dev size fs uuid model mnt <<<"$r"
     warn "$model ($(human "$size")) at $dev has no filesystem."
     yesno "Erase it and format it for backups (ext4)?" n || return 1
-    wipefs -aq "$dev" && mkfs.ext4 -q -F -L homelab-backup "$dev" || fail "Format failed"
+    wipefs -aq "$dev" && mkfs.ext4 -q -F -L proxmox-backup "$dev" || fail "Format failed"
     udevadm settle; r="$(usb_parts | awk -F'\t' -v d="$dev" '$1==d')"
   fi
   IFS=$'\t' read -r dev size fs uuid model mnt <<<"$r"
