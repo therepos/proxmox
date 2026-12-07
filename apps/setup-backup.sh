@@ -76,6 +76,7 @@ row() {
 # >>> menu
 declare -gA _MENU_LAST=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0
 # A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
 # MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
 if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
@@ -97,14 +98,17 @@ _menu_row() {
   # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
   IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
 }
-# One keypress into the named variable: "" for Enter, ESC for arrow and other escape keys
+# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, ESC for other escape keys
 _menu_read() {
-  local -n _k="$1"; local _r
+  local -n _k="$1"; local _r _s
   IFS= read -rsn1 _k </dev/tty || exit 0
-  if [[ "$_k" == $'\033' ]]; then
-    while IFS= read -rsn1 -t 0.05 _r </dev/tty; do :; done
-    _k=ESC
-  fi
+  [[ "$_k" == $'\033' ]] || return 0
+  _k=ESC
+  IFS= read -rsn1 -t 0.05 _s </dev/tty || return 0
+  [[ "$_s" == "[" || "$_s" == O ]] || return 0
+  # Read to the sequence's final byte only, so a held arrow key moves once per repeat
+  while IFS= read -rsn1 -t 0.05 _r </dev/tty; do _s+="$_r"; [[ "$_s" == O? || "$_r" == [@-~] ]] && break; done
+  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; esac
 }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
@@ -144,47 +148,67 @@ _menu_banner() {
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
 }
-# MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist).
+# Option rows down to the prompt: _menu_draw <highlighted row> <row Enter picks> <name width> <range> <eol> <option>...
+# (rows count from 1, 0 = none). _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
+_menu_draw() {
+  local cur="$1" p="$2" w="$3" range="$4" eol="$5" i=0 o name desc lead on kc nc pk="" cols v
+  shift 5
+  (( p )) || p="$cur"
+  (( p )) && pk=" [${_MENU_KEYS:p-1:1}]"
+  cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
+  _MENU_LINES=0
+  for o in "$@"; do
+    i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    lead="  "; on=""; kc="$_MK"; nc="$_CH"; [[ "$name" == Back ]] && { kc="$_MX"; nc="$_CD"; }
+    if (( i == cur )); then if [[ -n "$_MK" ]]; then on=$'\033[7m'; else lead="> "; fi; fi
+    printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc$on")" "$nc$on"
+    if [[ -n "$desc" ]]; then printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; else printf '%s' "$name"; fi
+    printf '%s%s\n' "$_C0" "$eol"
+    v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
+    _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
+  done
+  printf '  %s %sExit%s%s\n%s\n' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0" "$eol" "$eol"
+  printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
+}
+# MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
+# while Space picks the highlighted row.
 menu() {
-  local o name desc i=1 w=0 n=$# k key def="" defkey="" last range pick=""
-  local title="$_MENU_TITLE" keys="123456789abcdefghijklmnopqrstuvwxyz"
+  local o i=0 w=0 n=$# k cur=0 dflt=0 pick=0 range
+  local title="$_MENU_TITLE" keys="$_MENU_KEYS" last="${_MENU_LAST[$_MENU_TITLE]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
   (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
-  last="${MENU_DEFAULT:-${_MENU_LAST[$title]:-}}"; MENU_DEFAULT=""
-  for o in "$@"; do name="${o%%|*}"; (( ${#name} > w )) && w=${#name}; done
-  echo ""
   for o in "$@"; do
-    name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
-    key="${keys:i-1:1}"
-    [[ -n "$last" && "$name" == "$last" ]] && { def=$i; defkey="$key"; }
-    if [[ "$name" == Back ]]; then
-      printf '  %s %s%s%s\n' "$(_menu_key "$key" "$_MX")" "$_CD" "$name" "$_C0"
-    elif [[ -n "$desc" ]]; then
-      printf '  %s %s%-*s%s  %s%s%s\n' "$(_menu_key "$key")" "$_CH" "$w" "$name" "$_C0" "$_CD" "$desc" "$_C0"
-    else
-      printf '  %s %s%s%s\n' "$(_menu_key "$key")" "$_CH" "$name" "$_C0"
-    fi
-    i=$((i + 1))
+    i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
+    [[ -n "$last" && "$o" == "$last" ]] && cur=$i
+    [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
   done
-  printf '  %s %sExit%s\n\n' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  MENU_DEFAULT=""
   if (( n <= 9 )); then range="0-$n"
   elif (( n == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:n-1:1}"; fi
-  printf '  %sChoose %s%s:%s ' "$_CH" "$range" "${defkey:+ [$defkey]}" "$_C0"
-  while true; do
+  echo ""
+  _menu_draw "$cur" "$dflt" "$w" "$range" "" "$@"
+  while (( ! pick )); do
     _menu_read k
-    if [[ -z "$k" ]]; then
-      [[ -n "$def" ]] && { pick="$def"; k="$defkey"; break; }
-      continue
-    fi
-    [[ "$k" == 0 ]] && { echo 0; exit 0; }
-    k="${k,,}"
-    [[ "$k" == ESC || "$k" == [[:space:]] ]] && continue
-    o="${keys%%"$k"*}"
-    if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); break; fi
+    case "$k" in
+      "")  pick=$(( dflt ? dflt : cur )) ;;
+      " ") pick=$cur ;;
+      0)   echo 0; exit 0 ;;
+      UP|DOWN)
+        if [[ "$k" == UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
+        (( i != cur )) || continue
+        cur=$i
+        # In place on the terminal (not into a log); otherwise the rows again below
+        if _menu_tty; then
+          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$dflt" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
+        else echo ""; _menu_draw "$cur" "$dflt" "$w" "$range" "" "$@"; fi ;;
+      *)
+        k="${k,,}"; o="${keys%%"$k"*}"
+        if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); fi ;;
+    esac
   done
-  echo "$k"
+  echo "${keys:pick-1:1}"
   _menu_drain
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
@@ -1363,7 +1387,7 @@ pick_items(){ # checklist: a key turns one item on or off, All and None change m
     fi
     menu_back; banner "$title"
     if [[ -n "$NOTE" ]]; then warn "$NOTE"; NOTE=""
-    elif (( ! on )); then info "Choose what to back up: a key turns an item on or off."
+    elif (( ! on )); then info "Choose what to back up: Space or an item's key turns it on or off; Enter when done."
     elif has_dest usb && has_dest onedrive; then info "$on of ${#items[@]} backed up: $(human "$ub") to the USB drive, $(human "$od") to OneDrive"
     else info "$on of ${#items[@]} backed up ($(human "$bytes"))"; fi
     if (( page >= 0 )); then MENU_DEFAULT=Back; else MENU_DEFAULT=Done; fi
