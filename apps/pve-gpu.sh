@@ -155,7 +155,7 @@ step() {
 # >>> menu
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
-_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0
 # A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
 # MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
 if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
@@ -254,6 +254,15 @@ _menu_banner() {
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
 }
+# The row Enter picks into _MENU_ENT: the highlighted row, or MENU_DEFAULT's when that is set and the
+# highlight is on a checklist item ("name|[on]…") or nowhere. _menu_enter <highlighted> <default> <option>...
+_menu_enter() {
+  local c="$1" d="$2" o; shift 2
+  _MENU_ENT=$c
+  (( d )) || return 0
+  if (( c )); then o="${!c}"; [[ "$o" == *"|[on]"* || "$o" == *"|[off]"* ]] || return 0; fi
+  _MENU_ENT=$d
+}
 # Option rows down to the prompt: _menu_draw <highlighted row> <range anchor> <row Enter picks> <name width>
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
@@ -261,7 +270,6 @@ _menu_draw() {
   local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead on kc nc pk="" cols v lo hi
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
-  (( p )) || p="$cur"
   (( p )) && pk=" [${_MENU_KEYS:p-1:1}]"
   cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
   _MENU_LINES=0
@@ -303,13 +311,14 @@ menu() {
   else range="0-9, a-${keys:n-1:1}"; fi
   _menu_echo_off
   echo ""
-  _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" "" "$@"
+  _menu_enter "$cur" "$dflt" "$@"
+  _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"
   while (( ! pick )); do
     _menu_read k
     # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
     [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
     case "$k" in
-      "")  pick=$(( dflt ? dflt : cur )); (( dflt || ! anc )) || rng=1 ;;
+      "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; exit 0 ;;
       UP|DOWN|SUP|SDOWN)
@@ -319,9 +328,10 @@ menu() {
         (( i != cur || anc != o )) || continue
         cur=$i; (( anc != cur )) || anc=0
         # In place on the terminal (not into a log); otherwise the rows again below
+        _menu_enter "$cur" "$dflt" "$@"
         if _menu_tty; then
-          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
-        else echo ""; _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" "" "$@"; fi ;;
+          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
+        else echo ""; _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"; fi ;;
       *)
         k="${k,,}"; o="${keys%%"$k"*}"
         if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); fi ;;
