@@ -224,7 +224,7 @@ precheck() {
     [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null \
         || fail "Run this on the Proxmox host, not inside a VM or container."
     [[ -r "$CPU_SYS/cpu0/cpufreq/scaling_governor" ]] \
-        || fail "This CPU has no frequency scaling here (check BIOS: SpeedStep / P-states)."
+        || fail "No CPU frequency scaling here (check BIOS: SpeedStep / P-states)."
     grep -qw powersave "$CPU_SYS/cpu0/cpufreq/scaling_available_governors" 2>/dev/null \
         || fail "Powersave mode is not available on this CPU driver."
 }

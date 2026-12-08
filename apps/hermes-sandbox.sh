@@ -338,7 +338,7 @@ hermes_running() { pct exec "$CTID" -- docker ps --filter name=^hermes$ --filter
 detect_hermes() {
     CTID="$(find_ctid || true)"
     if [[ -z "$CTID" ]]; then
-        warn "Hermes Agent is not installed. The sandbox works for Hermes, so install it first."
+        warn "Hermes Agent is not installed; the sandbox needs it first"
         if yes_no "Run the Hermes installer now?"; then
             local src
             src=$(wget -qLO- "${SETUP_HERMES_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-hermes.sh."
@@ -350,7 +350,7 @@ detect_hermes() {
     local t=0
     until hermes_running; do
         sleep 3; t=$((t + 3))
-        (( t > 90 )) && fail "Hermes (CT $CTID) is not running. Check it with setup-hermes.sh, choose Status."
+        (( t > 90 )) && fail "Hermes (CT $CTID) is not running. Check: setup-hermes.sh > Status"
     done
     HERMES_IP="$(ct_ip "$CTID")"
     [[ -n "$HERMES_IP" ]] || fail "Hermes (CT $CTID) has no IP address."
@@ -397,8 +397,8 @@ pin_hermes_ip() {
     net0=$(pct config "$CTID" | sed -n 's/^net0: //p')
     [[ "$net0" == *"ip=dhcp"* ]] || { ok "Hermes keeps its fixed IP ${HERMES_IP}."; return 0; }
     if [[ "$net0" != *"bridge=${BRIDGE}"* || "$net0" == *"tag="* ]] || ! in_subnet "$HERMES_IP"; then
-        warn "Hermes is not on this host's LAN (${BRIDGE}, ${NET_CIDR}); its IP stays on DHCP."
-        warn "Reserve ${HERMES_IP} in your router, or the sandbox loses Hermes when it changes."
+        warn "Hermes is off this host's LAN (${BRIDGE}, ${NET_CIDR}); IP left on DHCP"
+        warn "Reserve ${HERMES_IP} in your router, or the sandbox loses Hermes"
         return 0
     fi
     new="${net0/ip=dhcp/ip=${HERMES_IP}/${PREFIX},gw=${GW}}"
@@ -515,7 +515,7 @@ write_firewall() {
     mkdir -p /etc/pve/firewall
     if [[ ! -f "$cfw" ]]; then
         printf '[OPTIONS]\nenable: 1\npolicy_in: ACCEPT\npolicy_out: ACCEPT\n' > "$cfw"
-        ok "Proxmox firewall switched on (allows everything; only the sandbox is restricted)."; changed=1
+        ok "Proxmox firewall on (allows everything; only the sandbox is restricted)"; changed=1
     elif ! grep -qx 'enable: 1' "$cfw"; then
         # The datacenter default for incoming is DROP; keep the host open unless a policy is set.
         local tmp; tmp=$(mktemp)
@@ -746,7 +746,7 @@ self_test() {
 
     if hermes_wired; then ok "Hermes opens web pages in the sandbox."
     else warn "Hermes is not set to use the sandbox browser (choose Install to fix)."; bad=$((bad + 1)); fi
-    if terminal_in_sandbox; then warn "Hermes' terminal runs in the sandbox, which breaks Google and scripts (choose Install to fix)."; bad=$((bad + 1)); fi
+    if terminal_in_sandbox; then warn "Terminal in the sandbox breaks Google and scripts; Install fixes it"; bad=$((bad + 1)); fi
     return "$bad"
 }
 
@@ -754,7 +754,7 @@ snapshot_clean() {
     qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean && qm delsnapshot "$VMID" clean >/dev/null
     qm snapshot "$VMID" clean --description "Fresh sandbox, made by hermes-sandbox" >/dev/null \
         && ok "Saved restore point 'clean' (used by Reset)." \
-        || warn "Could not save a restore point; Reset will not work. Is $STORAGE snapshot-capable?"
+        || warn "No restore point saved, so Reset will not work. Can $STORAGE snapshot?"
 }
 
 snapshot_hermes() {
@@ -766,12 +766,12 @@ snapshot_hermes() {
 
 summary() {
     banner "Sandbox ready"
-    ok "Hermes now opens web pages in the sandbox. Its terminal stays in its own container,"
-    echo "       so Gmail, Calendar, Contacts and your scripts keep working."
+    ok "Hermes now opens web pages in the sandbox; its terminal stays in its own"
+    echo "       container, so Gmail, Calendar, Contacts and your scripts keep working."
     echo "       Hermes   : CT $CTID at $HERMES_IP"
     echo "       Sandbox  : VM $VMID ($VM_NAME) at $SB_IP, user $VM_USER"
     echo "       Log      : $LOG_FILE"
-    warn "Reserve $HERMES_IP and $SB_IP in your router so it never gives them to another device."
+    warn "Reserve $HERMES_IP and $SB_IP in your router for these two machines"
     info "To test it from Telegram, run this again and choose Guide."
 }
 
@@ -822,10 +822,10 @@ action_install() {
     detect_hermes
     local existing; existing="$(find_vmid)"
     if [[ -n "$existing" ]]; then
-        load_existing "$existing" || fail "Cannot tell the IP or user of VM $existing ($VM_NAME). Uninstall it, then Install."
+        load_existing "$existing" || fail "Unknown IP or user of VM $existing ($VM_NAME). Uninstall, then Install."
         STORAGE="$(pick_storage)"
         banner "Repair sandbox"
-        info "Sandbox found (VM $VMID at $SB_IP). Each part is checked and fixed; nothing is deleted."
+        info "Sandbox at VM $VMID ($SB_IP). Each part is checked; nothing is deleted."
         has_tty && { yes_no "Check and repair it now?" || { info "Cancelled. Nothing changed."; exit 0; }; }
         firewall_precheck
     else
@@ -861,7 +861,7 @@ action_install() {
     local bad=0
     self_test || bad=$?
     if (( bad )); then
-        warn "$bad check(s) failed. Fix the cause and choose Install again; it repairs in place."
+        warn "$bad check(s) failed. Fix the cause, then Install repairs in place"
         exit 1
     fi
     # A repaired sandbox keeps its restore point: it may already hold Hermes' work.
@@ -876,7 +876,7 @@ need_sandbox() {
     detect_hermes
     local id; id="$(find_vmid)"
     [[ -n "$id" ]] || fail "No sandbox yet. Choose Install."
-    load_existing "$id" || fail "Cannot tell the IP or user of VM $id ($VM_NAME). Uninstall it, then Install."
+    load_existing "$id" || fail "Unknown IP or user of VM $id ($VM_NAME). Uninstall, then Install."
 }
 
 action_status() {
@@ -886,7 +886,7 @@ action_status() {
     info "Hermes CT $CTID at $HERMES_IP"
     local snap; snap=$(qm listsnapshot "$VMID" 2>/dev/null | grep -w clean | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+' | head -1 || true)
     info "Restore point 'clean': ${snap:-missing (choose Install to recreate)}"
-    self_test || warn "Some checks failed. Choose Install to repair, or Reset to start the sandbox fresh."
+    self_test || warn "Some checks failed. Install repairs it; Reset starts the sandbox fresh."
 }
 
 action_guide() {
@@ -935,7 +935,7 @@ action_guide() {
 action_reset() {
     need_sandbox
     qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean || fail "No restore point 'clean'. Choose Install to recreate it."
-    warn "Everything Hermes did inside the sandbox since it was set up will be erased."
+    warn "This erases everything Hermes did in the sandbox since it was set up"
     yes_no "Reset the sandbox?" || { info "Cancelled."; return 0; }
     qm rollback "$VMID" clean >/dev/null || fail "Rollback failed. See $LOG_FILE"
     start_and_wait
@@ -955,7 +955,7 @@ action_disconnect() {
     warn "Hermes' browser goes back into its own container, without the LAN block."
     yes_no "Disconnect Hermes from the sandbox?" || { info "Cancelled."; return 0; }
     hermes_local
-    ok "Hermes disconnected. The sandbox VM is kept; choose Install to reconnect."
+    ok "Hermes disconnected. The sandbox VM is kept; Install reconnects it."
 }
 
 action_uninstall() {
@@ -964,7 +964,7 @@ action_uninstall() {
     [[ -n "$VMID" ]] || { info "No sandbox found. Nothing to do."; return 0; }
     detect_hermes_soft
     load_existing "$VMID" || true
-    warn "This deletes VM $VMID ($VM_NAME), its firewall rules and its restore point."
+    warn "This deletes VM $VMID ($VM_NAME), its firewall rules and restore point"
     echo "       Hermes goes back to browsing in its own container."
     echo "       Hermes' memory, skills and settings are kept. Its 'pre-sandbox' restore point is removed."
     local c=""
@@ -984,7 +984,7 @@ action_uninstall() {
         if pct listsnapshot "$CTID" 2>/dev/null | grep -qw pre-sandbox; then pct delsnapshot "$CTID" pre-sandbox >/dev/null 2>&1 || true; fi
     fi
     rm -f "$IMG_FILE"
-    ok "Sandbox removed. The Proxmox firewall stays on; with no sandbox it restricts nothing new."
+    ok "Sandbox removed. The Proxmox firewall stays on, restricting nothing."
 }
 
 # --- Main --------------------------------------------------------------------
@@ -1001,7 +1001,7 @@ while true; do
     banner "Hermes Sandbox"
     id="$(find_vmid)"
     if [[ -n "$id" ]]; then ip="$(sb_addr "$id")"; ok "Installed: VM ${id}${ip:+ at $ip}"
-    else info "Not installed. Gives Hermes its own computer for web browsing, cut off from your LAN."; fi
+    else info "Not installed. Gives Hermes a browsing computer, cut off from your LAN"; fi
     menu "Install|create the sandbox, or repair it" "Status|run the self-test" "Guide|IPs, login, Telegram tests" \
         "Reset|roll the sandbox back to fresh" "Disconnect|Hermes stops using the sandbox" \
         "Uninstall|delete the sandbox" "Back"

@@ -300,7 +300,7 @@ smoke_test() {
     else
         warn "The test reply did not come back as expected:"
         echo "$out" | tail -12 | sed 's/^/    /'
-        warn "Fix the provider (run this again and choose Models > Main model), or run:"
+        warn "Fix the provider: run this again and choose Models > Main model, or:"
         warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
@@ -364,7 +364,7 @@ llm_pick_vm() {
 llm_vm_ready() {
     local id="$1" c
     if ! qm config "$id" 2>/dev/null | grep -qE '^agent:.*(^|[ ,:])(1|enabled=1)'; then
-        warn "VM $id has the QEMU guest agent turned off, so this host cannot run commands in it."
+        warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
         read -rp "  Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && return 1
         qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
@@ -379,7 +379,7 @@ llm_vm_ready() {
     fi
     vm_agent_up "$id" && return 0
     if ! llm_wait_agent "$id" 180; then
-        warn "VM $id does not answer this host (its guest agent is not installed or not running)."
+        warn "VM $id does not answer: its guest agent is not installed or running"
         echo "       In the Proxmox UI open VM $id > Console, log in and run:"
         echo "         sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
         echo "       Then run this again and choose Models > Local model."
@@ -419,7 +419,7 @@ llm_follow() {
     while true; do
         if ! out=$(vm_exec "$id" bash -c "$LLM_POLL" _ "$n"); then
             miss=$((miss + 1))
-            (( miss > 60 )) && { warn "Lost contact with VM $id. Run this again and choose Models > Local model to follow the install."; return 1; }
+            (( miss > 60 )) && { warn "Lost contact with VM $id. To follow the install: Models > Local model"; return 1; }
             sleep 5; continue
         fi
         miss=0; meta=""
@@ -437,7 +437,7 @@ llm_follow() {
             final=1; continue
         fi
         if [[ "$st" != "active" && "$st" != "activating" ]]; then
-            (( final )) && { warn "The install in VM $id stopped without finishing. Run this again and choose Models > Local model."; return 1; }
+            (( final )) && { warn "The install in VM $id stopped early. To retry: Models > Local model"; return 1; }
             final=1; continue
         fi
         sleep 5
@@ -456,13 +456,13 @@ llm_run() {
         case "$LLM_RC" in
             0)  return 0 ;;
             10) boots=$((boots + 1))
-                (( boots > 2 )) && { warn "VM $id still needs a reboot after two restarts. Check the NVIDIA driver in the VM."; return 1; }
+                (( boots > 2 )) && { warn "VM $id still needs a reboot after two restarts; check its NVIDIA driver"; return 1; }
                 info "Restarting VM $id to load the NVIDIA driver..."
                 qm reboot "$id" --timeout 300 >/dev/null 2>&1 \
-                    || { warn "Could not restart VM $id. Restart it, then run this again and choose Models > Local model."; return 1; }
+                    || { warn "Could not restart VM $id. Restart it, then: Models > Local model"; return 1; }
                 sleep 10
                 llm_wait_agent "$id" 300 || { warn "VM $id did not come back. Check it in the Proxmox UI."; return 1; } ;;
-            *)  warn "The local LLM install stopped (exit $LLM_RC); the messages above say why."
+            *)  warn "The local LLM install stopped (exit $LLM_RC); see the messages above"
                 echo "       Run this again and choose Models > Local model; finished steps are skipped."
                 return 1 ;;
         esac
@@ -510,7 +510,7 @@ llm_choose_model() {
         *)    LLM_PRESET="$CHOICE" ;;
     esac
     if [[ "$LLM_PRESET" == Uncensored ]]; then
-        warn "Uncensored is a community version: it refuses less and may call tools less reliably."
+        warn "Uncensored is a community build: refuses less, less reliable with tools"
         echo "       Hermes can run commands, so text it reads (web pages, email) has more sway over it."
     fi
     ok "Model: ${LLM_PRESET}."
@@ -562,7 +562,7 @@ local_fallback() {
     fi
     [[ -n "$route" ]] || route="$(head -n 1 <<<"$routes")"
     if [[ -z "$route" ]]; then
-        warn "No safety net if the VM is down: choose Models > Fallback model to add one."
+        warn "No safety net if the VM is down; add one: Models > Fallback model"
         return 0
     fi
     IFS='|' read -r p label m <<<"$route"
@@ -572,7 +572,7 @@ local_fallback() {
         return 0
     fi
     backup_model_set "$ctid" "$p" "$m" || { warn "Could not set the fallback model."; return 0; }
-    ok "Safety net: if the VM is down, the turn goes to ${m} (${label}) instead of failing."
+    ok "Safety net: ${m} (${label}) answers when the VM is down"
 }
 
 # Deletes <top>.<key> (a two-space-indented block) from config.yaml.
@@ -623,7 +623,7 @@ local_model_menu() {
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
 llm_repair() {
     local id="$1"
-    info "Checking the local LLM in VM ${id}. This runs in the VM; you can watch it here."
+    info "Checking the local LLM in VM ${id}; it runs there, shown here"
     LLM_PRESET=""
     llm_run "$id" install || { warn "The repair in VM ${id} stopped; the messages above say why."; return 1; }
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
@@ -643,16 +643,16 @@ llm_switch() {
     case "$CHOICE" in
         Back) return 0 ;;
         "Other model")
-            info "Find a model on huggingface.co (search \"GGUF\"), then copy its name from the page title,"
-            echo "       for example: unsloth/gpt-oss-20b-GGUF"
+            info "Find a model on huggingface.co (search \"GGUF\") and copy its name"
+            echo "       from the page title, for example: unsloth/gpt-oss-20b-GGUF"
             read -rp "  Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
             [[ -n "$repo" ]] || return 0
             out="$(llm_vm_cmd "$id" fits "$repo")" || rc=$?
             read -r _ vram ram <<<"$(head -n 1 <<<"$out")"
             case "$rc" in
                 0) ;;
-                3) warn "None of the files in ${repo} fit VM ${id} (${vram} GB GPU + ${ram} GB RAM)."; return 0 ;;
-                *) warn "No single-file GGUF models found in ${repo} (or it is private / misspelt)."; return 0 ;;
+                3) warn "Nothing in ${repo} fits VM ${id} (${vram} GB GPU + ${ram} GB RAM)"; return 0 ;;
+                *) warn "No single-file GGUF models in ${repo} (or private / misspelt)"; return 0 ;;
             esac
             opts=()
             while IFS='|' read -r file gb rec; do
@@ -680,7 +680,7 @@ llm_switch() {
     info "${label}"
     fb="$(backup_model_get "$EXISTING_CTID")"
     if [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
-    else warn "No fallback model: Hermes cannot reply for a few minutes while it switches."; fi
+    else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
     read -rp "  Switch to this model? [Y/n]: " c </dev/tty || c="y"
     [[ "$c" =~ ^[Nn] ]] && { info "Nothing changed."; return 0; }
 
@@ -721,12 +721,12 @@ llm_point_hermes() {
         read -rp "  GPU VM IP address (shown by 'setup-llama.sh > Status'): " ip </dev/tty
     fi
     [[ -n "$key" && -n "$ip" && -n "$port" && -n "$model" ]] \
-        || fail "The local LLM settings are incomplete. In the GPU VM, run setup-llama.sh and choose Install."
+        || fail "Local LLM settings incomplete. In the GPU VM: setup-llama.sh > Install"
     base="http://${ip}:${port}/v1"
 
     info "Checking the local model at ${base}..."
     if ! curl -fsS --max-time 5 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
-        fail "The local model is not answering at ${base}. Is the GPU VM running? (In the VM: setup-llama.sh > Status)"
+        fail "Local LLM: no answer at ${base}. GPU VM on? setup-llama.sh > Status"
     fi
     ok "Local model is online (${model})."
 
@@ -759,7 +759,7 @@ llm_point_hermes() {
             || printf '\nproviders:\n  %s:\n    name: \"%s\"\n    base_url: %s\n    key_env: LLAMA_API_KEY\n    default_model: %s\n    context_length: %s\n' \
                 '${pid}' '${pname}' '${base}' '${model}' '${ctx:-65536}' >> ${DATA_DIR}/data/config.yaml"
         cfg_has_provider "$ctid" "$pid" \
-            || fail "Could not add the ${pname} provider to Hermes. Choose Logs, then run this again."
+            || fail "Could not add the ${pname} provider to Hermes. See Logs, then retry."
     fi
     ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
     # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
@@ -768,7 +768,7 @@ llm_point_hermes() {
                      && ok "Images go straight to the local model." \
                      || warn "Could not turn on image reading in Hermes." ;;
         off)     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
-                 info "This local model reads text only, so Hermes handles images the usual way." ;;
+                 info "This model reads text only; Hermes handles images the usual way" ;;
     esac
 
     # Claude stays one command away.
@@ -777,17 +777,19 @@ llm_point_hermes() {
         hx "$ctid" config set model_aliases.sonnet.model "$LLM_SONNET" >/dev/null 2>&1
         hx "$ctid" config set model_aliases.opus.provider anthropic >/dev/null 2>&1
         hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS" >/dev/null 2>&1
-        ok "Claude shortcuts set: /model sonnet --once (judgement), /model opus --once (hard analysis)."
+        ok "Claude shortcuts set: /model sonnet --once (judgement),"
+        echo "       /model opus --once (hard analysis)"
     fi
     if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         hx "$ctid" config set model_aliases.sol.provider openai-api >/dev/null 2>&1
         hx "$ctid" config set model_aliases.sol.model "$OPENAI_MODEL" >/dev/null 2>&1
         hx "$ctid" config set model_aliases.astra.provider openai-api >/dev/null 2>&1
         hx "$ctid" config set model_aliases.astra.model "$OPENAI_STRONG" >/dev/null 2>&1
-        ok "OpenAI shortcuts set: /model sol --once (judgement), /model astra --once (hard analysis)."
+        ok "OpenAI shortcuts set: /model sol --once (judgement),"
+        echo "       /model astra --once (hard analysis)"
     fi
     if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        info "No Anthropic or OpenAI key in Hermes, so no cloud shortcuts. Add one later: choose Models > Main model."
+        info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main model"
     fi
     local_fallback "$ctid" "$pid" "$prev"
 

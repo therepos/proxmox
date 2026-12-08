@@ -1539,7 +1539,7 @@ run_guest_reports() {
     GUEST_ROWS=(); GUEST_FILES=(); GUEST_LABELS=()
     SELF_SRC=$(_self_src) || true
     if [[ "$SELF_SRC" != *guest_report* ]]; then
-        warn "Could not read this script to run it inside the guests; guest reports skipped."
+        warn "Cannot read this script to run in the guests; guest reports skipped"
         GUEST_ROWS+=("(skipped: could not read this script — no internet on the host?)")
         return 0
     fi
@@ -1590,7 +1590,7 @@ sec_guests() {
 MODE=host
 [[ "${1:-}" == guest ]] && { MODE=guest; shift; }
 if [[ "$MODE" == host ]] && ! is_proxmox_host; then
-    fail "Not a Proxmox host. Run it on the host (it covers every guest), or add 'guest' to report only this machine."
+    fail "Not a Proxmox host. Run it on the host, or add 'guest' for this one only"
 fi
 [[ -f /etc/os-release ]] || fail "No /etc/os-release — is this Linux?"
 

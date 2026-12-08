@@ -332,7 +332,7 @@ resolve_target(){
     names="$(list_release_tarballs || true)"
     tarball="$(printf '%s' "$names" | highest_tarball 2>/dev/null || true)"
     if [[ -z "$tarball" ]]; then
-      warn "Could not determine the latest version online - falling back to ${KASM_FALLBACK_VERSION}."
+      warn "Latest version unknown (offline?) - using ${KASM_FALLBACK_VERSION}."
       KASM_VERSION="$KASM_FALLBACK_VERSION"
       tarball="kasm_release_${KASM_VERSION}.tar.gz"
     else
@@ -448,7 +448,8 @@ wd_check(){
 wd_save_token(){ # wd_save_token [token]; asks when not given; 1 when nothing was entered
   local tok="${1:-}"
   if [[ -z "$tok" ]]; then
-    info "Kasm Admin > Settings > Global, under Authentication: Component Registration Token (unmask to copy)."
+    info "Kasm Admin > Settings > Global, under Authentication:"
+    echo "       Component Registration Token (unmask to copy)"
     tok="$(ask_secret 'Paste the Component Registration Token')"
   fi
   tok="$(printf '%s' "$tok" | tr -d '[:space:]')"
@@ -479,7 +480,7 @@ WantedBy=timers.target
 EOF
   systemctl daemon-reload
   systemctl enable --now "$WD_UNIT.timer" >/dev/null 2>&1
-  ok "Watchdog on: checks every 10 minutes and fixes an expired gateway token by itself."
+  ok "Watchdog on: every 10 minutes it fixes an expired gateway token"
 }
 wd_disable(){
   systemctl disable --now "$WD_UNIT.timer" >/dev/null 2>&1 || true
@@ -879,7 +880,7 @@ if [[ "$MODE" == "install" ]]; then
     REAL_USER="${SUDO_USER:-root}"
     if getent group docker > /dev/null 2>&1; then
         usermod -aG docker "${REAL_USER}" 2>/dev/null || true
-        ok "User '${REAL_USER}' added to docker group (log out and back in to take effect)."
+        ok "'${REAL_USER}' added to the docker group (takes effect at next login)"
     fi
 fi
 
@@ -902,7 +903,7 @@ ok "Cleanup done."
 if [[ -n "${KASM_REGISTRATION_TOKEN:-}" ]]; then
     wd_save_token "$KASM_REGISTRATION_TOKEN" && wd_enable
 elif ! wd_on; then
-    info "Tip: run this again and choose Token watchdog, so an expired gateway token fixes itself."
+    info "Tip: Token watchdog fixes an expired gateway token by itself"
 fi
 
 # --- Summary -----------------------------------------------------------------

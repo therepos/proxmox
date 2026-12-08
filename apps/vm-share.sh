@@ -248,7 +248,7 @@ host_setup() {
     qm status "$VMID" &>/dev/null || fail "VM ${VMID} does not exist on this host."
 
     if [[ ! -d "$HOST_SHARE_PATH" ]]; then
-        fail "Host share path '${HOST_SHARE_PATH}' does not exist. Mount your storage there first."
+        fail "'${HOST_SHARE_PATH}' does not exist. Mount your storage there first."
     fi
     ok "Host share path present: ${HOST_SHARE_PATH}"
 
@@ -297,7 +297,7 @@ host_setup() {
     if [[ "$CHOWN_ENABLE" == "1" ]]; then
         echo ""
         warn "About to: chown -R ${CHOWN_UID}:${CHOWN_GID} ${CHOWN_PATH}"
-        warn "This changes ownership of ALL files under that path and cannot be undone."
+        warn "This changes the owner of ALL files under that path, for good."
         local ans="n"
         if [[ -r /dev/tty ]]; then
             read -rp "Proceed with chown? [y/N]: " ans </dev/tty || ans="n"
@@ -468,7 +468,7 @@ vm_status() {
 vm_menu() {
     banner "Shared folder"
     if ! virtiofs_device_present; then
-        warn "No shared folder attached. On the Proxmox host, run setup-vm.sh and choose Share a folder first."
+        warn "No shared folder attached. On the host: setup-vm.sh > Share a folder"
     fi
     menu "Mount" "Status" "Unmount" "Back"
     case "$CHOICE" in

@@ -416,10 +416,10 @@ precheck_install() {
     local c mem p busy="" share
     mem=$(awk '/^MemTotal:/ {print int($2 / 1048576 + 0.5)}' /proc/meminfo 2>/dev/null || echo 0)
     if (( mem < 4 )); then
-        warn "This VM has ${mem} GB of memory. GitLab needs at least 4 GB (8 GB is comfortable)."
+        warn "This VM has ${mem} GB of memory; GitLab needs 4 GB (8 GB is better)"
         have_tty || fail "Not enough memory."
         read -rp "  Install anyway? [y/N]: " c </dev/tty || c=n
-        [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Give the VM more memory: on the Proxmox host run setup-vm.sh, choose Change VM memory."
+        [[ "$c" =~ ^[Yy] ]] || fail "Stopped. More memory: on the host, setup-vm.sh > Change VM memory"
     fi
     for p in "$PORT_WEB" "$PORT_SSH" "$PORT_REGISTRY" "$PORT_PAGES"; do
         ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${p}\$" && busy+="${busy:+, }${p}"
@@ -427,7 +427,7 @@ precheck_install() {
     [[ -z "$busy" ]] || fail "Another app already uses port ${busy} on this VM. Stop it first."
     share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
     if [[ -n "$share" ]] && ! mountpoint -q "$share" 2>/dev/null; then
-        warn "${share} is not mounted, so GitLab's data would go on this VM's own disk."
+        warn "${share} is not mounted; GitLab's data would go on this VM's own disk"
         echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
         read -rp "  Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
@@ -455,7 +455,7 @@ PY
         0) info "Restarting Docker so it trusts GitLab's registry..."
            systemctl restart docker || fail "Docker did not restart. Check: systemctl status docker"
            ok "Docker restarted." ;;
-        *) warn "Could not update /etc/docker/daemon.json; the registry will not work until it lists $1:${PORT_REGISTRY}." ;;
+        *) warn "/etc/docker/daemon.json not updated; registry needs $1:${PORT_REGISTRY}" ;;
     esac
 }
 
@@ -475,7 +475,7 @@ configure_gitlab() {
         token = user.personal_access_tokens.create(scopes: ["api"], name: "setup-gitlab", expires_at: 1.day.from_now)
         token.set_token(ENV["SETUP_TOKEN"])
         token.save!' >/dev/null 2>&1 \
-        || { warn "Could not sign in to GitLab to finish setup. Run this again and choose Install."; return 1; }
+        || { warn "Could not sign in to GitLab to finish setup; choose Install again"; return 1; }
 
     api -X PUT "${base}/application/settings?auto_devops_enabled=false" >/dev/null 2>&1 \
         || warn "Could not turn Auto DevOps off (Admin > Settings > CI/CD)."
@@ -489,7 +489,7 @@ configure_gitlab() {
         docker restart gitlab-runner >/dev/null 2>&1 || true
         ok "CI runner registered: pipelines work out of the box."
     else
-        warn "The CI runner was not registered. Run this again and choose Install to retry."
+        warn "The CI runner was not registered; choose Install again to retry"
     fi
     api -X DELETE "${base}/personal_access_tokens/self" >/dev/null 2>&1 || true
     API_TOKEN=""
@@ -545,10 +545,10 @@ action_install() {
     trust_registry "$host"
     write_compose "$tag" "$host"
     info "Downloading GitLab (about 1.5 GB)..."
-    dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet connection and run Install again."; }
+    dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     info "Starting GitLab..."
     dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab. Then run this again and choose Install."
+    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab. Then Install again."
     configure_gitlab || true
     action_guide
 }
@@ -648,7 +648,7 @@ action_upgrade() {
     cur=$(version)
     [[ "$cur" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "Could not read the installed GitLab version."
     latest=$(hub_tag)
-    [[ -n "$latest" ]] || fail "Could not reach Docker Hub for the version list. Check the internet connection."
+    [[ -n "$latest" ]] || fail "Cannot reach Docker Hub for the version list; check the internet"
     if [[ "${latest%-ce.0}" == "$cur" ]]; then
         ok "GitLab ${cur} is the newest version. Nothing to do."
         return 0
@@ -658,7 +658,7 @@ action_upgrade() {
     pending=$(docker exec gitlab gitlab-rails runner -e production \
         'puts Gitlab::Database::BackgroundMigration::BatchedMigration.queued.count' 2>/dev/null | tr -dc '0-9' || true)
     if [[ "${pending:-0}" != "0" ]]; then
-        warn "GitLab is still finishing ${pending} background job(s) from the last upgrade."
+        warn "GitLab still runs ${pending} background job(s) from the last upgrade"
         info "Try Upgrade again in an hour. Upgrading now could damage its data."
         return 0
     fi
@@ -694,7 +694,7 @@ action_upgrade() {
     wait_healthy || fail "GitLab did not start after the upgrade. Check: docker logs gitlab"
     ok "GitLab is now on $(version)."
     [[ "$target" == "$latest" ]] \
-        || info "More steps remain. Run this again tomorrow and choose Upgrade to continue to ${latest%-ce.0}."
+        || info "More steps remain: choose Upgrade tomorrow to reach ${latest%-ce.0}"
 }
 
 admin_menu() {
@@ -751,7 +751,7 @@ action_uninstall() {
         rm -rf "${DATA_DIR:?}"
         ok "Data deleted."
     else
-        info "Data kept. Installing again with the same data folder brings GitLab back as it was."
+        info "Data kept. Install with the same data folder brings GitLab back."
     fi
 }
 
@@ -846,7 +846,7 @@ case "${1:-}" in
     status)  action_status; exit 0 ;;
     upgrade) ensure_docker; action_upgrade; exit 0 ;;
     "")      ;;
-    *)       fail "Unknown option '$1'. Use: install, status, upgrade (or no option for the menu)." ;;
+    *)       fail "Unknown option '$1'. Use: install, status, upgrade (none: the menu)" ;;
 esac
 
 while true; do

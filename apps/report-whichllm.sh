@@ -300,7 +300,7 @@ no_gpu_note() {
     local pt
     if pt=$(passthrough_vm); then
         IFS='|' read -r PT_VM PT_NAME PT_GPU <<<"$pt"
-        warn "The GPU (${PT_GPU}) is passed through to VM ${PT_VM} (${PT_NAME}), so this host cannot use it."
+        warn "GPU ${PT_GPU} belongs to VM ${PT_VM} (${PT_NAME}), not this host"
         echo "       To rank models for that GPU, run this script inside VM ${PT_VM}."
         return 0
     fi
@@ -355,7 +355,8 @@ cmd_uncensored() {
     retire_llmfit
     gpu_note
     hw_flags
-    info "uvx whichllm@latest ${HW[*]} -n 500 --profile any --markdown (names matching abliterated / heretic / uncensored)"
+    info "uvx whichllm@latest ${HW[*]} -n 500 --profile any --markdown"
+    echo "       (names matching abliterated / heretic / uncensored)"
     uvx whichllm@latest "${HW[@]}" -n 500 -c "$CONTEXT" --profile any --markdown "$@" | uncensored_table
 }
 

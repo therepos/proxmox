@@ -358,7 +358,7 @@ preflight() {
     fi
 
     curl -fsS --max-time 10 https://api.telegram.org >/dev/null 2>&1 \
-        || warn "Cannot reach api.telegram.org from this host. Check DNS if setup stalls later."
+        || warn "Cannot reach api.telegram.org from this host; check DNS if setup stalls"
 
     ok "Preflight checks passed."
 }
@@ -558,7 +558,7 @@ find_ctid() {
 }
 
 { [[ -d /etc/pve/lxc ]] && command -v pct >/dev/null; } \
-    || fail "Run this on the Proxmox host, not inside a VM or container (pct not found here)."
+    || fail "Run this on the Proxmox host, not in a VM or container (no pct here)."
 EXISTING_CTID="$(find_ctid || true)"
 
 ct_ip() { pct exec "$1" -- ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true; }
@@ -580,7 +580,7 @@ pin_ct_ip() {
         sleep 3; tries=$((tries + 1))
         (( tries > 20 )) && fail "Container lost its network after fixing the IP. Check CT $ctid."
     done
-    ok "Container IP fixed at ${ip}. Reserve it in your router so no other device gets it."
+    ok "Container IP fixed at ${ip}; reserve it in your router"
 }
 
 sandbox_vmid() { qm list 2>/dev/null | awk 'NR>1 && $2 == "hermes-sb" {print $1; exit}'; }
@@ -677,7 +677,8 @@ set_model() {
         hx "$ctid" config set model.default "$PROVIDER_MODEL" >/dev/null 2>&1 \
             || warn "Could not set model.default to ${PROVIDER_MODEL}."
     else
-        info "Pick a ${PROVIDER_LABEL} model: pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        info "Pick a ${PROVIDER_LABEL} model:"
+        echo "       pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
     fi
 }
 
@@ -711,7 +712,7 @@ smoke_test() {
     else
         warn "The test reply did not come back as expected:"
         echo "$out" | tail -12 | sed 's/^/    /'
-        warn "Fix the provider (run this again and choose Models > Main model), or run:"
+        warn "Fix the provider: run this again and choose Models > Main model, or:"
         warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
@@ -860,7 +861,7 @@ YAML
     if [[ -n "$(sandbox_vmid)" ]]; then
         # A reinstalled Hermes has a new key and maybe a new IP: reconnect the existing sandbox.
         info "Reconnecting Hermes to its sandbox..."
-        run_sandbox install || warn "Sandbox reconnect stopped. Run this again and choose Browser, then Install."
+        run_sandbox install || warn "Sandbox reconnect stopped. To retry: Browser > Install"
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
         echo "       cut off from your home network. Takes 5-10 minutes."
@@ -869,7 +870,7 @@ YAML
         if [[ "$c" =~ ^[Nn] ]]; then
             info "Later: run this again and choose Browser."
         else
-            run_sandbox install || warn "Sandbox setup stopped. Hermes works without it; run this again and choose Browser."
+            run_sandbox install || warn "Sandbox setup stopped; Hermes works without it. To retry: Browser"
         fi
     fi
 }
@@ -891,9 +892,9 @@ telegram_menu() {
         bot="$(tg_bot_name "$id")"
         user=$(pct exec "$id" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
         if [[ -n "$bot" && -n "$user" ]]; then ok "Connected: @${bot}, only Telegram ID ${user} can use it"
-        elif [[ -n "$bot" ]]; then warn "Connected: @${bot}, but not paired, so nobody can use it. Connect bot pairs it."
+        elif [[ -n "$bot" ]]; then warn "Connected: @${bot}, not paired: nobody can use it. Connect bot pairs it."
         elif pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            warn "A bot token is saved, but Telegram does not accept it. Connect bot replaces it."
+            warn "Telegram rejects the saved bot token. Connect bot replaces it."
         else info "Not connected. Telegram is how you talk to Hermes from any device."; fi
         menu "Connect bot" "Back"
         case "$CHOICE" in
@@ -944,7 +945,7 @@ container_online() {
 report_offline_container() {
     local ctid="$1" gw
     gw="$(pct exec "$ctid" -- ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
-    warn "CTID $ctid cannot reach Docker Hub. Hermes is offline too until this is fixed."
+    warn "CTID $ctid cannot reach Docker Hub; Hermes is offline until fixed"
     echo "  Gateway seen by the container: ${gw:-none}"
     echo "  Check from this host:"
     echo "    pct exec $ctid -- ip -4 addr show eth0"
@@ -964,7 +965,7 @@ recover_container_network() {
         sleep 5
         container_online "$ctid" && { ok "Network is back."; return 0; }
     done
-    warn "Still no network after the reboot. Check bridge ${BRIDGE} and your DHCP server."
+    warn "Still no network after reboot; check bridge ${BRIDGE} and DHCP"
     return 1
 }
 
@@ -1013,11 +1014,11 @@ action_backup() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
 
     if [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" != "status: running" ]]; then
-        warn "Container $EXISTING_CTID is not running. Start it with: pct start $EXISTING_CTID"
+        warn "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
         return 1
     fi
     if ! pct exec "$EXISTING_CTID" -- test -d "${DATA_DIR}/data" 2>/dev/null; then
-        warn "Nothing to back up: ${DATA_DIR}/data does not exist in CTID $EXISTING_CTID."
+        warn "Nothing to back up: ${DATA_DIR}/data is missing in CTID $EXISTING_CTID"
         return 1
     fi
 
@@ -1083,7 +1084,7 @@ ghb_conf_get() {  # ghb_conf_get <ctid> <VAR>
 action_github_backup() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        || fail "Container $EXISTING_CTID is not running. Start it with: pct start $EXISTING_CTID"
+        || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
     local id="$EXISTING_CTID" c
 
     if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
@@ -1175,7 +1176,7 @@ ghb_setup() {
         if ! ghb_key_works "$id" "$repo"; then
             warn "GitHub did not accept the key for $repo:"
             echo "$GHB_SSH_OUT" | sed 's/^/    /'
-            fail "Check the key was added to $repo with write access, then run this option again."
+            fail "Check the key is on $repo with write access, then retry this option"
         fi
         ok "GitHub accepted the key."
     fi
@@ -1200,8 +1201,8 @@ ghb_push_tool() {  # refresh the backup job in the container from main
 
 ghb_restore() {
     local id="$1" c rc=0
-    warn "This replaces Hermes' skills, scripts, scheduled jobs, settings and memories"
-    warn "with the latest GitHub backup. API keys and the Google sign-in stay as they are."
+    warn "This replaces Hermes' skills, scripts, jobs, settings and memories"
+    warn "with the latest GitHub backup. API keys and Google sign-in stay."
     read -p "  Restore now? [y/N]: " c </dev/tty
     [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
     ghb_push_tool "$id"
@@ -1223,7 +1224,7 @@ ghb_off() {
         "$GHB_KEY" "$GHB_KEY.pub" /usr/local/bin/hermes-backup.sh \
         /etc/cron.d/backup-hermes /etc/backup-hermes.conf /root/backup-hermes-repo \
         /root/.ssh/backup_hermes /root/.ssh/backup_hermes.pub /usr/local/bin/backup-hermes.sh
-    ok "Nightly backup turned off. Files already on GitHub were left as they are."
+    ok "Nightly backup off. Files already on GitHub stay."
     repo="${repo#git@github.com:}"; repo="${repo%.git}"
     if [[ -n "$repo" ]]; then
         echo "  Also delete the 'hermes-backup' (or older 'backup-hermes') key at https://github.com/$repo/settings/keys"
@@ -1272,7 +1273,7 @@ action_google_other() {  # action_google_other <name>
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $id is not running. Start it with: pct start $id"
     pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" \
-        || { warn "Connect your own account first (press Enter at the name); it sets up the Google app."; return 0; }
+        || { warn "Connect your own account first (Enter at the name); it sets up the app"; return 0; }
     google_helper_ready "$id"
     st="$(hgo "$id" status --account "$name" || true)"
     if [[ "$st" == CONNECTED* ]]; then
@@ -1326,11 +1327,11 @@ google_deps() {  # google_deps <ctid>
 action_google() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        || fail "Container $EXISTING_CTID is not running. Start it with: pct start $EXISTING_CTID"
+        || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
     local id="$EXISTING_CTID" c st path url code uid
     uid="$(hermes_uid "$id")"
     pct exec "$id" -- docker exec hermes test -f "$GSETUP" \
-        || fail "The google-workspace skill is missing. Update Hermes (choose Update) and try again."
+        || fail "The google-workspace skill is missing. Choose Update, then try again."
     google_deps "$id" || fail "Gmail and Calendar cannot work without them."
 
     st="$(google_status "$id")"
@@ -1386,7 +1387,7 @@ action_google() {
         ok "Google connected. Gmail and Calendar jobs will work from the next run."
     else
         warn "Google did not connect: $st"
-        fail "The address may have expired (it lasts a few minutes). Run this option again."
+        fail "The address may have expired; it lasts minutes. Run this option again."
     fi
 }
 
@@ -1421,16 +1422,16 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     read -r -p "  Application (client) ID from the app's Overview page: " cid </dev/tty
     cid="${cid//[[:space:]]/}"
     oauth "$id" setup "$cid" >/dev/null 2>&1 \
-        || fail "Hermes did not accept that ID. Copy the Application (client) ID from the Overview page."
+        || fail "Hermes rejected that ID. Copy the Application (client) ID from Overview."
     ok "Microsoft app saved."
 }
 
 action_outlook() {  # action_outlook [account]
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        || fail "Container $EXISTING_CTID is not running. Start it with: pct start $EXISTING_CTID"
+        || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
     local id="$EXISTING_CTID" acct="${1:-}" c st
-    outlook_ready "$id" || fail "Outlook is not set up in this Hermes yet. Ask Hermes on Telegram to set up Outlook mail."
+    outlook_ready "$id" || fail "No Outlook in this Hermes yet. Ask Hermes on Telegram to set it up."
 
     if [[ -z "$acct" ]]; then
         local known; known="$(outlook_accounts "$id" | paste -sd, - | sed 's/,/, /g' || true)"
@@ -1622,7 +1623,7 @@ action_uninstall() {
         warn "Hermes has a sandbox VM ($sb). It is useless without Hermes."
         local c=""
         read -rp "  Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. Remove it later: run this again and choose Browser, then Uninstall."
+        [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
     echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
     echo "  memory, skills, sessions, scheduled jobs and saved API keys."
@@ -1754,7 +1755,7 @@ share_on() {
         sleep 15
     fi
     info "Giving Hermes write access to ${path}..."
-    share_acl "$id" "$path" on || warn "Could not give Hermes write access (does this drive support ACLs?). It can still read."
+    share_acl "$id" "$path" on || warn "No write access for Hermes (does the drive support ACLs?); it can read"
     pct exec "$id" -- sh -c "grep -q ':${SHARE_CT}\$' ${DATA_DIR}/docker-compose.yml || \
         sed -i 's|^\(\( *\)- ${DATA_DIR}/data:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
@@ -1799,7 +1800,7 @@ action_shared() {
             ok "On: ${path} is ${SHARE_CT} in Hermes; its files for you go to hermes/"
             menu "Shared folder|[on]" "Back"
         else
-            info "Off. Lets Hermes read and write a folder on this host, so files pass without downloads."
+            info "Off. Lets Hermes read and write a host folder, so files pass directly"
             menu "Shared folder|[off]" "Back"
         fi
         case "$CHOICE" in
@@ -1842,8 +1843,8 @@ dash_apply() {
     sleep 10
     google_deps "$ctid" >/dev/null 2>&1 || true
     if [[ -n "$DASH_ENABLE" ]]; then
-        ip="$(ct_ip "$ctid")"
-        ok "Dashboard is on: http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
+        ip="$(ct_ip "$ctid")"; ip="${ip:-<container-ip>}"
+        ok "Dashboard is on: http://${ip}:${DASH_PORT}  (user ${DASH_USER})"
         echo "       Home network only. Do NOT expose this through Cloudflare."
     else
         ok "Dashboard is off."
@@ -1857,8 +1858,8 @@ action_dashboard() {
         user="$(dash_user "$id")"
         banner "Dashboard"
         if [[ -n "$user" ]]; then
-            ip="$(ct_ip "$id")"
-            ok "On: http://${ip:-<container-ip>}:${DASH_PORT}  (user ${user}, home network only)"
+            ip="$(ct_ip "$id")"; ip="${ip:-<container-ip>}"
+            ok "On: http://${ip}:${DASH_PORT}  (user ${user}, home network only)"
             menu "Dashboard|[on]" "Change login" "Back"
         else
             info "Off. The dashboard shows logs, skills, memory and settings in a browser."
@@ -2193,7 +2194,8 @@ EOSH
     if pct exec "$EXISTING_CTID" -- systemctl is-active --quiet hermes-pages; then
         ok "Pages are being served on port ${PAGES_PORT}."
     else
-        warn "The page server did not start. Check: pct exec $EXISTING_CTID -- journalctl -u hermes-pages -n 30"
+        warn "The page server did not start. Check:"
+        echo "       pct exec $EXISTING_CTID -- journalctl -u hermes-pages -n 30"
     fi
 
     echo ""
@@ -2268,7 +2270,7 @@ openrouter_check() {
     case "$code" in
         200)     ok "OpenRouter key works." ;;
         401|403) warn "OpenRouter rejected that key. Copy it again from openrouter.ai > Keys."; return 1 ;;
-        402)     warn "No credits left. Add some at openrouter.ai > Settings > Credits, or raise the key's limit."; return 1 ;;
+        402)     warn "No credits: add at openrouter.ai > Settings > Credits or raise key limit"; return 1 ;;
         000|"")  warn "Could not reach openrouter.ai from this host."; return 2 ;;
         *)       warn "OpenRouter test failed (HTTP ${code})${msg:+: ${msg}}"; return 1 ;;
     esac
@@ -2307,7 +2309,7 @@ action_backup_model() {
             [[ "$(backup_model_get "$ctid")" == "${m} (${p})" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
             info "Restarting Hermes..."
             pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-            ok "Fallback set: if the main model fails, Hermes answers with ${m} via ${CHOICE}."
+            ok "Fallback: ${m} via ${CHOICE} when the main model fails"
             return ;;
         Remove)
             [[ -z "$cur" ]] && { info "No fallback model set. Nothing to do."; return; }
@@ -2351,8 +2353,8 @@ sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_
     info "Restarting Hermes..."
     pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
     pct exec "$ctid" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | grep -q '^Up' \
-        || fail "Hermes did not come back up. Run this again and choose Logs (old config: config.yaml.bak)."
-    ok "Fallback set: if the main model fails, Hermes answers with ${BACKUP_MODEL} via OpenRouter."
+        || fail "Hermes did not come back up. Choose Logs (old config: config.yaml.bak)"
+    ok "Fallback: ${BACKUP_MODEL} via OpenRouter when the main model fails"
     echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
 }
 
@@ -2413,7 +2415,7 @@ google_menu() {
         if (( ${#who[@]} )); then
             local list="${who[*]}"; ok "Connected: ${list// /, }"
         elif [[ "$st" == NOT_AUTHENTICATED* || -z "$st" ]]; then
-            info "Not connected. Gives Hermes your Gmail and Calendar, and the Gmail of anyone you add."
+            info "Not connected. Gives Hermes your Gmail and Calendar, plus others' Gmail"
         else
             info "Google: ${st}"
         fi
@@ -2436,7 +2438,7 @@ outlook_menu() {
         if outlook_ready "$EXISTING_CTID"; then
             mapfile -t accts < <(outlook_accounts "$EXISTING_CTID")
             case "${#accts[@]}" in
-                0) info "No account connected. Hermes can read and send Outlook mail for each person you add." ;;
+                0) info "Not connected. Hermes can read and send Outlook mail for anyone you add" ;;
                 1) ok "Connected: ${accts[0]}" ;;
                 *) a="${accts[*]}"; ok "Connected (${#accts[@]}): ${a// /, }" ;;
             esac

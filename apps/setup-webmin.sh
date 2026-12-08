@@ -262,10 +262,10 @@ do_install() {
         apt-get update -qq
         info "Adding the Webmin repository..."
         bash <(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh) --force \
-            >/dev/null 2>&1 || fail "Could not add the Webmin repository. Check the internet connection and choose Install again."
+            >/dev/null 2>&1 || fail "Webmin repository not added. Check the internet, then Install again."
         info "Installing Webmin..."
         apt-get install -y -qq webmin --install-recommends >/dev/null 2>&1 \
-            || fail "Webmin install failed. Choose Install again; if it fails again, run: apt-get install webmin"
+            || fail "Webmin install failed. Install again, or run: apt-get install webmin"
         ok "Webmin installed."
     fi
 
@@ -275,7 +275,7 @@ do_install() {
     elif ! tmp_on_ram; then
         ok "/tmp is on disk; Webmin temp files left as they are."
     else
-        info "Moving Webmin temp files to disk (restarts Webmin; a Webmin terminal session will close)..."
+        info "Moving Webmin temp files to disk (restarts Webmin and its terminal)..."
         mkdir -p "$WEBMIN_TMP" && chmod 700 "$WEBMIN_TMP"
         if grep -q '^tempdir=' /etc/webmin/config; then
             sed -i "s|^tempdir=.*|tempdir=${WEBMIN_TMP}|" /etc/webmin/config
@@ -382,7 +382,7 @@ ensure_arpscan() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get install -y -qq arp-scan >/dev/null 2>&1 \
         || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq arp-scan >/dev/null 2>&1; } \
-        || { warn "Could not install arp-scan: IP Status will say so. Choose Install again later."; return 0; }
+        || { warn "arp-scan not installed (IP Status says so); choose Install again later"; return 0; }
     ok "arp-scan installed."
 }
 
@@ -547,7 +547,7 @@ buttons_menu() {
 settings_menu() {
     while true; do
         banner "Webmin > Settings"
-        info "Shortcut: type '$(shortcut_name)' in a new shell to run the latest version of this script."
+        info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"
         menu "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             Shortcut) shortcut_toggle ;;

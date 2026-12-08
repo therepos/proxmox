@@ -421,9 +421,9 @@ pick_settings() {
     [[ "$CLAUDE_USER" != "root" ]] || fail "Pick a normal user, not root."
 
     CLAUDE_WORKDIR="$(ask "Working folder" "${CLAUDE_WORKDIR:-$DEFAULT_WORKDIR}")"
-    [[ -d "$CLAUDE_WORKDIR" ]] || fail "Folder '$CLAUDE_WORKDIR' not found. Mount the share first: run setup-vm.sh and choose Mount VirtIO-FS share."
+    [[ -d "$CLAUDE_WORKDIR" ]] || fail "No folder '$CLAUDE_WORKDIR'. First: setup-vm.sh > Mount VirtIO-FS share"
     as_user "$CLAUDE_USER" test -w "$CLAUDE_WORKDIR" || \
-        warn "User '$CLAUDE_USER' cannot write to $CLAUDE_WORKDIR. Claude will be read-only there."
+        warn "'$CLAUDE_USER' cannot write to $CLAUDE_WORKDIR: Claude is read-only"
 
     CLAUDE_RC_NAME="$(ask "Session name shown in the Claude app" "${CLAUDE_RC_NAME:-Server}")"
     [[ "$CLAUDE_RC_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Use letters, digits, dot, dash or underscore only."
@@ -665,7 +665,7 @@ do_update() {
         apt-get update -qq
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --only-upgrade claude-desktop >/dev/null \
             || warn "Claude Desktop update failed."
-        ok "Claude Desktop $(pkg_ver claude-desktop). Restart the app (or reboot) to use it."
+        ok "Claude Desktop $(pkg_ver claude-desktop). Restart the app to use it."
         if [[ -n "$(pkg_ver firefox)" && ! -e /snap/bin/firefox ]]; then
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --only-upgrade firefox >/dev/null \
                 || warn "Firefox update failed."
@@ -689,7 +689,7 @@ do_static_ip() {
     mac="$(cat "/sys/class/net/${iface}/address")"
 
     banner "Static IP"
-    warn "Run this from the Proxmox console, not SSH/Webmin: the connection drops when the IP changes."
+    warn "Use the Proxmox console, not SSH/Webmin: the IP change cuts it off"
     echo "  Interface  ${iface}"
     echo "  Current    ${cur_cidr}  (gateway ${gw})"
     echo ""
@@ -701,7 +701,7 @@ do_static_ip() {
     dns="$(ask "DNS servers (comma separated)" "${gw}, 1.1.1.1")"
 
     if [[ "$new_ip" != "$cur_ip" ]] && ping -c 2 -W 1 "$new_ip" >/dev/null 2>&1; then
-        fail "${new_ip} already answers ping. Another device is using it; pick another."
+        fail "${new_ip} answers ping: another device uses it. Pick another."
     fi
 
     confirm "Apply ${new_ip}/${prefix} via ${gw} on ${iface}?" "N" || { info "Cancelled."; return 0; }
@@ -739,13 +739,13 @@ EOF
 
     echo ""
     info "From another device run:  ping ${new_ip}"
-    info "If it replies, press ENTER below to keep it. Otherwise wait and it reverts."
+    info "If it replies, press ENTER below to keep it; otherwise it reverts."
     echo ""
     netplan try --timeout 120 </dev/tty || true
 
     if ip -4 -o addr show dev "$iface" | grep -q " ${new_ip}/"; then
         ok "Static IP ${new_ip} active and saved."
-        info "Update any Cloudflare tunnel routes that used the old IP (refresh the page between edits)."
+        info "Update Cloudflare tunnel routes that used the old IP"
     else
         warn "New IP not active; restoring previous netplan files."
         find /etc/netplan -maxdepth 1 -name '*.yaml' -delete
@@ -915,7 +915,7 @@ EOF
 # and the KasmVNC config are done afterwards by do_install.
 install_desktop() {
     local home; home="$(user_home "$CLAUDE_USER")"
-    info "XFCE + Claude Desktop will run as '${CLAUDE_USER}', streamed by KasmVNC on port ${DESKTOP_PORT}."
+    info "Desktop runs as '${CLAUDE_USER}' via KasmVNC on port ${DESKTOP_PORT}"
 
     export DEBIAN_FRONTEND=noninteractive
     steps 0 /var/log/setup-claudeubuntu.log
@@ -1070,8 +1070,8 @@ connect_github() {
         apt-get install -y -qq gh >/dev/null 2>&1 || fail "Could not install gh."
     fi
     echo ""
-    info "Logging '${u}' in to GitHub. A one-time code appears below; open the link"
-    info "shown on any device, sign in to GitHub, enter the code, then come back here."
+    info "Logging '${u}' in to GitHub. Open the link below on any device,"
+    echo "       sign in, enter the one-time code shown, then come back here."
     echo ""
     as_user "$u" gh auth login --hostname github.com --git-protocol https --web </dev/tty         || fail "GitHub login did not complete. Run Connectors again to retry."
     as_user "$u" gh auth setup-git >/dev/null 2>&1 || warn "Could not wire git to gh; 'git push' may still ask for a password."
@@ -1147,7 +1147,7 @@ do_uninstall() {
     if [[ -n "${CLAUDE_USER:-}" ]] && confirm "Also remove Claude Code and its login for '${CLAUDE_USER}'?" "N"; then
         local home; home="$(user_home "$CLAUDE_USER")"
         rm -rf "${home}/.local/bin/claude" "${home}/.local/share/claude" "${home}/.claude" "${home}/.claude.json"
-        ok "Claude Code removed. Your files in ${CLAUDE_WORKDIR:-the working folder} are untouched."
+        ok "Claude Code removed; your files in ${CLAUDE_WORKDIR:-the folder} stay"
     fi
     rm -f "$CONF_FILE"
 }
@@ -1163,8 +1163,8 @@ do_logs() {
         journalctl -u "$svc" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
     done
     echo ""
-    info "Remote Control lines tagged '${SERVICE_NAME}:' show its last screen before it stopped."
-    info "Usual fix: choose Install, keep the defaults, answer y to 'Log in again?'."
+    info "Lines tagged '${SERVICE_NAME}:' show Remote Control's last screen"
+    info "Usual fix: Install, keep the defaults, answer y to 'Log in again?'"
 }
 
 # Main menu status line: is Remote Control connected?
@@ -1189,7 +1189,9 @@ case "${1:-}" in
     logs)      do_logs;       exit 0 ;;
     uninstall) do_uninstall;  exit 0 ;;
     "")        ;;
-    *)         fail "Unknown option '$1'. Use: install | status | update | settings [performance|balanced|quality|ip] | connectors [github|github-off] | logs | uninstall" ;;
+    *)         echo "Use: install | status | update | settings [performance|balanced|quality|ip]" >&2
+               echo "     connectors [github|github-off] | logs | uninstall" >&2
+               fail "Unknown option '$1'" ;;
 esac
 
 while true; do
