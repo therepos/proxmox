@@ -313,7 +313,7 @@ if is_pve; then IS_PVE=1; else IS_PVE=0; fi; export IS_PVE
 engine(){ # engine <action> [args]  — secrets are passed via environment, never argv
   local py rc=0; py="$(mktemp)"
   cat >"$py" <<'PY'
-import datetime, json, os, shutil, signal, smtplib, subprocess, sys, tempfile, time
+import datetime, json, os, shutil, signal, smtplib, subprocess, sys, tempfile, textwrap, time
 from email.message import EmailMessage
 
 def _bye(sig, frame): raise SystemExit(128 + sig)   # so finally blocks unpause/restart containers
@@ -327,9 +327,16 @@ TTY = sys.stderr.isatty()
 
 class Fail(Exception): pass
 C = sys.stdout.isatty() or bool(E.get("FORCE_COLOR"))
-def ok(m): print(("\033[1;32m[ OK ]\033[0m " if C else "[ OK ] ") + m, flush=True)
-def info(m): print(("\033[1;36m[INFO]\033[0m " if C else "[INFO] ") + m, flush=True)
-def warn(m): print(("\033[1;33m[WARN]\033[0m " if C else "[WARN] ") + m, file=sys.stderr, flush=True)
+W = 72                                     # longest message line, after the tag
+def wrap(m, indent=7):                    # continuation lines are indented, so they line up under the text
+    return textwrap.wrap(str(m), W, subsequent_indent=" " * indent, max_lines=4, placeholder=" …",
+                         break_on_hyphens=False) or [""]
+def say(tag, col, m, err=False):
+    print((f"\033[{col}m{tag}\033[0m " if C else tag + " ") + "\n".join(wrap(m)), file=sys.stderr if err else sys.stdout, flush=True)
+def ok(m): say("[ OK ]", "1;32", m)
+def info(m): say("[INFO]", "1;36", m)
+def warn(m): say("[WARN]", "1;33", m, err=True)
+def fit(m): m = " ".join(str(m).split()); return m if len(m) <= W else m[:W - 1].rstrip() + "…"
 
 def repo(dest):
     return f"{E['USB_MNT']}/{E['REPO_NAME']}" if dest == "usb" else f"rclone:onedrive:{E['REPO_NAME']}"
@@ -360,7 +367,15 @@ def restic(dest, *args, check=True, stream=None):
 def short(err):
     lines = [l.strip() for l in (err or "").strip().splitlines() if l.strip()]
     fatal = [l for l in lines if l.startswith("Fatal:") or "rror" in l]
-    return (fatal or lines or [""])[0][:300]
+    first = (fatal or lines or [""])[0]
+    return (first[7:] if first.startswith("Fatal: ") else first)[:200]
+
+def summary(errors, total, what="items"):
+    """[(name, reason)] -> one short line: the reason once, and how many it hit."""
+    (name, why), k = errors[0], len(errors)
+    if k == 1: return f"{name}: {why}"
+    if any(e[1] != why for e in errors): return f"{k} {what} failed, first {name}: {why}"
+    return why if k == total else f"{k} {what}: {why}"
 
 def gb(n): return f"{n/1e9:.1f} GB" if n >= 1e8 else f"{n/1e6:.0f} MB"
 
@@ -588,7 +603,7 @@ def mirror():
                 git("clone", "--mirror", "--quiet", f"{E['GITHUB_GIT']}/{full}.git", tmp)
                 os.rename(tmp, dst); new.append(full)
         except (Fail, OSError, subprocess.TimeoutExpired) as e:
-            errors.append(f"{full}: {e}")
+            errors.append((full, str(e)))
     # GitHub's list was complete, so a copy that is not on it left GitHub: keep it under deleted/
     for owner in sorted(os.listdir(MIRROR)):
         od = os.path.join(MIRROR, owner)
@@ -600,10 +615,10 @@ def mirror():
             os.makedirs(os.path.dirname(tgt), exist_ok=True); shutil.rmtree(tgt, ignore_errors=True)
             os.rename(os.path.join(od, d), tgt); gone.append(full)
         if not os.listdir(od): os.rmdir(od)
-    detail = f"{len(want)} repositories"
-    if new and len(new) < len(want): detail += f", new: {' '.join(new)}"
-    if gone: detail += f", no longer on GitHub (kept in deleted/): {' '.join(gone)}"
-    if errors: raise Fail("; ".join(errors[:5]) + (f" and {len(errors) - 5} more" if len(errors) > 5 else ""))
+    detail = f"{len(want)} repositor{'y' if len(want) == 1 else 'ies'}"
+    if new and len(new) < len(want): detail += f", {len(new)} new"
+    if gone: detail += f", {len(gone)} gone from GitHub"
+    if errors: raise Fail(summary(errors, len(want), "repositories"))
     return detail, gone
 
 def a_github_check():
@@ -629,18 +644,18 @@ def retain(dest):
 def keep_args(vals):
     return [a for k, v in zip(("daily", "weekly", "monthly", "yearly"), vals) if int(v) for a in (f"--keep-{k}", str(int(v)))]
 
-def line(action, mb, detail): return f"{action:<8} {mb:.1f} MB  {detail}"
+def line(action, mb, detail):
+    """A History line; a long reason wraps under the detail column, so History shows its first line."""
+    return wrap(f"{action:<8} {mb:.1f} MB  {detail}", 17)
 
 def backup_dest(dest):
     reachable(dest)
     restic(dest, "unlock", check=False)
-    snaps = json.loads(restic(dest, "snapshots", "--json").stdout or "[]")
-    seen = set(p for s in snaps for p in s.get("paths", []))
-    added = total = 0; marks = []; errors = []; empty = []
+    added = total = n = 0; errors = []; empty = []
     its = items(dest)
     apps = [p for n, p in its if p.startswith(APPS.rstrip("/") + "/")]
     if not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
-        raise Fail(f"{APPS} is missing or empty (is /mnt/sec mounted?); nothing backed up")
+        raise Fail(f"{APPS} is empty or missing; is /mnt/sec mounted?")
     for name, path in its:
         if not os.path.isdir(path) or not has_files(path):
             empty.append(name); continue            # never let an empty folder become the latest backup
@@ -650,25 +665,21 @@ def backup_dest(dest):
             s, rc = restic(dest, "backup", path, "--json", "--host", E["SNAP_HOST"], "--tag", tag, *excl_args(path),
                            stream=f"{LABEL[dest]}: {name}")
         except Fail as e:
-            errors.append(f"{name}: {e}"); continue
+            errors.append((name, str(e))); continue
         finally:
             resume(frozen, mode)
-        if rc == 3: errors.append(f"{name}: some files could not be read (rest saved)")
-        added += s.get("data_added", 0); total += s.get("total_bytes_processed", 0)
-        if path not in seen: marks.append("+" + name)
-        elif s.get("files_new", 0) or s.get("files_changed", 0): marks.append("~" + name)
+        if rc == 3: errors.append((name, "some files unreadable (rest saved)"))
+        added += s.get("data_added", 0); total += s.get("total_bytes_processed", 0); n += 1
     keep = ["--host", E["SNAP_HOST"], *keep_args(retain(dest))]
     prune = E.get("PRUNE") == "1" or time.time() - state().get(f"pruned_{dest}", 0) > 6.5 * 86400   # weekly
     if prune: keep.append("--prune")
     try:
         restic(dest, "forget", *keep)
         if prune: save_state(**{f"pruned_{dest}": time.time()})
-    except Fail as e: errors.append(f"cleanup: {e}")
-    detail = " ".join(marks) or "No changes"
-    if empty: detail += f" (empty, skipped: {' '.join(empty)})"
-    if errors: raise Fail("; ".join(errors) + (f" (saved: {detail})" if marks else ""))
+    except Fail as e: errors.append(("cleanup", str(e)))
+    if errors: raise Fail(summary(errors, len(its)) + (f" ({n} saved)" if n else ""))
     save_state(**{f"{dest}_bytes": total})
-    return added / 1e6, detail
+    return added / 1e6, n, len(empty)
 
 def usb_present():
     try: os.listdir(E["USB_MNT"])              # triggers the automount
@@ -684,15 +695,15 @@ def usb_reminder(host):
     when = datetime.datetime.fromtimestamp(last).strftime("%Y-%m-%d")
     try:
         if send_mail(f"[{host}] Plug in the backup drive", f"The USB drive has not been updated since {when}.\n"
-                     "Plug it into the server: the backup starts by itself and an email tells you when it is safe to unplug.\n"):
+                     "Plug it into the server: it backs up and emails when safe to unplug.\n"):
             save_state(usb_reminded=now)
-    except Exception as m: print(f"reminder email failed: {m}", file=sys.stderr)
+    except Exception as m: print(fit(f"Reminder email failed: {m}"), file=sys.stderr)
 
 def verify(dest):
     """Every 30 days, read back a sample of the backup to prove it can be restored."""
     if time.time() - state().get(f"checked_{dest}", 0) < 30 * 86400: return
     try: restic(dest, "check", "--read-data-subset=2%")
-    except Fail as e: raise Fail(f"saved, but the backup failed its monthly check: {e}")
+    except Fail as e: raise Fail(f"saved, but failed the monthly check: {e}")
     save_state(**{f"checked_{dest}": time.time()})
 
 def a_run(only=""):
@@ -713,39 +724,37 @@ def a_run(only=""):
         for c in (["restic", "self-update"], ["rclone", "selfupdate"]):
             if shutil.which(c[0]): subprocess.run(c, capture_output=True)
     lines = []; failed = []; gone = []; saved = 0
+    def log(action, mb, detail, show=None):    # History and email get the line; a run in the menu shows detail
+        ls = line(action, mb, detail); lines.extend(ls)
+        if nightly: print("\n".join(ls), flush=True)
+        elif show: show(detail)
     try: pve_settings()
     except Exception as e: warn(f"Proxmox settings not copied: {e}")
     if E.get("GITHUB_BACKUP_TOKEN"):        # first, so the copies are in this backup
         try:
             detail, gone = mirror()
-            lines.append(line("Saved", 0.0, f"GitHub: {detail}"))
-            if nightly: print(lines[-1], flush=True)
-            else: ok(f"GitHub: {detail}")
+            log("Saved", 0.0, f"GitHub: {detail}", ok)
         except Exception as e:
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
-            lines.append(line("Failed", 0.0, f"GitHub: {msg}")); failed.append(("github", msg))
-            if nightly: print(lines[-1], flush=True)
-            else: warn(f"GitHub: {msg}")
+            failed.append(("github", msg)); log("Failed", 0.0, f"GitHub: {msg}", warn)
     for d in ds:
         if d == "usb" and not plugged and not usb_present():
-            if nightly: lines.append(line("Skipped", 0.0, "USB drive: not connected")); print(lines[-1], flush=True)
-            else: info("USB drive: not connected, skipped. " + ("Plug it in, then choose Back up now." if usb_sched == "off"
-                                                                 else "Plug it in and it updates by itself."))
+            log("Skipped", 0.0, "USB drive: not connected",
+                lambda m: info(m + ("; it backs up when plugged in" if usb_sched != "off" else ", skipped")))
             continue
         try:
-            mb, detail = backup_dest(d)
+            mb, n, empty = backup_dest(d)
             save_state(**{f"{d}_last_ok": time.time(), f"{d}_result": "ok"})
             verify(d)
             saved += 1
-            lines.append(line("Saved", mb, f"{LABEL[d]}: {detail}"))
-            if nightly: print(lines[-1], flush=True)
-            else: ok(f"{LABEL[d]}: saved {mb:.1f} MB ({detail})")
+            log("Saved", mb, f"{LABEL[d]}: {n} item{'s' * (n != 1)}" + (f", {empty} empty skipped" if empty else ""))
+            if not nightly:
+                ok(f"{LABEL[d]}: {n} item{'s' * (n != 1)} saved, {mb:.1f} MB new")
+                if empty: warn(f"Skipped {empty} empty folder{'s' * (empty != 1)}")
         except Exception as e:
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
             save_state(**{f"{d}_result": "failed"})
-            lines.append(line("Failed", 0.0, f"{LABEL[d]}: {msg}")); failed.append((d, msg))
-            if nightly: print(lines[-1], flush=True)
-            else: warn(f"{LABEL[d]}: {msg}")
+            failed.append((d, msg)); log("Failed", 0.0, f"{LABEL[d]}: {msg}", warn)
     if nightly and "usb" in dests() and usb_sched != "off": usb_reminder(host)
     if plugged: subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
     if failed:
@@ -756,23 +765,25 @@ def a_run(only=""):
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-backup → OneDrive → Reconnect.")
-            elif "monthly check" in msg: hints.append("Run setup-backup → Back up now. If it fails again, that drive or OneDrive folder is damaged: replace it and set it up again.")
+            elif "monthly check" in msg: hints += ["Run setup-backup → Back up now.",
+                                                   "Failing again means it is damaged: replace it and set it up again."]
             elif "password" in msg.lower(): hints.append("Run setup-backup → Settings → Backup password.")
-        body = "\n".join(lines) + ("\n\nFix: " + " ".join(hints) if hints else "") + ("\n\nThe USB drive is safe to unplug." if plugged else "")
+        hints = list(dict.fromkeys(hints))
+        body = "\n".join(lines) + ("\n\nTo fix:\n" + "\n".join(hints) if hints else "") + ("\n\nThe USB drive is safe to unplug." if plugged else "")
         try: send_mail(f"[{host}] App data backup FAILED", body + "\n")
-        except Exception as m: print(f"alert email failed too: {m}", file=sys.stderr)
+        except Exception as m: print(fit(f"Alert email failed too: {m}"), file=sys.stderr)
         sys.exit(1)
     if plugged:
         try: send_mail(f"[{host}] USB drive updated, safe to unplug", "\n".join(lines) + "\n")
-        except Exception as m: print(f"email failed: {m}", file=sys.stderr)
+        except Exception as m: print(fit(f"Email failed: {m}"), file=sys.stderr)
     if gone and nightly:
-        try: send_mail(f"[{host}] GitHub repository no longer on GitHub", "Its copy is kept in " + os.path.join(MIRROR, "deleted") + ":\n" + "\n".join(gone) + "\n")
-        except Exception as m: print(f"email failed: {m}", file=sys.stderr)
+        try: send_mail(f"[{host}] GitHub repository no longer on GitHub", "Kept in " + os.path.join(MIRROR, "deleted") + ":\n" + "\n".join(gone) + "\n")
+        except Exception as m: print(fit(f"Email failed: {m}"), file=sys.stderr)
     if nightly and not plugged and saved and time.time() - state().get("last_ok_mail", 0) > 7 * 86400 - 3600:
         try:
             if send_mail(f"[{host}] App data backups OK", "App data backup is working.\n" + "\n".join(lines) + "\n"):
                 save_state(last_ok_mail=time.time())
-        except Exception as m: print(f"weekly email failed: {m}", file=sys.stderr)
+        except Exception as m: print(fit(f"Weekly email failed: {m}"), file=sys.stderr)
 
 def a_status():
     """dest|time of its last good backup|ok or failed (its last run), for each destination"""
@@ -805,12 +816,12 @@ def latest(path):
             reachable(d)
             snaps = json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]")
         except Fail as e:
-            down.append(f"{LABEL[d]}: {e}"); continue
+            down.append((LABEL[d], str(e))); continue
         for s in snaps:
             if best[1] is None or s["time"] > best[1]["time"]: best = (d, s)
             if d == "usb" and (usb is None or s["time"] > usb["time"]): usb = s
-    if best[1] is None and down: raise Fail("Cannot check backups: " + "; ".join(down))
-    if down and best[1] is not None: best = (best[0], dict(best[1], _down=down))
+    if best[1] is None and down: raise Fail("Cannot check backups. " + "; ".join(f"{l}: {e}" for l, e in down))
+    if down and best[1] is not None: best = (best[0], dict(best[1], _down=[l for l, _ in down]))
     if best[0] != "usb" and usb and newest(usb) >= newest(best[1]) - 6 * 3600:
         best = ("usb", usb)                  # nearly as new and much faster than the cloud
     return best
@@ -850,9 +861,9 @@ def a_restore(target, dest="", sid=""):
         info(f"No backup of {name}"); sys.exit(3)
     when = snap["time"][:16].replace("T", " ")
     if snap.get("_down"):
-        warn("Not reachable, it may hold a newer copy: " + "; ".join(snap["_down"]))
+        warn(" and ".join(snap["_down"]) + " not reachable; it may hold a newer copy")
         if not ask_tty(f"Restore {name} from {LABEL[d]} ({when}) anyway? [y/N]: "):
-            raise Fail(f"Not restored: {name} (a destination was unreachable)")
+            raise Fail(f"Not restored: {name}")
     tmp = os.path.join(os.path.dirname(path), f".restore-{name}")
     stopped = containers_using(path)
     for c in stopped: docker(c, "stop", "-t", "60")
@@ -875,7 +886,7 @@ def a_restore(target, dest="", sid=""):
         for c in reversed(stopped): docker(c, "start")
     ok(f"Restored {name} from {LABEL[d]} ({when})")
     kept = [x for x in EXCL if x.startswith(path + "/")]
-    if kept: info("Not in backups, kept as they were: " + ", ".join(os.path.relpath(x, path) for x in kept))
+    if kept: info("Kept as they were (not in backups): " + ", ".join(os.path.relpath(x, path) for x in kept))
 
 def a_backed_up():
     """name<TAB>path<TAB>time<TAB>destination for everything with a backup (the copy a restore would use)."""
@@ -926,7 +937,7 @@ def a_test(path):
     if not snap: raise Fail("No backup found")
     when = snap["time"][:16].replace("T", " ")
     try: st = json.loads(restic(d, "stats", snap["id"], "--json").stdout or "{}")
-    except Fail as e: raise Fail(f"The copy from {when} on {LABEL[d]} is damaged: {e}")
+    except Fail as e: raise Fail(f"Copy of {when} on {LABEL[d]} is damaged: {e}")
     total = st.get("total_size", 0) or 1; done = 0
     env = dict(E, RESTIC_PASSWORD=E.get("BACKUP_PASSWORD", ""))
     ef = tempfile.TemporaryFile(mode="w+")
@@ -939,8 +950,8 @@ def a_test(path):
         if TTY: sys.stderr.write(f"\r       Reading back: {min(100, 100 * done // total):3d}%  ({gb(done)})   ")
     pr.wait(); ef.seek(0); err = ef.read(); ef.close()
     if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
-    if pr.returncode != 0: raise Fail(f"The copy from {when} on {LABEL[d]} is damaged: {short(err)}")
-    ok(f"Test passed: the whole copy from {when} on {LABEL[d]} ({gb(st.get('total_size', 0))}) was read back without errors")
+    if pr.returncode != 0: raise Fail(f"Copy of {when} on {LABEL[d]} is damaged: {short(err)}")
+    ok(f"Test passed: {gb(st.get('total_size', 0))} read back from {LABEL[d]} ({when})")
 
 def a_sizes_of(paths):
     for p in paths:
@@ -1022,7 +1033,7 @@ def main():
             print("Test email sent")
         else: raise Fail(f"unknown engine action {a[0]}")
     except Fail as e:
-        print(f"[FAIL] {e}", file=sys.stderr); sys.exit(1)
+        say("[FAIL]", "1;31", e, err=True); sys.exit(1)
 
 main()
 PY
@@ -1086,11 +1097,11 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
   if (( ${#rows[@]} == 0 )); then
     if is_pve; then
       warn "No USB drive found. Plug it into the server and try again."
-      info "If it was given to a VM: Settings → USB drive for a VM → Remove USB drive from VM."
+      info "In a VM? Settings → USB drive for a VM → Remove USB drive from VM"
     else
       warn "No USB drive found in this VM."
-      info "Plug it into the server, then on the Proxmox host run this script and choose"
-      echo "       Settings → USB drive for a VM → Pass USB drive to VM. Then run this again."
+      info "Plug it into the server. On the Proxmox host, run setup-backup:"
+      echo "       Settings → USB drive for a VM → Pass USB drive to VM"
     fi
     return 1
   fi
@@ -1174,8 +1185,8 @@ setup_onedrive(){
   # shellcheck disable=SC2016  # PowerShell text, shown to the user
   echo '       winget install -e --id Rclone.Rclone; $env:Path=[Environment]::GetEnvironmentVariable("Path","User")+";"+$env:Path; rclone authorize "onedrive"'
   echo ""
-  echo "       Sign in to Microsoft in the browser that opens. PowerShell then shows a line"
-  echo "       starting with {\"access_token\" ... Copy that whole line and paste it here."
+  echo "       Sign in in the browser that opens. PowerShell then shows a line"
+  echo "       starting with {\"access_token\". Copy all of it and paste it here."
   echo ""
   local tok
   while true; do
@@ -1194,7 +1205,7 @@ for cand in (t, ):
     if isinstance(j, str): j = json.loads(j)
     if "access_token" not in j: sys.exit(1)
     print(json.dumps(j))' "$tok")" && break
-    warn "That is not the token line. Copy the line that starts with {\"access_token\"."
+    warn "Not the token line. Copy the line that starts with {\"access_token\"."
   done
   _menu_drain   # drop the rest of a multi-line paste, so it cannot answer the next question
   mkdir -p "$CONF_DIR"; chmod 700 "$CONF_DIR"
@@ -1207,14 +1218,14 @@ req = urllib.request.Request("https://graph.microsoft.com/v1.0/me/drive",
                              headers={"Authorization": "Bearer " + json.loads(sys.argv[1])["access_token"]})
 d = json.load(urllib.request.urlopen(req, timeout=30))
 print(d["id"], d["driveType"])' "$tok" 2>/dev/null)" \
-    || { warn "OneDrive did not accept the sign-in. Run the PowerShell line again for a fresh token."; return 1; }
+    || { warn "OneDrive refused the sign-in. Run the PowerShell line again."; return 1; }
   rclone --config "$RCLONE_CONFIG" config delete onedrive >/dev/null 2>&1 || true
   timeout 120 rclone --config "$RCLONE_CONFIG" config create onedrive onedrive token "$tok" config_refresh_token false \
     config_type onedrive config_driveid "${drive% *}" drive_id "${drive% *}" drive_type "${drive#* }" \
     </dev/null >/dev/null 2>&1 || true
   chmod 600 "$RCLONE_CONFIG" 2>/dev/null || true
   if ! rclone --config "$RCLONE_CONFIG" about onedrive: >/dev/null 2>&1; then
-    warn "OneDrive did not accept the sign-in. Run the PowerShell line again for a fresh token."
+    warn "OneDrive refused the sign-in. Run the PowerShell line again."
     return 1
   fi
   ok "OneDrive connected ($(rclone --config "$RCLONE_CONFIG" about onedrive: 2>/dev/null | awk -F': *' '/^Free/{print $2}' | xargs) free)"
@@ -1255,7 +1266,7 @@ prepare_dest(){ # prepare_dest usb|onedrive: connect, then open or create its re
       [[ -z "$pw" ]] && { BACKUP_PASSWORD="$known"; export BACKUP_PASSWORD; return 1; }
     done
     if [[ -n "${DESTS:-}" && -n "$known" && "$pw" != "$known" ]]; then
-      warn "$(label "$1") uses a different password from $(label "${DESTS%% *}"); skipped. One password must open both."
+      warn "$(label "$1") skipped: its password differs from $(the_label "${DESTS%% *}")"
       return 1
     fi
     BACKUP_PASSWORD="$pw"; export BACKUP_PASSWORD
@@ -1410,10 +1421,10 @@ pick_items(){ # pick_items <dest> [same|last]: its Source checklist, Enter is Do
     if [[ -n "$NOTE" ]]; then warn "$NOTE"; NOTE=""
     elif [[ -n "$from" ]]; then              # first screen after Add destination
       v="Same as last time"; [[ "$from" == same ]] && v="Same as $(the_label "$(other "$d")")"
-      v+=" ($(human "$bytes")${FREE:+; $(the_label "$d") has $(human "$FREE") free}). Enter keeps it, or change it."
+      v+=": $(human "$bytes")${FREE:+ of $(human "$FREE") free}. Enter keeps it."
       if [[ -n "$FREE" ]] && (( bytes > FREE + HAVE )); then warn "$v"; else info "$v"; fi
       from=""
-    elif (( ! on )); then info "Choose what to back up: Space or an item's key turns it on or off; Enter when done."
+    elif (( ! on )); then info "Space or a key turns an item on or off; Enter when done"
     elif [[ "$d" == onedrive && -n "$FREE" ]] && (( bytes > FREE + HAVE )); then
       warn "Chosen: $(human "$bytes"); OneDrive has $(human "$FREE") free. It may not fit."
     else info "$on of ${#items[@]} backed up ($(human "$bytes"))"; fi
@@ -1457,7 +1468,7 @@ github_toggle(){
   case "$CHOICE" in
     "Change token") github_token ;;
     "Turn off")
-      yesno "Stop copying your GitHub repositories? (the copies in $MIRROR_DIR are kept)" n || { info "Cancelled."; return 0; }
+      yesno "Stop copying GitHub repositories? (copies are kept)" n || { info "Cancelled."; return 0; }
       GITHUB_BACKUP_TOKEN=""; export GITHUB_BACKUP_TOKEN; save_conf
       ok "GitHub repositories are no longer copied" ;;
     "Back") return 0 ;;
@@ -1466,12 +1477,12 @@ github_toggle(){
 github_token(){ # ask for a token, check it, then copy everything once
   local t who
   cat <<EOF
-  Before each backup, every repository you own is copied to
-  $MIRROR_DIR and backed up like an app.
-  It needs a GitHub token that can only read:
-    github.com → Settings → Developer settings → Fine-grained tokens → Generate new token
-    Resource owner: the account that holds your repositories
-    Repository access: All repositories      Permissions → Contents: Read-only
+  Each backup first copies every repository you own to
+  $MIRROR_DIR. That needs a read-only GitHub token:
+    github.com → Settings → Developer settings → Fine-grained tokens
+    → Generate new token. Resource owner: the account with your repos
+    Repository access: All repositories
+    Permissions → Contents: Read-only
 EOF
   t="$(ask_secret '  GitHub token (Enter cancels)')"
   [[ -n "$t" ]] || { info "Cancelled."; return 0; }
@@ -1548,10 +1559,10 @@ set_schedule(){ # set_schedule <dest> off|plugged|daily HH:MM|weekly HH:MM
   if [[ "$s" != off ]] && (( first )); then need_mail; other_backups; fi
   dset SCHEDULE "$d" "$s"; save_conf; schedule_apply "$d"
   case "$s" in
-    off)     ok "$(label "$d"): nothing scheduled. Back up now in this menu backs it up." ;;
-    plugged) ok "$(label "$d"): backs up when plugged in, then an email says it is safe to unplug" ;;
+    off)     ok "$(label "$d"): not scheduled" ;;
+    plugged) ok "$(label "$d"): backs up when plugged in, emails when safe to unplug" ;;
     *)       ok "$(label "$d"): $(sched_text "$s"), email on failure and a weekly OK"
-             if [[ "$d" == usb ]]; then info "If it is unplugged then, plugging it in later makes up for it and emails when it is safe to unplug."; fi ;;
+             if [[ "$d" == usb ]]; then info "If unplugged then, it backs up when next plugged in"; fi ;;
   esac
 }
 schedule_menu(){ # schedule_menu <dest>
@@ -1601,20 +1612,20 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     rc=0; out="$(engine retention-preview "$d" "${new[@]}" 2>/dev/null)" || rc=$?
     IFS='|' read -r n oc on <<<"$out"
     if (( rc )) || [[ ! "$n" =~ ^[0-9]+$ ]]; then          # not reachable (drive unplugged): say it in general
-      warn "Fewer $(and_text "${dec[@]}") copies: older ones are deleted at the next backup and cannot be brought back."
+      warn "Fewer copies: the next backup deletes older ones for good."
       yesno "Continue?" n || { info "Cancelled; nothing changed."; return 0; }
     elif (( n )); then
-      warn "Fewer copies: the next backup deletes $n older $( (( n == 1 )) && echo copy || echo copies) on $(the_label "$d")."
-      [[ -z "$oc" || "$oc" == "$on" ]] || echo "       The oldest copy you can go back to moves from $oc to $on."
-      echo "       Deleted copies cannot be brought back."
+      v=copies; if (( n == 1 )); then v=copy; fi
+      warn "The next backup deletes $n $v on $(the_label "$d"), for good."
+      [[ -z "$oc" || "$oc" == "$on" ]] || echo "       Oldest copy you can go back to: $on (now $oc)"
       yesno "Continue?" n || { info "Cancelled; nothing changed."; return 0; }
-    else info "Fewer copies: none is deleted now; older copies are kept for a shorter time from now on."
+    else info "Nothing is deleted now; older copies are kept for less time"
     fi
   elif (( up )); then
-    info "More copies: they build up from now on and use more space. Copies already deleted do not come back."
+    info "More copies build up from now on; deleted ones do not come back"
   fi
   dset RETAIN "$d" "${new[*]}"; save_conf
-  ok "Saved. $(label "$d") keeps $(retain_text "$d" and) copies"
+  ok "Saved: $(retain_text "$d" and) copies"
 }
 
 view_log(){ # History: the last 20 results of scheduled and plug-in backups, newest last
@@ -1661,9 +1672,9 @@ flow_setup(){ # flow_setup <dest>: the first destination: connect, password, Sou
   save_conf
   pick_items "$d"
   menu_back; banner "Backup > $(label "$d")"
-  info "First backup now (the first one takes longest)…"
+  info "First backup…"
   run_backup "$d" || warn "First backup had problems; see above"
-  info "Nothing runs by itself yet. To change that, choose $(label "$d") → Schedule."
+  info "Not scheduled: $(label "$d") → Schedule"
   menu_pause
 }
 
@@ -1683,27 +1694,31 @@ add_destination(){ # set up the missing destination: its own settings from befor
   save_conf; schedule_apply "$d"
   pick_items "$d" "$from"
   menu_back; banner "Backup > Add destination"
-  ok "$(label "$d") added. Schedule: $(sched_text "$(sched_of "$d")"). Retention: $(retain_text "$d")"
+  ok "$(label "$d") added. Schedule: $(sched_text "$(sched_of "$d")")"
   menu_pause
 }
 
 dest_remove(){ # dest_remove <dest>: stop backing up there; its settings stay for a later Add destination
   local d="$1" o items=() only=() it
   if [[ "$DESTS" == "$d" ]]; then
-    warn "$(label "$d") is the only place backups go. Add the other one first, or choose Uninstall."; return 1
+    warn "$(label "$d") is the only destination. To stop all backups: Uninstall"; return 1
   fi
   o="$(other "$d")"
   mapfile -t items < <(all_items)
   for it in "${items[@]}"; do
     if is_on "$d" "${it%%|*}" "${it#*|}" && ! is_on "$o" "${it%%|*}" "${it#*|}"; then only+=("${it#*|}"); fi
   done
-  (( ${#only[@]} )) && warn "Only on $(the_label "$d"), so no longer backed up: $(list_text "${only[@]##*/}")"
-  yesno "Stop backing up to $(the_label "$d")? (backups already there are kept)" n || { info "Cancelled."; return 1; }
+  if (( ${#only[@]} )); then
+    it="No longer backed up: $(list_text "${only[@]##*/}")"
+    (( ${#it} <= 72 )) || it="No longer backed up: ${#only[@]} items only on $(the_label "$d")"
+    warn "$it"
+  fi
+  yesno "Stop backing up to $(the_label "$d")? Its backups are kept." n || { info "Cancelled."; return 1; }
   del_dest "$d"; dset SAVED "$d" 1
   schedule_apply "$d"
   if [[ "$d" == usb ]]; then remove_usb_mount; else rm -f "$RCLONE_CONFIG"; fi
   save_conf
-  ok "$(label "$d") removed. Add destination brings it back with the same settings."
+  ok "$(label "$d") removed; its settings are kept for Add destination"
 }
 
 dest_menu(){ # dest_menu <dest>: its Source, Schedule and Retention
@@ -1715,7 +1730,8 @@ dest_menu(){ # dest_menu <dest>: its Source, Schedule and Retention
       is_on "$d" "${it%%|*}" "${it#*|}" || continue
       n=$((n + 1)); b=$((b + ${SIZE[$(item_path "${it%%|*}" "${it#*|}")]:-0}))
     done
-    info "Source: $n item$( (( n == 1 )) || echo s), $(human "$b"). Schedule: $(sched_text "$(sched_of "$d")"). Retention: $(retain_text "$d")"
+    it="$(sched_text "$(sched_of "$d")")"; [[ "$it" == off ]] && it="not scheduled"
+    info "$n item$( (( n == 1 )) || echo s) ($(human "$b")), $it"
     opts=("Source" "Schedule" "Retention" "Back up now"); [[ "$d" == onedrive ]] && opts+=("Reconnect")
     menu "${opts[@]}" "Remove destination" "Back"
     case "$CHOICE" in
@@ -1743,7 +1759,7 @@ pick_restore(){
   menu "Restore the newest copy" "Restore an older copy" "Get back one file or folder" "Test this backup" "Back"
   case "$CHOICE" in
     "Restore the newest copy")
-      warn "This replaces $path with the copy from $when ($where). Its apps stop while it restores."
+      warn "This overwrites $name; its apps stop while it restores"
       yesno "Continue?" n || { info "Cancelled."; return 0; }
       engine restore "$path" || true ;;
     "Restore an older copy")
@@ -1754,7 +1770,7 @@ pick_restore(){
       choose_long "${opts[@]}"
       [[ "$CHOICE" == "Back" ]] && return 0
       for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen vlabel vdest <<<"$v"; [[ "$vwhen  $vlabel" == "$CHOICE" ]] && break; done
-      warn "This replaces $path with the copy from $vwhen ($vlabel). Its apps stop while it restores."
+      warn "This overwrites $name; its apps stop while it restores"
       yesno "Continue?" n || { info "Cancelled."; return 0; }
       engine restore "$path" "$vdest" "$sid" || true ;;
     "Get back one file or folder")
@@ -1768,7 +1784,7 @@ pick_restore(){
       for m in "${ms[@]}"; do IFS=$'\t' read -r item mdest msid <<<"$m"; [[ "$item" == "$CHOICE" ]] && break; done
       out="${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}/$(date +%Y%m%d-%H%M)"
       engine extract "$mdest" "$msid" "$item" "$out" || true
-      info "The live data was not touched. Copy what you need from there, then delete the folder." ;;
+      info "Live data untouched. Copy what you need, then delete the folder." ;;
     "Test this backup") engine test "$path" || true ;;
     "Back") return 0 ;;
   esac
@@ -1786,7 +1802,7 @@ menu_settings(){
          np="$(ask_new_secret 'New backup password')"
          for d in $DESTS; do old[$d]="$(engine key-id "$d")" || fail "$(label "$d") not reachable; nothing changed"; done
          for d in $DESTS; do   # both passwords work until every destination has the new one
-           NEW_PASSWORD="$np" engine key-add "$d" || fail "Could not add it on $(label "$d"); the old password still works everywhere"
+           NEW_PASSWORD="$np" engine key-add "$d" || fail "Not added on $(label "$d"); the old password still works"
          done
          BACKUP_PASSWORD="$np"; export BACKUP_PASSWORD; save_conf
          for d in $DESTS; do engine key-remove "$d" "${old[$d]}" || warn "Old password still also works on $(label "$d")"; done
@@ -1803,39 +1819,42 @@ menu_settings(){
 guide(){
   banner "Backup: guide"
   cat <<EOT
-  Where      USB drive: $USB_MNT/$REPO_NAME   OneDrive: /$REPO_NAME   Encrypted restic backups;
-             the files are not readable without the password.
-  Each       USB drive and OneDrive in the main menu each have their own settings.
-             Add destination in the main menu sets up the other one.
-             Source     app folders in $APPS_DIR (new ones too) and folders you choose in
-                        $MEDIA_DIR. Shift+Up/Down marks several rows, Space turns them on or off.
-             Schedule   daily or every Sunday at a set time, or Off. Nothing runs until you set one.
-                        The USB drive can back up when plugged in; with a daily or weekly schedule,
-                        plugging it in also makes up for a backup it missed while unplugged.
-             Retention  daily, weekly, monthly and yearly copies it keeps (7, 4, 12 and 3 at first).
-                        For fewer copies it says what the next backup deletes and asks first.
-  Apps       Paused while they are copied; apps with a database are stopped for that moment.
-             A Proxmox host also saves its own settings, as the app "proxmox". Skipped: models, caches.
-  GitHub     Settings → GitHub repositories copies your repositories to $MIRROR_DIR
-             before each backup. A repository that leaves GitHub is kept in deleted/.
-             To use a copy: git clone $MIRROR_DIR/<owner>/<name>.git
-  Check      History, or the weekly "Backups OK" email of scheduled backups.
-  Restore    Restore in this menu: the newest or an older copy, one file or folder, or a test
-             that reads a backup back in full without changing anything.
-             New server: setup-portainer.sh → Restore → Settings and app data
-             (it asks for this backup's password once).
-  USB drive  Keep it unplugged in a safe place and plug it in now and then: with a schedule the
-             backup starts by itself and an email says when it is safe to unplug.
-             A reminder comes after 30 days without one.
-  Checks     Once a month a sample of each backup is read back; you get an email only if it fails.
-  Undo       Remove destination stops one and remembers its settings; Uninstall stops all.
-             Backups on the drive and OneDrive are kept.
+  Where      USB drive: $USB_MNT/$REPO_NAME, OneDrive: /$REPO_NAME
+             Encrypted: unreadable without the password.
+  Each       USB drive and OneDrive have their own settings in the main
+             menu. Add destination sets up the other one.
+  Source     App folders in $APPS_DIR (new ones too) and folders
+             you choose in $MEDIA_DIR.
+             Shift+Up/Down marks rows; Space turns them on or off.
+  Schedule   Off until set: daily or Sunday at a set time, or (USB drive)
+             when plugged in. Plugging the drive in also makes up for a
+             backup it missed.
+  Retention  Daily, weekly, monthly and yearly copies kept (7, 4, 12, 3).
+             For fewer, it says what gets deleted and asks first.
+  Apps       Paused while copied; stopped if they use a database.
+             A Proxmox host also saves its settings as the app "proxmox".
+             Skipped: models, caches.
+  GitHub     Settings → GitHub repositories copies your repositories to
+             $MIRROR_DIR before each backup; one gone from
+             GitHub stays in deleted/. To use a copy:
+             git clone $MIRROR_DIR/<owner>/<name>.git
+  Check      History, or the weekly "App data backups OK" email.
+  Restore    The newest or an older copy, one file or folder, or a test
+             that reads a backup back in full, changing nothing.
+             New server: setup-portainer.sh → Restore → Settings and app
+             data (asks for this backup's password once).
+  USB drive  Keep it unplugged; plug it in now and then. With a schedule
+             it backs up and emails when safe to unplug. A reminder
+             comes after 30 days without one.
+  Checks     A sample of each backup is read back monthly; email if bad.
+  Undo       Remove destination stops one and keeps its settings;
+             Uninstall stops all. Backups are kept.
 EOT
 }
 
 do_uninstall(){
   local d k u
-  yesno "Stop app data backups and remove their settings from this machine? (backups are kept)" n || { info "Cancelled."; return 0; }
+  yesno "Stop all backups and remove their settings? (backups are kept)" n || { info "Cancelled."; return 0; }
   for u in "$UNIT" "$UNIT-usb-schedule" "$UNIT-onedrive-schedule"; do
     systemctl disable --now "$u.timer" >/dev/null 2>&1 || true
     rm -f "$UNIT_DIR/$u.timer" "$UNIT_DIR/$u.service"
@@ -1844,7 +1863,7 @@ do_uninstall(){
   rm -rf "$CONF_DIR" "$STATE_DIR"
   DESTS=""; BACKUP_PASSWORD=""; USB_UUID=""; GITHUB_BACKUP_TOKEN=""
   for d in usb onedrive; do for k in SKIP_APPS FOLDERS SCHEDULE RETAIN SAVED; do dset "$k" "$d" ""; done; done
-  ok "Uninstalled. Backups on the USB drive and OneDrive are kept. Alert email settings kept: $MAIL_CONF"
+  ok "Uninstalled. Backups and $MAIL_CONF are kept"
 }
 
 # --- Proxmox host: pass the USB drive to the VM --------------------------------------------
@@ -1862,7 +1881,7 @@ usb_devices(){ # VID:PID<TAB>name for USB mass-storage devices
 }
 host_menu(){ # only for backups that run inside a VM instead of on this host
   banner "USB drive for a VM"
-  info "Gives the drive to a VM that runs its own backup. This host can then no longer use it."
+  info "Gives the drive to a VM that runs the backups instead of this host"
   menu "Pass USB drive to VM" "Remove USB drive from VM" "Back"
   case "$CHOICE" in
     "Pass USB drive to VM")     host_pass ;;
@@ -1876,7 +1895,7 @@ other_backups(){ # warn when a VM of this host also runs scheduled backups
   for id in $(qm list 2>/dev/null | awk '$3=="running"{print $1}'); do
     qm guest exec "$id" --timeout 15 -- sh -c "for u in $UNIT $UNIT-usb-schedule $UNIT-onedrive-schedule; do
       systemctl is-enabled -q \$u.timer 2>/dev/null && exit 0; done; exit 1" 2>/dev/null | grep -q '"exitcode" *: *0[^0-9]' || continue
-    warn "VM $id also runs scheduled backups. Keep one: in that VM run setup-backup and set each Schedule to Off."
+    warn "VM $id also schedules backups; set its Schedule to Off in setup-backup"
   done
 }
 pick_vm(){ # sets VMID
@@ -1905,7 +1924,8 @@ host_pass(){
   for n in $(seq 0 13); do grep -qx "$n" <<<"$used" || break; done
   qm set "$VMID" -"usb$n" "host=$id,usb3=1" >/dev/null || fail "Could not pass the drive to VM $VMID"
   ok "$name passed to VM $VMID (usb$n)"
-  info "In the VM, run setup-backup and choose USB drive. If the drive is not found there, restart the VM once."
+  info "Next, in the VM: setup-backup → USB drive"
+  info "Not found there? Restart the VM once."
 }
 host_unpass(){
   local opts=() l
@@ -1929,7 +1949,7 @@ command -v python3 >/dev/null || fail "python3 not found"
 
 migrate(){ # once: the one nightly timer of older versions becomes a schedule per destination
   configured || return 0
-  local d was_on=0 todo=() t="${BACKUP_TIME:-}" s=""
+  local d was_on=0 todo=() t="${BACKUP_TIME:-}"
   for d in $DESTS; do [[ -n "$(dval SCHEDULE "$d")" ]] || todo+=("$d"); done
   (( ${#todo[@]} )) || return 0
   [[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || t="$TIME_DEFAULT"
@@ -1947,8 +1967,8 @@ migrate(){ # once: the one nightly timer of older versions becomes a schedule pe
   fi
   save_conf
   for d in "${todo[@]}"; do schedule_apply "$d"; done
-  for d in $DESTS; do s+="${s:+; }$(label "$d") $(sched_text "$(sched_of "$d")")"; done
-  info "Each destination now has its own schedule: $s. Change it in the main menu under USB drive or OneDrive."
+  info "Each destination now has its own Schedule:"
+  for d in $DESTS; do echo "       $(label "$d"): $(sched_text "$(sched_of "$d")")"; done
 }
 migrate
 
@@ -1963,10 +1983,10 @@ run_action(){
       [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "Not an app name: $2"
       if ! configured; then
         have_tty || exit 3
-        info "App data backups are not connected on this machine yet."
+        info "Backups are not connected on this machine yet."
         yesno "Connect to your backups now (USB drive or OneDrive)?" y || exit 3
         connect
-        info "Nothing is scheduled until you choose Schedule in setup-backup (after your apps are back)."
+        info "Not scheduled: setup-backup → $(label "$D") → Schedule"
       fi
       need_restic
       local rc=0; engine restore "$2" || rc=$?
@@ -1996,21 +2016,20 @@ main_menu(){
     return
   fi
   local d t r st="" lvl=ok usbrow="Add destination" odrow="Add destination"
-  while IFS='|' read -r d t r; do         # when each destination last got a good backup
+  while IFS='|' read -r d t r; do         # when each destination last got a good backup, or that its last run failed
     has_dest "$d" || continue
-    if [[ -n "$t" ]]; then t="last backup $t"; else t="never backed up"; fi
-    st+="${st:+. }$(label "$d"): $t"
-    if [[ "$r" == failed ]]; then st+=" (last run failed)"; lvl=warn
-    elif [[ "$t" == never* && "$lvl" == ok ]]; then lvl=info; fi
+    if [[ "$r" == failed ]]; then t="failed"; lvl=warn
+    elif [[ -z "$t" ]]; then t="never"; if [[ "$lvl" == ok ]]; then lvl=info; fi; fi
+    st+="${st:+, }$(label "$d") $t"
   done < <(engine status 2>/dev/null || true)
-  [[ -n "$st" ]] || { st="Status unknown"; lvl=info; }
+  if [[ -n "$st" ]]; then st="Last backup: $st"; else st="Status unknown"; lvl=info; fi
   case "$lvl" in ok) ok "$st" ;; warn) warn "$st" ;; *) info "$st" ;; esac
   has_dest usb && usbrow="USB drive"
   has_dest onedrive && odrow="OneDrive"
   menu "Back up now" "Restore" "$usbrow" "$odrow" "History" "Settings" "Guide" "Uninstall"
   case "$CHOICE" in
     "Back up now")     need_restic; run_backup || true ;;
-    "Restore")         need_restic; pick_restore ;;
+    "Restore")         need_restic; pick_restore; if [[ "$CHOICE" != Back ]]; then menu_pause; fi ;;
     "USB drive")       dest_menu usb ;;
     "OneDrive")        dest_menu onedrive ;;
     "Add destination") add_destination ;;
