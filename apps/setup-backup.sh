@@ -1379,10 +1379,10 @@ set_on(){ # set_on <dest> app|dir <name|path> on|off
     if [[ "$4" == on ]]; then list_del "SKIP_APPS_$1" "$3"; else list_add "SKIP_APPS_$1" "$3"; fi
   elif [[ "$4" == on ]]; then list_add "FOLDERS_$1" "$3"; else list_del "FOLDERS_$1" "$3"; fi
 }
-all_items(){ # "app|<name>" and "dir|<path>" lines: every app, chosen folder and media folder
+all_items(){ # all_items [folder...]: "app|<name>" and "dir|<path>" lines: every app, chosen folder, media folder
   local n p
   for n in $(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort); do echo "app|$n"; done
-  { tr '|' '\n' <<<"${FOLDERS_usb:-}|${FOLDERS_onedrive:-}"
+  { tr '|' '\n' <<<"${FOLDERS_usb:-}|${FOLDERS_onedrive:-}"; printf '%s\n' "$@"
     find "$MEDIA_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null; } | grep -v '^$' | sort -u | sed 's/^/dir|/' || true
 }
 item_path(){ if [[ "$1" == app ]]; then echo "$APPS_DIR/$2"; else echo "$2"; fi; }
@@ -1414,46 +1414,61 @@ choose_long(){ # like menu … "Back" for a list of any length: a long list is f
   case "$CHOICE" in *) return 0 ;; esac
 }
 
-item_row(){ # item_row <dest> app|dir <name|path>: "name|[on]  size" for a checklist
+item_row(){ # item_row <dest> app|dir <name|path> [shown name]: "name|[on]  size" for a checklist
   local p s=off
   p="$(item_path "$2" "$3")"; is_on "$1" "$2" "$3" && s=on
-  printf '%s|%-5s %7s' "$3" "[$s]" "$(human "${SIZE[$p]:-0}")"
+  printf '%s|%-5s %7s' "${4:-$3}" "[$s]" "$(human "${SIZE[$p]:-0}")"
+}
+src_item(){ # src_item <folder> <name>: the item a row of that folder's page stands for
+  if [[ "$1" == "$APPS_DIR" ]]; then printf 'app|%s' "$2"; else printf 'dir|%s/%s' "$1" "$2"; fi
 }
 
-pick_items(){ # pick_items <dest> [same|last]: its Source checklist, Enter is Done; same/last: preselected by Add destination
-  local d="$1" from="${2:-}" items=() shown=() apps=() dirs=() opts=() sel=() it name p i last on bytes per=30 page=-1 title base v
+# Source is a folder browser: the apps and media folders open a page of their items (30 per page),
+# added folders are items of their own; Enter is Done. same/last: preselected by Add destination.
+pick_items(){ # pick_items <dest> [same|last]
+  local d="$1" from="${2:-}" items=() rows=() opts=() sel=() it name p g v on bytes per=30 dir=top page=0 pages=0 base title
+  local -A n=() k=() b=() hl=() keep=()
   base="Backup > $(label "$d") > Source"
+  if [[ -n "$from" ]]; then _MENU_LAST[$base]=Done; fi   # so Enter keeps the preselection
   while true; do
-    mapfile -t items < <(all_items); apps=(); dirs=(); opts=(); on=0; bytes=0
+    mapfile -t items < <(all_items "${!keep[@]}"); rows=(); opts=(); on=0; bytes=0; n=(); k=(); b=()
     measure_items "${items[@]}"
     if [[ "$d" == onedrive || -n "$from" ]]; then room "$d"; fi
-    for it in "${items[@]}"; do
-      if [[ "$it" == app\|* ]]; then apps+=("${it#*|}"); else dirs+=("${it#*|}"); fi
+    for it in "${items[@]}"; do               # g: the folder whose page lists it, or top
+      if [[ "$it" == app\|* ]]; then p="$APPS_DIR/${it#*|}"; g="$APPS_DIR"
+      else p="${it#*|}"; g="${p%/*}"; [[ "$g" == "$MEDIA_DIR" ]] || { g=top; keep[$p]=1; }; fi   # kept when turned off
+      if [[ "$g" == "$dir" ]]; then rows+=("$it"); fi
+      n[$g]=$(( ${n[$g]:-0} + 1 ))
       is_on "$d" "${it%%|*}" "${it#*|}" || continue
-      p="$(item_path "${it%%|*}" "${it#*|}")"; on=$((on + 1)); bytes=$((bytes + ${SIZE[$p]:-0}))
+      k[$g]=$(( ${k[$g]:-0} + 1 )); b[$g]=$(( ${b[$g]:-0} + ${SIZE[$p]:-0} ))
+      on=$((on + 1)); bytes=$((bytes + ${SIZE[$p]:-0}))
     done
-    (( ${#items[@]} > per )) || page=-1
-    if (( page >= 0 )); then                  # one range of a long app list
-      shown=(); for name in "${apps[@]:page*per:per}"; do shown+=("app|$name"); opts+=("$(item_row "$d" app "$name")"); done
-      title="$base > Apps ${apps[page*per]} … ${shown[-1]#app|}"
-      opts+=("All" "None" "Back")
-    else
-      shown=("${items[@]}")
-      if (( ${#items[@]} <= per )); then
-        for name in "${apps[@]}"; do opts+=("$(item_row "$d" app "$name")"); done
-      else                                    # many apps: one line per range
-        for (( i = 0; i < ${#apps[@]}; i += per )); do
-          last=$(( i + per - 1 < ${#apps[@]} ? i + per - 1 : ${#apps[@]} - 1 )); v=0
-          for name in "${apps[@]:i:per}"; do if is_on "$d" app "$name"; then v=$((v + 1)); fi; done
-          opts+=("Apps ${apps[i]} … ${apps[last]}|[$v of $((last - i + 1)) on]")
-        done
-      fi
-      for p in "${dirs[@]}"; do opts+=("$(item_row "$d" dir "$p")"); done
-      opts+=("All" "None" "Add a folder" "Done")
+    if [[ "$dir" == top ]]; then
+      for g in "$APPS_DIR" "$MEDIA_DIR"; do
+        (( ${n[$g]:-0} )) || continue
+        v="[${k[$g]:-0} of ${n[$g]} on]"; if (( ${b[$g]:-0} )); then v+="  $(human "${b[$g]}")"; fi
+        opts+=("$g|$v")
+      done
+      for it in "${rows[@]}"; do opts+=("$(item_row "$d" dir "${it#*|}")"); done
+      opts+=("Add a folder" "Done")
       title="$base"
+    elif (( ! ${#rows[@]} )); then dir=top; page=0; continue
+    else
+      pages=$(( (${#rows[@]} + per - 1) / per )); (( page < pages )) || page=$((pages - 1))
+      for it in "${rows[@]:page*per:per}"; do
+        name="${it#*|}"; opts+=("$(item_row "$d" "${it%%|*}" "$name" "${name##*/}")")
+      done
+      if (( page + 1 < pages )); then opts+=("More"); fi
+      opts+=("All" "None" "Back")
+      title="$base > $dir"
     fi
     menu_back; banner "$title"
     if [[ -n "$NOTE" ]]; then warn "$NOTE"; NOTE=""
+    elif [[ "$dir" != top ]]; then
+      v="${k[$dir]:-0} of ${n[$dir]} on"; if (( ${b[$dir]:-0} )); then v+=", $(human "${b[$dir]}")"; fi
+      if (( pages > 1 )); then v+=". Page $((page + 1)) of $pages"; fi
+      if (( ! ${k[$dir]:-0} )); then v+=". Space or a key turns an item on or off"; fi
+      info "$v"
     elif [[ -n "$from" ]]; then              # first screen after Add destination
       v="Same as last time"; [[ "$from" == same ]] && v="Same as $(the_label "$(other "$d")")"
       v+=": $(human "$bytes")${FREE:+ of $(human "$FREE") free}. Enter keeps it."
@@ -1462,35 +1477,53 @@ pick_items(){ # pick_items <dest> [same|last]: its Source checklist, Enter is Do
     elif (( ! on )); then info "Space or a key turns an item on or off; Enter when done"
     elif [[ "$d" == onedrive && -n "$FREE" ]] && (( bytes > FREE + HAVE )); then
       warn "Chosen: $(human "$bytes"); OneDrive has $(human "$FREE") free. It may not fit."
-    else info "$on of ${#items[@]} backed up ($(human "$bytes"))"; fi
-    if (( page >= 0 )); then MENU_DEFAULT=Back; else MENU_DEFAULT=Done; fi
-    MENU_MULTI=1
+    else
+      v="$on of ${#items[@]} on"; if (( bytes )); then v+=", $(human "$bytes")"; fi
+      info "$v"
+    fi
+    if [[ "$dir" == top ]]; then MENU_DEFAULT=Done
+    else                                      # each page keeps its own highlight
+      g="$dir#$page"; _MENU_LAST[$title]="${hl[$g]:-}"
+      MENU_DEFAULT=Back; MENU_MULTI=1
+    fi
     menu "${opts[@]}"
-    case "$CHOICE" in
-      "Done")
-        (( on )) && return 0
-        NOTE="Nothing is chosen. Choose at least one." ;;
-      "Back") page=-1 ;;
-      "All")  for it in "${shown[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" on; done ;;
-      "None") for it in "${shown[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" off; done ;;
-      "__RANGE__")                            # Shift+arrows marked several rows: all on, or all off when all were on
-        sel=(); v=off
-        for name in "${MENU_RANGE[@]}"; do
-          case "$name" in All|None|Back|Done|"Add a folder"|"Apps "*" … "*) continue ;; /*) it="dir|$name" ;; *) it="app|$name" ;; esac
-          sel+=("$it"); is_on "$d" "${it%%|*}" "${it#*|}" || v=on
-        done
-        for it in "${sel[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" "$v"; done ;;
-      "Add a folder")
-        p="$(ask '  Folder to back up, e.g. /mnt/sec/media/photos (Enter cancels)')"; p="${p%/}"
-        if [[ -z "$p" ]]; then :
-        elif [[ "$p" != /* || ! -d "$p" ]]; then NOTE="Not a folder: $p"
-        elif [[ "$p/" == "$APPS_DIR/"* ]]; then NOTE="App folders are in the list already"
-        else set_on "$d" dir "$p" on; fi ;;
-      "Apps "*" … "*)
-        for (( i = 0; i * per < ${#apps[@]}; i++ )); do [[ "$CHOICE" == "Apps ${apps[i*per]} … "* ]] && page=$i; done ;;
-      /*) if is_on "$d" dir "$CHOICE"; then set_on "$d" dir "$CHOICE" off; else set_on "$d" dir "$CHOICE" on; fi ;;
-      *)  if is_on "$d" app "$CHOICE"; then set_on "$d" app "$CHOICE" off; else set_on "$d" app "$CHOICE" on; fi ;;
-    esac
+    if [[ "$dir" == top ]]; then
+      case "$CHOICE" in
+        "Done")
+          (( on )) && return 0
+          NOTE="Nothing is chosen. Choose at least one." ;;
+        "Add a folder")
+          p="$(ask '  Folder to back up, e.g. /srv/data (Enter cancels)')"; p="${p%/}"
+          if [[ -z "$p" ]]; then :
+          elif [[ "$p" != /* || ! -d "$p" ]]; then NOTE="Not a folder: $p"
+          elif [[ "$p/" == "$APPS_DIR/"* ]]; then NOTE="App folders are in the list already"
+          elif [[ "$p" == "$MEDIA_DIR" && -n "${n[$MEDIA_DIR]:-}" ]]; then NOTE="Media folders are in the list already"
+          else set_on "$d" dir "$p" on; fi ;;
+        *)
+          if [[ -n "${n[$CHOICE]:-}" ]]; then dir="$CHOICE"; page=0      # a folder row opens its page
+          elif is_on "$d" dir "$CHOICE"; then set_on "$d" dir "$CHOICE" off
+          else set_on "$d" dir "$CHOICE" on; fi ;;
+      esac
+    else
+      hl[$g]="${_MENU_LAST[$title]:-}"
+      case "$CHOICE" in
+        "Back") if (( page )); then page=$((page - 1)); else dir=top; fi ;;
+        "More") page=$((page + 1)) ;;
+        "All")  for it in "${rows[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" on; done ;;
+        "None") for it in "${rows[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" off; done ;;
+        "__RANGE__")                          # Shift+arrows marked several rows: all on, or all off when all were on
+          sel=(); v=off
+          for name in "${MENU_RANGE[@]}"; do
+            case "$name" in More|All|None|Back) continue ;; esac
+            it="$(src_item "$dir" "$name")"; sel+=("$it"); is_on "$d" "${it%%|*}" "${it#*|}" || v=on
+          done
+          for it in "${sel[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" "$v"; done ;;
+        *)
+          it="$(src_item "$dir" "$CHOICE")"
+          if is_on "$d" "${it%%|*}" "${it#*|}"; then v=off; else v=on; fi
+          set_on "$d" "${it%%|*}" "${it#*|}" "$v" ;;
+      esac
+    fi
     save_conf
   done
 }
@@ -1765,8 +1798,9 @@ dest_menu(){ # dest_menu <dest>: its Source, Schedule and Retention
       is_on "$d" "${it%%|*}" "${it#*|}" || continue
       n=$((n + 1)); b=$((b + ${SIZE[$(item_path "${it%%|*}" "${it#*|}")]:-0}))
     done
-    it="$(sched_text "$(sched_of "$d")")"; [[ "$it" == off ]] && it="not scheduled"
-    info "$n item$( (( n == 1 )) || echo s) ($(human "$b")), $it"
+    it="$n items"; if (( n == 1 )); then it="1 item"; fi
+    if (( b )); then it+=", $(human "$b")"; fi
+    info "Source: $it. Schedule: $(sched_text "$(sched_of "$d")")"
     opts=("Source" "Schedule" "Retention" "Back up now"); [[ "$d" == onedrive ]] && opts+=("Reconnect")
     menu "${opts[@]}" "Remove destination" "Back"
     case "$CHOICE" in
@@ -1859,7 +1893,7 @@ guide(){
   Each       USB drive and OneDrive have their own settings in the main
              menu. Add destination sets up the other one.
   Source     App folders in $APPS_DIR (new ones too) and folders
-             you choose in $MEDIA_DIR.
+             you choose in $MEDIA_DIR. Open a folder to choose;
              Shift+Up/Down marks rows; Space turns them on or off.
   Schedule   Off until set: daily or Sunday at a set time, or (USB drive)
              when plugged in. Plugging the drive in also makes up for a
