@@ -152,8 +152,11 @@ Each destination is its own backup job, opened from the main menu (`USB drive`, 
 stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up, the main menu
 offers USB drive, OneDrive and Guide; choosing one sets it up: connect, password, its Source with nothing chosen (no
 recommended selection) and the first backup, with nothing scheduled.
-Source is the checklist (over 30 items group the apps in ranges): new app folders are backed up, new media folders are
-not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks anything.
+Source is a folder browser: the top level lists the apps and media folders, each with how many of its items are on,
+plus added folders as items of their own (Add a folder); a folder opens its items, 30 per page, with More for the next
+page, Back to the previous page or up, and All/None for that whole folder. New app folders are backed up, new media
+folders are not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks
+anything.
 Schedule is Every day or Every week (Sunday) at a time, When plugged in (USB drive only) or Off; a daily or weekly one
 is the timer `setup-backup-<d>-schedule.timer` running `setup-backup.sh run <d>`. The first schedule asks for the alert
 email and warns when a VM of the host also runs scheduled backups. The USB drive is meant to stay unplugged: unless its
