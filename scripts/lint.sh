@@ -155,6 +155,18 @@ for f in "${APPS[@]}"; do
         && bad "$f" "calls step but has no steps block (scripts/lint.sh --fix)"
 done
 
+# --- Messages: one line of at most 72 characters after the tag ---------------
+while IFS='|' read -r f msg; do bad "$f" "$msg"; done < <(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+pat = re.compile(r'\b(ok|info|warn|fail)\s+"((?:[^"\\]|\\.)*)"')
+for f in sys.argv[1:]:
+    for n, line in enumerate(open(f, encoding="utf-8"), 1):
+        for m in pat.finditer(line):
+            if len(m.group(2)) > 72:
+                print(f"{f}|line {n}: {m.group(1)} text is {len(m.group(2))} characters; keep it to 72, a summary")
+PY
+)
+
 # --- Shared-block copies match the source (all scripts; fast) ----------------
 scripts/sync-blocks.sh --check >/dev/null || bad "scripts/sync-blocks.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
 

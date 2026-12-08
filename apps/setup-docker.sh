@@ -201,7 +201,7 @@ $logs
 
 See more: docker logs --tail 50 $ctr
 This email repeats at most once a day per container."; then st_set "mailed_$ctr" "$now"
-    else warn "Alert email not sent (set up in setup-backup or setup-kasm, or sending failed)."; fi
+    else warn "Alert email not sent (not set up in setup-backup/setup-kasm, or failed)"; fi
   done < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
   return 0
 }
@@ -230,9 +230,9 @@ WantedBy=timers.target
 EOF
   systemctl daemon-reload
   systemctl enable --now "$WD_UNIT.timer" >/dev/null 2>&1
-  ok "Restart watchdog on: emails when a container restarts 10+ times in an hour."
+  ok "Restart watchdog on: emails when a container restarts 10+ times an hour"
   load_env "$MAIL_CONF"
-  mail_ready || info "No alert email set up yet: alerts only go to journalctl -u $WD_UNIT (email is set up in setup-backup or setup-kasm)."
+  mail_ready || info "No alert email yet (setup-backup sets it); see journalctl -u $WD_UNIT"
 }
 wd_disable(){
   systemctl disable --now "$WD_UNIT.timer" >/dev/null 2>&1 || true

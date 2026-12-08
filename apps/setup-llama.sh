@@ -374,7 +374,7 @@ is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/n
 is_container()    { systemd-detect-virt -c &>/dev/null; }
 has_cmd()         { command -v "$1" &>/dev/null; }
 
-require_root() { [[ $EUID -eq 0 ]] || fail "Run with sudo: sudo bash -c \"\$(wget -qLO- ${GITHUB_BASE}/setup-llama.sh)\""; }
+require_root() { local u="${GITHUB_BASE}/setup-llama.sh"; [[ $EUID -eq 0 ]] || fail "Run with sudo: sudo bash -c \"\$(wget -qLO- $u)\""; }
 
 require_gpu_vm() {
     if is_proxmox_host; then
@@ -385,7 +385,7 @@ require_gpu_vm() {
     fi
     if is_container; then
         echo ""
-        warn "This runs inside the GPU VM, not in a container. The Hermes LXC has no GPU."
+        warn "Run this in the GPU VM, not a container: the Hermes LXC has no GPU"
         exit 1
     fi
     has_cmd apt-get || fail "This script needs Ubuntu or Debian (apt-get not found)."
@@ -458,7 +458,7 @@ restore_env() {
     [[ -f "$ENV_FILE" ]] && return 0
     [[ -f "$STATE_DIR/env" ]] || return 0
     mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/env" "$ENV_FILE"; chmod 600 "$ENV_FILE"
-    ok "Restored saved settings and API key from ${STATE_DIR} (Hermes keeps working)."
+    ok "Restored settings and API key from ${STATE_DIR}; Hermes keeps working"
 }
 unset_env() { [[ -f "$ENV_FILE" ]] && sed -i "/^$1=/d" "$ENV_FILE"; backup_env; }
 get_env() { { grep -s "^$1=" "$ENV_FILE" || true; } | cut -d= -f2- | tr -d "'"; }
@@ -558,10 +558,11 @@ apply_thinking_env() {
 
 # --- Step 1: NVIDIA driver ---------------------------------------------------
 step_driver() {
-    gpu_needs_reboot && fail "The NVIDIA driver was updated but the old one is still loaded. Reboot the VM, then choose Repair."
+    gpu_needs_reboot && fail "New NVIDIA driver not loaded yet. Reboot the VM, then choose Repair."
     # Older installs lack the pve-gpu.sh guard against automatic driver updates; its driver step adds it.
     if has_cmd nvidia-smi && nvidia-smi &>/dev/null && [[ -f /etc/apt/apt.conf.d/51nvidia-no-auto-upgrade ]]; then
-        ok "GPU: $(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1)"
+        local g; g="$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1)" || true
+        ok "GPU: $g"
         return 0
     fi
     info "Checking the NVIDIA driver..."
@@ -579,7 +580,7 @@ step_driver() {
         if ask_yn "Reboot now?" y; then systemctl reboot; fi
         exit 0
     fi
-    [[ $rc -eq 0 ]] || fail "Driver install did not finish. Run setup-vm.sh in this VM and choose NVIDIA driver to see why."
+    [[ $rc -eq 0 ]] || fail "Driver install did not finish. To see why: setup-vm.sh > NVIDIA driver"
     nvidia-smi &>/dev/null || fail "Driver installed but nvidia-smi still fails. Reboot the VM and re-run."
 }
 
@@ -601,7 +602,7 @@ step_storage() {
         ok "Model storage: ${MODEL_DIR} (host drive, survives a VM rebuild)"
     else
         MODEL_DIR="${APP_DIR}/models/$(model_subdir "$HF_REPO")"
-        warn "The '${VIRTIOFS_TAG}' share is not available; the model would go on this VM's own disk."
+        warn "No '${VIRTIOFS_TAG}' share; the model would go on this VM's own disk"
         echo "  To use the host's big drive instead, run setup-vm.sh on the Proxmox host and choose Share a folder."
         ask_yn "Continue with the VM disk (${MODEL_DIR})?" n || fail "Stopped. Fix the share, then re-run."
     fi
@@ -609,7 +610,7 @@ step_storage() {
     local free_gb
     free_gb=$(df -BG --output=avail "$MODEL_DIR" | tail -n1 | tr -dc '0-9')
     if [[ ! -s "${MODEL_DIR}/${MODEL_FILE_NAME}" ]]; then
-        (( free_gb >= MIN_FREE_GB )) || fail "Only ${free_gb} GB free at ${MODEL_DIR}; the model needs about ${MIN_FREE_GB} GB."
+        (( free_gb >= MIN_FREE_GB )) || fail "${free_gb} GB free at ${MODEL_DIR}, the model needs ${MIN_FREE_GB} GB"
     fi
     MODEL_PATH="${MODEL_DIR}/${MODEL_FILE_NAME}"
 }
@@ -672,7 +673,7 @@ llama_source() {
 
 build_from_source() {
     local src="$APP_DIR/src"
-    warn "No prebuilt CUDA build matches this driver; building from source (10-20 minutes)."
+    warn "No prebuilt CUDA build for this driver; building from source (10-20 min)"
     export DEBIAN_FRONTEND=noninteractive
     steps 4 /var/log/setup-llama.log
     step "Installing build tools and CUDA" \
@@ -680,7 +681,7 @@ build_from_source() {
         || fail "Could not install the build tools or CUDA toolkit."
     step "Downloading the llama.cpp source" llama_source "$src" || fail "Could not download the llama.cpp source."
     step "Preparing the CUDA build" cmake -S "$src" -B "$src/build" -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release \
-        || fail "CUDA build setup failed. The CUDA toolkit in apt may not match this driver yet; try again after 'apt upgrade'."
+        || fail "CUDA build setup failed (toolkit vs driver). Retry after 'apt upgrade'."
     step "Building llama.cpp" cmake --build "$src/build" --config Release -j"$(nproc)" --target llama-server \
         || fail "Build failed. The last lines of its log are above."
     ln -sfn "$src/build/bin" "$APP_DIR/current"
@@ -703,7 +704,7 @@ step_llama() {
         return 0
     fi
     tag="${want:-$(latest_tag)}"
-    [[ -n "$tag" ]] || fail "Could not look up the latest llama.cpp release. Is GitHub reachable from the VM?"
+    [[ -n "$tag" ]] || fail "No latest llama.cpp release found; is GitHub reachable from the VM?"
     label="$(cuda_label)"
     local done_prebuilt=0
     if [[ -n "$label" ]]; then
@@ -715,7 +716,7 @@ step_llama() {
         ok "llama.cpp ${tag} installed (prebuilt CUDA ${label})."
     else
         build_from_source
-        verify_binary || fail "llama-server built but does not see the GPU. Check 'nvidia-smi' and reboot once."
+        verify_binary || fail "llama-server built but sees no GPU. Check 'nvidia-smi' and reboot once."
         ok "llama.cpp built from source."
     fi
     # Keep only the two newest prebuilt releases.
@@ -755,12 +756,12 @@ step_mmproj() {
     dest="$(dirname "$MODEL_PATH")/${file##*/}"
     have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
     if [[ "$have" != "$want" ]]; then
-        info "Downloading the vision file ${file##*/} (about $(( want / 1000000 )) MB) so the model can read images."
+        info "Downloading the image-reading file (about $(( want / 1000000 )) MB)"
         curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
             -o "$dest" "https://huggingface.co/${HF_REPO}/resolve/main/${file}" \
-            || fail "Vision file download failed. Re-run this step; it continues where it stopped."
+            || fail "Vision file download failed. Run again; it resumes where it stopped."
         have=$(stat -c %s "$dest")
-        [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Vision file size does not match Hugging Face. It was removed; re-run to download again."; }
+        [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Vision file size does not match Hugging Face; removed. Run again."; }
         chmod 644 "$dest"
     fi
     MMPROJ_PATH="$dest"
@@ -779,14 +780,15 @@ step_model() {
         warn "Could not confirm the file size with Hugging Face (offline or API busy)."
         if (( have > 0 )); then warn "A model file already exists; assuming it is complete."; return 0; fi
     fi
-    info "Downloading ${MODEL_FILE_NAME} (about $(( ${want:-22000000000} / 1000000000 )) GB). Resumes if interrupted."
+    local gbs=$(( ${want:-22000000000} / 1000000000 ))
+    info "Downloading ${MODEL_FILE_NAME} (about ${gbs} GB)"
     # -C - resumes a partial file; --retry survives flaky connections. No token needed (public repo).
     curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
         -o "$MODEL_PATH" "$url" || fail "Download failed. Re-run this step; it continues where it stopped."
     have=$(stat -c %s "$MODEL_PATH")
     if [[ -n "$want" && "$have" != "$want" ]]; then
         rm -f "$MODEL_PATH"
-        fail "Downloaded file size does not match Hugging Face. The file was removed; re-run to download again."
+        fail "Download size does not match Hugging Face; removed. Run again."
     fi
     chmod 644 "$MODEL_PATH"
     ok "Model downloaded and verified."
@@ -840,11 +842,11 @@ step_tune() {
     local prev_n prev_for prev_tps
     prev_n="$(get_env N_CPU_MOE)"; prev_for="$(get_env TUNED_FOR)"; prev_tps="$(get_env TOKENS_PER_SEC)"
     if [[ -n "$prev_n" && "$prev_for" == "${MODEL_FILE_NAME}:${CTX}" ]]; then
-        ok "GPU/RAM split already tuned: --n-cpu-moe ${prev_n} (~${prev_tps:-?} tokens/sec)"
+        ok "GPU/RAM split tuned: --n-cpu-moe ${prev_n} (~${prev_tps:-?} tokens/sec)"
         return 0
     fi
     systemctl stop "$SERVICE" 2>/dev/null || true
-    info "Finding the fastest GPU/RAM split that fits (each try loads the model; 5-15 minutes in total)..."
+    info "Finding the fastest GPU/RAM split that fits (5-15 minutes)..."
     : > "$TUNE_LOG"
     local n tps best_n="" best_tps=0 extra=0
     # First value that fits is usually fastest; two more tries guard against a
@@ -857,7 +859,7 @@ step_tune() {
         if (( tps > best_tps )); then best_n="$n"; best_tps="$tps"; fi
         extra=$((extra + 1)); (( extra >= 3 )) && break
     done
-    [[ -n "$best_n" ]] || fail "The model does not fit at any split. Try the smaller model: LLM_QUANT=UD-Q3_K_XL ... install. Details: ${TUNE_LOG}"
+    [[ -n "$best_n" ]] || fail "Fits no split; try LLM_QUANT=UD-Q3_K_XL (smaller). Log: ${TUNE_LOG}"
     set_env N_CPU_MOE "$best_n"
     set_env TOKENS_PER_SEC "$best_tps"
     set_env TUNED_FOR "${MODEL_FILE_NAME}:${CTX}"
@@ -929,15 +931,15 @@ step_vision() {
     want_for="${MMPROJ_PATH##*/}:${MODEL_FILE_NAME}:${CTX}:${n}:${IMAGE_MAX_TOKENS}"
     VISION="$(get_env VISION)"
     if [[ "$VISION" =~ ^(gpu|cpu)$ && "$(get_env VISION_FOR)" == "$want_for" ]]; then
-        ok "Image reading already checked: runs on the $( [[ $VISION == gpu ]] && echo GPU || echo CPU )."
+        ok "Image reading already checked: runs on the ${VISION^^}."
         return 0
     fi
     systemctl stop "$SERVICE" 2>/dev/null || true
-    info "Checking whether image reading also fits on the GPU (loads the model once more, 1-3 minutes)..."
+    info "Checking if image reading fits on the GPU too (1-3 minutes)..."
     if has_cmd python3 && try_vision_gpu "$n"; then
         VISION="gpu"; ok "Image reading runs on the GPU."
     else
-        VISION="cpu"; ok "Image reading runs on the CPU: the GPU is full with the model (images take a few seconds longer)."
+        VISION="cpu"; ok "Image reading runs on the CPU (GPU full); images take seconds longer"
         has_cmd python3 || echo "       python3 is missing, so the GPU could not be checked; the CPU is the safe choice."
     fi
     set_env VISION "$VISION"
@@ -1037,7 +1039,7 @@ run_test() {
             tool="$(jq -r '.choices[0].message.content // empty' 2>/dev/null <<<"$resp" || true)"
             if [[ "${tool,,}" == *red* ]]; then ok "Image reading works (on the ${VISION^^})."
             elif ! curl -sf --max-time 3 "$base/health" >/dev/null; then
-                warn "The server stopped while reading the image. Choose Repair to check the GPU again."
+                warn "The server stopped reading the image. Repair checks the GPU again."
             else warn "The image reply was unexpected: ${tool:-${resp:0:200}}"; fi
         fi
     fi
@@ -1102,7 +1104,7 @@ action_status_brief() {
 action_status() {
     is_installed || { info "Local LLM is not installed. Choose Install first."; return; }
     load_env
-    gpu_needs_reboot && warn "The NVIDIA driver was updated. Reboot the VM so the model can use the GPU again."
+    gpu_needs_reboot && warn "NVIDIA driver updated: reboot the VM so the model can use the GPU"
     action_status_brief
     echo -n "  Health   : "
     curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "(no response)"
@@ -1210,7 +1212,7 @@ switch_model() { # switch_model repo file label
         rm -f "$ENV_FILE.prev"
         ok "Switched to ${label}."
         if [[ "${LLM_CALLER:-}" != "hermes" ]]; then
-            info "If Hermes uses this model: on the Proxmox host run setup-hermes.sh and choose Models > Local model,"
+            info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local model,"
             echo "       so Hermes shows the new name and matches its image setting."
         fi
     else
@@ -1262,9 +1264,9 @@ custom_model() {
     out="$(fit_files "$repo")" || rc=$?
     case "$rc" in
         0) ;;
-        2) warn "No single-file GGUF models found in ${repo:-that repo} (or it is private / misspelt; use owner/name)."; return 0 ;;
+        2) warn "No single-file GGUF in ${repo:-that repo}; check owner/name"; return 0 ;;
         *) read -r _ vram ram <<< "$(head -n 1 <<< "$out")"
-           warn "None of the files in ${repo} fit this VM (${vram} GB GPU + ${ram} GB RAM)."; return 0 ;;
+           warn "Nothing in ${repo} fits this VM (${vram} GB GPU + ${ram} GB RAM)"; return 0 ;;
     esac
     read -r _ vram ram <<< "$(head -n 1 <<< "$out")"
     while IFS='|' read -r name gb rec; do
@@ -1371,7 +1373,7 @@ action_resume() {
         [[ "$(svc_state)" == failed ]] && break
         sleep 2
     done
-    fail "The model did not come back. If another app still holds GPU memory, stop it and choose Resume again (Status shows the log)."
+    fail "Model did not come back. Free GPU memory, then Resume (log: Status)"
 }
 
 # Webmin custom command: <id>.cmd holds the command, the title, then "user raw su order noshow usermin timeout clear format".
@@ -1399,14 +1401,14 @@ webmin_buttons() {
         "systemctl start ${SERVICE}; timeout 180 sh -c 'until ${health} >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: run Local LLM: status in a minute.'; ${gpu}" && changed=1 || true
     write_webmin_cmd "${WEBMIN_IDS[2]}" "Local LLM: status" \
         "echo Service: && systemctl is-active ${SERVICE}; ${gpu}; nvidia-smi --query-compute-apps=process_name,used_memory --format=csv" && changed=1 || true
-    if (( changed )); then ok "Webmin buttons ready: Tools > Custom Commands > Local LLM: pause / resume / status."
+    if (( changed )); then ok "Webmin buttons: Tools > Custom Commands > Local LLM: pause/resume/status"
     else ok "Webmin buttons already set (Tools > Custom Commands)."; fi
 }
 
 action_webmin() {
     require_root; is_installed || fail "Not installed yet. Choose Install first."
     if [[ ! -d /etc/webmin ]]; then
-        info "Webmin is not installed in this VM. Install it (setup-webmin.sh), then choose this again."
+        info "Webmin is not in this VM. Install it (setup-webmin.sh), then retry."
         return 0
     fi
     webmin_buttons
@@ -1441,7 +1443,7 @@ main_menu() {
     while true; do
         banner "Local LLM"
         if ! is_installed; then
-            info "Not installed. Runs Qwen3.6-35B-A3B on this GPU for Hermes (20-40 min, 22 GB download)."
+            info "Not installed. Runs Qwen3.6-35B-A3B for Hermes (20-40 min, 22 GB)"
             menu "Install"
             case "$CHOICE" in
                 Install) action_install ;;
@@ -1456,7 +1458,7 @@ main_menu() {
             activating) info "Starting · ${MODEL_LABEL}" ;;
             *)          warn "Not running (${st}) · ${MODEL_LABEL}. Choose Status to see why." ;;
         esac
-        gpu_needs_reboot && warn "The NVIDIA driver was updated. Reboot the VM so the model can use the GPU again."
+        gpu_needs_reboot && warn "NVIDIA driver updated: reboot the VM so the model can use the GPU"
         if [[ "$st" == active || "$st" == activating ]]; then
             menu "Status" "Pause" "Test" "Model" "Settings" "Update" "Repair" "Uninstall"
         else

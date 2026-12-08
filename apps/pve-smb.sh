@@ -397,7 +397,7 @@ autofix_cmd() {
 autofix_run() {
     local cmd
     if ! cmd=$(autofix_cmd); then
-        warn "None of SHARE_AUTOFIX_PATHS exist (${SHARE_AUTOFIX_PATHS}); nothing to fix."
+        warn "No SHARE_AUTOFIX_PATHS exist (${SHARE_AUTOFIX_PATHS}); nothing to fix"
         return 0
     fi
     eval "$cmd" 2>/dev/null || true
@@ -414,7 +414,7 @@ server_autofix_on() {
 EOF
     chmod 644 "$AUTOFIX_CRON"
     autofix_run
-    ok "Auto-fix on: every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS} (${AUTOFIX_CRON})."
+    ok "Auto-fix: every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS}"
 }
 
 server_autofix_off() {
@@ -522,7 +522,7 @@ GLOBAL_EOF
         chmod -R 2775 "$SHARE_PATH"
         apply_share_access "$SHARE_PATH"
 
-        ok "Permissions set on '$SHARE_PATH' (owner ${SHARE_OWNER}, group ${SAMBA_GROUP} + ACLs)."
+        ok "Permissions set on '$SHARE_PATH': ${SHARE_OWNER}, ${SAMBA_GROUP} + ACLs"
 
         # force user = root is the key line. Clients still authenticate as
         # '$SMB_USER', but every read/write executes as root — so anything

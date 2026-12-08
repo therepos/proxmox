@@ -290,7 +290,7 @@ host_require_agent() {
     command -v qm >/dev/null || fail "'qm' not found — is this really a Proxmox host?"
     qm status "$VMID" &>/dev/null || fail "VM ${VMID} does not exist on this host."
     qm guest cmd "$VMID" ping >/dev/null 2>&1 \
-        || fail "Guest agent not responding on VM ${VMID}. Is the VM running with agent enabled?"
+        || fail "Guest agent not answering on VM ${VMID}. Is it running, agent on?"
 }
 
 # Resolve the disk name in the VM config (honour DISK, else use boot order).
@@ -329,7 +329,7 @@ host_status() {
     echo "  Free space in the volume group (room to grow without resizing):"
     guest_run 30 "vgs 2>/dev/null || echo '      (no LVM volume group found)'" | sed 's/^/      /' || true
     echo ""
-    info "To enlarge the virtual disk and grow everything in one go, choose Expand."
+    info "To enlarge the disk and grow everything in one go, choose Expand."
     echo ""
 }
 
@@ -363,7 +363,7 @@ host_expand() {
     local result rc=0
     result="$(guest_run 240 "$GUEST_GROW")" || rc=$?
     if (( rc != 0 )); then
-        fail "In-guest growth failed (exit ${rc}). The disk was resized; to retry, choose Expand again."
+        fail "In-guest growth failed (exit ${rc}); disk resized. Retry: Expand"
     fi
     ok "[3/4] Guest storage extended."
 
@@ -415,7 +415,7 @@ vm_status() {
         if (( imgs <= active )); then
             ok "Stored matches active: nothing to prune."
         else
-            warn "$((imgs - active)) extra image(s): run 'docker image prune -a' to reclaim."
+            warn "$((imgs - active)) extra image(s): 'docker image prune -a' frees them"
         fi
     else
         section "3. DOCKER"
@@ -434,7 +434,7 @@ vm_status() {
         info "Choose Expand (in this VM) to claim it for the filesystem."
     else
         ok "No significant free space inside the VM — storage layout is healthy."
-        info "If the disk is full, enlarge it on the Proxmox host: run setup-vm.sh there and choose Expand VM disk."
+        info "Disk full? On the Proxmox host: setup-vm.sh > Expand VM disk"
     fi
     echo ""
 }

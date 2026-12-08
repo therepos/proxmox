@@ -158,7 +158,7 @@ select_iso() {
         isos+=("$name")
     done < <(pvesm list "$ISO_STORAGE" --content iso 2>/dev/null | awk 'NR>1 {print $1}')
 
-    [[ ${#isos[@]} -gt 0 ]] || fail "No ISOs found on storage '${ISO_STORAGE}'. Upload an Ubuntu ISO first (or set VM_ISO / ISO_STORAGE)."
+    [[ ${#isos[@]} -gt 0 ]] || fail "No ISOs on '${ISO_STORAGE}'. Upload an Ubuntu ISO or set VM_ISO."
 
     echo ""
     echo "  Available ISOs on '${ISO_STORAGE}':"
@@ -197,12 +197,12 @@ check_blacklist() {
         if grep -rqsE "blacklist[[:space:]]+${m}\b" /etc/modprobe.d/ 2>/dev/null; then
             ok "Host driver '${m}' is blacklisted."
         else
-            warn "Host driver '${m}' is NOT blacklisted. Add to /etc/modprobe.d/blacklist-gpu.conf:"
+            warn "'${m}' is NOT blacklisted. Add to /etc/modprobe.d/blacklist-gpu.conf:"
             warn "  blacklist ${m}"
             missing=1
         fi
         if lsmod | awk '{print $1}' | grep -qx "$m"; then
-            warn "Host driver '${m}' is currently LOADED (lsmod). It must not bind the GPU."
+            warn "Host driver '${m}' is LOADED (lsmod). It must not bind the GPU."
             missing=1
         fi
     done
@@ -221,7 +221,7 @@ check_iommu_group() {
         grp="$(basename "$(dirname "$(dirname "$d")")")"
         break
     done
-    [[ -n "$grp" ]] || fail "Could not resolve IOMMU group for ${dev} — is the GPU present and IOMMU active?"
+    [[ -n "$grp" ]] || fail "No IOMMU group for ${dev} — is the GPU present and IOMMU on?"
 
     local -a others=()
     for d in /sys/kernel/iommu_groups/${grp}/devices/*; do
@@ -234,14 +234,14 @@ check_iommu_group() {
         for d in /sys/kernel/iommu_groups/${grp}/devices/*; do
             warn "  $(basename "$d")  $(lspci -nns "$(basename "$d" | sed 's/^0000://')" 2>/dev/null | cut -d' ' -f2-)"
         done
-        fail "GPU is not isolated in its own IOMMU group — passthrough will not work reliably."
+        fail "GPU is not alone in its IOMMU group — passthrough will be unreliable."
     fi
     ok "GPU is isolated in IOMMU group ${grp}."
 }
 
 check_vmid_free() {
     if qm status "$VMID" &>/dev/null; then
-        fail "VMID ${VMID} is already in use. Choose another VMID or remove the existing VM."
+        fail "VMID ${VMID} is in use. Choose another VMID or remove that VM."
     fi
     ok "VMID ${VMID} is free."
 }
@@ -402,7 +402,7 @@ do_remove() {
         info "VM ${VMID} does not exist — nothing to remove."
         return 0
     fi
-    warn "This will STOP and DESTROY VM ${VMID} and its disks. This cannot be undone."
+    warn "This will STOP and DESTROY VM ${VMID} and its disks, for good."
     local ans="n"
     if [[ -r /dev/tty ]]; then
         read -rp "Type the VMID (${VMID}) to confirm removal: " ans </dev/tty || ans="n"

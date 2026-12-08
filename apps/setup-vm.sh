@@ -348,7 +348,7 @@ if is_proxmox_host; then
                     if ((has_gpu)); then
                         # Deliberately not offering a hard stop here: with a GPU
                         # attached that is exactly what wedges the device.
-                        fail "Not forcing a stop on a passthrough VM. Shut it down from inside the guest, then re-run."
+                        fail "No forced stop of a passthrough VM; shut it down in the guest, re-run"
                     fi
                     read -rp "  Force stop? [y/N]: " c </dev/tty
                     [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }

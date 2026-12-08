@@ -51,7 +51,7 @@ cleanup_old_install() {
   if [[ -f "$rc" ]] && grep -qE '^(gpu-setup|gpu-passthrough|pve-gpu.sh)\(\)' "$rc"; then
     sed -i -E '/^(gpu-setup|gpu-passthrough|pve-gpu.sh)\(\)/d' "$rc"; found=1
   fi
-  (( found )) && info "Removed the old GPU command. It is now in setup-pve.sh (host) and setup-vm.sh (VM)."
+  (( found )) && info "Removed the old GPU command; it is in setup-pve.sh and setup-vm.sh now"
   return 0
 }
 
@@ -1284,7 +1284,7 @@ mode_bind() {
   if [[ ${#vms_to_stop[@]} -gt 0 ]]; then
     echo
     warn "The following VM(s) must be stopped first: ${vms_to_stop[*]}"
-    info "PCI passthrough changes require a full VM stop+start (a guest reboot won't work)."
+    info "PCI passthrough changes need a full VM stop+start, not a guest reboot."
     info "VMs will be automatically restarted after changes are applied."
     echo
     if prompt_yn "Stop VM(s) ${vms_to_stop[*]}, apply changes, and restart?"; then
@@ -1350,7 +1350,7 @@ mode_bind() {
     info "Restarting VM $target with GPU passthrough..."
     start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
   else
-    info "GPU passthrough requires starting the VM from Proxmox (not from inside the guest)."
+    info "GPU passthrough needs the VM started from Proxmox, not from the guest."
     echo
     if prompt_yn "Start VM $target now?"; then
       start_vm_with_wait "$target"
@@ -1558,7 +1558,7 @@ check_glibc_compat() {
     if [[ "$(printf '%s\n2.36\n' "$glibc_ver" | sort -V | head -1)" == "2.36" ]]; then
       # Too old for this system's glibc. The self-healing installer handles the
       # fix automatically (newer branch / PPA escalation); no user action needed.
-      info "Branch ${BRANCH:-current} needs libraries newer than this system provides (glibc ${glibc_ver})."
+      info "Branch ${BRANCH:-current} needs newer libraries (glibc ${glibc_ver})."
       return 1
     fi
   fi
@@ -1641,7 +1641,7 @@ detect_installed_branch() {
 enable_graphics_ppa() {
   apt_install_if_missing add-apt-repository software-properties-common 2>/dev/null || true
   add-apt-repository -y ppa:graphics-drivers/ppa > /dev/null 2>&1 \
-    || warn "Could not add the graphics-drivers PPA (continuing with existing sources)."
+    || warn "Could not add the graphics-drivers PPA; using the existing sources."
   apt-get update -qq || true
 }
 
@@ -1716,7 +1716,7 @@ install_driver_selfhealing() {
 
     # Current sources exhausted. Escalate to the PPA once for newer branches.
     if [[ $ppa_tried -eq 0 && -z "${NVIDIA_DRIVER_VERSION:-}" ]]; then
-      info "No compatible driver in the current sources — checking the graphics-drivers PPA..."
+      info "No compatible driver here — checking the graphics-drivers PPA..."
       enable_graphics_ppa
       ppa_tried=1
       continue
@@ -1734,7 +1734,7 @@ install_driver_selfhealing() {
 maybe_offer_reboot() {
   echo ""
   if [[ "$NONINTERACTIVE" == "1" ]]; then
-    info "A reboot is required to finish. Automation will handle it (exit code 10)."
+    info "A reboot is required to finish; the caller handles it (exit code 10)."
     return 0
   fi
   if prompt_yn "Reboot now to finish? (recommended)" y; then
@@ -1787,7 +1787,7 @@ mode_driver_install() {
     say "NVIDIA driver already installed and verified (version: ${CURRENT_DRIVER}, profile: ${GPU_PROFILE}). Skipping driver install."
   else
     if has_cmd nvidia-smi && nvidia-smi &>/dev/null; then
-      warn "nvidia-smi works but the ${GPU_PROFILE} graphics stack failed verification — repairing."
+      warn "nvidia-smi works, but the ${GPU_PROFILE} stack failed — repairing."
     fi
     info "Installing NVIDIA driver (${GPU_PROFILE} profile)..."
     apt-get update -qq
@@ -1951,14 +1951,14 @@ mode_driver_update() {
 
   if [[ -n "$newest" && "$newest" -gt "$cur_branch" ]]; then
     # A newer branch exists → clean cross-branch switch (purge old, install new).
-    info "Newer driver branch available: ${newest} (currently ${cur_branch}). Updating..."
+    info "Newer driver branch: ${newest} (now ${cur_branch}). Updating..."
     purge_nvidia_packages
     install_driver_selfhealing
     say "Updated to ${DRIVER_PKG}."
     NEEDS_REBOOT=true
   else
     # Already on the newest branch → look for an in-branch point-release update.
-    info "Already on the newest branch (${cur_branch}). Checking for point updates..."
+    info "On the newest branch (${cur_branch}). Checking for point updates..."
     local pkgs
     read -r -a pkgs <<<"$(profile_packages "$GPU_PROFILE" "$cur_branch")"
     if apt-get -s install --only-upgrade "${pkgs[@]}" 2>/dev/null | grep -qE '^Inst '; then

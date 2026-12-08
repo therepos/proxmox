@@ -321,7 +321,7 @@ load_env "$MAIL_CONF"
 GH_REPO="${GH_REPO:-$GH_REPO_DEFAULT}"
 BK_REPO="${BK_REPO:-$BK_REPO_DEFAULT}"
 if [[ "${BK_REPO,,}" == "${GH_REPO,,}" ]]; then   # stacks clone GH_REPO, so backups there snowball in size
-  warn "Backups were set to go to ${GH_REPO} (the compose repo); switching to ${BK_REPO_DEFAULT}"
+  warn "Backups went to ${GH_REPO} (the compose repo); now ${BK_REPO_DEFAULT}"
   BK_REPO="$BK_REPO_DEFAULT"
   if [[ -f "$CONF_DIR/github.env" ]]; then
     sed -i '/^BK_REPO=/d' "$CONF_DIR/github.env" && echo "BK_REPO=$BK_REPO" >>"$CONF_DIR/github.env"
@@ -843,7 +843,7 @@ need_pat(){ # ensure a working PAT is stored; re-ask if the stored one stopped w
 
 need_token(){ # ensure a working Portainer API token is stored
   if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then return; fi
-  have_tty || fail "Portainer API token missing or invalid; run portainer-setup interactively"
+  have_tty || fail "Portainer API token missing or bad; run setup-portainer in a terminal"
   local u p t
   while true; do
     u="$(ask 'Portainer username' admin)"; p="$(ask_secret 'Portainer password')"
@@ -929,7 +929,7 @@ restore_app_data(){ # restore_app_data <stack...>
   local body app rc restored=0 skipped=()
   body="$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null)" || body=""
   if [[ -z "$body" ]]; then
-    warn "App data backups are not available yet (setup-backup.sh); apps start with empty data"
+    warn "No app data backups yet (setup-backup.sh); apps start with empty data"
     return 0
   fi
   for app in "$@"; do
@@ -955,7 +955,7 @@ flow_restore(){ # flow_restore settings|all; Portainer must be freshly started (
   cur="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["current"])' "$meta")"
   info "Latest backup: ${created}"
   if [[ "$ver" != "?" ]] && [[ "$(printf '%s\n%s\n' "$ver" "$cur" | sort -V | head -1)" != "$ver" ]]; then
-    warn "Backup is from Portainer ${ver}; this is ${cur} (older). Run Update first if restore fails."
+    warn "Backup is from Portainer ${ver}, newer than ${cur}: Update if it fails"
   fi
   while true; do
     pw="$(ask_secret 'Backup password')"
@@ -1102,7 +1102,8 @@ do_uninstall(){
   docker volume rm portainer_data >/dev/null 2>&1 || true
   docker images --format '{{.Repository}}:{{.Tag}}' | grep -i '^portainer/portainer-ce:' | xargs -r docker rmi -f >/dev/null 2>&1 || true
   rm -rf "$CONF_DIR" "$STATE_DIR" "$SELF_PATH"
-  ok "Uninstalled Portainer (container, volume, images, stored PAT/token/password). Alert email settings kept: $MAIL_CONF"
+  ok "Uninstalled Portainer (container, volume, images, saved secrets)"
+  info "Alert email settings kept: $MAIL_CONF"
 }
 
 usage(){
