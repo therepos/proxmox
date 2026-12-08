@@ -65,8 +65,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   and `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move a highlight (reverse video,
   `>` without colours) that starts on the last choice and is redrawn in place; Space picks the highlighted row and
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
-  does nothing. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead, so in a
-  checklist Space toggles the highlighted item and Enter finishes; there the highlight starts on row 1 when there is
+  does nothing. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
+  highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
+  and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; there the highlight starts on row 1 when there is
   no last choice, so Space works at once. `MENU_MULTI=1` on the line before `menu` lets Shift+Up/Down extend the
   highlight to a range (every row in it highlighted, `>` on each without colours); Space on a range sets
   `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
