@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Run by setup-hermes.sh, menu option "Google". Not run directly.
-"""Gmail for extra Google accounts (one sign-in per person). Never prints secrets.
+"""Gmail (and optionally Contacts) for extra Google accounts (one sign-in per person). Never prints secrets.
 
   hermes-google accounts                          connected account names, one per line
   hermes-google status   --account N              one line: CONNECTED <email> / NOT_CONNECTED / EXPIRED / NO_CLIENT / ERROR ...
-  hermes-google auth-url --account N              sign-in link (the browser ends on http://localhost:1/...)
+  hermes-google auth-url --account N [--contacts] sign-in link (the browser ends on http://localhost:1/...)
   hermes-google exchange --account N              redirected address on stdin; saves the sign-in
   hermes-google remove   --account N              forget the sign-in
   hermes-google install-skill                     (re)write the gmail-accounts skill for Hermes
@@ -18,9 +18,11 @@
   hermes-google rules    --account N              the person's approved sorting rules (JSON)
   hermes-google rules-set --account N             save rules (JSON on stdin) once the owner has approved them
   hermes-google organize --account N [--max 300] [--yes] [--explain]   sort inbox mail by the saved rules
+  hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
 
 Account "you" is the owner's own Gmail through the existing google-workspace sign-in (no second sign-in).
 Without --yes, archive/trash/label/organize only report what they would change.
+--contacts also asks for Contacts (read and write); Gmail is then optional. Account "you" reads contacts only.
 Rules: {"match": "first", "sweep": false, "rules": [{"labels": ["@Bank"], "from": ["dbs.com"], "archive": false}, ...]}
   from: sender domains or addresses (subdomains match); from_has: text anywhere in the From line (from_has_all:
   every text); subject: words (subject_not: none of these words);
@@ -52,9 +54,13 @@ ACCOUNTS = os.path.join(DATA, "google_accounts")
 SKILL = os.path.join(DATA, "skills", "productivity", "gmail-accounts", "SKILL.md")
 REDIRECT = "http://localhost:1"
 SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts"
+EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
 AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me/"
+PEOPLE = "https://people.googleapis.com/v1/"
+USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
 NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 
@@ -224,10 +230,12 @@ def cmd_auth_url(a):
     c = client()
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(16)
-    _save(_path(a.account, "pending"), {"state": state, "verifier": verifier, "at": time.time()})
+    _save(_path(a.account, "pending"), {"state": state, "verifier": verifier, "at": time.time(),
+                                        "contacts": bool(a.contacts)})
+    scope = " ".join([SCOPE] + ([CONTACTS_SCOPE, EMAIL_SCOPE] if a.contacts else []))
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     print(AUTH + "?" + urllib.parse.urlencode({
-        "client_id": c["client_id"], "redirect_uri": REDIRECT, "response_type": "code", "scope": SCOPE,
+        "client_id": c["client_id"], "redirect_uri": REDIRECT, "response_type": "code", "scope": scope,
         "access_type": "offline", "prompt": "consent select_account", "state": state,
         "code_challenge": challenge, "code_challenge_method": "S256"}))
 
@@ -250,10 +258,19 @@ def cmd_exchange(a):
                               "grant_type": "authorization_code"}, form=True)
     if "refresh_token" not in r:
         raise Fail("Google gave no lasting sign-in; remove Hermes at myaccount.google.com/permissions and retry")
-    if SCOPE not in r.get("scope", ""):
+    granted = r.get("scope", "").split()
+    contacts = CONTACTS_SCOPE in granted
+    if pend.get("contacts") and not contacts:
+        raise Fail("Contacts access was not ticked; sign in again and tick every box")
+    if SCOPE not in granted and not contacts:
         raise Fail("Gmail access was not ticked; sign in again and tick every box")
-    email = _http("GET", GMAIL + "profile", headers={"Authorization": f"Bearer {r['access_token']}"})["emailAddress"]
-    _save(_path(a.account, "json"), {"refresh_token": r["refresh_token"], "email": email, "connected": int(time.time())})
+    auth = {"Authorization": f"Bearer {r['access_token']}"}
+    if SCOPE in granted:
+        email = _http("GET", GMAIL + "profile", headers=auth)["emailAddress"]
+    else:
+        email = _http("GET", USERINFO, headers=auth).get("email", "")
+    _save(_path(a.account, "json"), {"refresh_token": r["refresh_token"], "email": email,
+                                     "gmail": SCOPE in granted, "contacts": contacts, "connected": int(time.time())})
     os.remove(_path(a.account, "pending"))
     print(f"CONNECTED {email}")
 
@@ -492,6 +509,44 @@ def cmd_organize(a):
     print(f"Gmail ({a.account}): Organised {sorted_n} new emails.")
 
 
+# --- Contacts ------------------------------------------------------------------
+FIELDS = "names,emailAddresses,phoneNumbers"
+
+
+def _people(name, method, path, data=None):
+    try:
+        return _http(method, PEOPLE + path, data, {"Authorization": f"Bearer {access_token(name)}"})
+    except Fail as e:
+        if "HTTP 403" in str(e) and "scope" in str(e).lower():
+            raise Fail(f"{name} was connected without Contacts; Connect account again and answer y to contacts")
+        raise
+
+
+def _row(p):
+    n = (p.get("names") or [{}])[0].get("displayName", "(no name)")
+    em = ", ".join(x.get("value", "") for x in p.get("emailAddresses", []))
+    ph = ", ".join(x.get("value", "") for x in p.get("phoneNumbers", []))
+    return f"{n[:35]:35}  {em[:45]:45}  {ph}"
+
+
+def cmd_contacts(a):
+    if a.query:
+        _people(a.account, "GET", "people:searchContacts?" + urllib.parse.urlencode({"query": "", "readMask": FIELDS}))
+        time.sleep(1)  # Google asks for a warm-up search before real ones
+        r = _people(a.account, "GET", "people:searchContacts?" + urllib.parse.urlencode(
+            {"query": a.query, "readMask": FIELDS, "pageSize": min(30, a.max)}))
+        found = [x["person"] for x in r.get("results", [])]
+        for p in found:
+            print(_row(p))
+        print(f"({len(found)} match: {a.query})")
+        return
+    r = _people(a.account, "GET", "people/me/connections?" + urllib.parse.urlencode(
+        {"personFields": FIELDS, "pageSize": min(1000, a.max), "sortOrder": "FIRST_NAME_ASCENDING"}))
+    for p in r.get("connections", []):
+        print(_row(p))
+    print(f"({len(r.get('connections', []))} shown of {r.get('totalPeople', r.get('totalItems', 0))} contacts)")
+
+
 # --- skill for Hermes ----------------------------------------------------------
 SKILL_TEXT = """---
 name: gmail-accounts
@@ -525,6 +580,9 @@ Rules:
    asked by name.
 3. Work in batches (`--limit 500`, the default) and report what changed after each one.
 4. Nothing here deletes permanently; mail in Trash comes back with "Move to inbox" for 30 days.
+
+Contacts: accounts connected with contacts (the menu asks) can be read with
+`python /opt/data/bin/hermes-google contacts --account <name> [--query "tan"] [--max 25]`; `you` reads contacts only.
 
 Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
 propose one search per group with its count, and apply only the groups the owner approves.
@@ -565,8 +623,11 @@ def main(argv):
     for n in simple:
         sub.add_parser(n)
     for n in named:
-        sub.add_parser(n).add_argument("--account", required=True)
-    for n, req in (("count", True), ("search", True), ("senders", False)):
+        s = sub.add_parser(n)
+        s.add_argument("--account", required=True)
+        if n == "auth-url":
+            s.add_argument("--contacts", action="store_true")
+    for n, req in (("count", True), ("search", True), ("senders", False), ("contacts", False)):
         s = sub.add_parser(n)
         s.add_argument("--account", required=True)
         s.add_argument("--query", required=req, default="")
@@ -589,7 +650,8 @@ def main(argv):
     a = p.parse_args(argv)
     funcs = {**simple, **named, "count": cmd_count, "search": cmd_search, "senders": cmd_senders,
              "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label, "rules": cmd_rules,
-             "rules-set": cmd_rules_set, "organize": cmd_organize}
+             "rules-set": cmd_rules_set, "organize": cmd_organize,
+             "contacts": cmd_contacts}
     try:
         funcs[a.cmd](a)
     except Fail as e:
