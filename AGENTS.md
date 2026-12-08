@@ -46,7 +46,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   `steps` = progress of long installs). Never edit inside the
   markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
-- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces.
+- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
+  is one line of at most 72 characters after the tag: a summary, not a list of items (`USB drive: 5 items saved,
+  5.0 MB new`); details go to History, a log or a `Full report` option.
 - Colours are the 16 standard terminal colours, the same as therepos/windows: banner Cyan, `[INFO]` Gray, `[WARN]`
   Yellow, `[FAIL]` Red, `[ OK ]` Green, rules and dimmed options DarkGray.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
