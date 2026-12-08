@@ -90,8 +90,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   Its Back exits 20; the caller then runs `menu_back` (menu block) and shows its own menu, so it acts like a Back
   choice (no `1 Menu  0 Exit` stop) (`hermes-llm.sh`, `hermes-sandbox.sh`).
   When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`,
-  so the result is the last thing on screen. An action that returns to a screen with another title (Set up, Add
-  destination, Remove destination in `setup-backup.sh`) calls `menu_pause` after its output for the same stop.
+  so the result is the last thing on screen. An action that returns to a screen with another title (setting up the
+  first destination, Add destination, Remove destination in `setup-backup.sh`) calls `menu_pause` after its output
+  for the same stop.
   A banner inside an action is a plain heading.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
@@ -144,8 +145,9 @@ mounts), and copies host settings without keys into `/mnt/sec/apps/proxmox`. Con
 copy, or stopped when one runs a database image.
 Each destination is its own backup job, opened from the main menu (`USB drive`, `OneDrive`; a missing one shows as
 `Add destination`) with Source, Schedule, Retention, Back up now (OneDrive also Reconnect) and Remove destination,
-stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Set up picks one destination,
-opens its Source with nothing chosen (no recommended selection), runs the first backup and schedules nothing.
+stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up, the main menu
+offers USB drive, OneDrive and Guide; choosing one sets it up: connect, password, its Source with nothing chosen (no
+recommended selection) and the first backup, with nothing scheduled.
 Source is the checklist (over 30 items group the apps in ranges): new app folders are backed up, new media folders are
 not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks anything.
 Schedule is Every day or Every week (Sunday) at a time, When plugged in (USB drive only) or Off; a daily or weekly one
