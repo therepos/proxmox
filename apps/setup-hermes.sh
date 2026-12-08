@@ -103,15 +103,17 @@ step() {
 }
 # <<< steps
 # >>> menu
-declare -gA _MENU_LAST=()
+declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
-_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=()
 # A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
 # MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
 if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
 unset MENU_ROW MENU_FROM
 # After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 _menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
 # On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
@@ -127,7 +129,8 @@ _menu_row() {
   # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
   IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
 }
-# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, ESC for other escape keys
+# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, SUP/SDOWN with Shift,
+# ESC for other escape keys
 _menu_read() {
   local -n _k="$1"; local _r _s
   IFS= read -rsn1 _k </dev/tty || exit 0
@@ -137,7 +140,7 @@ _menu_read() {
   [[ "$_s" == "[" || "$_s" == O ]] || return 0
   # Read to the sequence's final byte only, so a held arrow key moves once per repeat
   while IFS= read -rsn1 -t 0.05 _r </dev/tty; do _s+="$_r"; [[ "$_s" == O? || "$_r" == [@-~] ]] && break; done
-  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; esac
+  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
@@ -177,11 +180,13 @@ _menu_banner() {
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
 }
-# Option rows down to the prompt: _menu_draw <highlighted row> <row Enter picks> <name width> <range> <eol> <option>...
-# (rows count from 1, 0 = none). _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
+# Option rows down to the prompt: _menu_draw <highlighted row> <range anchor> <row Enter picks> <name width>
+# <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
+# _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" p="$2" w="$3" range="$4" eol="$5" i=0 o name desc lead on kc nc pk="" cols v
-  shift 5
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead on kc nc pk="" cols v lo hi
+  shift 6
+  lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) || p="$cur"
   (( p )) && pk=" [${_MENU_KEYS:p-1:1}]"
   cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
@@ -189,7 +194,7 @@ _menu_draw() {
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
     lead="  "; on=""; kc="$_MK"; nc="$_CH"; [[ "$name" == Back ]] && { kc="$_MX"; nc="$_CD"; }
-    if (( i == cur )); then if [[ -n "$_MK" ]]; then on=$'\033[7m'; else lead="> "; fi; fi
+    if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then on=$'\033[7m'; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc$on")" "$nc$on"
     if [[ -n "$desc" ]]; then printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; else printf '%s' "$name"; fi
     printf '%s%s\n' "$_C0" "$eol"
@@ -200,50 +205,66 @@ _menu_draw() {
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
 }
 # MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
-# while Space picks the highlighted row.
+# while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
 menu() {
-  local o i=0 w=0 n=$# k cur=0 dflt=0 pick=0 range
-  local title="$_MENU_TITLE" keys="$_MENU_KEYS" last="${_MENU_LAST[$_MENU_TITLE]:-}"
+  local o i=0 w=0 n=$# k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
+  local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
+  last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
   (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
+    [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
   done
-  MENU_DEFAULT=""
+  MENU_DEFAULT=""; MENU_MULTI=""
+  # A range picked last time stays highlighted when the caller shows the menu again
+  [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
   # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
   (( cur || ! dflt )) || cur=1
   if (( n <= 9 )); then range="0-$n"
   elif (( n == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:n-1:1}"; fi
   echo ""
-  _menu_draw "$cur" "$dflt" "$w" "$range" "" "$@"
+  _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" "" "$@"
   while (( ! pick )); do
     _menu_read k
+    # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
+    [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
     case "$k" in
-      "")  pick=$(( dflt ? dflt : cur )) ;;
-      " ") pick=$cur ;;
+      "")  pick=$(( dflt ? dflt : cur )); (( dflt || ! anc )) || rng=1 ;;
+      " ") pick=$cur; (( ! anc )) || rng=1 ;;
       0)   echo 0; exit 0 ;;
-      UP|DOWN)
-        if [[ "$k" == UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
-        (( i != cur )) || continue
-        cur=$i
+      UP|DOWN|SUP|SDOWN)
+        if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
+        o=$anc
+        if [[ "$k" == S* ]]; then (( anc || i == cur )) || anc=$cur; else anc=0; fi
+        (( i != cur || anc != o )) || continue
+        cur=$i; (( anc != cur )) || anc=0
         # In place on the terminal (not into a log); otherwise the rows again below
         if _menu_tty; then
-          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$dflt" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
-        else echo ""; _menu_draw "$cur" "$dflt" "$w" "$range" "" "$@"; fi ;;
+          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
+        else echo ""; _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" "" "$@"; fi ;;
       *)
         k="${k,,}"; o="${keys%%"$k"*}"
         if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); fi ;;
     esac
   done
+  if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
+    echo ""; _menu_drain
+    MENU_RANGE=()
+    for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
+    o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
+    CHOICE="__RANGE__"; _MENU_BACK=1; return 0
+  fi
+  unset '_MENU_ANCHOR[$key]'
   echo "${keys:pick-1:1}"
   _menu_drain
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
-  _MENU_LAST[$title]="$CHOICE"
+  _MENU_LAST[$key]="$CHOICE"
   _MENU_FROM="$title"; _MENU_PENDING=1; _MENU_FIRST=1
   _menu_clear
   _MENU_TITLE="${title:+$title > }$CHOICE"

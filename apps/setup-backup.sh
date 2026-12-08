@@ -5,12 +5,12 @@
 # =============================================================================
 # Usage:
 #   setup-backup                   Interactive menu (on the machine that holds the data: the PVE host, or a VM)
-#   setup-backup run               Back up now (what the nightly timer runs)
-#   setup-backup run usb           Back up to the USB drive only (runs when the drive is plugged in)
+#   setup-backup run               Back up to every destination now
+#   setup-backup run usb|onedrive  Back up to one destination (what its schedule and plugging in the drive run)
 #   setup-backup restore <app>     Restore one app's data: exit 0 restored, 3 no backup, other failure
 #
 # Stored on this machine (root only, mode 600):
-#   /etc/setup-backup/backup.env   Backup password, GitHub token, time, destinations and what to back up
+#   /etc/setup-backup/backup.env   Backup password, GitHub token, destinations and each one's source, schedule, retention
 #   /etc/setup-backup/rclone.conf  OneDrive sign-in
 #   /etc/homelab/mail.env          Alert email settings (shared with setup-portainer.sh)
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
@@ -30,7 +30,8 @@ USB_MNT="${USB_MNT:-/mnt/backup}"
 FSTAB="${FSTAB:-/etc/fstab}"
 REPO_NAME="proxmox"
 SNAP_HOST="proxmox"            # fixed, so a rebuilt VM finds its old snapshots
-BACKUP_TIME_DEFAULT="03:00"
+TIME_DEFAULT="03:00"           # a new schedule's time when none is in use
+RETAIN_DEFAULT="7 4 12 3"      # daily, weekly, monthly, yearly copies kept
 UNIT="setup-backup"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
 PLUG_RULE="${PLUG_RULE:-/etc/udev/rules.d/99-setup-backup.rules}"
@@ -74,15 +75,17 @@ row() {
 }
 # <<< admonition
 # >>> menu
-declare -gA _MENU_LAST=()
+declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
-_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=()
 # A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
 # MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
 if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
 unset MENU_ROW MENU_FROM
 # After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 _menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
 # On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
@@ -98,7 +101,8 @@ _menu_row() {
   # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
   IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
 }
-# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, ESC for other escape keys
+# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, SUP/SDOWN with Shift,
+# ESC for other escape keys
 _menu_read() {
   local -n _k="$1"; local _r _s
   IFS= read -rsn1 _k </dev/tty || exit 0
@@ -108,7 +112,7 @@ _menu_read() {
   [[ "$_s" == "[" || "$_s" == O ]] || return 0
   # Read to the sequence's final byte only, so a held arrow key moves once per repeat
   while IFS= read -rsn1 -t 0.05 _r </dev/tty; do _s+="$_r"; [[ "$_s" == O? || "$_r" == [@-~] ]] && break; done
-  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; esac
+  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
@@ -148,11 +152,13 @@ _menu_banner() {
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
 }
-# Option rows down to the prompt: _menu_draw <highlighted row> <row Enter picks> <name width> <range> <eol> <option>...
-# (rows count from 1, 0 = none). _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
+# Option rows down to the prompt: _menu_draw <highlighted row> <range anchor> <row Enter picks> <name width>
+# <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
+# _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" p="$2" w="$3" range="$4" eol="$5" i=0 o name desc lead on kc nc pk="" cols v
-  shift 5
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead on kc nc pk="" cols v lo hi
+  shift 6
+  lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) || p="$cur"
   (( p )) && pk=" [${_MENU_KEYS:p-1:1}]"
   cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
@@ -160,7 +166,7 @@ _menu_draw() {
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
     lead="  "; on=""; kc="$_MK"; nc="$_CH"; [[ "$name" == Back ]] && { kc="$_MX"; nc="$_CD"; }
-    if (( i == cur )); then if [[ -n "$_MK" ]]; then on=$'\033[7m'; else lead="> "; fi; fi
+    if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then on=$'\033[7m'; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc$on")" "$nc$on"
     if [[ -n "$desc" ]]; then printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; else printf '%s' "$name"; fi
     printf '%s%s\n' "$_C0" "$eol"
@@ -171,50 +177,66 @@ _menu_draw() {
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
 }
 # MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
-# while Space picks the highlighted row.
+# while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
 menu() {
-  local o i=0 w=0 n=$# k cur=0 dflt=0 pick=0 range
-  local title="$_MENU_TITLE" keys="$_MENU_KEYS" last="${_MENU_LAST[$_MENU_TITLE]:-}"
+  local o i=0 w=0 n=$# k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
+  local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
+  last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
   (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
+    [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
   done
-  MENU_DEFAULT=""
+  MENU_DEFAULT=""; MENU_MULTI=""
+  # A range picked last time stays highlighted when the caller shows the menu again
+  [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
   # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
   (( cur || ! dflt )) || cur=1
   if (( n <= 9 )); then range="0-$n"
   elif (( n == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:n-1:1}"; fi
   echo ""
-  _menu_draw "$cur" "$dflt" "$w" "$range" "" "$@"
+  _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" "" "$@"
   while (( ! pick )); do
     _menu_read k
+    # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
+    [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
     case "$k" in
-      "")  pick=$(( dflt ? dflt : cur )) ;;
-      " ") pick=$cur ;;
+      "")  pick=$(( dflt ? dflt : cur )); (( dflt || ! anc )) || rng=1 ;;
+      " ") pick=$cur; (( ! anc )) || rng=1 ;;
       0)   echo 0; exit 0 ;;
-      UP|DOWN)
-        if [[ "$k" == UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
-        (( i != cur )) || continue
-        cur=$i
+      UP|DOWN|SUP|SDOWN)
+        if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
+        o=$anc
+        if [[ "$k" == S* ]]; then (( anc || i == cur )) || anc=$cur; else anc=0; fi
+        (( i != cur || anc != o )) || continue
+        cur=$i; (( anc != cur )) || anc=0
         # In place on the terminal (not into a log); otherwise the rows again below
         if _menu_tty; then
-          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$dflt" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
-        else echo ""; _menu_draw "$cur" "$dflt" "$w" "$range" "" "$@"; fi ;;
+          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
+        else echo ""; _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" "" "$@"; fi ;;
       *)
         k="${k,,}"; o="${keys%%"$k"*}"
         if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); fi ;;
     esac
   done
+  if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
+    echo ""; _menu_drain
+    MENU_RANGE=()
+    for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
+    o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
+    CHOICE="__RANGE__"; _MENU_BACK=1; return 0
+  fi
+  unset '_MENU_ANCHOR[$key]'
   echo "${keys:pick-1:1}"
   _menu_drain
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
-  _MENU_LAST[$title]="$CHOICE"
+  _MENU_LAST[$key]="$CHOICE"
   _MENU_FROM="$title"; _MENU_PENDING=1; _MENU_FIRST=1
   _menu_clear
   _MENU_TITLE="${title:+$title > }$CHOICE"
@@ -599,6 +621,14 @@ def reachable(dest):
         if not os.path.isdir(repo(dest)): raise Fail("USB drive not connected")
     restic(dest, "cat", "config")
 
+def retain(dest):
+    """Copies to keep: daily, weekly, monthly, yearly (RETAIN_<dest>)."""
+    v = (E.get(f"RETAIN_{dest}") or "").split()
+    return v if len(v) == 4 and all(x.isdigit() for x in v) and any(int(x) for x in v) else ["7", "4", "12", "3"]
+
+def keep_args(vals):
+    return [a for k, v in zip(("daily", "weekly", "monthly", "yearly"), vals) if int(v) for a in (f"--keep-{k}", str(int(v)))]
+
 def line(action, mb, detail): return f"{action:<8} {mb:.1f} MB  {detail}"
 
 def backup_dest(dest):
@@ -606,7 +636,7 @@ def backup_dest(dest):
     restic(dest, "unlock", check=False)
     snaps = json.loads(restic(dest, "snapshots", "--json").stdout or "[]")
     seen = set(p for s in snaps for p in s.get("paths", []))
-    added = 0; marks = []; errors = []; empty = []
+    added = total = 0; marks = []; errors = []; empty = []
     its = items(dest)
     apps = [p for n, p in its if p.startswith(APPS.rstrip("/") + "/")]
     if not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
@@ -624,16 +654,20 @@ def backup_dest(dest):
         finally:
             resume(frozen, mode)
         if rc == 3: errors.append(f"{name}: some files could not be read (rest saved)")
-        added += s.get("data_added", 0)
+        added += s.get("data_added", 0); total += s.get("total_bytes_processed", 0)
         if path not in seen: marks.append("+" + name)
         elif s.get("files_new", 0) or s.get("files_changed", 0): marks.append("~" + name)
-    keep = ["--host", E["SNAP_HOST"], "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "12", "--keep-yearly", "3"]
-    if datetime.date.today().isoweekday() == 7 or E.get("PRUNE") == "1": keep.append("--prune")
-    try: restic(dest, "forget", *keep)
+    keep = ["--host", E["SNAP_HOST"], *keep_args(retain(dest))]
+    prune = E.get("PRUNE") == "1" or time.time() - state().get(f"pruned_{dest}", 0) > 6.5 * 86400   # weekly
+    if prune: keep.append("--prune")
+    try:
+        restic(dest, "forget", *keep)
+        if prune: save_state(**{f"pruned_{dest}": time.time()})
     except Fail as e: errors.append(f"cleanup: {e}")
     detail = " ".join(marks) or "No changes"
     if empty: detail += f" (empty, skipped: {' '.join(empty)})"
     if errors: raise Fail("; ".join(errors) + (f" (saved: {detail})" if marks else ""))
+    save_state(**{f"{dest}_bytes": total})
     return added / 1e6, detail
 
 def usb_present():
@@ -663,46 +697,57 @@ def verify(dest):
 
 def a_run(only=""):
     host = os.uname().nodename
+    nightly = E.get("NIGHTLY") == "1"                         # a schedule or the plug-in started it
     plugged = only == "usb" and E.get("PLUGGED") == "1"     # started by plugging the drive in
+    usb_sched = (E.get("SCHEDULE_usb") or "off").split()[0]
+    if only and only not in dests():
+        if not nightly: info(f"{LABEL.get(only, only)} is not set up")
+        return
     ds = [d for d in dests() if not only or d == only]
     if not ds: raise Fail("No backup destination set up")
-    if plugged and time.time() - state().get("usb_last_ok", 0) < 3600: return
-    if datetime.date.today().isoweekday() == 7 and E.get("NIGHTLY") == "1" and not only:
+    if plugged:                              # only when a backup is due: when plugged in 1 h, daily 20 h, weekly 6.5 days
+        due = {"plugged": 3600, "daily": 20 * 3600, "weekly": 6.5 * 86400}.get(usb_sched)
+        if due is None or time.time() - state().get("usb_last_ok", 0) < due: return
+    if nightly and datetime.date.today().isoweekday() == 7 and time.time() - state().get("self_update", 0) > 6 * 86400:
+        save_state(self_update=time.time())
         for c in (["restic", "self-update"], ["rclone", "selfupdate"]):
             if shutil.which(c[0]): subprocess.run(c, capture_output=True)
-    lines = []; failed = []; gone = []
-    if not only:
-        try: pve_settings()
-        except Exception as e: warn(f"Proxmox settings not copied: {e}")
-    if E.get("GITHUB_BACKUP_TOKEN") and not only:   # first, so tonight's copies are in tonight's backup
+    lines = []; failed = []; gone = []; saved = 0
+    try: pve_settings()
+    except Exception as e: warn(f"Proxmox settings not copied: {e}")
+    if E.get("GITHUB_BACKUP_TOKEN"):        # first, so the copies are in this backup
         try:
             detail, gone = mirror()
             lines.append(line("Saved", 0.0, f"GitHub: {detail}"))
-            if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
+            if nightly: print(lines[-1], flush=True)
             else: ok(f"GitHub: {detail}")
         except Exception as e:
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
             lines.append(line("Failed", 0.0, f"GitHub: {msg}")); failed.append(("github", msg))
-            if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
+            if nightly: print(lines[-1], flush=True)
             else: warn(f"GitHub: {msg}")
     for d in ds:
-        if d == "usb" and not only and len(ds) > 1 and not usb_present():
-            usb_reminder(host)                # the drive is kept unplugged: not a failure
-            if E.get("NIGHTLY") != "1": info("USB drive: not connected, skipped. Plug it in and it updates by itself.")
+        if d == "usb" and not plugged and not usb_present():
+            if nightly: lines.append(line("Skipped", 0.0, "USB drive: not connected")); print(lines[-1], flush=True)
+            else: info("USB drive: not connected, skipped. " + ("Plug it in, then choose Back up now." if usb_sched == "off"
+                                                                 else "Plug it in and it updates by itself."))
             continue
         try:
             mb, detail = backup_dest(d)
-            save_state(**{f"{d}_last_ok": time.time()})
+            save_state(**{f"{d}_last_ok": time.time(), f"{d}_result": "ok"})
             verify(d)
+            saved += 1
             lines.append(line("Saved", mb, f"{LABEL[d]}: {detail}"))
-            if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
+            if nightly: print(lines[-1], flush=True)
             else: ok(f"{LABEL[d]}: saved {mb:.1f} MB ({detail})")
         except Exception as e:
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
+            save_state(**{f"{d}_result": "failed"})
             lines.append(line("Failed", 0.0, f"{LABEL[d]}: {msg}")); failed.append((d, msg))
-            if E.get("NIGHTLY") == "1": print(lines[-1], flush=True)
+            if nightly: print(lines[-1], flush=True)
             else: warn(f"{LABEL[d]}: {msg}")
-    save_state(last_run=time.time(), last_result="ok" if not failed else "failed")
+    if nightly and "usb" in dests() and usb_sched != "off": usb_reminder(host)
+    if plugged: subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
     if failed:
         hints = []
         for d, msg in failed:
@@ -710,30 +755,46 @@ def a_run(only=""):
                 if "token" in msg: hints.append("Run setup-backup → Settings → GitHub repositories → Change token.")
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
-                hints.append("Run setup-backup → Where to back up → Reconnect OneDrive.")
+                hints.append("Run setup-backup → OneDrive → Reconnect.")
             elif "monthly check" in msg: hints.append("Run setup-backup → Back up now. If it fails again, that drive or OneDrive folder is damaged: replace it and set it up again.")
-            elif "password" in msg.lower(): hints.append("Run setup-backup → Settings → Change backup password.")
-        try: send_mail(f"[{host}] App data backup FAILED", "\n".join(lines) + ("\n\nFix: " + " ".join(hints) if hints else "") + "\n")
+            elif "password" in msg.lower(): hints.append("Run setup-backup → Settings → Backup password.")
+        body = "\n".join(lines) + ("\n\nFix: " + " ".join(hints) if hints else "") + ("\n\nThe USB drive is safe to unplug." if plugged else "")
+        try: send_mail(f"[{host}] App data backup FAILED", body + "\n")
         except Exception as m: print(f"alert email failed too: {m}", file=sys.stderr)
         sys.exit(1)
     if plugged:
-        subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
         try: send_mail(f"[{host}] USB drive updated, safe to unplug", "\n".join(lines) + "\n")
         except Exception as m: print(f"email failed: {m}", file=sys.stderr)
-    if gone and E.get("NIGHTLY") == "1":
+    if gone and nightly:
         try: send_mail(f"[{host}] GitHub repository no longer on GitHub", "Its copy is kept in " + os.path.join(MIRROR, "deleted") + ":\n" + "\n".join(gone) + "\n")
         except Exception as m: print(f"email failed: {m}", file=sys.stderr)
-    if E.get("NIGHTLY") == "1" and not only and time.time() - state().get("last_ok_mail", 0) > 7 * 86400 - 3600:
+    if nightly and not plugged and saved and time.time() - state().get("last_ok_mail", 0) > 7 * 86400 - 3600:
         try:
             if send_mail(f"[{host}] App data backups OK", "App data backup is working.\n" + "\n".join(lines) + "\n"):
                 save_state(last_ok_mail=time.time())
         except Exception as m: print(f"weekly email failed: {m}", file=sys.stderr)
 
 def a_status():
+    """dest|time of its last good backup|ok or failed (its last run), for each destination"""
     st = state()
-    if not st.get("last_run"): print("never run"); return
-    t = datetime.datetime.fromtimestamp(st["last_run"]).strftime("%Y-%m-%d %H:%M")
-    print(f"last: {t} {'OK' if st.get('last_result') == 'ok' else 'FAILED'}")
+    for d in dests():
+        t = st.get(f"{d}_last_ok")
+        print(f"{d}|{datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M') if t else ''}|{st.get(f'{d}_result', '')}")
+
+def a_retention_preview(dest, *new):
+    """N|oldest copy kept now|oldest kept with the new numbers; N = copies they delete on top; exit 2 unreachable"""
+    def dry(vals):
+        r = restic(dest, "forget", "--dry-run", "--json", "--host", E["SNAP_HOST"], *keep_args(vals), check=False)
+        m = re.search(r"(?m)^\[", r.stdout or "")
+        if r.returncode != 0 or not m: raise Fail(short(r.stderr) or "forget failed")
+        groups = json.JSONDecoder().raw_decode(r.stdout[m.start():])[0] or []
+        kept = [s["time"] for g in groups for s in (g.get("keep") or [])]
+        return sum(len(g.get("remove") or []) for g in groups), (min(kept)[:10] if kept else "")
+    try:
+        reachable(dest); now, first_now = dry(retain(dest)); then, first_then = dry(list(new))
+    except (Fail, ValueError, KeyError):
+        sys.exit(2)
+    print(f"{max(then - now, 0)}|{first_now}|{first_then}")
 
 # ---- Restore ----
 def latest(path):
@@ -881,24 +942,22 @@ def a_test(path):
     if pr.returncode != 0: raise Fail(f"The copy from {when} on {LABEL[d]} is damaged: {short(err)}")
     ok(f"Test passed: the whole copy from {when} on {LABEL[d]} ({gb(st.get('total_size', 0))}) was read back without errors")
 
-def a_last_ok(dest):
-    t = state().get(f"{dest}_last_ok")
-    if t: print(datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M"))
-
 def a_sizes_of(paths):
     for p in paths:
         b, _ = walk_size(p) if os.path.isdir(p) else (0, 0)
         print(f"{p}\t{b}")
 
 def a_free(dest):
-    """Free bytes on a destination, or nothing when unknown."""
+    """Free bytes on a destination (empty when unknown)|bytes its last good backup covered."""
+    f = ""
     try:
-        if dest == "usb": print(shutil.disk_usage(E["USB_MNT"]).free)
+        if dest == "usb": f = shutil.disk_usage(E["USB_MNT"]).free
         else:
             r = subprocess.run(["rclone", "about", "onedrive:", "--json"], capture_output=True, text=True, timeout=60)
-            f = json.loads(r.stdout or "{}").get("free")
-            if f is not None: print(int(f))
+            v = json.loads(r.stdout or "{}").get("free")
+            if v is not None: f = int(v)
     except Exception: pass
+    print(f"{f}|{state().get(f'{dest}_bytes', 0)}")
 
 def a_sizes(dest):
     for n, p in items(dest):
@@ -946,7 +1005,7 @@ def main():
         elif a[0] == "extract": a_extract(a[1], a[2], a[3], a[4])
         elif a[0] == "test": a_test(a[1])
         elif a[0] == "sizes-of": a_sizes_of(a[1:])
-        elif a[0] == "last-ok": a_last_ok(a[1])
+        elif a[0] == "retention-preview": a_retention_preview(*a[1:6])
         elif a[0] == "free": a_free(a[1])
         elif a[0] == "backed-up": a_backed_up()
         elif a[0] == "sizes": a_sizes(a[1])
@@ -1062,10 +1121,9 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
   ls "$USB_MNT" >/dev/null 2>&1 || true
   mountpoint -q "$USB_MNT" || fail "Could not mount $dev at $USB_MNT"
   USB_UUID="$uuid"
-  plug_enable
   ok "USB drive: $model, $(human "$size") ($fs), $(df -h --output=avail "$USB_MNT" | tail -1 | tr -d ' ') free"
 }
-plug_enable(){ # plugging the drive in starts a backup to it; quiet when already in place
+plug_enable(){ # plugging the drive in starts a backup to it when one is due; quiet when already in place
   [[ -n "${USB_UUID:-}" ]] && command -v systemctl >/dev/null && command -v udevadm >/dev/null || return 0
   local svc="$UNIT_DIR/$UNIT-usb.service" unit rule
   unit="[Unit]
@@ -1089,8 +1147,8 @@ plug_disable(){
   rm -f "$PLUG_RULE" "$UNIT_DIR/$UNIT-usb.service"
   systemctl daemon-reload 2>/dev/null || true; udevadm control --reload 2>/dev/null || true
 }
-run_backup(){ # run_backup [usb]: one backup at a time
-  mkdir -p "$STATE_DIR"
+run_backup(){ # run_backup [usb|onedrive]: one backup at a time
+  mkdir -p "$STATE_DIR"; ROOM=()
   ( flock -w 14400 9 || { echo "Failed   0.0 MB  another backup was still running after 4 hours"; exit 1; }
     engine run "$@" ) 9>"$STATE_DIR/lock"
 }
@@ -1164,16 +1222,24 @@ print(d["id"], d["driveType"])' "$tok" 2>/dev/null)" \
 
 # --- Configuration -------------------------------------------------------------------
 save_conf(){
-  write_env "$CONF" "BACKUP_PASSWORD=${BACKUP_PASSWORD:-}" "BACKUP_TIME=$BACKUP_TIME" "DESTS=${DESTS:-}" \
-    "USB_UUID=${USB_UUID:-}" "GITHUB_BACKUP_TOKEN=${GITHUB_BACKUP_TOKEN:-}" \
-    "SKIP_APPS_usb=${SKIP_APPS_usb:-}" "FOLDERS_usb=${FOLDERS_usb:-}" \
-    "SKIP_APPS_onedrive=${SKIP_APPS_onedrive:-}" "FOLDERS_onedrive=${FOLDERS_onedrive:-}"
+  local d kv=()
+  for d in usb onedrive; do
+    kv+=("SKIP_APPS_$d=$(dval SKIP_APPS "$d")" "FOLDERS_$d=$(dval FOLDERS "$d")" "SCHEDULE_$d=$(dval SCHEDULE "$d")"
+         "RETAIN_$d=$(dval RETAIN "$d")" "SAVED_$d=$(dval SAVED "$d")")
+  done
+  write_env "$CONF" "BACKUP_PASSWORD=${BACKUP_PASSWORD:-}" "DESTS=${DESTS:-}" "USB_UUID=${USB_UUID:-}" \
+    "GITHUB_BACKUP_TOKEN=${GITHUB_BACKUP_TOKEN:-}" "${kv[@]}"
 }
 configured(){ [[ -n "${DESTS:-}" && -n "${BACKUP_PASSWORD:-}" ]]; }
 label(){ case "$1" in usb) echo "USB drive" ;; onedrive) echo "OneDrive" ;; esac; }
+the_label(){ case "$1" in usb) echo "the USB drive" ;; onedrive) echo "OneDrive" ;; esac; }
+other(){ if [[ "$1" == usb ]]; then echo onedrive; else echo usb; fi; }
 has_dest(){ [[ " ${DESTS:-} " == *" $1 "* ]]; }
 add_dest(){ has_dest "$1" || DESTS="$(xargs <<<"${DESTS:-} $1")"; export DESTS; }
 del_dest(){ DESTS="$(tr ' ' '\n' <<<"${DESTS:-}" | grep -vx "$1" | xargs || true)"; export DESTS; }
+# A destination's own settings: SKIP_APPS_<d>, FOLDERS_<d>, SCHEDULE_<d>, RETAIN_<d>, SAVED_<d> (kept after Remove)
+dval(){ local v="$1_$2"; printf '%s' "${!v:-}"; }
+dset(){ printf -v "$1_$2" '%s' "$3"; export "$1_$2"; }
 
 prepare_dest(){ # prepare_dest usb|onedrive: connect, then open or create its repository
   case "$1" in
@@ -1230,56 +1296,42 @@ setup_mail(){
   export SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USERNAME SMTP_PASSWORD ALERT_TO
   write_env "$MAIL_CONF" "SMTP_HOST=$SMTP_HOST" "SMTP_PORT=$SMTP_PORT" "SMTP_SECURITY=$SMTP_SECURITY" \
     "SMTP_USERNAME=$SMTP_USERNAME" "SMTP_PASSWORD=$SMTP_PASSWORD" "ALERT_TO=$ALERT_TO"
-  engine mail-test || warn "Fix with Settings → Change alert email"
+  engine mail-test || warn "Fix with Settings → Alert email"
 }
 
-# --- What to back up -------------------------------------------------------------------
+# --- Source: what each destination backs up -----------------------------------------------
 MEDIA_DIR="${MEDIA_DIR:-/mnt/sec/media}"
 declare -A SIZE=()     # path -> bytes, measured once per run
-OD_FREE="?"            # OneDrive free bytes: ? not asked yet, empty when unknown
-OD_ADDED=0             # bytes turned on for OneDrive in this run
+declare -A ROOM=()     # destination -> "free|bytes of its last backup", asked once per run
+FREE=""; HAVE=0        # set by room
 NOTE=""                # warning for the next checklist screen
-measure(){ # measure <path>...: fill SIZE for paths not measured yet
-  local need=() p b
+measure(){ # measure [-q] <path>...: fill SIZE for paths not measured yet
+  local need=() p b quiet=0
+  [[ "${1:-}" == -q ]] && { quiet=1; shift; }
   for p in "$@"; do [[ -n "${SIZE[$p]:-}" ]] || need+=("$p"); done
   (( ${#need[@]} )) || return 0
-  info "Measuring folder sizes…"
+  (( quiet )) || info "Measuring folder sizes…"
   while IFS=$'\t' read -r p b; do [[ -n "$p" ]] && SIZE[$p]="$b"; done < <(engine sizes-of "${need[@]}")
+}
+room(){ # room <dest>: FREE (bytes free there, empty when unknown) and HAVE (bytes its last backup covered)
+  if [[ -z "${ROOM[$1]+x}" ]]; then
+    [[ "$1" == onedrive ]] && info "Checking free space on OneDrive…"
+    ROOM[$1]="$(engine free "$1" </dev/null || true)"
+  fi
+  IFS='|' read -r FREE HAVE <<<"${ROOM[$1]}"; HAVE="${HAVE:-0}"
 }
 list_has(){ [[ "|${!1:-}|" == *"|$2|"* ]]; }
 list_add(){ list_has "$1" "$2" || printf -v "$1" '%s' "${!1:+${!1}|}$2"; export "${1?}"; }
 list_del(){ local v; v="$(tr '|' '\n' <<<"${!1:-}" | grep -vxF "$2" | paste -sd'|' || true)"; printf -v "$1" '%s' "$v"; export "${1?}"; }
 
-# An item is an app folder (app|<name>) or any other folder (dir|<path>).
-# Its level says where it is backed up: both, usb, onedrive or off.
-lvl_get(){ # lvl_get app|dir <name|path>
-  local u=0 o=0
-  if [[ "$1" == app ]]; then
-    has_dest usb && ! list_has SKIP_APPS_usb "$2" && u=1
-    has_dest onedrive && ! list_has SKIP_APPS_onedrive "$2" && o=1
-  else
-    has_dest usb && list_has FOLDERS_usb "$2" && u=1
-    has_dest onedrive && list_has FOLDERS_onedrive "$2" && o=1
-  fi
-  case "$u$o" in 11) echo both ;; 10) echo usb ;; 01) echo onedrive ;; *) echo off ;; esac
+# An item is an app folder (app|<name>) or any other folder (dir|<path>); apps are on unless skipped.
+is_on(){ # is_on <dest> app|dir <name|path>
+  if [[ "$2" == app ]]; then ! list_has "SKIP_APPS_$1" "$3"; else list_has "FOLDERS_$1" "$3"; fi
 }
-lvl_set(){ # lvl_set app|dir <name|path> both|usb|onedrive|off
-  local d
-  for d in usb onedrive; do
-    has_dest "$d" || continue
-    if [[ "$3" == both || "$3" == "$d" ]]; then
-      if [[ "$1" == app ]]; then list_del "SKIP_APPS_$d" "$2"; else list_add "FOLDERS_$d" "$2"; fi
-    else
-      if [[ "$1" == app ]]; then list_add "SKIP_APPS_$d" "$2"; else list_del "FOLDERS_$d" "$2"; fi
-    fi
-  done
-}
-lvl_label(){
-  if has_dest usb && has_dest onedrive; then
-    case "$1" in both) echo "Everywhere" ;; usb) echo "USB drive only" ;; onedrive) echo "OneDrive only" ;; *) echo "Not backed up" ;; esac
-  else
-    case "$1" in off) echo "Not backed up" ;; *) echo "Backed up" ;; esac
-  fi
+set_on(){ # set_on <dest> app|dir <name|path> on|off
+  if [[ "$2" == app ]]; then
+    if [[ "$4" == on ]]; then list_del "SKIP_APPS_$1" "$3"; else list_add "SKIP_APPS_$1" "$3"; fi
+  elif [[ "$4" == on ]]; then list_add "FOLDERS_$1" "$3"; else list_del "FOLDERS_$1" "$3"; fi
 }
 all_items(){ # "app|<name>" and "dir|<path>" lines: every app, chosen folder and media folder
   local n p
@@ -1288,45 +1340,16 @@ all_items(){ # "app|<name>" and "dir|<path>" lines: every app, chosen folder and
     find "$MEDIA_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null; } | grep -v '^$' | sort -u | sed 's/^/dir|/' || true
 }
 item_path(){ if [[ "$1" == app ]]; then echo "$APPS_DIR/$2"; else echo "$2"; fi; }
-measure_items(){ local it ps=(); for it in "$@"; do ps+=("$(item_path "${it%%|*}" "${it#*|}")"); done; measure "${ps[@]}"; }
+measure_items(){ # measure_items [-q] <item>...
+  local q=() it ps=()
+  [[ "${1:-}" == -q ]] && { q=(-q); shift; }
+  for it in "$@"; do ps+=("$(item_path "${it%%|*}" "${it#*|}")"); done
+  measure "${q[@]}" "${ps[@]}"
+}
 list_text(){ local IFS=,; printf '%s' "${*}" | sed 's/,/, /g'; }
-
-od_fits(){ # od_fits <bytes>: OneDrive can take this much more (also when its free space is unknown)
-  if [[ "$OD_FREE" == "?" ]]; then info "Checking free space on OneDrive…"; OD_FREE="$(engine free onedrive </dev/null || true)"; fi
-  [[ -z "$OD_FREE" ]] || (( OD_ADDED + $1 <= OD_FREE * 8 / 10 ))
-}
-turn_on(){ # turn_on <item>...: back up everywhere, but what would not fit on OneDrive stays on the drive
-  local it rank size kind name p rows=() big=() tight=() free
-  (( $# )) || return 0
-  measure_items "$@"
-  for it in "$@"; do               # apps first, then photos, documents, the rest; smaller first
-    p="$(item_path "${it%%|*}" "${it#*|}")"
-    if [[ "$it" == app\|* ]]; then rank=0
-    else case "${p,,}" in *photo*|*picture*|*image*) rank=1 ;; *doc*|*book*|*paper*) rank=2 ;; *) rank=3 ;; esac; fi
-    rows+=("$rank"$'\t'"${SIZE[$p]:-0}"$'\t'"$it")
-  done
-  while IFS=$'\t' read -r rank size it; do
-    [[ -n "$it" ]] || continue
-    kind="${it%%|*}"; name="${it#*|}"
-    if ! has_dest onedrive || od_fits "$size"; then lvl_set "$kind" "$name" both
-    elif has_dest usb; then lvl_set "$kind" "$name" usb; big+=("${name##*/}"); continue
-    else lvl_set "$kind" "$name" both; tight+=("${name##*/}")
-    fi
-    has_dest onedrive && OD_ADDED=$((OD_ADDED + size))
-  done < <(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k1,1n -k2,2n)
-  (( ${#big[@]} + ${#tight[@]} )) || return 0
-  free="$(human "$OD_FREE") free"
-  (( ${#big[@]} )) && NOTE="Too big for OneDrive ($free), so on the USB drive only: $(list_text "${big[@]}")"
-  (( ${#tight[@]} )) && NOTE+="${NOTE:+. }May not fit on OneDrive ($free): $(list_text "${tight[@]}")"
-  return 0
-}
-turn_off(){ # turn_off <item>...
-  local it p lv
-  for it in "$@"; do
-    p="$(item_path "${it%%|*}" "${it#*|}")"; lv="$(lvl_get "${it%%|*}" "${it#*|}")"
-    [[ "$lv" == both || "$lv" == onedrive ]] && OD_ADDED=$(( OD_ADDED > ${SIZE[$p]:-0} ? OD_ADDED - ${SIZE[$p]:-0} : 0 ))
-    lvl_set "${it%%|*}" "${it#*|}" off
-  done
+and_text(){ # and_text a b c -> "a, b and c"
+  if (( $# < 2 )); then printf '%s' "${1:-}"; return 0; fi
+  printf '%s and %s' "$(list_text "${@:1:$#-1}")" "${!#}"
 }
 choose_long(){ # like menu … "Back" for a list of any length: a long list is first split into ranges
   local all=("$@") per=30 i last groups=()
@@ -1345,111 +1368,82 @@ choose_long(){ # like menu … "Back" for a list of any length: a long list is f
   case "$CHOICE" in *) return 0 ;; esac
 }
 
-item_row(){ # item_row app|dir <name|path> [where]: "name|[on]  size  where" for a checklist
-  local p lv where=""
-  p="$(item_path "$1" "$2")"; lv="$(lvl_get "$1" "$2")"
-  if [[ "$lv" != off ]] && has_dest usb && has_dest onedrive && [[ "$lv" != both ]]; then where="  $(lvl_label "$lv")"; fi
-  printf '%s|%-5s %7s%s' "$2" "[$([[ "$lv" == off ]] && echo off || echo on)]" "$(human "${SIZE[$p]:-0}")" "$where"
+item_row(){ # item_row <dest> app|dir <name|path>: "name|[on]  size" for a checklist
+  local p s=off
+  p="$(item_path "$2" "$3")"; is_on "$1" "$2" "$3" && s=on
+  printf '%s|%-5s %7s' "$3" "[$s]" "$(human "${SIZE[$p]:-0}")"
 }
 
-pick_items(){ # checklist: a key turns one item on or off, All and None change many, Enter is Done
-  local items=() shown=() apps=() dirs=() opts=() it name p lv i last on bytes ub od per=30 page=-1 title
+pick_items(){ # pick_items <dest> [same|last]: its Source checklist, Enter is Done; same/last: preselected by Add destination
+  local d="$1" from="${2:-}" items=() shown=() apps=() dirs=() opts=() sel=() it name p i last on bytes per=30 page=-1 title base v
+  base="Backup > $(label "$d") > Source"
   while true; do
-    mapfile -t items < <(all_items); apps=(); dirs=(); opts=(); on=0; bytes=0; ub=0; od=0
+    mapfile -t items < <(all_items); apps=(); dirs=(); opts=(); on=0; bytes=0
     measure_items "${items[@]}"
+    if [[ "$d" == onedrive || -n "$from" ]]; then room "$d"; fi
     for it in "${items[@]}"; do
       if [[ "$it" == app\|* ]]; then apps+=("${it#*|}"); else dirs+=("${it#*|}"); fi
-      p="$(item_path "${it%%|*}" "${it#*|}")"; lv="$(lvl_get "${it%%|*}" "${it#*|}")"
-      [[ "$lv" == off ]] && continue
-      on=$((on + 1)); bytes=$((bytes + ${SIZE[$p]:-0}))
-      [[ "$lv" == both || "$lv" == usb ]] && ub=$((ub + ${SIZE[$p]:-0}))
-      [[ "$lv" == both || "$lv" == onedrive ]] && od=$((od + ${SIZE[$p]:-0}))
+      is_on "$d" "${it%%|*}" "${it#*|}" || continue
+      p="$(item_path "${it%%|*}" "${it#*|}")"; on=$((on + 1)); bytes=$((bytes + ${SIZE[$p]:-0}))
     done
     (( ${#items[@]} > per )) || page=-1
     if (( page >= 0 )); then                  # one range of a long app list
-      shown=(); for name in "${apps[@]:page*per:per}"; do shown+=("app|$name"); opts+=("$(item_row app "$name")"); done
-      title="Apps ${apps[page*per]} … ${shown[-1]#app|}"
+      shown=(); for name in "${apps[@]:page*per:per}"; do shown+=("app|$name"); opts+=("$(item_row "$d" app "$name")"); done
+      title="$base > Apps ${apps[page*per]} … ${shown[-1]#app|}"
       opts+=("All" "None" "Back")
     else
       shown=("${items[@]}")
       if (( ${#items[@]} <= per )); then
-        for name in "${apps[@]}"; do opts+=("$(item_row app "$name")"); done
+        for name in "${apps[@]}"; do opts+=("$(item_row "$d" app "$name")"); done
       else                                    # many apps: one line per range
         for (( i = 0; i < ${#apps[@]}; i += per )); do
-          last=$(( i + per - 1 < ${#apps[@]} ? i + per - 1 : ${#apps[@]} - 1 )); lv=0
-          for name in "${apps[@]:i:per}"; do [[ "$(lvl_get app "$name")" == off ]] || lv=$((lv + 1)); done
-          opts+=("Apps ${apps[i]} … ${apps[last]}|[$lv of $((last - i + 1)) on]")
+          last=$(( i + per - 1 < ${#apps[@]} ? i + per - 1 : ${#apps[@]} - 1 )); v=0
+          for name in "${apps[@]:i:per}"; do if is_on "$d" app "$name"; then v=$((v + 1)); fi; done
+          opts+=("Apps ${apps[i]} … ${apps[last]}|[$v of $((last - i + 1)) on]")
         done
       fi
-      for p in "${dirs[@]}"; do opts+=("$(item_row dir "$p")"); done
-      opts+=("All" "None")
-      has_dest usb && has_dest onedrive && opts+=("USB drive only")
-      opts+=("Add a folder" "Done")
-      title="What to back up"
+      for p in "${dirs[@]}"; do opts+=("$(item_row "$d" dir "$p")"); done
+      opts+=("All" "None" "Add a folder" "Done")
+      title="$base"
     fi
     menu_back; banner "$title"
     if [[ -n "$NOTE" ]]; then warn "$NOTE"; NOTE=""
+    elif [[ -n "$from" ]]; then              # first screen after Add destination
+      v="Same as last time"; [[ "$from" == same ]] && v="Same as $(the_label "$(other "$d")")"
+      v+=" ($(human "$bytes")${FREE:+; $(the_label "$d") has $(human "$FREE") free}). Enter keeps it, or change it."
+      if [[ -n "$FREE" ]] && (( bytes > FREE + HAVE )); then warn "$v"; else info "$v"; fi
+      from=""
     elif (( ! on )); then info "Choose what to back up: Space or an item's key turns it on or off; Enter when done."
-    elif has_dest usb && has_dest onedrive; then info "$on of ${#items[@]} backed up: $(human "$ub") to the USB drive, $(human "$od") to OneDrive"
+    elif [[ "$d" == onedrive && -n "$FREE" ]] && (( bytes > FREE + HAVE )); then
+      warn "Chosen: $(human "$bytes"); OneDrive has $(human "$FREE") free. It may not fit."
     else info "$on of ${#items[@]} backed up ($(human "$bytes"))"; fi
     if (( page >= 0 )); then MENU_DEFAULT=Back; else MENU_DEFAULT=Done; fi
+    MENU_MULTI=1
     menu "${opts[@]}"
     case "$CHOICE" in
       "Done")
         (( on )) && return 0
         NOTE="Nothing is chosen. Choose at least one." ;;
       "Back") page=-1 ;;
-      "All")
-        mapfile -t items < <(for it in "${shown[@]}"; do [[ "$(lvl_get "${it%%|*}" "${it#*|}")" == off ]] && echo "$it"; done || true)
-        turn_on "${items[@]}" ;;
-      "None") turn_off "${shown[@]}" ;;
-      "USB drive only") pick_usb_only ;;
+      "All")  for it in "${shown[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" on; done ;;
+      "None") for it in "${shown[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" off; done ;;
+      "__RANGE__")                            # Shift+arrows marked several rows: all on, or all off when all were on
+        sel=(); v=off
+        for name in "${MENU_RANGE[@]}"; do
+          case "$name" in All|None|Back|Done|"Add a folder"|"Apps "*" … "*) continue ;; /*) it="dir|$name" ;; *) it="app|$name" ;; esac
+          sel+=("$it"); is_on "$d" "${it%%|*}" "${it#*|}" || v=on
+        done
+        for it in "${sel[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" "$v"; done ;;
       "Add a folder")
         p="$(ask '  Folder to back up, e.g. /mnt/sec/media/photos (Enter cancels)')"; p="${p%/}"
         if [[ -z "$p" ]]; then :
         elif [[ "$p" != /* || ! -d "$p" ]]; then NOTE="Not a folder: $p"
         elif [[ "$p/" == "$APPS_DIR/"* ]]; then NOTE="App folders are in the list already"
-        else turn_on "dir|$p"; fi ;;
+        else set_on "$d" dir "$p" on; fi ;;
       "Apps "*" … "*)
         for (( i = 0; i * per < ${#apps[@]}; i++ )); do [[ "$CHOICE" == "Apps ${apps[i*per]} … "* ]] && page=$i; done ;;
-      /*) if [[ "$(lvl_get dir "$CHOICE")" == off ]]; then turn_on "dir|$CHOICE"; else turn_off "dir|$CHOICE"; fi ;;
-      *)  if [[ "$(lvl_get app "$CHOICE")" == off ]]; then turn_on "app|$CHOICE"; else turn_off "app|$CHOICE"; fi ;;
-    esac
-    save_conf
-  done
-}
-
-pick_usb_only(){ # with both destinations: which items stay off OneDrive (largest first)
-  local items=() rows=() opts=() it p lv size
-  while true; do
-    mapfile -t items < <(all_items); rows=(); opts=()
-    for it in "${items[@]}"; do
-      lv="$(lvl_get "${it%%|*}" "${it#*|}")"; [[ "$lv" == off ]] && continue
-      p="$(item_path "${it%%|*}" "${it#*|}")"; rows+=("${SIZE[$p]:-0}"$'\t'"$it")
-    done
-    mapfile -t rows < <(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k1,1nr | head -n 30)
-    for it in "${rows[@]}"; do
-      [[ -n "$it" ]] || continue
-      it="${it#*$'\t'}"; lv="$(lvl_get "${it%%|*}" "${it#*|}")"; p="$(item_path "${it%%|*}" "${it#*|}")"
-      opts+=("$(printf '%s|%-5s %7s' "${it#*|}" "[$([[ "$lv" == usb ]] && echo on || echo off)]" "$(human "${SIZE[$p]:-0}")")")
-    done
-    menu_back; banner "USB drive only"
-    if [[ -n "$NOTE" ]]; then warn "$NOTE"; NOTE=""
-    elif (( ${#opts[@]} )); then info "Turned on: backed up to the USB drive, not to OneDrive."
-    else info "Nothing is backed up yet. Choose what to back up first."; fi
-    MENU_DEFAULT=Done
-    menu "${opts[@]}" "Done"
-    case "$CHOICE" in
-      "Done") return 0 ;;
-      *)
-        if [[ "$CHOICE" == /* ]]; then it="dir|$CHOICE"; else it="app|$CHOICE"; fi
-        p="$(item_path "${it%%|*}" "${it#*|}")"; size="${SIZE[$p]:-0}"
-        if [[ "$(lvl_get "${it%%|*}" "${it#*|}")" == usb ]]; then
-          od_fits "$size" || NOTE="May not fit on OneDrive ($(human "$OD_FREE") free): ${CHOICE##*/}"
-          lvl_set "${it%%|*}" "${it#*|}" both; OD_ADDED=$((OD_ADDED + size))
-        else
-          lvl_set "${it%%|*}" "${it#*|}" usb; OD_ADDED=$(( OD_ADDED > size ? OD_ADDED - size : 0 ))
-        fi ;;
+      /*) if is_on "$d" dir "$CHOICE"; then set_on "$d" dir "$CHOICE" off; else set_on "$d" dir "$CHOICE" on; fi ;;
+      *)  if is_on "$d" app "$CHOICE"; then set_on "$d" app "$CHOICE" off; else set_on "$d" app "$CHOICE" on; fi ;;
     esac
     save_conf
   done
@@ -1472,7 +1466,7 @@ github_toggle(){
 github_token(){ # ask for a token, check it, then copy everything once
   local t who
   cat <<EOF
-  Each night, before the backup, every repository you own is copied to
+  Before each backup, every repository you own is copied to
   $MIRROR_DIR and backed up like an app.
   It needs a GitHub token that can only read:
     github.com → Settings → Developer settings → Fine-grained tokens → Generate new token
@@ -1486,88 +1480,256 @@ EOF
   GITHUB_BACKUP_TOKEN="$t"; export GITHUB_BACKUP_TOKEN; save_conf
   ok "GitHub accepted the token: $who"
   info "Copying them now…"
-  engine github-mirror || warn "Not everything was copied; the nightly backup tries again"
+  engine github-mirror || warn "Not everything was copied; the next backup tries again"
 }
 
-# --- Nightly timer --------------------------------------------------------------------------
-timer_on(){ systemctl is-enabled "$UNIT.timer" >/dev/null 2>&1; }
-timer_enable(){
-  cat >"$UNIT_DIR/$UNIT.service" <<EOF
-[Unit]
-Description=App data backup (setup-backup)
+# --- Schedule and retention, per destination ------------------------------------------------
+sched_of(){ local v; v="$(dval SCHEDULE "$1")"; printf '%s' "${v:-off}"; }
+sched_text(){ # sched_text off|plugged|daily HH:MM|weekly HH:MM
+  case "$1" in
+    "daily "*)  printf 'every day at %s' "${1#* }" ;;
+    "weekly "*) printf 'every Sunday at %s' "${1#* }" ;;
+    plugged)    printf 'when plugged in' ;;
+    *)          printf 'off' ;;
+  esac
+}
+ask_time(){ # ask_time <dest>: HH:MM, offering the time in use (this destination's, the other's, or 03:00)
+  local t dt="$TIME_DEFAULT" s d
+  for d in "$(other "$1")" "$1"; do s="$(sched_of "$d")"; [[ "$s" == *" "??:?? ]] && dt="${s#* }"; done
+  while true; do
+    t="$(ask "Time, 24h server time $(date +%Z)" "$dt")"
+    [[ "$t" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]] && break
+    echo "Use HH:MM, e.g. 03:00" >/dev/tty
+  done
+  printf '%02d:%s' "$((10#${t%%:*}))" "${t#*:}"
+}
+put_file(){ # put_file <path> <content>: write it when different; false when unchanged
+  [[ "$(cat "$1" 2>/dev/null)" != "$2" ]] || return 1
+  printf '%s\n' "$2" >"$1"
+}
+schedule_apply(){ # schedule_apply <dest>: its timer units and, for the USB drive, the plug-in rule
+  local d="$1" s cal="" u="$UNIT-$1-schedule" ch=0
+  s="$(sched_of "$d")"; has_dest "$d" || s=off
+  case "$s" in "daily "*) cal="*-*-* ${s#* }:00" ;; "weekly "*) cal="Sun *-*-* ${s#* }:00" ;; esac
+  if [[ -n "$cal" ]]; then
+    put_file "$UNIT_DIR/$u.service" "[Unit]
+Description=Scheduled backup to $(label "$d") (setup-backup)
 After=docker.service network-online.target
 Wants=network-online.target
 RequiresMountsFor=$APPS_DIR
 [Service]
 Type=oneshot
 Environment=NIGHTLY=1
-ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- "$SCRIPT_URL?\$\$(date +%%s)") || { echo "Failed   0.0 MB  could not download setup-backup.sh from GitHub"; exit 1; }; exec bash -c "\$\$src" setup-backup run'
-EOF
-  cat >"$UNIT_DIR/$UNIT.timer" <<EOF
-[Unit]
-Description=Nightly app data backup
+ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- \"$SCRIPT_URL?\$\$(date +%%s)\") || { echo \"Failed   0.0 MB  could not download setup-backup.sh from GitHub\"; exit 1; }; exec bash -c \"\$\$src\" setup-backup run $d'" && ch=1
+    put_file "$UNIT_DIR/$u.timer" "[Unit]
+Description=Scheduled backup to $(label "$d") (setup-backup)
 [Timer]
-OnCalendar=*-*-* ${BACKUP_TIME}:00
+OnCalendar=$cal
 Persistent=true
 RandomizedDelaySec=5m
 [Install]
-WantedBy=timers.target
-EOF
-  systemctl daemon-reload
-  systemctl enable --now "$UNIT.timer" >/dev/null 2>&1
-  ok "Nightly at ${BACKUP_TIME}, email on failure and a weekly OK"
+WantedBy=timers.target" && ch=1
+    if (( ch )) || ! systemctl is-enabled "$u.timer" >/dev/null 2>&1; then
+      systemctl daemon-reload
+      systemctl enable "$u.timer" >/dev/null 2>&1 || true
+      systemctl restart "$u.timer" >/dev/null 2>&1 || true
+    fi
+  elif [[ -e "$UNIT_DIR/$u.timer" || -e "$UNIT_DIR/$u.service" ]]; then
+    systemctl disable --now "$u.timer" >/dev/null 2>&1 || true
+    rm -f "$UNIT_DIR/$u.timer" "$UNIT_DIR/$u.service"; systemctl daemon-reload
+  fi
+  # The drive's plug-in rule stays on unless its schedule is Off: it also makes up for a missed timer run
+  if [[ "$d" == usb ]]; then if [[ "$s" == off ]]; then plug_disable; else plug_enable; fi; fi
+  return 0
 }
-timer_disable(){
-  systemctl disable --now "$UNIT.timer" >/dev/null 2>&1 || true
-  rm -f "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.timer"
-  systemctl daemon-reload
-  ok "Nightly backup turned off"
+set_schedule(){ # set_schedule <dest> off|plugged|daily HH:MM|weekly HH:MM
+  local d="$1" s="$2" x first=1
+  for x in ${DESTS:-}; do [[ "$(sched_of "$x")" == off ]] || first=0; done
+  if [[ "$s" != off ]] && (( first )); then need_mail; other_backups; fi
+  dset SCHEDULE "$d" "$s"; save_conf; schedule_apply "$d"
+  case "$s" in
+    off)     ok "$(label "$d"): nothing scheduled. Back up now in this menu backs it up." ;;
+    plugged) ok "$(label "$d"): backs up when plugged in, then an email says it is safe to unplug" ;;
+    *)       ok "$(label "$d"): $(sched_text "$s"), email on failure and a weekly OK"
+             if [[ "$d" == usb ]]; then info "If it is unplugged then, plugging it in later makes up for it and emails when it is safe to unplug."; fi ;;
+  esac
+}
+schedule_menu(){ # schedule_menu <dest>
+  local d="$1" opts=()
+  while true; do
+    banner "Backup > $(label "$d") > Schedule"
+    info "Now: $(sched_text "$(sched_of "$d")")"
+    opts=("Every day" "Every week"); [[ "$d" == usb ]] && opts+=("When plugged in")
+    menu "${opts[@]}" "Off" "Back"
+    case "$CHOICE" in
+      "Every day")       set_schedule "$d" "daily $(ask_time "$d")" ;;
+      "Every week")      set_schedule "$d" "weekly $(ask_time "$d")" ;;
+      "When plugged in") set_schedule "$d" plugged ;;
+      "Off")             set_schedule "$d" off ;;
+      "Back")            return 0 ;;
+    esac
+  done
+}
+retain_of(){ local v; v="$(dval RETAIN "$1")"; [[ "$v" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$v" != "0 0 0 0" ]] || v="$RETAIN_DEFAULT"; printf '%s' "$v"; }
+retain_text(){ # retain_text <dest> [and]: "7 daily, 4 weekly, 12 monthly, 3 yearly"
+  local r=(); read -ra r <<<"$(retain_of "$1")"
+  if [[ -n "${2:-}" ]]; then and_text "${r[0]} daily" "${r[1]} weekly" "${r[2]} monthly" "${r[3]} yearly"
+  else printf '%s daily, %s weekly, %s monthly, %s yearly' "${r[@]}"; fi
+}
+retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more asks first
+  local d="$1" cur=() new=() dec=() i v up=0 out n oc on rc kinds=(daily weekly monthly yearly)
+  read -ra cur <<<"$(retain_of "$d")"
+  have_tty || fail "No terminal to ask"
+  while true; do
+    new=()
+    for i in 0 1 2 3; do
+      while true; do
+        read -rp "${kinds[i]^} copies [${cur[i]}]: " v </dev/tty; v="${v:-${cur[i]}}"
+        [[ "$v" =~ ^[0-9]{1,3}$ ]] && break
+        echo "Use a whole number from 0 to 999." >/dev/tty
+      done
+      new+=("$((10#$v))")
+    done
+    (( new[0] + new[1] + new[2] + new[3] )) && break
+    warn "Keep at least one copy: set one of them above 0."
+  done
+  for i in 0 1 2 3; do
+    if (( new[i] < cur[i] )); then dec+=("${kinds[i]}"); elif (( new[i] > cur[i] )); then up=1; fi
+  done
+  if (( ${#dec[@]} )); then
+    info "Checking which copies that deletes…"
+    rc=0; out="$(engine retention-preview "$d" "${new[@]}" 2>/dev/null)" || rc=$?
+    IFS='|' read -r n oc on <<<"$out"
+    if (( rc )) || [[ ! "$n" =~ ^[0-9]+$ ]]; then          # not reachable (drive unplugged): say it in general
+      warn "Fewer $(and_text "${dec[@]}") copies: older ones are deleted at the next backup and cannot be brought back."
+      yesno "Continue?" n || { info "Cancelled; nothing changed."; return 0; }
+    elif (( n )); then
+      warn "Fewer copies: the next backup deletes $n older $( (( n == 1 )) && echo copy || echo copies) on $(the_label "$d")."
+      [[ -z "$oc" || "$oc" == "$on" ]] || echo "       The oldest copy you can go back to moves from $oc to $on."
+      echo "       Deleted copies cannot be brought back."
+      yesno "Continue?" n || { info "Cancelled; nothing changed."; return 0; }
+    else info "Fewer copies: none is deleted now; older copies are kept for a shorter time from now on."
+    fi
+  elif (( up )); then
+    info "More copies: they build up from now on and use more space. Copies already deleted do not come back."
+  fi
+  dset RETAIN "$d" "${new[*]}"; save_conf
+  ok "Saved. $(label "$d") keeps $(retain_text "$d" and) copies"
 }
 
-view_log(){ # last 20 results, newest last
+view_log(){ # History: the last 20 results of scheduled and plug-in backups, newest last
   local out
-  out="$(journalctl -u "$UNIT.service" -n 300 --no-pager -o short-iso 2>/dev/null \
-        | grep -E ': (Saved|Failed) |email' | tail -n 20)" || true
-  if [[ -z "$out" ]]; then info "No nightly runs logged yet"; return; fi
+  out="$(journalctl -u "$UNIT*" -n 300 --no-pager -o short-iso 2>/dev/null \
+        | grep -E ': (Saved|Failed|Skipped) +[0-9.]+ MB|email' | tail -n 20)" || true
+  if [[ -z "$out" ]]; then info "No scheduled or plug-in backups logged yet"; return; fi
   sed -E 's/^([0-9-]+)T([0-9:]{5})[^ ]* [^ ]+ [^:]+: /\1 \2  /' <<<"$out"
 }
 
 # --- Flows ---------------------------------------------------------------------------------
-choose_dests(){ # sets WANT to "usb onedrive" etc.
-  menu "USB drive and OneDrive" "USB drive only" "OneDrive only"
+pick_dest(){ # sets D: the destination chosen
+  menu "USB drive" "OneDrive"
   case "$CHOICE" in
-    "USB drive and OneDrive") WANT="usb onedrive" ;;
-    "USB drive only")         WANT="usb" ;;
-    "OneDrive only")          WANT="onedrive" ;;
+    "USB drive") D=usb ;;
+    "OneDrive")  D=onedrive ;;
   esac
 }
-
-connect(){ # connect: destinations and password only (used before a restore)
-  local d
-  choose_dests
-  need_restic
-  DESTS=""
-  for d in $WANT; do prepare_dest "$d" || warn "$(label "$d") skipped"; done
-  [[ -n "$DESTS" ]] || fail "No backup destination available"
-  BACKUP_TIME="${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}"
-  save_conf
+first_dest(){ # first_dest <dest>: nothing scheduled, default retention, its settings now its own
+  dset SCHEDULE "$1" off; dset SAVED "$1" 1
+  [[ -n "$(dval RETAIN "$1")" ]] || dset RETAIN "$1" "$RETAIN_DEFAULT"
 }
 
-flow_setup(){
-  local items=()
-  banner "Backup: set up"
-  connect
-  echo ""
-  if [[ -z "${FOLDERS_usb:-}${FOLDERS_onedrive:-}${SKIP_APPS_usb:-}${SKIP_APPS_onedrive:-}" ]]; then
-    mapfile -t items < <(all_items); turn_off "${items[@]}"   # apps are on unless skipped
+connect(){ # connect: one destination and the password, nothing scheduled (used before a restore)
+  banner "Backup > Connect"
+  info "Where are your backups?"
+  pick_dest
+  need_restic
+  DESTS=""
+  prepare_dest "$D" || fail "No backup destination available"
+  first_dest "$D"; save_conf
+}
+
+flow_setup(){ # the first destination: connect, password, Source, first backup; nothing scheduled yet
+  local d items=() it
+  info "Where should backups go? You can add the other one later."
+  pick_dest; d="$D"
+  need_restic
+  DESTS=""
+  if ! prepare_dest "$d"; then warn "$(label "$d") not set up"; menu_pause; return 0; fi
+  first_dest "$d"
+  if [[ -z "$(dval SKIP_APPS "$d")$(dval FOLDERS "$d")" ]]; then   # nothing chosen yet, so apps start off too
+    mapfile -t items < <(all_items)
+    for it in "${items[@]}"; do if [[ "$it" == app\|* ]]; then set_on "$d" app "${it#*|}" off; fi; done
   fi
-  pick_items; menu_back; banner "Backup: set up"
   save_conf
-  other_backups
-  need_mail
-  timer_enable
+  pick_items "$d"
+  menu_back; banner "Backup > Set up"
   info "First backup now (the first one takes longest)…"
-  run_backup || warn "First backup had problems; see above"
+  run_backup "$d" || warn "First backup had problems; see above"
+  info "Nothing runs by itself yet. To change that, choose $(label "$d") → Schedule."
+  menu_pause
+}
+
+add_destination(){ # set up the missing destination: its own settings from before, or the other one's
+  local d o from=same s
+  if has_dest usb; then d=onedrive; else d=usb; fi
+  o="$(other "$d")"
+  need_restic
+  if ! prepare_dest "$d"; then warn "$(label "$d") not added"; menu_pause; return 0; fi
+  if [[ -n "$(dval SAVED "$d")" ]]; then from=last
+  else
+    dset SKIP_APPS "$d" "$(dval SKIP_APPS "$o")"; dset FOLDERS "$d" "$(dval FOLDERS "$o")"
+    dset RETAIN "$d" "$(retain_of "$o")"
+    s="$(sched_of "$o")"; [[ "$s" == "daily "* || "$s" == "weekly "* ]] || s=off
+    dset SCHEDULE "$d" "$s"; dset SAVED "$d" 1
+  fi
+  save_conf; schedule_apply "$d"
+  pick_items "$d" "$from"
+  menu_back; banner "Backup > Add destination"
+  ok "$(label "$d") added. Schedule: $(sched_text "$(sched_of "$d")"). Retention: $(retain_text "$d")"
+  menu_pause
+}
+
+dest_remove(){ # dest_remove <dest>: stop backing up there; its settings stay for a later Add destination
+  local d="$1" o items=() only=() it
+  if [[ "$DESTS" == "$d" ]]; then
+    warn "$(label "$d") is the only place backups go. Add the other one first, or choose Uninstall."; return 1
+  fi
+  o="$(other "$d")"
+  mapfile -t items < <(all_items)
+  for it in "${items[@]}"; do
+    if is_on "$d" "${it%%|*}" "${it#*|}" && ! is_on "$o" "${it%%|*}" "${it#*|}"; then only+=("${it#*|}"); fi
+  done
+  (( ${#only[@]} )) && warn "Only on $(the_label "$d"), so no longer backed up: $(list_text "${only[@]##*/}")"
+  yesno "Stop backing up to $(the_label "$d")? (backups already there are kept)" n || { info "Cancelled."; return 1; }
+  del_dest "$d"; dset SAVED "$d" 1
+  schedule_apply "$d"
+  if [[ "$d" == usb ]]; then remove_usb_mount; else rm -f "$RCLONE_CONFIG"; fi
+  save_conf
+  ok "$(label "$d") removed. Add destination brings it back with the same settings."
+}
+
+dest_menu(){ # dest_menu <dest>: its Source, Schedule and Retention
+  local d="$1" items=() it n b opts=()
+  while has_dest "$d"; do
+    banner "Backup > $(label "$d")"
+    mapfile -t items < <(all_items); measure_items -q "${items[@]}"; n=0; b=0
+    for it in "${items[@]}"; do
+      is_on "$d" "${it%%|*}" "${it#*|}" || continue
+      n=$((n + 1)); b=$((b + ${SIZE[$(item_path "${it%%|*}" "${it#*|}")]:-0}))
+    done
+    info "Source: $n item$( (( n == 1 )) || echo s), $(human "$b"). Schedule: $(sched_text "$(sched_of "$d")"). Retention: $(retain_text "$d")"
+    opts=("Source" "Schedule" "Retention" "Back up now"); [[ "$d" == onedrive ]] && opts+=("Reconnect")
+    menu "${opts[@]}" "Remove destination" "Back"
+    case "$CHOICE" in
+      "Source")      pick_items "$d" ;;
+      "Schedule")    schedule_menu "$d" ;;
+      "Retention")   retention_set "$d" ;;
+      "Back up now") need_restic; run_backup "$d" || true ;;
+      "Reconnect")   need_restic; if prepare_dest onedrive; then save_conf; fi ;;
+      "Remove destination") if dest_remove "$d"; then menu_pause; return 0; fi ;;
+      "Back")        return 0 ;;
+    esac
+  done
 }
 
 pick_restore(){
@@ -1614,70 +1776,14 @@ pick_restore(){
   esac
 }
 
-where_status(){ # when each destination last got a good backup
-  local d t out=""
-  for d in usb onedrive; do
-    has_dest "$d" || continue
-    t="$(engine last-ok "$d" 2>/dev/null || true)"
-    out+="${out:+. }$(label "$d"): ${t:+updated $t}${t:-no backup yet}"
-  done
-  printf '%s' "$out"
-}
-dest_state(){ if has_dest "$1"; then printf on; else printf off; fi; }
-dest_toggle(){ # turn a destination off, or on with the items that are backed up now
-  local d="$1" items=() on=() off=() only=() it lv
-  mapfile -t items < <(all_items)
-  for it in "${items[@]}"; do
-    lv="$(lvl_get "${it%%|*}" "${it#*|}")"
-    if [[ "$lv" == off ]]; then off+=("$it"); else on+=("$it"); fi
-    [[ "$lv" == "$d" ]] && only+=("$it")
-  done
-  if has_dest "$d"; then
-    [[ "$DESTS" == "$d" ]] && { warn "$(label "$d") is the only place backups go. Turn on the other one first, or choose Uninstall."; return 0; }
-    [[ "$d" == usb && ${#only[@]} -gt 0 ]] && warn "On the USB drive only, so no longer backed up: $(list_text "${only[@]##*/}")"
-    yesno "Stop backing up to $(label "$d")? (backups already there are kept)" n || { info "Cancelled."; return 0; }
-    [[ "$d" == onedrive ]] && for it in "${only[@]}"; do lvl_set "${it%%|*}" "${it#*|}" both; done   # they move to the drive
-    del_dest "$d"
-    if [[ "$d" == usb ]]; then remove_usb_mount; else rm -f "$RCLONE_CONFIG"; fi
-    save_conf; ok "$(label "$d") turned off"
-    return 0
-  fi
-  need_restic
-  prepare_dest "$d" || { warn "$(label "$d") not turned on"; return 0; }
-  for it in "${off[@]}"; do lvl_set "${it%%|*}" "${it#*|}" off; done
-  if [[ "$d" == usb ]]; then for it in "${on[@]}"; do lvl_set "${it%%|*}" "${it#*|}" both; done
-  else turn_on "${on[@]}"; fi
-  save_conf
-  ok "$(label "$d") turned on for the ${#on[@]} items you back up; the next backup copies them there"
-  [[ -n "$NOTE" ]] && { warn "$NOTE"; NOTE=""; }
-  return 0
-}
-menu_where(){
-  while true; do
-    banner "Where to back up"
-    info "$(where_status)"
-    local opts=("USB drive|[$(dest_state usb)]" "OneDrive|[$(dest_state onedrive)]")
-    has_dest onedrive && opts+=("Reconnect OneDrive")
-    menu "${opts[@]}" "Back"
-    case "$CHOICE" in
-      "USB drive")          dest_toggle usb ;;
-      "OneDrive")           dest_toggle onedrive ;;
-      "Reconnect OneDrive") need_restic; if prepare_dest onedrive; then save_conf; fi ;;
-      "Back")               return 0 ;;
-    esac
-  done
-}
-
 menu_settings(){
   while true; do
-    banner "Settings"
-    local opts=("GitHub repositories|[$(github_state)]" "Change backup password" "Change backup time" "Change alert email")
+    banner "Backup > Settings"
+    local opts=("Backup password" "Alert email" "GitHub repositories|[$(github_state)]")
     is_pve && opts+=("USB drive for a VM")
     menu "${opts[@]}" "Shortcut|[$(shortcut_state)]" "Back"
     case "$CHOICE" in
-      "USB drive for a VM") host_menu ;;
-      "GitHub repositories") github_toggle ;;
-      "Change backup password")
+      "Backup password")
          local np d; local -A old=()
          np="$(ask_new_secret 'New backup password')"
          for d in $DESTS; do old[$d]="$(engine key-id "$d")" || fail "$(label "$d") not reachable; nothing changed"; done
@@ -1687,15 +1793,9 @@ menu_settings(){
          BACKUP_PASSWORD="$np"; export BACKUP_PASSWORD; save_conf
          for d in $DESTS; do engine key-remove "$d" "${old[$d]}" || warn "Old password still also works on $(label "$d")"; done
          ok "Changed for all backups, old ones included. Update it in Vaultwarden." ;;
-      "Change backup time") local t
-         while true; do
-           t="$(ask "Backup time, 24h server time $(date +%Z)" "$BACKUP_TIME")"
-           [[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] && break
-           echo "Use HH:MM, e.g. 03:00" >/dev/tty
-         done
-         BACKUP_TIME="$t"; save_conf
-         if timer_on; then timer_enable; else ok "Saved. Turn on nightly backup in the main menu."; fi ;;
-      "Change alert email") setup_mail ;;
+      "Alert email") setup_mail ;;
+      "GitHub repositories") github_toggle ;;
+      "USB drive for a VM") host_menu ;;
       "Shortcut") shortcut_toggle ;;
       "Back") return 0 ;;
     esac
@@ -1704,38 +1804,48 @@ menu_settings(){
 
 guide(){
   banner "Backup: guide"
-  cat <<EOF
-  Where      USB drive: $USB_MNT/$REPO_NAME   OneDrive: /$REPO_NAME   (turn each on or off in Where to back up)
-             Encrypted restic backups; the files are not readable without the password.
-  What       The app folders in $APPS_DIR and folders in $MEDIA_DIR you choose in What to back up.
-             App folders added later are backed up too.
-             A folder too big for OneDrive stays on the USB drive only; USB drive only changes that.
-             Apps are paused while they are copied; apps with a database are stopped for that moment.
-             On a Proxmox host its own settings are saved too, as the app "proxmox". Skipped: models, caches.
+  cat <<EOT
+  Where      USB drive: $USB_MNT/$REPO_NAME   OneDrive: /$REPO_NAME   Encrypted restic backups;
+             the files are not readable without the password.
+  Each       USB drive and OneDrive in the main menu each have their own settings.
+             Add destination in the main menu sets up the other one.
+             Source     app folders in $APPS_DIR (new ones too) and folders you choose in
+                        $MEDIA_DIR. Shift+Up/Down marks several rows, Space turns them on or off.
+             Schedule   daily or every Sunday at a set time, or Off. Nothing runs until you set one.
+                        The USB drive can back up when plugged in; with a daily or weekly schedule,
+                        plugging it in also makes up for a backup it missed while unplugged.
+             Retention  daily, weekly, monthly and yearly copies it keeps (7, 4, 12 and 3 at first).
+                        For fewer copies it says what the next backup deletes and asks first.
+  Apps       Paused while they are copied; apps with a database are stopped for that moment.
+             A Proxmox host also saves its own settings, as the app "proxmox". Skipped: models, caches.
   GitHub     Settings → GitHub repositories copies your repositories to $MIRROR_DIR
-             each night. A repository that leaves GitHub is kept in deleted/.
+             before each backup. A repository that leaves GitHub is kept in deleted/.
              To use a copy: git clone $MIRROR_DIR/<owner>/<name>.git
-  When       Nightly at ${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}. Keeps 7 daily, 4 weekly, 12 monthly and 3 yearly copies.
-  Check      View log, or the weekly "Backups OK" email.
+  Check      History, or the weekly "Backups OK" email of scheduled backups.
   Restore    Restore in this menu: the newest or an older copy, one file or folder, or a test
              that reads a backup back in full without changing anything.
              New server: setup-portainer.sh → Restore → Settings and app data
              (it asks for this backup's password once).
-  USB drive  Keep it unplugged in a safe place. Plug it in now and then: the backup starts by itself
-             and an email says when it is safe to unplug. A reminder comes after 30 days without one.
-             Left connected, it is updated every night as well.
+  USB drive  Keep it unplugged in a safe place and plug it in now and then: with a schedule the
+             backup starts by itself and an email says when it is safe to unplug.
+             A reminder comes after 30 days without one.
   Checks     Once a month a sample of each backup is read back; you get an email only if it fails.
-  Undo       Uninstall in this menu. Backups on the drive and OneDrive are kept.
-EOF
+  Undo       Remove destination stops one and remembers its settings; Uninstall stops all.
+             Backups on the drive and OneDrive are kept.
+EOT
 }
 
 do_uninstall(){
-  yesno "Stop app data backups and remove their settings from this machine? (backups are kept)" n || { info "Cancelled."; return; }
-  timer_on && timer_disable
+  local d k u
+  yesno "Stop app data backups and remove their settings from this machine? (backups are kept)" n || { info "Cancelled."; return 0; }
+  for u in "$UNIT" "$UNIT-usb-schedule" "$UNIT-onedrive-schedule"; do
+    systemctl disable --now "$u.timer" >/dev/null 2>&1 || true
+    rm -f "$UNIT_DIR/$u.timer" "$UNIT_DIR/$u.service"
+  done
   remove_usb_mount
   rm -rf "$CONF_DIR" "$STATE_DIR"
   DESTS=""; BACKUP_PASSWORD=""; USB_UUID=""; GITHUB_BACKUP_TOKEN=""
-  SKIP_APPS_usb=""; FOLDERS_usb=""; SKIP_APPS_onedrive=""; FOLDERS_onedrive=""
+  for d in usb onedrive; do for k in SKIP_APPS FOLDERS SCHEDULE RETAIN SAVED; do dset "$k" "$d" ""; done; done
   ok "Uninstalled. Backups on the USB drive and OneDrive are kept. Alert email settings kept: $MAIL_CONF"
 }
 
@@ -1762,12 +1872,13 @@ host_menu(){ # only for backups that run inside a VM instead of on this host
     "Back") return 0 ;;
   esac
 }
-other_backups(){ # warn when a VM of this host also runs the nightly backup
+other_backups(){ # warn when a VM of this host also runs scheduled backups
   is_pve || return 0
   local id
   for id in $(qm list 2>/dev/null | awk '$3=="running"{print $1}'); do
-    qm guest exec "$id" --timeout 15 -- systemctl is-enabled "$UNIT.timer" 2>/dev/null | grep -q '"out-data" *: *"enabled' || continue
-    warn "VM $id also runs this backup every night. Keep one: in that VM run setup-backup and choose Turn off nightly backup."
+    qm guest exec "$id" --timeout 15 -- sh -c "for u in $UNIT $UNIT-usb-schedule $UNIT-onedrive-schedule; do
+      systemctl is-enabled -q \$u.timer 2>/dev/null && exit 0; done; exit 1" 2>/dev/null | grep -q '"exitcode" *: *0[^0-9]' || continue
+    warn "VM $id also runs scheduled backups. Keep one: in that VM run setup-backup and set each Schedule to Off."
   done
 }
 pick_vm(){ # sets VMID
@@ -1815,16 +1926,39 @@ host_unpass(){
 
 load_env "$CONF"
 load_env "$MAIL_CONF"
-BACKUP_TIME="${BACKUP_TIME:-$BACKUP_TIME_DEFAULT}"
-export BACKUP_PASSWORD DESTS SKIP_APPS_usb FOLDERS_usb SKIP_APPS_onedrive FOLDERS_onedrive GITHUB_BACKUP_TOKEN
+export BACKUP_PASSWORD DESTS GITHUB_BACKUP_TOKEN
 command -v python3 >/dev/null || fail "python3 not found"
-has_dest usb && plug_enable   # installs made before plug-in backups get them on the next run
+
+migrate(){ # once: the one nightly timer of older versions becomes a schedule per destination
+  configured || return 0
+  local d was_on=0 todo=() t="${BACKUP_TIME:-}" s=""
+  for d in $DESTS; do [[ -n "$(dval SCHEDULE "$d")" ]] || todo+=("$d"); done
+  (( ${#todo[@]} )) || return 0
+  [[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || t="$TIME_DEFAULT"
+  [[ -e "$UNIT_DIR/$UNIT.timer" ]] && was_on=1                  # nightly backup was on
+  for d in "${todo[@]}"; do
+    if (( was_on )); then dset SCHEDULE "$d" "daily $t"
+    elif [[ "$d" == usb ]]; then dset SCHEDULE "$d" plugged   # plugging it in always started a backup
+    else dset SCHEDULE "$d" off; fi
+    dset SAVED "$d" 1
+    [[ -n "$(dval RETAIN "$d")" ]] || dset RETAIN "$d" "$RETAIN_DEFAULT"
+  done
+  if (( was_on )); then   # stops only the timer, so a backup it started keeps running
+    systemctl disable --now "$UNIT.timer" >/dev/null 2>&1 || true
+    rm -f "$UNIT_DIR/$UNIT.timer" "$UNIT_DIR/$UNIT.service"; systemctl daemon-reload 2>/dev/null || true
+  fi
+  save_conf
+  for d in "${todo[@]}"; do schedule_apply "$d"; done
+  for d in $DESTS; do s+="${s:+; }$(label "$d") $(sched_text "$(sched_of "$d")")"; done
+  info "Each destination now has its own schedule: $s. Change it in the main menu under USB drive or OneDrive."
+}
+migrate
 
 run_action(){
   case "$1" in
     run)
       configured || fail "Not set up yet; run setup-backup in a terminal"
-      [[ "${2:-}" == "" || "${2:-}" == usb ]] || fail "Usage: setup-backup run [usb]"
+      [[ -z "${2:-}" || "$2" == usb || "$2" == onedrive ]] || fail "Usage: setup-backup run [usb|onedrive]"
       need_restic; run_backup ${2:+"$2"} ;;
     restore)
       [[ -n "${2:-}" ]] || fail "Usage: setup-backup restore <app>"
@@ -1834,12 +1968,12 @@ run_action(){
         info "App data backups are not connected on this machine yet."
         yesno "Connect to your backups now (USB drive or OneDrive)?" y || exit 3
         connect
-        info "Nightly backup stays off until you turn it on in setup-backup (after your apps are back)."
+        info "Nothing is scheduled until you choose Schedule in setup-backup (after your apps are back)."
       fi
       need_restic
       local rc=0; engine restore "$2" || rc=$?
       exit "$rc" ;;
-    help|-h|--help) printf '%s\n' "Usage: setup-backup [run | restore <app>]" ;;
+    help|-h|--help) printf '%s\n' "Usage: setup-backup [run [usb|onedrive] | restore <app>]" ;;
     *) fail "Unknown action '$1' (try: run, restore <app>)" ;;
   esac
 }
@@ -1862,21 +1996,29 @@ main_menu(){
     esac
     return
   fi
-  local toggle st
-  st="$(engine status 2>/dev/null || echo '?')"
-  if timer_on; then ok "Nightly backup: ON at ${BACKUP_TIME} (${st})"; toggle="Turn off nightly backup"
-  else info "Nightly backup: OFF (${st})"; toggle="Turn on nightly backup"; fi
-  menu "Back up now" "Restore" "What to back up" "Where to back up" "$toggle" "View log" "Settings" "Guide" "Uninstall"
+  local d t r st="" lvl=ok usbrow="Add destination" odrow="Add destination"
+  while IFS='|' read -r d t r; do         # when each destination last got a good backup
+    has_dest "$d" || continue
+    if [[ -n "$t" ]]; then t="last backup $t"; else t="never backed up"; fi
+    st+="${st:+. }$(label "$d"): $t"
+    if [[ "$r" == failed ]]; then st+=" (last run failed)"; lvl=warn
+    elif [[ "$t" == never* && "$lvl" == ok ]]; then lvl=info; fi
+  done < <(engine status 2>/dev/null || true)
+  [[ -n "$st" ]] || { st="Status unknown"; lvl=info; }
+  case "$lvl" in ok) ok "$st" ;; warn) warn "$st" ;; *) info "$st" ;; esac
+  has_dest usb && usbrow="USB drive"
+  has_dest onedrive && odrow="OneDrive"
+  menu "Back up now" "Restore" "$usbrow" "$odrow" "History" "Settings" "Guide" "Uninstall"
   case "$CHOICE" in
-    "Back up now") need_restic; run_backup || true ;;
-    "Restore")     need_restic; pick_restore ;;
-    "What to back up")  pick_items ;;
-    "Where to back up") menu_where ;;
-    "$toggle")     if timer_on; then timer_disable; else need_mail; timer_enable; fi ;;
-    "View log")    view_log ;;
-    "Settings")    menu_settings ;;
-    "Guide")       guide ;;
-    "Uninstall")   do_uninstall ;;
+    "Back up now")     need_restic; run_backup || true ;;
+    "Restore")         need_restic; pick_restore ;;
+    "USB drive")       dest_menu usb ;;
+    "OneDrive")        dest_menu onedrive ;;
+    "Add destination") add_destination ;;
+    "History")         view_log ;;
+    "Settings")        menu_settings ;;
+    "Guide")           guide ;;
+    "Uninstall")       do_uninstall ;;
   esac
 }
 
