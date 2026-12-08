@@ -1158,14 +1158,14 @@ need_rclone(){
 }
 
 # --- USB drive -------------------------------------------------------------------
-usb_parts(){ # PATH<TAB>SIZE<TAB>FSTYPE<TAB>UUID<TAB>MODEL for partitions (or whole disks) on USB
+usb_parts(){ # PATH|SIZE|FSTYPE|UUID|MODEL|MOUNTPOINT for partitions (or whole disks) on USB; | keeps empty fields
   lsblk -J -b -o NAME,PATH,TRAN,SIZE,FSTYPE,UUID,MODEL,TYPE,MOUNTPOINT 2>/dev/null | python3 -c '
 import json, sys
 def walk(n, usb, model):
     usb = usb or n.get("tran") == "usb"; model = n.get("model") or model
     kids = n.get("children") or []
     if usb and n.get("type") in ("part", "disk") and (n.get("type") == "part" or not kids):
-        print("\t".join(str(x or "") for x in (n["path"], n["size"], n.get("fstype"), n.get("uuid"), (model or "USB drive").strip(), n.get("mountpoint"))))
+        print("|".join(str(x or "").replace("|", "/") for x in (n["path"], n["size"], n.get("fstype"), n.get("uuid"), (model or "USB drive").strip(), n.get("mountpoint"))))
     for k in kids: walk(k, usb, model)
 for n in json.load(sys.stdin).get("blockdevices", []): walk(n, False, "")'
 }
@@ -1187,16 +1187,16 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
     return 1
   fi
   # largest partition with a filesystem
-  r="$(printf '%s\n' "${rows[@]}" | awk -F'\t' '$3!=""' | sort -t$'\t' -k2,2n | tail -1)"
+  r="$(printf '%s\n' "${rows[@]}" | awk -F'|' '$3!=""' | sort -t'|' -k2,2n | tail -1)"
   if [[ -z "$r" ]]; then
-    r="$(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k2,2n | tail -1)"
-    IFS=$'\t' read -r dev size fs uuid model mnt <<<"$r"
+    r="$(printf '%s\n' "${rows[@]}" | sort -t'|' -k2,2n | tail -1)"
+    IFS='|' read -r dev size fs uuid model mnt <<<"$r"
     warn "$model ($(human "$size")) at $dev has no filesystem."
     yesno "Erase it and format it for backups (ext4)?" n || return 1
     wipefs -aq "$dev" && mkfs.ext4 -q -F -L proxmox-backup "$dev" || fail "Format failed"
-    udevadm settle; r="$(usb_parts | awk -F'\t' -v d="$dev" '$1==d')"
+    udevadm settle; r="$(usb_parts | awk -F'|' -v d="$dev" '$1==d')"
   fi
-  IFS=$'\t' read -r dev size fs uuid model mnt <<<"$r"
+  IFS='|' read -r dev size fs uuid model mnt <<<"$r"
   [[ -n "$uuid" && -n "$fs" ]] || fail "Could not read the drive's ID; unplug it, plug it in again and retry"
   local type="$fs" opts="nofail,x-systemd.automount,x-systemd.idle-timeout=10min,x-systemd.device-timeout=10s"
   case "$fs" in
