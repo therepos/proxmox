@@ -65,17 +65,23 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
   does nothing. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead, so in a
   checklist Space toggles the highlighted item and Enter finishes; there the highlight starts on row 1 when there is
-  no last choice, so Space works at once. In submenus put `Back` last.
+  no last choice, so Space works at once. `MENU_MULTI=1` on the line before `menu` lets Shift+Up/Down extend the
+  highlight to a range (every row in it highlighted, `>` on each without colours); Space on a range sets
+  `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
+  a plain arrow or a key ends it. Without `MENU_MULTI`, or where the terminal sends plain arrows for Shift, Shift+arrow
+  moves like an arrow. In submenus put `Back` last.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
   states: its key, or Space on the highlighted row, turns one item on or off (`"name|[on]  size"`) and redraws the
   list with the highlight kept on it, `All` and `None` change every item, the status line counts what is on (with
   nothing on, it says Space or a key turns an item on or off and Enter is done), and `MENU_DEFAULT=Done` on the line
-  before `menu` makes Enter finish.
-  Changes save as they are made. A second property of the items gets its own short checklist (`USB drive only`).
+  before `menu` makes Enter finish. With `MENU_MULTI=1` too, Shift+Up/Down marks a range and Space turns all of it on,
+  or off when all of it was on.
+  Changes save as they are made. A second property of the items gets its own short checklist.
 - Menus loop: the main menu until `0 Exit`, a submenu until `Back`, so changing several things never needs another
-  run. What users change often (what and where to back up) sits in the main menu, not under Settings.
+  run. What users change often (each backup destination and what it backs up) sits in the main menu, not under
+  Settings.
 - One title per screen. A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own
   first banner replaces it (only blank lines may come before it), so an action has at most that one title banner.
   Never draw a title by hand (`echo` plus a `====` line; lint checks).
@@ -84,7 +90,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   Its Back exits 20; the caller then runs `menu_back` (menu block) and shows its own menu, so it acts like a Back
   choice (no `1 Menu  0 Exit` stop) (`hermes-llm.sh`, `hermes-sandbox.sh`).
   When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`,
-  so the result is the last thing on screen. A banner inside an action is a plain heading.
+  so the result is the last thing on screen. An action that returns to a screen with another title (Set up, Add
+  destination, Remove destination in `setup-backup.sh`) calls `menu_pause` after its output for the same stop.
+  A banner inside an action is a plain heading.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
   `step "Label" cmd...` (steps block): one live line with the bar, `x of y`, spinner and time; `[ OK ] Label  m:ss`
@@ -133,20 +141,34 @@ Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in pla
 `setup-backup.sh` runs on the machine that holds the data (the PVE host, or a VM) with the same menu. On a host it
 freezes containers inside guests through `qm guest exec`/`pct exec` (matched by the `/apps/<name>` tail of their bind
 mounts), and copies host settings without keys into `/mnt/sec/apps/proxmox`. Containers of an app are paused for the
-copy, or stopped when one runs a database image. Every item (app, media folder, added folder) has one level: both
-destinations, USB drive only, or off, stored as `SKIP_APPS_<dest>`/`FOLDERS_<dest>`. Set up opens What to back up
-with nothing chosen and the user picks (no recommended selection); after that, new app folders are backed up, new
-media folders are not until chosen. What to back up is the checklist (over 30 items group the apps in ranges):
-turning an item on puts it everywhere, or on the USB drive only when it would not fit in 80% of OneDrive's free space
-(apps first, then photos, documents, the rest), and `USB drive only` sets that by hand. Where to back up holds
-`USB drive|[on]` and `OneDrive|[on]`: turning one on gives it what is backed up now, turning one off says what is no
-longer backed up and asks first, and the last one cannot be turned off (Uninstall does that). Menus hold at most 35
-options: long lists go through `choose_long`. Restore offers the newest or an older copy, one file (to `/mnt/sec/restored`,
-never over live data) and a test that reads a copy back in full (`restic dump` to nowhere).
-The USB drive is meant to stay unplugged: a udev rule on its filesystem UUID starts `setup-backup-usb.service`
-(`setup-backup.sh run usb`) when it is plugged in, which backs up, unmounts and emails "safe to unplug". A run with another
-destination skips a missing drive without failing and reminds by email after 30 days. Every 30 days a successful backup
-is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
+copy, or stopped when one runs a database image.
+Each destination is its own backup job, opened from the main menu (`USB drive`, `OneDrive`; a missing one shows as
+`Add destination`) with Source, Schedule, Retention, Back up now (OneDrive also Reconnect) and Remove destination,
+stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Set up picks one destination,
+opens its Source with nothing chosen (no recommended selection), runs the first backup and schedules nothing.
+Source is the checklist (over 30 items group the apps in ranges): new app folders are backed up, new media folders are
+not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks anything.
+Schedule is Every day or Every week (Sunday) at a time, When plugged in (USB drive only) or Off; a daily or weekly one
+is the timer `setup-backup-<d>-schedule.timer` running `setup-backup.sh run <d>`. The first schedule asks for the alert
+email and warns when a VM of the host also runs scheduled backups. The USB drive is meant to stay unplugged: unless its
+schedule is Off, a udev rule on its filesystem UUID starts `setup-backup-usb.service` (`run usb`, `PLUGGED=1`) when it
+is plugged in, which backs up when one is due (last good backup over 1 hour old for When plugged in, 20 hours for daily,
+6.5 days for weekly, so it makes up for a timer run missed while unplugged), unmounts and emails "safe to unplug". A
+timer run or Back up now skips a missing drive without failing; scheduled runs remind by email after 30 days.
+Retention is daily, weekly, monthly and yearly copies (`7 4 12 3` by default, one at least above 0). Fewer copies first
+runs `restic forget --dry-run` with the current and the new numbers (engine `retention-preview`), says how many copies
+the next backup deletes and how far back the oldest copy then goes, and asks `[y/N]`; when the destination is not
+reachable it says so in general and asks the same. Remove destination says what is no longer backed up, asks first,
+refuses the last one (Uninstall does that) and keeps its settings (`SAVED_<d>=1`), so Add destination brings them back;
+a destination never set up starts with the other one's Source and Retention, and its Schedule when daily or weekly.
+Every run, plug-in runs included, copies the host settings and updates the GitHub mirror first; scheduled runs do the
+Sunday self-update and the weekly OK email at most once a week, and a destination is pruned when its last prune is over
+6.5 days old. History reads `journalctl -u 'setup-backup*'`. Settings holds Backup password, Alert email, GitHub
+repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
+every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
+Menus hold at most 35 options: long lists go through `choose_long`. Restore offers the newest or an older copy, one file
+(to `/mnt/sec/restored`, never over live data) and a test that reads a copy back in full (`restic dump` to nowhere).
+Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
 Settings > GitHub repositories (`setup-backup.sh`) keeps a mirror clone of every repository the owner's read-only token
 lists in `/mnt/sec/apps/github/<owner>/<name>.git`, updated at the start of each run, so it is backed up and restored
 like an app. A repository missing from a complete list moves to `deleted/` (and back when it returns); a failed list
