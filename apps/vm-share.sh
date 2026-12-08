@@ -48,7 +48,7 @@ row() {
 # >>> menu
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
-_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=()
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0
 # A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
 # MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
 if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
@@ -72,11 +72,34 @@ _menu_row() {
   # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
   IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
 }
+# Echo stays off while a menu waits, so keys pressed during a redraw do not print (^[[B).
+# Ctrl+C only sets a flag: read restores its own terminal state first, then _menu_echo_on exits.
+_menu_echo_off() {
+  (( _MENU_RAW )) && return 0
+  _MENU_RAW=1; _MENU_SIG=0; _MENU_INT="$(trap -p INT)"; _MENU_STTY="$(stty -g </dev/tty 2>/dev/null || true)"
+  if [[ -n "$_MENU_STTY" ]]; then stty -echo </dev/tty 2>/dev/null || true; fi
+  trap '_MENU_SIG=1' INT
+}
+_menu_echo_on() {
+  (( _MENU_RAW )) || return 0
+  _MENU_RAW=0
+  if [[ -n "$_MENU_STTY" ]]; then stty "$_MENU_STTY" </dev/tty 2>/dev/null || true; fi
+  if [[ -n "$_MENU_INT" ]]; then eval "$_MENU_INT"; else trap - INT; fi
+  if (( _MENU_SIG )); then printf '\n'; exit 130; fi
+  return 0
+}
 # One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, SUP/SDOWN with Shift,
 # ESC for other escape keys
 _menu_read() {
   local -n _k="$1"; local _r _s
-  IFS= read -rsn1 _k </dev/tty || exit 0
+  local _rc
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  while true; do
+    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    _rc=$?
+    (( ! _MENU_SIG )) || _menu_echo_on
+    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+  done
   [[ "$_k" == $'\033' ]] || return 0
   _k=ESC
   IFS= read -rsn1 -t 0.05 _s </dev/tty || return 0
@@ -89,14 +112,15 @@ _menu_read() {
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
+  _menu_echo_off
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
   printf '  %s %sMenu%s   %s %sExit%s\n\n' "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     case "$k" in
-      0) echo 0; exit 0 ;;
-      1|"") echo 1; _menu_drain; return 0 ;;
+      0) echo 0; _menu_echo_on; exit 0 ;;
+      1|"") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
     esac
   done
 }
@@ -170,6 +194,7 @@ menu() {
   if (( n <= 9 )); then range="0-$n"
   elif (( n == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:n-1:1}"; fi
+  _menu_echo_off
   echo ""
   _menu_draw "$cur" "$anc" "$dflt" "$w" "$range" "" "$@"
   while (( ! pick )); do
@@ -179,7 +204,7 @@ menu() {
     case "$k" in
       "")  pick=$(( dflt ? dflt : cur )); (( dflt || ! anc )) || rng=1 ;;
       " ") pick=$cur; (( ! anc )) || rng=1 ;;
-      0)   echo 0; exit 0 ;;
+      0)   echo 0; _menu_echo_on; exit 0 ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
         o=$anc
@@ -196,7 +221,7 @@ menu() {
     esac
   done
   if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
-    echo ""; _menu_drain
+    echo ""; _menu_drain; _menu_echo_on
     MENU_RANGE=()
     for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
     o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
@@ -204,7 +229,7 @@ menu() {
   fi
   unset '_MENU_ANCHOR[$key]'
   echo "${keys:pick-1:1}"
-  _menu_drain
+  _menu_drain; _menu_echo_on
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
   _MENU_LAST[$key]="$CHOICE"
