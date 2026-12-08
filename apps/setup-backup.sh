@@ -1470,16 +1470,15 @@ src_item(){ # src_item <folder> <name>: the item a row of that folder's page sta
 }
 
 # Source is a folder browser: the apps and media folders open a page of their items (30 per page),
-# added folders are items of their own; Enter is Done. same/last: preselected by Add destination.
-pick_items(){ # pick_items <dest> [same|last]
-  local d="$1" from="${2:-}" items=() rows=() opts=() sel=() it name p g v on bytes per=30 dir=top page=0 pages=0 base title
+# added folders are items of their own; Enter is Done.
+pick_items(){ # pick_items <dest>
+  local d="$1" items=() rows=() opts=() sel=() it name p g v on bytes per=30 dir=top page=0 pages=0 base title
   local -A n=() k=() b=() hl=() keep=()
   base="Backup > $(label "$d") > Source"
-  if [[ -n "$from" ]]; then _MENU_LAST[$base]=Done; fi   # so Enter keeps the preselection
   while true; do
     mapfile -t items < <(all_items "${!keep[@]}"); rows=(); opts=(); on=0; bytes=0; n=(); k=(); b=()
     measure_items "${items[@]}"
-    if [[ "$d" == onedrive || -n "$from" ]]; then room "$d"; fi
+    if [[ "$d" == onedrive ]]; then room "$d"; fi
     for it in "${items[@]}"; do               # g: the folder whose page lists it, or top
       if [[ "$it" == app\|* ]]; then p="$APPS_DIR/${it#*|}"; g="$APPS_DIR"
       else p="${it#*|}"; g="${p%/*}"; [[ "$g" == "$MEDIA_DIR" ]] || { g=top; keep[$p]=1; }; fi   # kept when turned off
@@ -1515,12 +1514,7 @@ pick_items(){ # pick_items <dest> [same|last]
       if (( pages > 1 )); then v+=". Page $((page + 1)) of $pages"; fi
       if (( ! ${k[$dir]:-0} )); then v+=". Space or a key turns an item on or off"; fi
       info "$v"
-    elif [[ -n "$from" ]]; then              # first screen after Add destination
-      v="Same as last time"; [[ "$from" == same ]] && v="Same as $(the_label "$(other "$d")")"
-      v+=": $(human "$bytes")${FREE:+ of $(human "$FREE") free}. Enter keeps it."
-      if [[ -n "$FREE" ]] && (( bytes > FREE + HAVE )); then warn "$v"; else info "$v"; fi
-      from=""
-    elif (( ! on )); then info "Space or a key turns an item on or off; Enter when done"
+    elif (( ! on )); then info "Open a folder to choose what to back up"
     elif [[ "$d" == onedrive && -n "$FREE" ]] && (( bytes > FREE + HAVE )); then
       warn "Chosen: $(human "$bytes"); OneDrive has $(human "$FREE") free. It may not fit."
     else
@@ -1773,70 +1767,55 @@ connect(){ # connect: one destination and the password, nothing scheduled (used 
   first_dest "$D"; save_conf
 }
 
-flow_setup(){ # flow_setup <dest>: the first destination: connect, password, Source, first backup; nothing scheduled yet
-  local d="$1" items=() it
-  need_restic
-  DESTS=""
-  if ! prepare_dest "$d"; then warn "$(label "$d") not set up"; menu_pause; return 0; fi
-  first_dest "$d"
-  if [[ -z "$(dval SKIP_APPS "$d")$(dval FOLDERS "$d")" ]]; then   # nothing chosen yet, so apps start off too
-    mapfile -t items < <(all_items)
-    for it in "${items[@]}"; do if [[ "$it" == app\|* ]]; then set_on "$d" app "${it#*|}" off; fi; done
-  fi
-  save_conf
-  pick_items "$d"
-  menu_back; banner "Backup > $(label "$d")"
-  info "First backup…"
-  run_backup "$d" || warn "First backup had problems; see above"
-  info "Not scheduled: $(label "$d") → Schedule"
-  menu_pause
-}
-
-add_destination(){ # set up the missing destination: its own settings from before, or the other one's
-  local d o from=same s
-  if has_dest usb; then d=onedrive; else d=usb; fi
+setup_dest(){ # setup_dest <dest>: connect it (password), then its screen; nothing is backed up or scheduled
+  local d="$1" o how=new items=() it
   o="$(other "$d")"
   need_restic
-  if ! prepare_dest "$d"; then warn "$(label "$d") not added"; menu_pause; return 0; fi
-  if [[ -n "$(dval SAVED "$d")" ]]; then from=last
-  else
+  if ! prepare_dest "$d"; then warn "$(label "$d") not set up"; menu_pause; return 0; fi
+  if [[ -n "$(dval SAVED "$d")" ]]; then how=last                 # its own settings from before
+  elif has_dest "$o"; then how=copy                               # what the other destination backs up
     dset SKIP_APPS "$d" "$(dval SKIP_APPS "$o")"; dset FOLDERS "$d" "$(dval FOLDERS "$o")"
-    dset RETAIN "$d" "$(retain_of "$o")"
-    s="$(sched_of "$o")"; [[ "$s" == "daily "* || "$s" == "weekly "* ]] || s=off
-    dset SCHEDULE "$d" "$s"; dset SAVED "$d" 1
+    dset RETAIN "$d" "$(retain_of "$o")"; dset SCHEDULE "$d" off; dset SAVED "$d" 1
+  else
+    first_dest "$d"
+    if [[ -z "$(dval SKIP_APPS "$d")$(dval FOLDERS "$d")" ]]; then   # nothing chosen yet, so apps start off too
+      mapfile -t items < <(all_items)
+      for it in "${items[@]}"; do if [[ "$it" == app\|* ]]; then set_on "$d" app "${it#*|}" off; fi; done
+    fi
   fi
   save_conf; schedule_apply "$d"
-  pick_items "$d" "$from"
-  menu_back; banner "Backup > Add destination"
-  ok "$(label "$d") added. Schedule: $(sched_text "$(sched_of "$d")")"
-  menu_pause
+  if [[ "$how" == copy && "$d" == onedrive ]]; then room "$d"; fi  # before its screen, which warns when it may not fit
+  it="Backup > $(label "$d")"; unset '_MENU_LAST[$it]'             # its screen starts with nothing highlighted
+  menu_back
+  dest_menu "$d" "$how"
 }
 
-dest_remove(){ # dest_remove <dest>: stop backing up there; its settings stay for a later Add destination
-  local d="$1" o items=() only=() it
+dest_remove(){ # dest_remove <dest>: stop backing up there; its settings stay for when it is set up again
+  local d="$1" o items=() only=() it confirm
+  o="$(other "$d")"; confirm="Stop backing up to $(the_label "$d")? Its backups are kept."
   if [[ "$DESTS" == "$d" ]]; then
-    warn "$(label "$d") is the only destination. To stop all backups: Uninstall"; return 1
+    warn "Nothing is backed up after this. Copies on $(the_label "$d") stay."; confirm="Stop backing up?"
+  else
+    mapfile -t items < <(all_items)
+    for it in "${items[@]}"; do
+      if is_on "$d" "${it%%|*}" "${it#*|}" && ! is_on "$o" "${it%%|*}" "${it#*|}"; then only+=("${it#*|}"); fi
+    done
+    if (( ${#only[@]} )); then
+      it="No longer backed up: $(list_text "${only[@]##*/}")"
+      (( ${#it} <= 72 )) || it="No longer backed up: ${#only[@]} items only on $(the_label "$d")"
+      warn "$it"
+    fi
   fi
-  o="$(other "$d")"
-  mapfile -t items < <(all_items)
-  for it in "${items[@]}"; do
-    if is_on "$d" "${it%%|*}" "${it#*|}" && ! is_on "$o" "${it%%|*}" "${it#*|}"; then only+=("${it#*|}"); fi
-  done
-  if (( ${#only[@]} )); then
-    it="No longer backed up: $(list_text "${only[@]##*/}")"
-    (( ${#it} <= 72 )) || it="No longer backed up: ${#only[@]} items only on $(the_label "$d")"
-    warn "$it"
-  fi
-  yesno "Stop backing up to $(the_label "$d")? Its backups are kept." n || { info "Cancelled."; return 1; }
+  yesno "$confirm" n || { info "Cancelled."; return 1; }
   del_dest "$d"; dset SAVED "$d" 1
   schedule_apply "$d"
   if [[ "$d" == usb ]]; then remove_usb_mount; else rm -f "$RCLONE_CONFIG"; fi
   save_conf
-  ok "$(label "$d") removed; its settings are kept for Add destination"
+  ok "$(label "$d") removed. Its settings are kept for next time"
 }
 
-dest_menu(){ # dest_menu <dest>: its Source, Schedule and Retention
-  local d="$1" items=() it n b opts=()
+dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it was just connected (setup_dest)
+  local d="$1" how="${2:-}" items=() it n b t r x first opts=()
   while has_dest "$d"; do
     banner "Backup > $(label "$d")"
     mapfile -t items < <(all_items); measure_items -q "${items[@]}"; n=0; b=0
@@ -1844,9 +1823,20 @@ dest_menu(){ # dest_menu <dest>: its Source, Schedule and Retention
       is_on "$d" "${it%%|*}" "${it#*|}" || continue
       n=$((n + 1)); b=$((b + ${SIZE[$(item_path "${it%%|*}" "${it#*|}")]:-0}))
     done
-    it="$n items"; if (( n == 1 )); then it="1 item"; fi
+    it="nothing chosen"; if (( n )); then it="$(nof "$n" item)"; fi
     if (( b )); then it+=", $(human "$b")"; fi
-    info "Source: $it. Schedule: $(sched_text "$(sched_of "$d")")"
+    case "$how" in
+      new)  ok "Connected. Source: $it. Schedule: off" ;;
+      last) ok "Connected with last time's settings: $it" ;;
+      copy)
+        ok "Connected. Source copied from $(the_label "$(other "$d")"): $it"
+        if [[ "$d" == onedrive ]]; then room "$d"; fi
+        if [[ "$d" == onedrive && -n "$FREE" ]] && (( b > FREE + HAVE )); then
+          warn "Chosen: $(human "$b"); OneDrive has $(human "$FREE") free. It may not fit."
+        fi ;;
+      *)    info "Source: $it. Schedule: $(sched_text "$(sched_of "$d")")" ;;
+    esac
+    how=""
     opts=("Browse" "Source" "Schedule" "Retention" "Back up now"); [[ "$d" == onedrive ]] && opts+=("Reconnect")
     menu "${opts[@]}" "Remove destination" "Back"
     case "$CHOICE" in
@@ -1854,7 +1844,14 @@ dest_menu(){ # dest_menu <dest>: its Source, Schedule and Retention
       "Source")      pick_items "$d" ;;
       "Schedule")    schedule_menu "$d" ;;
       "Retention")   retention_set "$d" ;;
-      "Back up now") need_restic; run_backup "$d" || true ;;
+      "Back up now")
+        if (( ! n )); then warn "Nothing chosen: open Source first"
+        else
+          need_restic; first=1
+          while IFS='|' read -r x t r; do if [[ "$x" == "$d" && -n "$t" ]]; then first=0; fi; done < <(engine status 2>/dev/null || true)
+          if (( first )); then info "First backup…"; fi
+          run_backup "$d" || true
+        fi ;;
       "Reconnect")   need_restic; if prepare_dest onedrive; then save_conf; fi ;;
       "Remove destination") if dest_remove "$d"; then menu_pause; return 0; fi ;;
       "Back")        return 0 ;;
@@ -1891,7 +1888,7 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
     newest[$p]="$when"; nid[$p]="$id"; nsize[$p]="$b"; paths+=("$p")
     if [[ -n "$b" ]]; then tot=$((tot + b)); known=1; fi
   done <<<"$out"
-  if (( ! ${#paths[@]} )); then warn "No backups on $(the_label "$d") yet"; return 1; fi
+  if (( ! ${#paths[@]} )); then info "No copies on $(the_label "$d") yet"; return 1; fi
   mapfile -t paths < <(printf '%s\n' "${paths[@]}" | sort)
   for p in "${paths[@]}"; do v="${p%/*}"; gn[$v]=$(( ${gn[$v]:-0} + 1 )); done
   room "$d"
@@ -2074,7 +2071,8 @@ guide(){
   Where      USB drive: $USB_MNT/$REPO_NAME, OneDrive: /$REPO_NAME
              Encrypted: unreadable without the password.
   Each       USB drive and OneDrive have their own settings in the main
-             menu. Add destination sets up the other one.
+             menu. Choosing one connects it; nothing is backed up until
+             you choose its Source. Add destination sets up the other.
   Browse     Look inside a destination's copies. Get back saves a file
              or folder in $(dirname "$APPS_DIR")/restored, never over live data.
   Source     App folders in $APPS_DIR (new ones too) and folders
@@ -2101,8 +2099,8 @@ guide(){
              it backs up and emails when safe to unplug. A reminder
              comes after 30 days without one.
   Checks     A sample of each backup is read back monthly; email if bad.
-  Undo       Remove destination stops one and keeps its settings;
-             Uninstall stops all. Backups are kept.
+  Undo       Remove destination stops one, the last one too, and keeps
+             its settings; Uninstall removes all. Backups are kept.
 EOT
 }
 
@@ -2263,8 +2261,8 @@ main_menu(){
     info "Not set up"
     menu "USB drive" "OneDrive" "Guide"
     case "$CHOICE" in
-      "USB drive") flow_setup usb ;;
-      "OneDrive")  flow_setup onedrive ;;
+      "USB drive") DESTS=""; setup_dest usb ;;
+      "OneDrive")  DESTS=""; setup_dest onedrive ;;
       "Guide")     guide ;;
     esac
     return
@@ -2286,7 +2284,7 @@ main_menu(){
     "Restore")         need_restic; pick_restore; if [[ "$CHOICE" != Back ]]; then menu_pause; fi ;;
     "USB drive")       dest_menu usb ;;
     "OneDrive")        dest_menu onedrive ;;
-    "Add destination") add_destination ;;
+    "Add destination") if has_dest usb; then setup_dest onedrive; else setup_dest usb; fi ;;
     "History")         view_log ;;
     "Settings")        menu_settings ;;
     "Guide")           guide ;;

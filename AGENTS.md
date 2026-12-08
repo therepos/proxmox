@@ -93,9 +93,9 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   Its Back exits 20; the caller then runs `menu_back` (menu block) and shows its own menu, so it acts like a Back
   choice (no `1 Menu  0 Exit` stop) (`hermes-llm.sh`, `hermes-sandbox.sh`).
   When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`,
-  so the result is the last thing on screen. An action that returns to a screen with another title (setting up the
-  first destination, Add destination, Remove destination in `setup-backup.sh`) calls `menu_pause` after its output
-  for the same stop.
+  so the result is the last thing on screen. An action that returns to a screen with another title (Remove
+  destination in `setup-backup.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
+  to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
   A banner inside an action is a plain heading.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
@@ -150,8 +150,11 @@ copy, or stopped when one runs a database image.
 Each destination is its own backup job, opened from the main menu (`USB drive`, `OneDrive`; a missing one shows as
 `Add destination`) with Browse, Source, Schedule, Retention, Back up now (OneDrive also Reconnect) and Remove
 destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
-the main menu offers USB drive, OneDrive and Guide; choosing one sets it up: connect, password, its Source with nothing
-chosen (no recommended selection) and the first backup, with nothing scheduled.
+the main menu offers USB drive, OneDrive and Guide. Choosing a destination there, or Add destination, connects it
+(password; a drive with backups asks for theirs) and opens its screen, whose first status line says what happened:
+nothing is chosen (no recommended selection), backed up or scheduled until the user does it, a destination set up
+before gets its own settings back, and Add destination copies the other one's Source and Retention (Schedule off).
+Back up now with nothing chosen points to Source; Browse with no copies says so.
 Source is a folder browser: the top level lists the apps and media folders, each with how many of its items are on,
 plus added folders as items of their own (Add a folder); a folder opens its items, 30 per page, with More for the next
 page, Back to the previous page or up, and All/None for that whole folder. New app folders are backed up, new media
@@ -170,9 +173,9 @@ timer run or Back up now skips a missing drive without failing; scheduled runs r
 Retention is daily, weekly, monthly and yearly copies (`7 4 12 3` by default, one at least above 0). Fewer copies first
 runs `restic forget --dry-run` with the current and the new numbers (engine `retention-preview`), says how many copies
 the next backup deletes and how far back the oldest copy then goes, and asks `[y/N]`; when the destination is not
-reachable it says so in general and asks the same. Remove destination says what is no longer backed up, asks first,
-refuses the last one (Uninstall does that) and keeps its settings (`SAVED_<d>=1`), so Add destination brings them back;
-a destination never set up starts with the other one's Source and Retention, and its Schedule when daily or weekly.
+reachable it says so in general and asks the same. Remove destination says what is no longer backed up (for the last
+one, that nothing is), asks first and keeps its settings (`SAVED_<d>=1`), so setting it up again brings them back;
+with none left the main menu shows Not set up again. Uninstall is the full removal.
 Every run, plug-in runs included, copies the host settings and updates the GitHub mirror first; scheduled runs do the
 Sunday self-update and the weekly OK email at most once a week, and a destination is pruned when its last prune is over
 6.5 days old. History reads `journalctl -u 'setup-backup*'`. Settings holds Backup password, Alert email, GitHub
