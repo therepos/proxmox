@@ -1648,10 +1648,8 @@ connect(){ # connect: one destination and the password, nothing scheduled (used 
   first_dest "$D"; save_conf
 }
 
-flow_setup(){ # the first destination: connect, password, Source, first backup; nothing scheduled yet
-  local d items=() it
-  info "Where should backups go? You can add the other one later."
-  pick_dest; d="$D"
+flow_setup(){ # flow_setup <dest>: the first destination: connect, password, Source, first backup; nothing scheduled yet
+  local d="$1" items=() it
   need_restic
   DESTS=""
   if ! prepare_dest "$d"; then warn "$(label "$d") not set up"; menu_pause; return 0; fi
@@ -1662,7 +1660,7 @@ flow_setup(){ # the first destination: connect, password, Source, first backup; 
   fi
   save_conf
   pick_items "$d"
-  menu_back; banner "Backup > Set up"
+  menu_back; banner "Backup > $(label "$d")"
   info "First backup now (the first one takes longest)…"
   run_backup "$d" || warn "First backup had problems; see above"
   info "Nothing runs by itself yet. To change that, choose $(label "$d") → Schedule."
@@ -1907,7 +1905,7 @@ host_pass(){
   for n in $(seq 0 13); do grep -qx "$n" <<<"$used" || break; done
   qm set "$VMID" -"usb$n" "host=$id,usb3=1" >/dev/null || fail "Could not pass the drive to VM $VMID"
   ok "$name passed to VM $VMID (usb$n)"
-  info "In the VM, run setup-backup and choose Set up. If the drive is not found there, restart the VM once."
+  info "In the VM, run setup-backup and choose USB drive. If the drive is not found there, restart the VM once."
 }
 host_unpass(){
   local opts=() l
@@ -1989,10 +1987,11 @@ main_menu(){
   banner "Backup"
   if ! configured; then
     info "Not set up"
-    menu "Set up" "Guide"
+    menu "USB drive" "OneDrive" "Guide"
     case "$CHOICE" in
-      "Set up") flow_setup ;;
-      "Guide")  guide ;;
+      "USB drive") flow_setup usb ;;
+      "OneDrive")  flow_setup onedrive ;;
+      "Guide")     guide ;;
     esac
     return
   fi
