@@ -148,15 +148,18 @@ freezes containers inside guests through `qm guest exec`/`pct exec` (matched by 
 mounts), and copies host settings without keys into `/mnt/sec/apps/proxmox`. Containers of an app are paused for the
 copy, or stopped when one runs a database image.
 Each destination is its own backup job, opened from the main menu (`USB drive`, `OneDrive`; a missing one shows as
-`Add destination`) with Source, Schedule, Retention, Back up now (OneDrive also Reconnect) and Remove destination,
-stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up, the main menu
-offers USB drive, OneDrive and Guide; choosing one sets it up: connect, password, its Source with nothing chosen (no
-recommended selection) and the first backup, with nothing scheduled.
+`Add destination`) with Browse, Source, Schedule, Retention, Back up now (OneDrive also Reconnect) and Remove
+destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
+the main menu offers USB drive, OneDrive and Guide; choosing one sets it up: connect, password, its Source with nothing
+chosen (no recommended selection) and the first backup, with nothing scheduled.
 Source is a folder browser: the top level lists the apps and media folders, each with how many of its items are on,
 plus added folders as items of their own (Add a folder); a folder opens its items, 30 per page, with More for the next
 page, Back to the previous page or up, and All/None for that whole folder. New app folders are backed up, new media
 folders are not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks
-anything.
+anything. Browse looks inside that destination's copies like a file manager (snapshot list read once per visit, engine
+`copies` and `ls`): the apps and media folders, an item's newest copy with its folders and files (30 per page), Older
+copies, and Get back for a file or folder into `/mnt/sec/restored/<time>`, never over live data; a busy (locked) or
+unreachable destination is one warning.
 Schedule is Every day or Every week (Sunday) at a time, When plugged in (USB drive only) or Off; a daily or weekly one
 is the timer `setup-backup-<d>-schedule.timer` running `setup-backup.sh run <d>`. The first schedule asks for the alert
 email and warns when a VM of the host also runs scheduled backups. The USB drive is meant to stay unplugged: unless its
@@ -176,7 +179,8 @@ Sunday self-update and the weekly OK email at most once a week, and a destinatio
 repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
 Menus hold at most 35 options: long lists go through `choose_long`. Restore offers the newest or an older copy, one file
-(to `/mnt/sec/restored`, never over live data) and a test that reads a copy back in full (`restic dump` to nowhere).
+or folder (Browse opened at that item, on the destination with its newest copy) and a test that reads a copy back in
+full (`restic dump` to nowhere).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
 Settings > GitHub repositories (`setup-backup.sh`) keeps a mirror clone of every repository the owner's read-only token
 lists in `/mnt/sec/apps/github/<owner>/<name>.git`, updated at the start of each run, so it is backed up and restored
