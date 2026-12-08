@@ -587,6 +587,20 @@ Contacts: accounts connected with contacts (the menu asks) can be read with
 Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
 propose one search per group with its count, and apply only the groups the owner approves.
 
+Quota and frequency (Gmail API, per user per project: 6,000 units/min; `messages.list` 5, `messages.get` metadata 20,
+`batchModify` 50; each connected person has their own per-user budget, the 1.2M/min project budget is shared):
+- `organize` costs ~5 units with nothing new and ~20 per unsorted message, so 30-minute runs are safe. Only a backlog of
+  roughly 300 unsorted messages (`--max` default) can hit the per-minute limit, e.g. a newly connected account's first run.
+- Google answers that limit with HTTP 403 "Quota exceeded ... Units per minute per user", NOT 429, and `_http` in
+  hermes-google only retries 429/500/503 — so a big backlog run fails outright. For bulk reads, pace requests
+  (sequential, ~0.25 s apart) and sleep ~30 s on a 403 quota message before retrying.
+- The organize cron jobs are script + agent prompt (not `no_agent`): every run also spends one LLM turn to say
+  `[SILENT]`. Mention that when the owner asks about cost or frequency; check `no_agent` in the job list, don't assume.
+
+Reviewing whether mail is categorised well ("check my labels", "revisit categories"): follow
+`references/categorisation-audit.md` — dump every message's metadata, replay the saved rules to split stale labels from
+rule-design problems, then propose lettered rule changes and wait for the owner's pick before any `rules-set`.
+
 ## Daily sorting into labels (like the owner's own organizer)
 
 1. Draft rules from `senders` (inbox, `--max 1000`): one rule per group, e.g. banks -> `@Bank`, shops -> `@Shopping`
