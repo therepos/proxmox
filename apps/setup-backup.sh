@@ -1276,7 +1276,7 @@ need_password(){
   fi
   if [[ -n "$pw" ]] && yesno "Use the same password as the Portainer backup?" y; then BACKUP_PASSWORD="$pw"
   else
-    info "Backups are encrypted with this password. Keep it in Vaultwarden and on paper: without it nothing can be restored."
+    info "Backups are encrypted with this password."
     BACKUP_PASSWORD="$(ask_new_secret 'Backup password')"
   fi
   export BACKUP_PASSWORD
@@ -1790,7 +1790,7 @@ menu_settings(){
          done
          BACKUP_PASSWORD="$np"; export BACKUP_PASSWORD; save_conf
          for d in $DESTS; do engine key-remove "$d" "${old[$d]}" || warn "Old password still also works on $(label "$d")"; done
-         ok "Changed for all backups, old ones included. Update it in Vaultwarden." ;;
+         ok "Changed for all backups, old ones included." ;;
       "Alert email") setup_mail ;;
       "GitHub repositories") github_toggle ;;
       "USB drive for a VM") host_menu ;;

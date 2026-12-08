@@ -100,7 +100,8 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   when done; on failure `[FAIL]`, the last log lines and the log path. A step runs in a subshell: it must not prompt
   or set variables the script needs, and its `ok`/`warn` lines go to the log, so wrap commands, not whole features.
 - Read input with `</dev/tty`; with no tty, take the safe default.
-- Users are non-technical: ask only what has no safe default. Show the recommended settings with one
+- Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
+  self-evident advice (where to keep a password). Show the recommended settings with one
   `Use these? [Y/n]`; only on `n` prompt per field, Enter keeping the default. Do recommended steps without asking.
   What to back up or share (the user's own data) is never preselected: show the checklist empty and let them choose.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
