@@ -279,6 +279,13 @@ rewrites that file. The registry, SSH and the CI runner always use the VM's LAN 
 the web and Pages addresses to https names served by a Cloudflare Tunnel (plain http to ports 3028 and 8090). Pages runs
 with `namespace_in_path`, so every site sits under one address and no wildcard DNS is needed.
 
+`setup-tweaks.sh` holds short system tweaks (not installers) for Ubuntu VMs and the PVE host. Each tweak is one
+`# --- <Name> ---` section with `<id>_state` (prints `on`/`off`) and `<id>_toggle`, plus a `"<Menu name>|<id>"` entry in
+`TWEAKS`; the main menu lists every entry as a toggle, so adding a tweak needs no menu code. No sudo writes
+`/etc/sudoers.d/90-nopasswd-<user>` (checked with `visudo -c` before it goes live, installing sudo when missing) for the
+account that ran sudo, or offers a checklist of login accounts when run as root; turning it off also removes a
+hand-made file that holds only that rule.
+
 ## Reports
 
 `report-pve.sh` is the only report script. On the host it pipes its own text (the `-c` string or the file; a download
