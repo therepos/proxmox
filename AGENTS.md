@@ -189,9 +189,10 @@ destination is padded and its count aligned right too (`USB drive:  32 items`, `
 come from `journalctl -u 'setup-backup*'` and have no item list. Settings holds Backup password, Alert email, GitHub
 repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
-Menus hold at most 35 options: long lists go through `choose_long`. Restore reads each destination's snapshot list
-once (engine `backed-up`), with a progress line per destination (`Looking for backups: OneDrive (2 of 2)…`); a lookup
-that runs restic once per item is too slow on OneDrive. Restore offers the newest or an older copy, one file
+Menus hold at most 35 options: long lists go through `choose_long`. Restore first asks which connected destination to restore
+from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
+is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
+destination, or running restic once per item, is too slow on OneDrive. Restore offers the newest or an older copy, one file
 or folder (Browse opened at that item, on the destination with its newest copy) and a test that reads a copy back in
 full (`restic dump` to nowhere).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
