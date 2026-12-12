@@ -147,14 +147,17 @@ Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in pla
 freezes containers inside guests through `qm guest exec`/`pct exec` (matched by the `/apps/<name>` tail of their bind
 mounts), and copies host settings without keys into `/mnt/sec/apps/proxmox`. Containers of an app are paused for the
 copy, or stopped when one runs a database image.
-Each destination is its own backup job, opened from the main menu (`USB drive`, `OneDrive`; a missing one shows as
-`Add destination`) with Browse, Source, Schedule, Retention, Back up now (OneDrive also Reconnect) and Remove
+The main menu is `Backup`, `Restore`, `USB`, `OneDrive`, `History`, `Settings`, `Guide`, `Uninstall`, under one status
+line per destination (`[ OK ] Last backup: USB drive 2026-12-09 05:44`; `never`, or `failed, last good <time>`).
+Menu options and screen titles name a destination `USB` or `OneDrive` (`mlabel`); messages call the device `USB drive`.
+Each destination is its own backup job, opened from the main menu (`USB`, `OneDrive`, always both) with Browse, Source,
+Schedule, Retention, Backup (OneDrive also Reconnect) and Remove
 destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
-the main menu offers USB drive, OneDrive and Guide. Choosing a destination there, or Add destination, connects it
+the main menu offers USB, OneDrive and Guide. Choosing a destination that is not set up connects it
 (password; a drive with backups asks for theirs) and opens its screen, whose first status line says what happened:
 nothing is chosen (no recommended selection), backed up or scheduled until the user does it, a destination set up
-before gets its own settings back, and Add destination copies the other one's Source and Retention (Schedule off).
-Back up now with nothing chosen points to Source; Browse with no copies says so.
+before gets its own settings back, and a second destination copies the other one's Source and Retention (Schedule off).
+Backup with nothing chosen points to Source; Browse with no copies says so.
 Source is a folder browser: the top level lists the apps and media folders, each with how many of its items are on,
 plus added folders as items of their own (Add a folder); a folder opens its items, 30 per page, with More for the next
 page, Back to the previous page or up, and All/None for that whole folder. New app folders are backed up, new media
@@ -169,7 +172,7 @@ email and warns when a VM of the host also runs scheduled backups. The USB drive
 schedule is Off, a udev rule on its filesystem UUID starts `setup-backup-usb.service` (`run usb`, `PLUGGED=1`) when it
 is plugged in, which backs up when one is due (last good backup over 1 hour old for When plugged in, 20 hours for daily,
 6.5 days for weekly, so it makes up for a timer run missed while unplugged), unmounts and emails "safe to unplug". A
-timer run or Back up now skips a missing drive without failing; scheduled runs remind by email after 30 days.
+timer run or Backup skips a missing drive without failing; scheduled runs remind by email after 30 days.
 Retention is daily, weekly, monthly and yearly copies (`7 4 12 3` by default, one at least above 0). Fewer copies first
 runs `restic forget --dry-run` with the current and the new numbers (engine `retention-preview`), says how many copies
 the next backup deletes and how far back the oldest copy then goes, and asks `[y/N]`; when the destination is not
@@ -178,10 +181,16 @@ one, that nothing is), asks first and keeps its settings (`SAVED_<d>=1`), so set
 with none left the main menu shows Not set up again. Uninstall is the full removal.
 Every run, plug-in runs included, copies the host settings and updates the GitHub mirror first; scheduled runs do the
 Sunday self-update and the weekly OK email at most once a week, and a destination is pruned when its last prune is over
-6.5 days old. History reads `journalctl -u 'setup-backup*'`. Settings holds Backup password, Alert email, GitHub
+6.5 days old. Every result of a run (scheduled, plug-in or from the menu) is appended to
+`/var/lib/setup-backup/history.jsonl` (last 200) with its items: `+` saved with its new MB, `-` empty and skipped,
+`!` failed with the reason. History lists the last 20 results, newest last, as a menu (`<time>  Saved  <MB>
+<destination>: N items`); choosing one shows that line and its items. Runs older than the file, and email problems,
+come from `journalctl -u 'setup-backup*'` and have no item list. Settings holds Backup password, Alert email, GitHub
 repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
-Menus hold at most 35 options: long lists go through `choose_long`. Restore offers the newest or an older copy, one file
+Menus hold at most 35 options: long lists go through `choose_long`. Restore reads each destination's snapshot list
+once (engine `backed-up`), with a progress line per destination (`Looking for backups: OneDrive (2 of 2)…`); a lookup
+that runs restic once per item is too slow on OneDrive. Restore offers the newest or an older copy, one file
 or folder (Browse opened at that item, on the destination with its newest copy) and a test that reads a copy back in
 full (`restic dump` to nowhere).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
