@@ -17,7 +17,7 @@
 #                    4) Fix VM IP (netplan static address, auto-reverts if broken)
 #     5) Connectors  1) Connect GitHub (so Claude Code here can read and push your
 #                    repos, like claude.ai)  2) Disconnect GitHub
-#     6) Logs        latest Remote Control and desktop log lines
+#     6) Logs        latest Remote Control, desktop and browser connection lines
 #     7) Uninstall   remove the desktop and the service (optionally Claude Code)
 #   Args skip the menu: install | status | update | settings [performance|balanced|quality|ip]
 #                       | connectors [github|github-off] | logs | uninstall
@@ -59,6 +59,7 @@ DESKTOP_SERVICE="claude-desktop"
 DESKTOP_SERVICE_FILE="/etc/systemd/system/${DESKTOP_SERVICE}.service"
 DESKTOP_DISPLAY=":1"
 DESKTOP_PORT="${CLAUDE_DESKTOP_PORT:-8444}"
+CONN_LOG="connections.log"   # in ~/.vnc: browser connects and disconnects, kept across restarts
 AUTOLOGIN_FILE="/etc/lightdm/lightdm.conf.d/50-autologin.conf"   # older versions only
 SLEEP_TARGETS="sleep.target suspend.target hibernate.target hybrid-sleep.target"
 DESKTOP_PKGS="xfce4 xfce4-terminal dbus-x11 gnome-keyring ssl-cert"
@@ -929,6 +930,7 @@ SupplementaryGroups=ssl-cert
 Environment=HOME=${home}
 WorkingDirectory=${home}
 ExecStartPre=-/usr/bin/vncserver -kill ${DESKTOP_DISPLAY}
+ExecStartPre=-/bin/sh -c 'cd ${home}/.vnc && { cat ${CONN_LOG} 2>/dev/null; grep -h "Connections:" ./*:*.log 2>/dev/null; echo " \$\$(date "+%%F %%T") desktop service started"; } | tail -n 500 > ${CONN_LOG}.tmp && mv ${CONN_LOG}.tmp ${CONN_LOG}'
 ExecStart=/usr/bin/vncserver ${DESKTOP_DISPLAY}
 ExecStop=/usr/bin/vncserver -kill ${DESKTOP_DISPLAY}
 Restart=always
@@ -1188,6 +1190,17 @@ do_uninstall() {
 }
 
 # --- Logs --------------------------------------------------------------------
+# Browser connects and disconnects with KasmVNC's reason. KasmVNC empties its
+# log at every start, so the service saves these lines to CONN_LOG first.
+desktop_connections() { # desktop_connections <lines>
+    local u vnc out
+    u="$(claude_user)"
+    [[ -n "$u" ]] || { echo "(desktop not installed)"; return 0; }
+    vnc="$(user_home "$u")/.vnc"
+    out="$( { cat "${vnc}/${CONN_LOG}" 2>/dev/null; grep -h "Connections:" "$vnc"/*:*.log 2>/dev/null; } | tail -n "$1" || true)"
+    echo "${out:-(none recorded yet; run Install once to start recording)}"
+}
+
 # Last lines of both services, so nobody has to remember journalctl.
 do_logs() {
     banner "Logs"
@@ -1197,6 +1210,9 @@ do_logs() {
         info "${svc} (latest last)"
         journalctl -u "$svc" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
     done
+    echo ""
+    info "Browser desktop connections (latest last)"
+    desktop_connections 25 | sed 's/^ */       /'
     echo ""
     info "Lines tagged '${SERVICE_NAME}:' show Remote Control's last screen"
     info "Usual fix: Install, keep the defaults, answer y to 'Log in again?'"
