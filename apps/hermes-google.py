@@ -19,10 +19,14 @@
   hermes-google rules-set --account N             save rules (JSON on stdin) once the owner has approved them
   hermes-google organize --account N [--max 300] [--yes] [--explain]   sort inbox mail by the saved rules
   hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
+  hermes-google contacts-retire --from A --to B --query Q [--yes]    copy/merge one contact into B, then delete from A
+  hermes-google contacts-backfill --from A --to B [--yes]            copy/merge every A contact into B, delete nothing
 
 Account "you" is the owner's own Gmail through the existing google-workspace sign-in (no second sign-in).
 Without --yes, archive/trash/label/organize only report what they would change.
 --contacts also asks for Contacts (read and write); Gmail is then optional. Account "you" reads contacts only.
+Contacts match on email/phone, then on the name without a leading [tag]; ambiguous matches are skipped, never guessed.
+Merging only adds: new emails/phones/details, and note lines B lacks (into B's same "# section:" or a new one at the end).
 Rules: {"match": "first", "sweep": false, "rules": [{"labels": ["@Bank"], "from": ["dbs.com"], "archive": false}, ...]}
   from: sender domains or addresses (subdomains match); from_has: text anywhere in the From line (from_has_all:
   every text); subject: words (subject_not: none of these words);
@@ -547,6 +551,284 @@ def cmd_contacts(a):
     print(f"({len(r.get('connections', []))} shown of {r.get('totalPeople', r.get('totalItems', 0))} contacts)")
 
 
+# --- Contacts: retire and backfill ---------------------------------------------
+FULL = ("names,emailAddresses,phoneNumbers,biographies,addresses,birthdays,organizations,urls,nicknames,"
+        "relations,events,occupations,userDefined,imClients")
+MULTI = ("emailAddresses", "phoneNumbers", "addresses", "organizations", "urls", "nicknames", "relations",
+         "events", "occupations", "userDefined", "imClients")
+OUTPUT_ONLY = {"metadata", "formattedType", "canonicalForm", "displayName", "displayNameLastFirst",
+               "unstructuredName", "formattedProtocol", "phoneticFullName"}
+TAG = re.compile(r"^\s*\[[^\]]*\]\s*")
+HEAD = re.compile(r"^\s*#\s*(.+?)\s*:\s*$")
+
+
+def _all(name):
+    out, tok = [], None
+    while True:
+        q = {"personFields": FULL, "pageSize": 1000}
+        if tok:
+            q["pageToken"] = tok
+        r = _people(name, "GET", "people/me/connections?" + urllib.parse.urlencode(q))
+        out += r.get("connections", [])
+        tok = r.get("nextPageToken")
+        if not tok:
+            return out
+
+
+def _name(p):
+    return TAG.sub("", (p.get("names") or [{}])[0].get("displayName", "")).strip()
+
+
+def _email(v):
+    return v.strip().lower()
+
+
+def _phone(v):
+    d = re.sub(r"\D", "", v)
+    return d[-8:] if len(d) >= 8 else d
+
+
+def _ids(p):
+    return ({"e:" + _email(x.get("value", "")) for x in p.get("emailAddresses", []) if x.get("value")}
+            | {"p:" + _phone(x.get("canonicalForm") or x.get("value", "")) for x in p.get("phoneNumbers", [])
+               if len(_phone(x.get("value", ""))) >= 8})
+
+
+def _mask(kind, v):
+    if kind == "emailAddresses":
+        u, _, d = v.partition("@")
+        return f"{u[:1]}***@{d}"
+    return "***" + re.sub(r"\D", "", v)[-4:]
+
+
+def _clean(item):
+    return {k: v for k, v in item.items() if k not in OUTPUT_ONLY}
+
+
+def _key(field, item):
+    if field == "emailAddresses":
+        return _email(item.get("value", ""))
+    if field == "phoneNumbers":
+        return _phone(item.get("canonicalForm") or item.get("value", ""))
+    return json.dumps(_clean(item), sort_keys=True).lower()
+
+
+def _match(src, index, by_name):
+    """Target person for src: one shared email/phone, else one same plain name. Returns (person, how) or (None, why)."""
+    hits = {id(t): t for k in _ids(src) for t in index.get(k, [])}
+    if len(hits) == 1:
+        return next(iter(hits.values())), "email/phone"
+    if len(hits) > 1:
+        return None, "ambiguous: email/phone matches " + ", ".join(sorted(_name(t) for t in hits.values()))
+    same = by_name.get(_name(src).lower(), [])
+    if len(same) == 1:
+        return same[0], "name only"
+    if len(same) > 1:
+        return None, f"ambiguous: {len(same)} contacts named {_name(src)}"
+    return None, "new"
+
+
+def _index(people):
+    index, by_name = {}, {}
+    for t in people:
+        for k in _ids(t):
+            index.setdefault(k, []).append(t)
+        if _name(t):
+            by_name.setdefault(_name(t).lower(), []).append(t)
+    return index, by_name
+
+
+def _norm(line):
+    return " ".join(line.strip().lstrip("-*• ").split()).lower()
+
+
+def _content(line):
+    t = line.strip()
+    return bool(t) and not re.fullmatch(r"[=\-_~*]{3,}", t)
+
+
+def merge_notes(target, source):
+    """Add source note lines missing from target: into target's same '# section:' or a new section at the end."""
+    have = {_norm(x) for x in target.splitlines() if _content(x)}
+    new, order, sec = {}, [], None
+    for line in source.splitlines():
+        m = HEAD.match(line)
+        if m:
+            sec = m.group(1)
+            continue
+        if _content(line) and _norm(line) not in have:
+            have.add(_norm(line))
+            if sec not in new:
+                new[sec] = []
+                order.append(sec)
+            new[sec].append(line.rstrip())
+    if not new:
+        return target, []
+    lines, tail, summary = target.splitlines(), [], []
+    for sec in order:
+        at = None
+        if sec is not None:
+            for i, x in enumerate(lines):
+                m = HEAD.match(x)
+                if m and m.group(1).lower() == sec.lower():
+                    end = next((j for j in range(i + 1, len(lines)) if HEAD.match(lines[j]) or
+                                (lines[j].strip() and not _content(lines[j]))), len(lines))
+                    at = max([j for j in range(i, end) if lines[j].strip()]) + 1
+                    break
+        if at is None:
+            tail.append((sec, new[sec]))
+            summary.append(f"new section {sec or '(no heading)'}: {len(new[sec])} line(s)")
+        else:
+            lines[at:at] = new[sec]
+            summary.append(f"# {sec}: {len(new[sec])} line(s)")
+    for sec, add in tail:
+        if lines and lines[-1].strip() and _content(lines[-1]):
+            lines.append("-----")
+        lines += ([f"# {sec}:"] if sec else []) + add
+    return "\n".join(lines), summary
+
+
+def _plan(src, tgt):
+    """Body and field list to create (tgt None) or update tgt with what src adds; plus human-readable changes."""
+    changes, body, fields = [], {}, []
+    if tgt is None:
+        n = _clean((src.get("names") or [{}])[0])
+        if TAG.match(n.get("honorificPrefix", "")):
+            n.pop("honorificPrefix")
+        for k in ("givenName", "familyName"):
+            if k in n:
+                n[k] = TAG.sub("", n[k])
+        body["names"] = [n]
+        for f in MULTI + ("birthdays", "biographies"):
+            if src.get(f):
+                body[f] = [_clean(x) for x in src[f]][:1 if f in ("birthdays", "biographies") else None]
+        for f in ("emailAddresses", "phoneNumbers"):
+            changes += ["+ " + _mask(f, x.get("value", "")) for x in src.get(f, [])]
+        extra = [f for f in body if f not in ("names", "emailAddresses", "phoneNumbers", "biographies")]
+        if extra:
+            changes.append("+ " + ", ".join(extra))
+        if src.get("biographies"):
+            changes.append(f"+ notes ({len(src['biographies'][0].get('value', '').splitlines())} lines)")
+        return body, list(body), changes
+    for f in MULTI:
+        have = {_key(f, x) for x in tgt.get(f, [])}
+        add = [_clean(x) for x in src.get(f, []) if _key(f, x) not in have and _key(f, x)]
+        add = list({_key(f, x): x for x in add}.values())
+        if add:
+            body[f] = tgt.get(f, []) + add
+            fields.append(f)
+            changes += ["+ " + (_mask(f, x.get("value", "")) if f in ("emailAddresses", "phoneNumbers") else f)
+                        for x in add]
+    if src.get("birthdays") and not tgt.get("birthdays"):
+        body["birthdays"], _ = [_clean(src["birthdays"][0])], fields.append("birthdays")
+        changes.append("+ birthday")
+    sn = (src.get("biographies") or [{}])[0].get("value", "")
+    if sn.strip():
+        old = tgt.get("biographies") or []
+        tn = (old or [{}])[0].get("value", "")
+        merged, summary = merge_notes(tn, sn) if tn.strip() else (sn, [f"copied ({len(sn.splitlines())} lines)"])
+        if summary:
+            body["biographies"] = [{**(_clean(old[0]) if old else {"contentType": "TEXT_PLAIN"}), "value": merged}]
+            fields.append("biographies")
+            changes += ["+ notes " + x for x in summary]
+    if fields:
+        body["etag"] = tgt["etag"]
+    return body, fields, changes
+
+
+def _apply(to, tgt, body, fields):
+    if tgt is None:
+        return _people(to, "POST", "people:createContact?personFields=" + FULL, body)
+    return _people(to, "PATCH", f"{tgt['resourceName']}:updateContact?" + urllib.parse.urlencode(
+        {"updatePersonFields": ",".join(fields), "personFields": FULL}), body)
+
+
+def _verify(src, after):
+    """True when after holds every email, phone and note line of src."""
+    missing = _ids(src) - _ids(after)
+    note = (after.get("biographies") or [{}])[0].get("value", "")
+    have = {_norm(x) for x in note.splitlines() if _content(x)}
+    want = {_norm(x) for x in (src.get("biographies") or [{}])[0].get("value", "").splitlines()
+            if _content(x) and not HEAD.match(x)}
+    return not missing and want <= have
+
+
+def _describe(src, tgt, how, changes, to):
+    dest = f'merge into "{_name(tgt)}" ({how})' if tgt else f'create "{_name(src)}"'
+    print(f'{(src.get("names") or [{}])[0].get("displayName", "(no name)")}')
+    print(f"  {to}: {dest}" + ("" if changes or not tgt else ", nothing new to add"))
+    for c in changes:
+        print(f"    {c}")
+
+
+def cmd_contacts_retire(a):
+    src_all = _all(a.source)
+    q = a.query.strip().lower()
+    hits = [p for p in src_all if q in _name(p).lower() or
+            q in " ".join(x.get("value", "").lower() for x in p.get("emailAddresses", []) + p.get("phoneNumbers", []))]
+    exact = [p for p in hits if _name(p).lower() == q]
+    hits = exact if len(exact) == 1 else hits
+    if len(hits) != 1:
+        for p in hits[:20]:
+            print("  " + (p.get("names") or [{}])[0].get("displayName", "(no name)"))
+        raise Fail(f"{len(hits)} contacts in {a.source} match '{a.query}'; give a fuller name")
+    src = hits[0]
+    tgt, how = _match(src, *_index(_all(a.target)))
+    if how.startswith("ambiguous"):
+        raise Fail(f"{_name(src)}: {how} in {a.target}; tidy those first")
+    body, fields, changes = _plan(src, tgt)
+    _describe(src, tgt, how, changes, a.target)
+    if how == "name only":
+        print("  check: same name but no shared email/phone; make sure it is the same person")
+    print(f'  {a.source}: delete "{(src.get("names") or [{}])[0].get("displayName", "")}"')
+    if not a.yes:
+        print("Dry run; nothing changed. Add --yes to apply.")
+        return
+    after = _apply(a.target, tgt, body, fields) if fields else tgt
+    if not _verify(src, after):
+        raise Fail(f"{a.target} did not keep everything; {a.source} left as it was")
+    _people(a.source, "DELETE", f"{src['resourceName']}:deleteContact")
+    print(f"Retired {_name(src)}: saved in {a.target}, deleted from {a.source}.")
+
+
+def cmd_contacts_backfill(a):
+    src_all, tgt_all = _all(a.source), _all(a.target)
+    index, by_name = _index(tgt_all)
+    plan, skipped = [], []
+    for src in src_all:
+        if not _name(src) and not _ids(src):
+            continue
+        tgt, how = _match(src, index, by_name)
+        if how.startswith("ambiguous"):
+            skipped.append(f"{_name(src)}: {how}")
+            continue
+        if how == "name only":  # same name, no shared email/phone: maybe someone else
+            skipped.append(f"{_name(src)}: same name in {a.target} but no shared email/phone; retire it by hand")
+            continue
+        body, fields, changes = _plan(src, tgt)
+        if fields:
+            plan.append((src, tgt, how, body, fields, changes))
+    creates = sum(1 for x in plan if x[1] is None)
+    for src, tgt, how, _, _, changes in plan:
+        _describe(src, tgt, how, changes, a.target)
+    for x in skipped:
+        print(f"skipped {x}")
+    print(f"{a.source} -> {a.target}: {creates} to create, {len(plan) - creates} to add details to, "
+          f"{len(skipped)} skipped, {len(src_all) - len(plan) - len(skipped)} already complete. "
+          f"Nothing is deleted from {a.source}.")
+    if not a.yes:
+        print("Dry run; nothing changed. Add --yes to apply.")
+        return
+    done = 0
+    for src, tgt, how, body, fields, _ in plan:
+        after = _apply(a.target, tgt, body, fields)
+        if not _verify(src, after):
+            raise Fail(f"{_name(src)} did not save completely; stopped after {done} of {len(plan)}")
+        done += 1
+        time.sleep(1)  # People API: keep writes under the per-minute limit
+    print(f"Backfilled {done} contacts into {a.target}.")
+
+
 # --- skill for Hermes ----------------------------------------------------------
 SKILL_TEXT = """---
 name: gmail-accounts
@@ -583,6 +865,8 @@ Rules:
 
 Contacts: accounts connected with contacts (the menu asks) can be read with
 `python /opt/data/bin/hermes-google contacts --account <name> [--query "tan"] [--max 25]`; `you` reads contacts only.
+Moving contacts between two connected accounts: `contacts-retire` and `contacts-backfill` (see `--help`); run them
+without `--yes` first, show the dry run, and apply only after the owner says ok.
 
 Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
 propose one search per group with its count, and apply only the groups the owner approves.
@@ -656,6 +940,13 @@ def main(argv):
             s.add_argument("--name", required=True)
     for n in ("rules", "rules-set"):
         sub.add_parser(n).add_argument("--account", required=True)
+    for n in ("contacts-retire", "contacts-backfill"):
+        s = sub.add_parser(n)
+        s.add_argument("--from", dest="source", required=True)
+        s.add_argument("--to", dest="target", required=True)
+        if n == "contacts-retire":
+            s.add_argument("--query", required=True)
+        s.add_argument("--yes", action="store_true")
     s = sub.add_parser("organize")
     s.add_argument("--account", required=True)
     s.add_argument("--max", type=int, default=300)
@@ -665,7 +956,8 @@ def main(argv):
     funcs = {**simple, **named, "count": cmd_count, "search": cmd_search, "senders": cmd_senders,
              "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label, "rules": cmd_rules,
              "rules-set": cmd_rules_set, "organize": cmd_organize,
-             "contacts": cmd_contacts}
+             "contacts": cmd_contacts, "contacts-retire": cmd_contacts_retire,
+             "contacts-backfill": cmd_contacts_backfill}
     try:
         funcs[a.cmd](a)
     except Fail as e:
