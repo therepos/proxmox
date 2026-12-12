@@ -1302,13 +1302,109 @@ google_helper_ready() {
     hgo "$id" install-skill >/dev/null || fail "Could not add the gmail-accounts skill to Hermes."
 }
 
+# The Google app (OAuth client JSON) every sign-in shares: first time, or after it was deleted / its secret changed.
+google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new app file was saved
+    local id="$1" why="$2" uid path out f="${DATA_DIR}/data/google_client_secret.json" before after
+    uid="$(hermes_uid "$id")"
+    echo ""
+    if [[ "$why" == replace ]]; then
+        warn "Google app deleted or its secret changed; accounts can't sign in."
+        echo "  Hermes needs the app's new JSON file:"
+    else
+        echo "  First, Hermes needs a Google OAuth client (a JSON file):"
+    fi
+    echo "    1. https://console.cloud.google.com/apis/credentials"
+    echo "    2. Create credentials -> OAuth client ID -> Desktop app"
+    echo "       (or open the existing Desktop client and add a new secret)"
+    echo "    3. Download the JSON and copy it to this Proxmox host"
+    echo "  In the same project, enable these APIs (open each, press Enable):"
+    echo "    https://console.cloud.google.com/apis/library/gmail.googleapis.com"
+    echo "    https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
+    echo "    https://console.cloud.google.com/apis/library/people.googleapis.com   (contacts)"
+    echo ""
+    read -r -p "  Path to the JSON on this host (Enter to cancel): " path </dev/tty || path=""
+    [[ -n "$path" ]] || { info "Nothing changed."; return 1; }
+    [[ -f "$path" ]] || { warn "File not found: $path"; return 1; }
+    before="$(pct exec "$id" -- sh -c "md5sum < $f 2>/dev/null" || true)"
+    pct exec "$id" -- sh -c "[ -f $f ] && cp -p $f $f.bak-\$(date +%Y%m%d%H%M)" >/dev/null 2>&1 || true
+    pct push "$id" "$path" "${DATA_DIR}/data/.client_secret_upload.json" \
+        --user "$uid" --group "$uid" --perms 600 || { warn "Could not copy the file."; return 1; }
+    out="$(gsetup "$id" --client-secret /opt/data/.client_secret_upload.json 2>&1 || true)"
+    pct exec "$id" -- rm -f "${DATA_DIR}/data/.client_secret_upload.json"
+    pct exec "$id" -- sh -c "chown $uid:$uid $f && chmod 600 $f" >/dev/null 2>&1 || true
+    after="$(pct exec "$id" -- sh -c "md5sum < $f 2>/dev/null" || true)"
+    if [[ -z "$after" || "$out" == *ERROR* ]]; then
+        warn "Hermes did not accept that file. Check it is the Desktop app JSON."
+        [[ -n "$out" ]] && echo "       $(tail -n 1 <<<"$out")"
+        return 1
+    fi
+    if [[ "$why" == replace && "$after" == "$before" ]]; then
+        warn "That is the same app file Hermes already has."
+        echo "       Download the new JSON (new client, or new secret) and try again."
+        return 1
+    fi
+    ok "Google app saved."
+    rm -i "$path" </dev/tty || true
+    google_helper_ready "$id" >/dev/null 2>&1 || true
+    hgo "$id" app-sync >/dev/null 2>&1 || true  # a new secret for the same app keeps your own sign-in working
+    return 0
+}
+
+# Every sign-in and its state, one per line: "<name> CONNECTED|EXPIRED|APP_DEAD|NOT_CONNECTED|ERROR ...".
+google_app_check() { hgo "$1" app-check 2>/dev/null || true; }
+
+# Connect account: New account first, then every account (yours is "you"), each with its state.
+google_connect() {
+    local id="$EXISTING_CTID" line name st label checks
+    [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
+        || fail "Container $id is not running. Start it with: pct start $id"
+    google_helper_ready "$id" >/dev/null 2>&1 || true
+    if ! pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json"; then
+        google_app_upload "$id" first || return 0
+    else
+        checks="$(google_app_check "$id")"
+        if grep -q ' APP_DEAD' <<<"$checks"; then
+            google_app_upload "$id" replace || return 0
+        fi
+    fi
+    checks="$(google_app_check "$id")"
+    local -a opts=("New account") names=()
+    while read -r name st; do
+        [[ -n "$name" ]] || continue
+        case "$st" in
+            CONNECTED*)    label="connected" ;;
+            EXPIRED*)      label="sign-in expired, pick to sign in again" ;;
+            APP_DEAD*)     label="needs sign-in (Google app changed)" ;;
+            NOT_CONNECTED*) label="not connected" ;;
+            *)             label="problem: ${st#ERROR }" ;;
+        esac
+        opts+=("${name}|${label}"); names+=("$name")
+    done <<<"$checks"
+    menu "${opts[@]}" "Back"
+    case "$CHOICE" in
+        Back) return 0 ;;
+        "New account")
+            local hint="a short name (e.g. mum)"
+            [[ " ${names[*]} " == *" you "* ]] || hint="Enter for your own account, or ${hint}"
+            read -r -p "  Name: ${hint}: " name </dev/tty || name=""
+            name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+            [[ -n "$name" || " ${names[*]} " == *" you "* ]] || name="you"
+            [[ -n "$name" ]] || { info "Nothing changed."; return 0; }
+            [[ "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || { warn "Use lowercase letters, digits, - or _ (e.g. mum)."; return 0; }
+            [[ " ${names[*]} " != *" ${name} "* ]] || { warn "${name} already exists; pick it from the list."; return 0; }
+            if [[ "$name" == you || "$name" == me ]]; then action_google; else action_google_other "$name"; fi ;;
+        you) action_google ;;
+        *)   action_google_other "$CHOICE" ;;
+    esac
+}
+
 # Connect account for someone else: same steps as the owner's sign-in, saved under their name.
 action_google_other() {  # action_google_other <name>
     local id="$EXISTING_CTID" name="$1" st url code out c
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $id is not running. Start it with: pct start $id"
     pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" \
-        || { warn "Connect your own account first (Enter at the name); it sets up the app"; return 0; }
+        || google_app_upload "$id" first || return 0
     google_helper_ready "$id"
     st="$(hgo "$id" status --account "$name" || true)"
     if [[ "$st" == CONNECTED* ]]; then
@@ -1336,6 +1432,10 @@ action_google_other() {  # action_google_other <name>
     if [[ "$out" == CONNECTED* ]]; then
         ok "Connected ${name} (${out#CONNECTED })."
         echo "       Ask Hermes on Telegram, e.g. \"show who fills ${name}'s inbox\"; it asks before changing any mail."
+        if (( ${#extra[@]} )); then  # contacts need the People API switched on in the Google project
+            if out="$(hgo "$id" contacts --account "$name" --max 1 2>&1)"; then ok "Contacts for ${name} work."
+            else warn "Contacts for ${name} don't work yet:"; echo "       ${out#ERROR }"; fi
+        fi
     else
         warn "Google did not connect ${name}: ${out#ERROR }"
     fi
@@ -1380,22 +1480,7 @@ action_google() {
     fi
 
     if ! pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json"; then
-        echo "  First, Hermes needs a Google OAuth client (a JSON file):"
-        echo "    1. https://console.cloud.google.com/apis/credentials"
-        echo "    2. Create credentials -> OAuth client ID -> Desktop app"
-        echo "    3. Download the JSON and copy it to this Proxmox host"
-        echo "  Enable the Gmail and Google Calendar APIs in the same project."
-        echo ""
-        read -p "  Path to the JSON on this host: " path </dev/tty
-        [[ -f "$path" ]] || fail "File not found: $path"
-        pct push "$id" "$path" "${DATA_DIR}/data/.client_secret_upload.json" \
-            --user "$uid" --group "$uid" --perms 600 || fail "Could not copy the file."
-        gsetup "$id" --client-secret /opt/data/.client_secret_upload.json >/dev/null 2>&1 || true
-        pct exec "$id" -- rm -f "${DATA_DIR}/data/.client_secret_upload.json"
-        pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" \
-            || fail "Hermes did not accept that file. Check it is the Desktop app JSON."
-        ok "OAuth client saved."
-        rm -i "$path" </dev/tty || true
+        google_app_upload "$id" first || return 0
     fi
 
     url="$(gsetup "$id" --auth-url 2>&1 | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1)"
@@ -2033,7 +2118,11 @@ action_status() {
         line="$(google_status "$id")"
         if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
         elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-            st_fail "Google sign-in expired" "Google: sign in again in Google > Connect account."
+            if grep -q ' APP_DEAD' <<<"$(google_app_check "$id")"; then
+                st_fail "Google app deleted or secret changed" "Google: choose Connect account and give it the new JSON."
+            else
+                st_fail "Google sign-in expired" "Google: sign in again in Google > Connect account."
+            fi
         fi
 
         local jobs=0 bad=()
@@ -2411,17 +2500,6 @@ models_menu() {
     done
 }
 
-google_connect() {
-    local name
-    read -r -p "  Whose account? Press Enter for yours, or a short name for someone else (e.g. mum): " name </dev/tty || name=""
-    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-    case "$name" in
-        ""|you|me) action_google ;;
-        *) [[ "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || { warn "Use lowercase letters, digits, - or _ (e.g. mum)."; return 0; }
-           action_google_other "$name" ;;
-    esac
-}
-
 google_remove() {  # google_remove <names...>
     local c
     menu "$@" "Back"
@@ -2449,7 +2527,10 @@ google_menu() {
         [[ "$st" == AUTHENTICATED* ]] && who+=("you")
         mapfile -t others < <(google_others "$EXISTING_CTID")
         who+=("${others[@]}")
-        if (( ${#who[@]} )); then
+        if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null \
+                && grep -q ' APP_DEAD' <<<"$(google_app_check "$EXISTING_CTID")"; then
+            warn "Google app was deleted or its secret changed: choose Connect account"
+        elif (( ${#who[@]} )); then
             local list="${who[*]}"; ok "Connected: ${list// /, }"
         elif [[ "$st" == NOT_AUTHENTICATED* || -z "$st" ]]; then
             info "Not connected. Gives Hermes your Gmail and Calendar, plus others' Gmail"
