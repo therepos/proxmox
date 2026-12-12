@@ -1315,7 +1315,9 @@ action_google_other() {  # action_google_other <name>
         read -rp "  ${name} is connected (${st#CONNECTED }). Sign in again? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || return 0
     fi
-    url="$(hgo "$id" auth-url --account "$name" 2>/dev/null | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
+    read -rp "  Also let Hermes manage ${name}'s contacts? [y/N]: " c </dev/tty || c=""
+    local -a extra=(); [[ "$c" =~ ^[Yy]$ ]] && extra=(--contacts)
+    url="$(hgo "$id" auth-url --account "$name" "${extra[@]}" 2>/dev/null | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
     echo ""
     echo "  1. ${name} opens this link and signs in with their own Google account:"
