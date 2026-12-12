@@ -77,7 +77,7 @@ row() {
 # >>> menu
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
-_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
 # A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
 # MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
 if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
@@ -212,6 +212,7 @@ _menu_draw() {
 }
 # MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
 # while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
+# _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n=$# k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
@@ -242,8 +243,8 @@ menu() {
     # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
     [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
     case "$k" in
-      "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; (( pick != cur || ! anc )) || rng=1 ;;
-      " ") pick=$cur; (( ! anc )) || rng=1 ;;
+      "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
+      " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; exit 0 ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -258,7 +259,7 @@ menu() {
         else echo ""; _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"; fi ;;
       *)
         k="${k,,}"; o="${keys%%"$k"*}"
-        if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); fi ;;
+        if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); _MENU_VIA=key; fi ;;
     esac
   done
   if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
@@ -1037,16 +1038,14 @@ def a_backed_up(dest):
             print(f"{n}\t{p}\t{new[p]['time'][:16].replace('T', ' ')}\t{new[p]['id'][:8]}")
     browse(dest, run)
 
-def a_versions(path, dest=""):
-    """id<TAB>time<TAB>destination for every kept copy of path (on dest, or everywhere), newest first."""
-    rows = []
-    for d in ([dest] if dest else dests()):
-        try:
-            reachable(d)
-            for x in json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]"):
-                rows.append((x["time"][:16].replace("T", " "), x["id"][:8], d))
-        except Fail: continue
-    for when, sid, d in sorted(rows, reverse=True)[:30]: print(f"{sid}\t{when}\t{LABEL[d]}\t{d}")
+def a_versions(dest, *paths):
+    """id<TAB>time<TAB>path for every kept copy of the paths on dest, newest first (its snapshot list is read once)."""
+    def run():
+        reachable(dest); rows = []
+        for x in json.loads(restic(dest, "snapshots", "--json").stdout or "[]"):
+            rows += [(x["time"][:16].replace("T", " "), x["id"][:8], p) for p in x.get("paths", []) if p in paths]
+        for when, sid, p in sorted(rows, reverse=True): print(f"{sid}\t{when}\t{p}")
+    browse(dest, run)
 
 # ---- Browse: look inside one destination's copies ----
 def browse(dest, fn):
@@ -1108,12 +1107,10 @@ def a_save(dest, sid, path, to):
         ok(f"Saved to {to}")
     browse(dest, run)
 
-def a_test(path, dest=""):
-    """Read the newest copy (on dest, or anywhere) back in full, to nowhere: proves every file in it can be restored."""
-    if dest:
-        reachable(dest); d = dest
-        snap = max(json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]"), key=lambda x: x["time"], default=None)
-    else: d, snap = latest(path)
+def a_test(path, d):
+    """Read the newest copy on d back in full, to nowhere: proves every file in it can be restored."""
+    reachable(d)
+    snap = max(json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]"), key=lambda x: x["time"], default=None)
     if not snap: raise Fail("No backup found")
     when = snap["time"][:16].replace("T", " ")
     try: st = json.loads(restic(d, "stats", snap["id"], "--json").stdout or "{}")
@@ -1131,7 +1128,7 @@ def a_test(path, dest=""):
     pr.wait(); ef.seek(0); err = ef.read(); ef.close()
     if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
     if pr.returncode != 0: raise Fail(f"Copy of {when} on {LABEL[d]} is damaged: {short(err)}")
-    ok(f"Test passed: {gb(st.get('total_size', 0))} read back from {LABEL[d]} ({when})")
+    ok(f"Test passed: {os.path.basename(path)}, {gb(st.get('total_size', 0))} read back from {LABEL[d]} ({when})")
 
 def a_sizes_of(paths):
     for p in paths:
@@ -1192,7 +1189,7 @@ def main():
         elif a[0] == "status": a_status()
         elif a[0] == "history": a_history(*a[1:2])
         elif a[0] == "restore": a_restore(*a[1:4])
-        elif a[0] == "versions": a_versions(*a[1:3])
+        elif a[0] == "versions": a_versions(*a[1:])
         elif a[0] == "copies": a_copies(a[1])
         elif a[0] == "ls": a_ls(a[1], a[2], a[3])
         elif a[0] == "save": a_save(a[1], a[2], a[3], a[4])
@@ -1966,9 +1963,9 @@ browse_title(){ # browse_title <base> <item> <folder in it>: "<base> > /mnt/sec/
 }
 
 # Views: top (the apps and media folders, other items), folder (its items), copy (a folder in one copy),
-# file, older (the item's copies). Back goes to the previous page, then up. Returns 1 after a warning.
-browse(){ # browse <dest> [path]: with path, open its newest copy there; Back from it returns
-  local d="$1" start="${2:-}" base out rc r id when p b v t name view=top grp="" item="" sid="" cwhen="" sub=""
+# older (the item's copies). Back goes to the previous page, then up. Returns 1 after a warning.
+browse(){ # browse <dest>: look only
+  local d="$1" base out rc r id when p b v t name view=top grp="" item="" sid="" cwhen="" sub=""
   local title page pages per nd nf tot=0 known=0 opts=() list=() paths=()
   local -A newest=() nid=() nsize=() hist=() pg=() hl=() lsc=() gn=()
   per=$(menu_per 3)                                   # More, Older copies, Back
@@ -1986,10 +1983,6 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
   mapfile -t paths < <(printf '%s\n' "${paths[@]}" | sort)
   for p in "${paths[@]}"; do v="${p%/*}"; gn[$v]=$(( ${gn[$v]:-0} + 1 )); done
   room "$d"
-  if [[ -n "$start" ]]; then
-    if [[ -z "${nid[$start]:-}" ]]; then warn "No copy of ${start##*/} on $(the_label "$d")"; return 1; fi
-    item="$start"; sid="${nid[$item]}"; cwhen="${newest[$item]}"; sub="$item"; view=copy
-  fi
   while true; do
     opts=(); list=()
     case "$view" in
@@ -2064,7 +2057,6 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
       folder:*) item="$grp/$CHOICE"; sid="${nid[$item]}"; cwhen="${newest[$item]}"; sub="$item"; view=copy ;;
       copy:Back)
         if [[ "$sub" != "$item" ]]; then sub="${sub%/*}"
-        elif [[ -n "$start" ]]; then return 0
         elif [[ "${item%/*}" == "$APPS_DIR" || "${item%/*}" == "$MEDIA_DIR" ]]; then grp="${item%/*}"; view=folder
         else view=top; fi ;;
       "copy:Older copies")
@@ -2089,31 +2081,39 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
   done
 }
 
-restore_to(){ # restore_to <dest> <name> <path> <copy id> <copy time>: over the original folder (asks first) or as a new folder
-  local d="$1" name="$2" path="$3" sid="$4" when="$5" dir to t
-  info "Restore the copy of $when"
-  menu "Original folder|$path" "Another folder" "Back"
+restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WHEN, over the original folders (asks first) or as new folders
+  local d="$1" n=${#R_PATH[@]} dir to t i
+  info "Restore $2"
+  if (( n == 1 )); then menu "Original folder|${R_PATH[0]}" "Another folder" "Back"
+  else menu "Original folders" "Another folder" "Back"; fi
   case "$CHOICE" in
-    "Original folder")
-      warn "This overwrites $name; its apps stop while it restores"
+    "Original folder"|"Original folders")
+      t="This overwrites $(and_text "${R_NAME[@]}"); their apps stop meanwhile"
+      if (( n == 1 )); then t="This overwrites ${R_NAME[0]}; its apps stop while it restores"
+      elif (( ${#t} > 72 )); then t="This overwrites $n items; their apps stop meanwhile"; fi
+      warn "$t"
       yesno "Continue?" n || { info "Cancelled."; return 0; }
-      engine restore "$path" "$d" "$sid" || true ;;
+      for i in "${!R_PATH[@]}"; do engine restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true; done ;;
     "Another folder")
       dir="$(ask "Folder" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}")"
       while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
       if [[ "$dir" != /* ]]; then warn "Not a full path (it starts with /): $dir"; return 0; fi
-      if [[ "$dir/" == "$path/"* ]]; then warn "That is inside the original folder; choose another"; return 0; fi
-      t="${when//-/}"; t="${t/ /-}"; t="${t/:/}"            # 2026-12-09 05:43 -> 20261209-0543
-      to="${dir%/}/${path##*/}-$t"
-      if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { info "Cancelled."; return 0; }; fi
-      engine save "$d" "$sid" "$path" "$to" || true ;;
+      for i in "${!R_PATH[@]}"; do
+        if [[ "$dir/" == "${R_PATH[i]}/"* ]]; then warn "That is inside an original folder; choose another"; return 0; fi
+      done
+      for i in "${!R_PATH[@]}"; do
+        t="${R_WHEN[i]//-/}"; t="${t/ /-}"; t="${t/:/}"     # 2026-12-09 05:43 -> 20261209-0543
+        to="${dir%/}/${R_PATH[i]##*/}-$t"
+        if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { info "Kept ${to##*/}"; continue; }; fi
+        engine save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
+      done ;;
     "Back") return 0 ;;
   esac
 }
 
-pick_restore(){ # from one connected destination, asked when there are two, so only its copies are read
-  local rows=() opts=() ds=() d t x r out name path when sid off=""
-  local -A last=()
+pick_restore(){ # one connected destination (asked when there are two); a key opens an item, Space marks several
+  local opts=() ds=() names=() marked=() sel=() vs=() days=() d t x out name path when sid off="" i n v day per page=0 pages title
+  local -A last=() P=() W=() S=() mark=() hl=() cnt=() got=()
   while IFS='|' read -r d t x; do last[$d]="$t"; done < <(engine status 2>/dev/null || true)
   for d in $DESTS; do
     if [[ "$d" == usb ]]; then
@@ -2133,31 +2133,84 @@ pick_restore(){ # from one connected destination, asked when there are two, so o
       *)      d=onedrive ;;
     esac
   fi
+  title="$_MENU_TITLE"
   info "Reading the copies on $(the_label "$d")…"
   out="$(engine backed-up "$d")" || return 0
   if [[ -z "$out" ]]; then info "No copies on $(the_label "$d") yet"; return 0; fi
-  mapfile -t rows <<<"$out"; opts=()
-  for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; opts+=("$name|$when"); done
-  choose_long "$(nof "${#rows[@]}" item) on $(the_label "$d")$off" "${opts[@]}"
-  [[ "$CHOICE" == "Back" ]] && return 0
-  for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; [[ "$name" == "$CHOICE" ]] && break; done
-  info "Latest copy of $name: $when"
-  menu "Restore latest" "Restore historical" "Test this backup" "Back"
-  case "$CHOICE" in
-    "Restore latest") restore_to "$d" "$name" "$path" "$sid" "$when" ;;
-    "Restore historical")
-      local vs=() v vwhen
-      info "Looking for older copies of $name…"
-      mapfile -t vs < <(engine versions "$path" "$d"); opts=()
-      (( ${#vs[@]} )) || { warn "No copies found"; return 0; }
-      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen x <<<"$v"; opts+=("$vwhen"); done
-      choose_long "$(nof "${#vs[@]}" copy copies) of $name on $(the_label "$d")" "${opts[@]}"
-      [[ "$CHOICE" == "Back" ]] && return 0
-      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen x <<<"$v"; [[ "$vwhen" == "$CHOICE" ]] && break; done
-      restore_to "$d" "$name" "$path" "$sid" "$vwhen" ;;
-    "Test this backup") engine test "$path" "$d" || true ;;
-    "Back") return 0 ;;
-  esac
+  while IFS=$'\t' read -r name path when sid; do names+=("$name"); P[$name]="$path"; W[$name]="$when"; S[$name]="$sid"; done <<<"$out"
+  n=${#names[@]}; per=$(menu_per 5); pages=$(( (n + per - 1) / per ))   # More, All, None, Done, Back
+  while true; do
+    while true; do                            # a key opens that item, Space marks it, Done takes the marked
+      opts=(); marked=()
+      for name in "${names[@]}"; do if [[ -n "${mark[$name]:-}" ]]; then marked+=("$name"); fi; done
+      for name in "${names[@]:page*per:per}"; do
+        if [[ -n "${mark[$name]:-}" ]]; then opts+=("$name|[on]   ${W[$name]}"); else opts+=("$name|[off]  ${W[$name]}"); fi
+      done
+      if (( page + 1 < pages )); then opts+=("More"); fi
+      menu_back; banner "$title"
+      t="A key opens an item. Space marks several"
+      if (( ${#marked[@]} )); then
+        t="${#marked[@]} marked: $(list_text "${marked[@]##*/}")"; if (( ${#t} > 50 )); then t="${#marked[@]} of $n marked"; fi
+      fi
+      if (( pages > 1 )); then t+=". Page $((page + 1)) of $pages"; fi
+      info "$t$off"
+      _MENU_LAST[$title]="${hl[$page]:-}"; MENU_DEFAULT=Done; MENU_MULTI=1
+      menu "${opts[@]}" "All" "None" "Done" "Back"
+      hl[$page]="${_MENU_LAST[$title]:-}"
+      case "$CHOICE" in
+        "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
+        "More") page=$((page + 1)) ;;
+        "All")  for name in "${names[@]}"; do mark[$name]=1; done; hl[$page]="" ;;   # so Enter is Done again
+        "None") mark=(); hl[$page]="" ;;
+        "Done") if (( ${#marked[@]} )); then sel=("${marked[@]}"); break; fi ;;
+        "__RANGE__")                          # Shift+arrows: all marked, or all unmarked when all were marked
+          v=""
+          for name in "${MENU_RANGE[@]}"; do if [[ -n "${P[$name]:-}" && -z "${mark[$name]:-}" ]]; then v=1; fi; done
+          for name in "${MENU_RANGE[@]}"; do if [[ -n "${P[$name]:-}" ]]; then mark[$name]="$v"; fi; done ;;
+        *)
+          if [[ "$_MENU_VIA" != space ]]; then sel=("$CHOICE"); break; fi
+          if [[ -n "${mark[$CHOICE]:-}" ]]; then mark[$CHOICE]=""; else mark[$CHOICE]=1; fi ;;
+      esac
+    done
+    n=${#sel[@]}; name="${sel[0]}"; R_NAME=(); R_PATH=(); R_SID=(); R_WHEN=(); opts=()
+    t="$n items: $(list_text "${sel[@]##*/}")"; if (( ${#t} > 72 )); then t="$n items"; fi
+    if (( n == 1 )); then t="Latest copy of $name: ${W[$name]}"; else banner "$title > $n items"; fi
+    info "$t"
+    menu "Restore latest" "Restore historical" "Test this backup" "Back"
+    case "$CHOICE" in
+      "Restore latest")
+        for x in "${sel[@]}"; do R_NAME+=("${x##*/}"); R_PATH+=("${P[$x]}"); R_SID+=("${S[$x]}"); R_WHEN+=("${W[$x]}"); done
+        if (( n == 1 )); then restore_to "$d" "${R_NAME[0]} ${W[$name]}"; else restore_to "$d" "$n items, latest"; fi ;;
+      "Restore historical")
+        info "Looking for older copies…"
+        days=(); cnt=(); got=()
+        for x in "${sel[@]}"; do opts+=("${P[$x]}"); done
+        mapfile -t vs < <(engine versions "$d" "${opts[@]}"); opts=()
+        (( ${#vs[@]} )) || { warn "No copies found"; return 0; }
+        for v in "${vs[@]}"; do               # one item: its copies by time; several: by day, the newest of that day
+          IFS=$'\t' read -r sid when path <<<"$v"; day="$when"; if (( n > 1 )); then day="${when%% *}"; fi
+          if [[ -n "${got[$day|$path]:-}" ]]; then continue; fi
+          got[$day|$path]="$sid|$when"
+          if [[ -z "${cnt[$day]:-}" ]]; then days+=("$day"); fi
+          cnt[$day]=$(( ${cnt[$day]:-0} + 1 ))
+        done
+        for day in "${days[@]}"; do if (( n == 1 )); then opts+=("$day"); else opts+=("$day|${cnt[$day]} of $n items"); fi; done
+        if (( n == 1 )); then t="$(nof "${#days[@]}" copy copies) of ${name##*/}"; else t="$(nof "${#days[@]}" day) with copies of the $n items"; fi
+        choose_long "$t" "${opts[@]}"
+        if [[ "$CHOICE" == Back ]]; then continue; fi
+        day="$CHOICE"; i=0
+        for x in "${sel[@]}"; do
+          v="${got[$day|${P[$x]}]:-}"
+          if [[ -z "$v" ]]; then i=$((i + 1)); t="${x##*/}"; continue; fi
+          R_NAME+=("${x##*/}"); R_PATH+=("${P[$x]}"); R_SID+=("${v%%|*}"); R_WHEN+=("${v#*|}")
+        done
+        if (( i == 1 )); then v=", $t has none"; elif (( i )); then v=", $i have none"; else v=""; fi
+        if (( ${#R_PATH[@]} == 1 )); then restore_to "$d" "${R_NAME[0]} $day$v"; else restore_to "$d" "${#R_PATH[@]} items $day$v"; fi ;;
+      "Test this backup") for x in "${sel[@]}"; do engine test "${P[$x]}" "$d" || true; done ;;
+      "Back") ;;
+    esac
+    if [[ "$CHOICE" != Back ]]; then return 0; fi   # Back from here shows the list again, marks kept
+  done
 }
 
 menu_settings(){
