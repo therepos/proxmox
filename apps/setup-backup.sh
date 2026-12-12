@@ -866,7 +866,7 @@ def a_history(pick=""):
     if pick == "":
         w = max([len(x[2]) for x in rows] or [0])
         for x in rows:
-            s = f"{x[0]}  {x[1]:<7}  {x[2]:<{w}}  {x[3]}".replace("|", "/").rstrip()
+            s = f"{x[0]}  {x[1]:<7}  {x[2]:>{w}}  {x[3]}".replace("|", "/").rstrip()
             print(s if len(s) <= 76 else s[:75] + "…")
         return
     x = rows[int(pick)]
@@ -874,8 +874,8 @@ def a_history(pick=""):
     if x[4] is None:
         if x[1] in ("Saved", "Failed") and not x[3].startswith("GitHub"): info("Items are listed for backups made from now on")
         return
-    w = max([len(i[1]) for i in x[4]] or [0])
-    for sign, name, text in x[4]: print(f"       {sign}{name:<{w}}  {fit(text)[:60]}")
+    w = max([len(i[1]) for i in x[4]] or [0]); m = max([len(i[2]) for i in x[4] if i[2].endswith(" MB")] or [0])
+    for sign, name, text in x[4]: print(f"       {sign}{name:<{w}}  {fit(text)[:60]:>{m if text.endswith(' MB') else 0}}")
 
 def a_retention_preview(dest, *new):
     """N|oldest copy kept now|oldest kept with the new numbers; N = copies they delete on top; exit 2 unreachable"""
