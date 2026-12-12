@@ -20,6 +20,7 @@
   hermes-google organize --account N [--max 300] [--yes] [--explain]   sort inbox mail by the saved rules
   hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
   hermes-google contacts-sync --from A --to B --query Q [--pick N] [--into N|--as-new] [--yes CODE]
+                    (sync, load and delete take several people: --query "A, B and C" -> one preview, one ok)
                                                   copy/merge one contact into B (tag to Company, notes added); A unchanged
   hermes-google contacts-sync-all --from A --to B [--yes CODE]      the same for every contact in A
   hermes-google contacts-load --from B --to A --query Q [--pick N] [--into N|--as-new] [--tag N|--no-tag] [--yes CODE]
@@ -848,8 +849,13 @@ FLAGS = (("--pair", "pair"), ("--account", "account"), ("--from", "source"), ("-
 EXCLUSIVE = ({"--into", "--as-new"}, {"--tag", "--no-tag"})
 
 
+BATCH = {}  # set while one person of a several-people request runs: questions are collected, not asked
+
+
 def _again(a, *extra):
     """The exact command the agent runs next: this one plus `extra` (which replaces the same or a rival option)."""
+    if BATCH:
+        return " ".join(extra)  # the batch turns this into a per-person decision
     drop = set(extra)
     for group in EXCLUSIVE:
         if group & drop:
@@ -871,12 +877,17 @@ NO_WORDS = {"no", "n", "nope", "stop", "cancel", "wait", "hold", "hold off", "do
 
 def _ask(question, options):
     """End with a question for the owner; contacts-reply maps the answer to one of `options` (key -> command)."""
+    if BATCH:
+        BATCH["ask"] = (question, options)
+        return
     print(question)
     _save(PENDING, {"options": options, "at": time.time()})
 
 
 def _done(text):
     print(text)
+    if BATCH:
+        return
     if os.path.exists(PENDING):
         os.remove(PENDING)
 
@@ -907,7 +918,7 @@ def cmd_contacts_reply(a):
               + ", ".join(sorted("a number" if k == "#" else k for k in opts)) + ".")
         return None
     os.remove(PENDING)
-    if "--yes" not in pick:
+    if "--yes" not in pick and "--codes" not in pick:
         return main(shlex.split(pick))
     import contextlib
     import io
@@ -1143,6 +1154,88 @@ def cmd_contacts_delete(a):
         _done(f"Done: deleted {_name(p)} from {a.account}.")
 
 
+DECIDE = {"--pick": ("pick", int), "--into": ("into", int), "--as-new": ("as_new", None), "--tag": ("tag", int),
+          "--no-tag": ("no_tag", None), "--account": ("account", str)}
+
+
+def _person(a, i, q):
+    """Arguments for person i of a several-people request, with the owner's earlier decisions for them."""
+    import copy
+    b = copy.copy(a)
+    b.query, b.yes = q, None
+    for d in a.decide or []:
+        n, _, extra = d.partition("=")
+        if n != str(i):
+            continue
+        t = shlex.split(extra)
+        while t:
+            flag = t.pop(0)
+            attr, kind = DECIDE[flag]
+            setattr(b, attr, True if kind is None else kind(t.pop(0)))
+    return b
+
+
+def _batch(a, fn):
+    """Several people in one request: settle each one's questions first, then one preview and one ok for all."""
+    import contextlib
+    import io
+    base = [a.cmd] + [x for flag, attr in FLAGS if flag not in ("--query", "--yes") and getattr(a, attr, None) not in
+                      (None, False, "") for x in ([flag] if getattr(a, attr) is True else [flag, str(getattr(a, attr))])]
+    for q in a.query:
+        base += ["--query", q]
+    for d in a.decide or []:
+        base += ["--decide", d]
+    cmd = " ".join(shlex.quote(x) for x in base)
+    pair = [x.strip() for x in (getattr(a, "pair", None) or "").split(",") if x.strip()]
+    if a.cmd == "contacts-delete" and not a.account and len(pair) == 2:  # one account question for everyone
+        names = ", ".join(a.query[:-1]) + " and " + a.query[-1]
+        return _ask(f"Delete {names} from {pair[0]} or {pair[1]}?", {x: f"{cmd} --account {shlex.quote(x)}" for x in pair})
+    codes = dict(x.split("=", 1) for x in (a.codes or "").split(",") if "=" in x)
+    previews, ready, outs = [], {}, []
+    for i, q in enumerate(a.query, 1):
+        b = _person(a, i, q)
+        if codes:
+            if str(i) not in codes:
+                continue
+            b.yes = codes[str(i)]
+        BATCH.clear()
+        BATCH["on"] = True
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                fn(b)
+        finally:
+            ask = BATCH.pop("ask", None)
+            BATCH.clear()
+        text = buf.getvalue()
+        if codes:
+            out = text.split(APPLIED, 1)[1] if APPLIED in text else (
+                text.strip() + f"\n(Nothing was done for {q}: it changed since the preview. Ask for it again.)\n")
+            outs.append(out)
+            continue
+        if ask and set(ask[1]) == {"ok"} and "--yes" in ask[1]["ok"]:
+            ready[i] = ask[1]["ok"].split("--yes", 1)[1].strip()
+            previews.append(text)
+        elif ask and set(ask[1]) == {"ok"}:  # a refused delete offering a sync: show why, leave this one out
+            previews.append(text + f"(Left out: {ask[0].split('?')[0]}.)\n")
+        elif ask:  # this person needs the owner's decision before anything else
+            print(text, end="")
+            _ask(ask[0], {k: cmd + " --decide " + shlex.quote(f"{i}={v}") for k, v in ask[1].items()})
+            return
+        else:
+            previews.append(text)
+    if codes:
+        print(APPLIED + "".join(outs), end="")
+        return
+    print("".join(previews), end="")
+    if not ready:
+        return _done("Nothing to do for any of them.")
+    names = ", ".join(a.query[i - 1] for i in ready)
+    _ask(f"Nothing has changed yet. OK to go ahead with all {len(ready)} ({names})?" if len(ready) > 1 else
+         "Nothing has changed yet. OK to go ahead?",
+         {"ok": cmd + " --codes " + shlex.quote(",".join(f"{i}={c}" for i, c in ready.items()))})
+
+
 def cmd_contacts_find(a):
     for name in a.account:
         q = a.query.strip().lower()
@@ -1338,8 +1431,11 @@ def main(argv):
             s.add_argument("--from", dest="source", required=True)
             s.add_argument("--to", dest="target", required=True)
         if n != "contacts-sync-all":
-            s.add_argument("--query", required=True)
+            s.add_argument("--query", required=True, action="append",
+                           help="a name, phone or email; several people: repeat it, or \"A, B and C\"")
             s.add_argument("--pick", type=int)
+            s.add_argument("--decide", action="append", help=argparse.SUPPRESS)
+            s.add_argument("--codes", help=argparse.SUPPRESS)
         if n in ("contacts-sync", "contacts-load"):
             g = s.add_mutually_exclusive_group()
             g.add_argument("--into", type=int)
@@ -1366,6 +1462,12 @@ def main(argv):
              "contacts-sync-all": cmd_contacts_sync_all, "contacts-delete": cmd_contacts_delete,
              "contacts-find": cmd_contacts_find, "contacts-reply": cmd_contacts_reply}
     try:
+        if a.cmd in ("contacts-sync", "contacts-load", "contacts-delete"):
+            people = [x for q in a.query for x in re.split(r"\s*(?:,|&|\band\b)\s*", q.strip()) if x]
+            if len(people) > 1:
+                a.query = people
+                return _batch(a, funcs[a.cmd]) or 0
+            a.query = people[0] if people else ""
         funcs[a.cmd](a)
     except Fail as e:
         print(str(e) if str(e) in ("NOT_CONNECTED", "EXPIRED", "NO_CLIENT") else f"ERROR {e}")
