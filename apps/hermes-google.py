@@ -19,11 +19,15 @@
   hermes-google rules-set --account N             save rules (JSON on stdin) once the owner has approved them
   hermes-google organize --account N [--max 300] [--yes] [--explain]   sort inbox mail by the saved rules
   hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
-  hermes-google contacts-retire --from A --to B --query Q [--pick N] [--into N|--as-new] [--yes CODE]
-                                                  copy/merge one contact into B, then delete it from A
-  hermes-google contacts-copy   (same options as contacts-retire)   copy/merge one contact into B, keep it in A
-  hermes-google contacts-delete --account A --query Q [--pick N] [--yes CODE]   delete one contact
-  hermes-google contacts-backfill --from A --to B [--yes CODE]      copy/merge every A contact into B, delete nothing
+  hermes-google contacts-sync --from A --to B --query Q [--pick N] [--into N|--as-new] [--yes CODE]
+                                                  copy/merge one contact into B (tag to Company, notes added); A unchanged
+  hermes-google contacts-sync-all --from A --to B [--yes CODE]      the same for every contact in A
+  hermes-google contacts-load --from B --to A --query Q [--pick N] [--into N|--as-new] [--tag N|--no-tag] [--yes CODE]
+                                                  copy one contact back into A, company as the [tag]; no notes; B unchanged
+  hermes-google contacts-delete [--pair A,B] [--account A] --query Q [--check-in B] [--pick N] [--yes CODE]
+                                                  delete one contact; --check-in (or --pair, for A) refuses unless B
+                                                  holds everything; --pair without --account asks which account
+  hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
 Contact commands only preview: the text for the owner sits between MESSAGE START and MESSAGE END (ending with the
 question), followed by the exact NEXT command for each answer; --yes CODE applies a preview only while nothing has
 changed. --pick: which contact in A; --into: same person in B; --as-new: a different person. DONE or ERROR ends a run.
@@ -837,17 +841,25 @@ def _code(state):
     return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()[:6]
 
 
+FLAGS = (("--pair", "pair"), ("--account", "account"), ("--from", "source"), ("--to", "target"), ("--check-in", "check_in"),
+         ("--query", "query"), ("--pick", "pick"), ("--into", "into"), ("--as-new", "as_new"), ("--tag", "tag"),
+         ("--no-tag", "no_tag"))
+EXCLUSIVE = ({"--into", "--as-new"}, {"--tag", "--no-tag"})
+
+
 def _again(a, *extra):
-    """The exact command the agent runs next: this one plus `extra` (which replaces --pick/--into/--as-new)."""
-    out = [a.cmd] + (["--account", a.account] if a.cmd == "contacts-delete" else ["--from", a.source, "--to", a.target])
-    out += ["--query", a.query] if getattr(a, "query", None) else []
-    if getattr(a, "pick", None) and "--pick" not in extra:
-        out += ["--pick", str(a.pick)]
-    if not {"--into", "--as-new"} & set(extra):
-        out += ["--into", str(a.into)] if getattr(a, "into", None) else []
-        out += ["--as-new"] if getattr(a, "as_new", False) else []
-    q = " ".join(shlex.quote(x) for x in out)
-    return "python /opt/data/bin/hermes-google " + q + "".join(" " + x for x in extra)
+    """The exact command the agent runs next: this one plus `extra` (which replaces the same or a rival option)."""
+    drop = set(extra)
+    for group in EXCLUSIVE:
+        if group & drop:
+            drop |= group
+    out = [a.cmd]
+    for flag, attr in FLAGS:
+        v = getattr(a, attr, None)
+        if flag in drop or v in (None, False, ""):
+            continue
+        out += [flag] if v is True else [flag, str(v)]
+    return "python /opt/data/bin/hermes-google " + " ".join(shlex.quote(x) for x in out) + "".join(" " + x for x in extra)
 
 
 def _confirm(a, code, what):
@@ -893,84 +905,225 @@ def _source(a, name):
     return None
 
 
-def _move(a, delete):
+def _candidates(src, tgt_all):
+    """Possible same-person records in the other account: shared email/phone first, then same plain name."""
+    index, by_name = _index(tgt_all)
+    by_ids = sorted({id(t): t for k in _ids(src) for t in index.get(k, [])}.values(), key=lambda t: t["resourceName"])
+    named = [t for t in sorted(by_name.get(_name(src).lower(), []), key=lambda t: t["resourceName"]) if t not in by_ids]
+    return by_ids, by_ids + named
+
+
+def _target(a, src, tgt_all):
+    """(record to merge into or None, how), or prints the owner's choice and returns (False, '')."""
+    by_ids, cands = _candidates(src, tgt_all)
+    if a.as_new:
+        return None, "as a new contact"
+    if a.into:
+        if not 1 <= a.into <= len(cands):
+            raise Fail(f"--into must be 1 to {len(cands)}" if cands else "there is nothing to merge into; use --as-new")
+        return cands[a.into - 1], "chosen by the owner"
+    if len(by_ids) == 1:
+        return by_ids[0], "same email/phone"
+    if not cands:
+        return None, "new"
+    print("MESSAGE START")
+    print(f"From {a.source}: {_brief(src)}")
+    print(f"{a.target} has {len(cands)} contact(s) that might be the same person:")
+    for i, t in enumerate(cands, 1):
+        print(f"  {i}. {_brief(t)}" + ("  (same email/phone)" if t in by_ids else "  (same name only)"))
+    print("Is it the same person as one of these? Reply with the number, or \"different person\".")
+    print("MESSAGE END")
+    print(f"NEXT if the owner says it is the same person as number N: {_again(a, '--into', '<N>')}")
+    print(f"NEXT if the owner says it is a different person: {_again(a, '--as-new')}")
+    return False, ""
+
+
+def cmd_contacts_sync(a):
+    """One person from A into B (merge or create); A unchanged."""
     src = _source(a, a.source)
     if src is None:
         return
-    tgt_all = _all(a.target)
-    index, by_name = _index(tgt_all)
-    by_ids = sorted({id(t): t for k in _ids(src) for t in index.get(k, [])}.values(), key=lambda t: t["resourceName"])
-    named = [t for t in sorted(by_name.get(_name(src).lower(), []), key=lambda t: t["resourceName"])
-             if t not in by_ids]
-    cands = by_ids + named
-    if a.as_new:
-        tgt, how = None, "as a new contact"
-    elif a.into:
-        if not 1 <= a.into <= len(cands):
-            raise Fail(f"--into must be 1 to {len(cands)}" if cands else "there is nothing to merge into; use --as-new")
-        tgt, how = cands[a.into - 1], "chosen by the owner"
-    elif len(by_ids) == 1:
-        tgt, how = by_ids[0], "same email/phone"
-    elif not cands:
-        tgt, how = None, "new"
-    else:
-        print("MESSAGE START")
-        print(f"From {a.source}: {_brief(src)}")
-        print(f"{a.target} has {len(cands)} contact(s) that might be the same person:")
-        for i, t in enumerate(cands, 1):
-            print(f"  {i}. {_brief(t)}" + ("  (same email/phone)" if t in by_ids else "  (same name only)"))
-        print("Is it the same person as one of these? Reply with the number, or \"different person\".")
-        print("MESSAGE END")
-        print(f"NEXT if the owner says it is the same person as number N: {_again(a, '--into', '<N>')}")
-        print(f"NEXT if the owner says it is a different person: {_again(a, '--as-new')}")
+    tgt, how = _target(a, src, _all(a.target))
+    if tgt is False:
         return
     groups = _month_groups(a.target)
     body, fields, changes = _plan(src, tgt)
     lab = _label_change(src, tgt, groups)
     changes += [f"+ label {lab[0]}"] if lab else []
     print("MESSAGE START")
-    print(f"{'Retire' if delete else 'Copy'} from {a.source}: {_brief(src)}")
-    if tgt:
-        print(f"  {a.target}: merge into {_brief(tgt)} ({how})")
-    else:
-        print(f'  {a.target}: create "{_name(src)}" ({how})')
+    print(f"Sync from {a.source}: {_brief(src)}")
+    print(f"  {a.target}: merge into {_brief(tgt)} ({how})" if tgt else f'  {a.target}: create "{_name(src)}" ({how})')
     print("".join(f"    {c}\n" for c in changes) or "    nothing new to add\n", end="")
-    if delete:
-        print(f"  {a.source}: delete {_brief(src)}")
-    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"),
-                  fields, delete, lab])
-    if not _confirm(a, code, "retire" if delete else "copy"):
+    print(f"  {a.source}: unchanged")
+    if not fields and not lab:
+        print("MESSAGE END")
+        print(f"DONE: {_name(src)} is already complete in {a.target}.")
+        return
+    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, lab])
+    if not _confirm(a, code, "sync"):
         return
     after = _apply(a.target, tgt, body, fields, groups)
     if not _verify(src, after):
-        raise Fail(f"{a.target} did not keep everything; {a.source} left as it was")
-    if delete:
-        _people(a.source, "DELETE", f"{src['resourceName']}:deleteContact")
-        print(f"DONE: {_name(src)} saved in {a.target} and deleted from {a.source}.")
-    else:
-        print(f"DONE: {_name(src)} saved in {a.target}; {a.source} unchanged.")
+        raise Fail(f"{a.target} did not keep everything; check it with find")
+    print(f"DONE: {_name(src)} synced to {a.target}; {a.source} unchanged.")
 
 
-def cmd_contacts_retire(a):
-    _move(a, delete=True)
+LOAD = ("phoneNumbers", "emailAddresses", "addresses")
 
 
-def cmd_contacts_copy(a):
-    _move(a, delete=False)
+def _plan_load(src, tgt, tag):
+    """Body and fields to put src (from the full account) into the daily account: name with [tag], phones, emails,
+    addresses, birthday. Notes and companies stay behind; an existing record only gains what it lacks."""
+    changes, body, fields = [], {}, []
+    if tgt is None:
+        raw = (src.get("names") or [{}])[0]
+        n = {k: TAG.sub("", raw[k]).strip() for k in ("givenName", "middleName", "familyName", "honorificSuffix")
+             if raw.get(k)}
+        if not (n.get("givenName") or n.get("familyName")):
+            n["unstructuredName"] = _name(src)
+        if tag:
+            n["honorificPrefix"] = f"[{tag}]"
+        body["names"] = [n]
+        changes.append(f'+ name "{("[" + tag + "] ") if tag else ""}{_name(src)}"')
+        for f in LOAD:
+            if src.get(f):
+                body[f] = [_clean(x) for x in src[f]]
+                changes += ["+ " + (_mask(f, x.get("value", "")) if f != "addresses" else "address") for x in src[f]]
+        if src.get("birthdays"):
+            body["birthdays"] = [_clean(src["birthdays"][0])]
+            changes.append("+ birthday")
+        return body, list(body), changes
+    for f in LOAD:
+        have = {_key(f, x) for x in tgt.get(f, [])}
+        add = list({_key(f, x): _clean(x) for x in src.get(f, []) if _key(f, x) and _key(f, x) not in have}.values())
+        if add:
+            body[f] = tgt.get(f, []) + add
+            fields.append(f)
+            changes += ["+ " + (_mask(f, x.get("value", "")) if f != "addresses" else "address") for x in add]
+    if src.get("birthdays") and not tgt.get("birthdays"):
+        body["birthdays"] = [_clean(src["birthdays"][0])]
+        fields.append("birthdays")
+        changes.append("+ birthday")
+    if fields:
+        body["etag"] = tgt["etag"]
+    return body, fields, changes
+
+
+def cmd_contacts_load(a):
+    """One person from the full account A into the daily account B, name tagged from A's company; A unchanged."""
+    src = _source(a, a.source)
+    if src is None:
+        return
+    tgt, how = _target(a, src, _all(a.target))
+    if tgt is False:
+        return
+    tag = ""
+    if tgt is None and not a.no_tag:
+        orgs = list(dict.fromkeys(o.get("name", "").strip() for o in src.get("organizations", []) if o.get("name")))
+        if a.tag:
+            if not 1 <= a.tag <= len(orgs):
+                raise Fail(f"--tag must be 1 to {len(orgs)}" if orgs else "there is no company to tag with; use --no-tag")
+            tag = orgs[a.tag - 1]
+        elif len(orgs) == 1:
+            tag = orgs[0]
+        elif orgs:
+            print("MESSAGE START")
+            print(f"{_brief(src)}")
+            print("has more than one company. Which one goes in the name tag?")
+            for i, o in enumerate(orgs, 1):
+                print(f"  {i}. [{o}] {_name(src)}")
+            print("Reply with the number, or \"no tag\".")
+            print("MESSAGE END")
+            print(f"NEXT if the owner picks a number: {_again(a, '--tag', '<number>')}")
+            print(f"NEXT if the owner says no tag: {_again(a, '--no-tag')}")
+            return
+    body, fields, changes = _plan_load(src, tgt, tag)
+    print("MESSAGE START")
+    print(f"Load from {a.source}: {_brief(src)}")
+    print(f"  {a.target}: add to {_brief(tgt)} ({how})" if tgt else f"  {a.target}: create ({how})")
+    print("".join(f"    {c}\n" for c in changes) or "    nothing new to add\n", end="")
+    print(f"  {a.source}: unchanged (notes stay there)")
+    if not fields:
+        print("MESSAGE END")
+        print(f"DONE: {_name(src)} is already in {a.target} with every phone and email.")
+        return
+    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, tag])
+    if not _confirm(a, code, "load"):
+        return
+    after = _apply(a.target, tgt, body, fields, {})
+    if _ids(src) - _ids(after) or not (after.get("names") or [{}])[0].get("displayName"):
+        raise Fail(f"{a.target} did not keep every phone and email; check it with find")
+    print(f"DONE: {_name(src)} loaded into {a.target}; {a.source} unchanged.")
 
 
 def cmd_contacts_delete(a):
+    pair = [x.strip() for x in (a.pair or "").split(",") if x.strip()]
+    if pair and len(pair) != 2:
+        raise Fail("--pair needs two accounts: daily,full")
+    if not a.account:
+        if not pair:
+            raise Fail("say which account: --account, or --pair daily,full to ask the owner")
+        print("MESSAGE START")
+        print(f"Delete \"{a.query}\" from {pair[0]} or {pair[1]}?")
+        print("MESSAGE END")
+        for x in pair:
+            print(f"NEXT if the owner says {x}: {_again(a, '--account', x)}")
+        return
+    if pair and a.account == pair[0] and not a.check_in:
+        a.check_in = pair[1]  # the daily account only lets go of people the full one already holds
     p = _source(a, a.account)
     if p is None:
         return
+    safe = ""
+    if a.check_in:
+        by_ids, cands = _candidates(p, _all(a.check_in))
+        twin = by_ids[0] if len(by_ids) == 1 else (cands[0] if not by_ids and len(cands) == 1 else None)
+        if twin is None:
+            why = "is not there" if not cands else "can't be matched to one contact there"
+            print("MESSAGE START")
+            print(f"Not deleted: {_brief(p)} {why} in {a.check_in}.")
+            print(f"Sync it to {a.check_in} first, then delete it again.")
+            print("MESSAGE END")
+            print(f"DONE: nothing deleted; sync first.")
+            return
+        _, fields, changes = _plan(p, twin)
+        if fields:
+            print("MESSAGE START")
+            print(f"Not deleted: {a.check_in} is still missing some of {_brief(p)}:")
+            print("".join(f"    {c}\n" for c in changes), end="")
+            print(f"Sync it to {a.check_in} first, then delete it again.")
+            print("MESSAGE END")
+            print(f"DONE: nothing deleted; sync first.")
+            return
+        safe = f"  {a.check_in} keeps everything: {_brief(twin)}"
     print("MESSAGE START")
     print(f"Delete from {a.account}: {_brief(p)}")
-    if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete"]), "delete"):
+    if safe:
+        print(safe)
+    if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete", a.check_in]), "delete"):
         _people(a.account, "DELETE", f"{p['resourceName']}:deleteContact")
         print(f"DONE: deleted {_name(p)} from {a.account}.")
 
 
-def cmd_contacts_backfill(a):
+def cmd_contacts_find(a):
+    print("MESSAGE START")
+    for name in a.account:
+        q = a.query.strip().lower()
+        digits = re.sub(r"\D", "", q)
+        hits = sorted((p for p in _all(name) if q in _name(p).lower() or
+                       q in (p.get("names") or [{}])[0].get("displayName", "").lower() or
+                       any(q in _email(x.get("value", "")) for x in p.get("emailAddresses", [])) or
+                       (len(digits) >= 4 and any(re.sub(r"\D", "", x.get("value", "")).endswith(digits)
+                                                 for x in p.get("phoneNumbers", [])))),
+                      key=lambda p: _name(p).lower())
+        print(f"{name}: " + ("no match" if not hits else f"{len(hits)} match"))
+        for p in hits[:30]:
+            print(f"  {_brief(p)}")
+    print("MESSAGE END")
+    print("DONE: shown.")
+
+
+def cmd_contacts_sync_all(a):
     src_all, tgt_all = _all(a.source), _all(a.target)
     index, by_name = _index(tgt_all)
     groups = _month_groups(a.target)
@@ -1007,7 +1160,7 @@ def cmd_contacts_backfill(a):
     def decide():
         for i, src in enumerate(skipped, 1):
             q = (src.get("names") or [{}])[0].get("displayName", "") or _name(src)
-            print(f"NEXT if the owner replies {i}: python /opt/data/bin/hermes-google contacts-copy "
+            print(f"NEXT if the owner replies {i}: python /opt/data/bin/hermes-google contacts-sync "
                   f"--from {shlex.quote(a.source)} --to {shlex.quote(a.target)} --query {shlex.quote(q)}")
     if not plan:
         print("Nothing to copy.")
@@ -1027,7 +1180,7 @@ def cmd_contacts_backfill(a):
             raise Fail(f"{_name(src)} did not save completely; stopped after {done} of {len(plan)}")
         done += 1
         time.sleep(1)  # People API: keep writes under the per-minute limit
-    print(f"DONE: backfilled {done} contacts into {a.target}.")
+    print(f"DONE: synced {done} contacts into {a.target}.")
 
 
 # --- skill for Hermes ----------------------------------------------------------
@@ -1066,8 +1219,9 @@ Rules:
 
 Contacts: accounts connected with contacts (the menu asks) can be read with
 `python /opt/data/bin/hermes-google contacts --account <name> [--query "tan"] [--max 25]`; `you` reads contacts only.
-Moving contacts between two connected accounts: `contacts-retire`, `contacts-copy`, `contacts-delete`,
-`contacts-backfill` (see `--help`). They only preview; run the NEXT command they print, and only after the owner says ok.
+Moving contacts between two connected accounts: `contacts-sync`, `contacts-sync-all`, `contacts-load`,
+`contacts-delete`, `contacts-find` (see `--help`). They only preview; send the owner the text between MESSAGE START and
+MESSAGE END, and run the NEXT command that fits the reply.
 
 Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
 propose one search per group with its count, and apply only the groups the owner approves.
@@ -1141,21 +1295,31 @@ def main(argv):
             s.add_argument("--name", required=True)
     for n in ("rules", "rules-set"):
         sub.add_parser(n).add_argument("--account", required=True)
-    for n in ("contacts-retire", "contacts-copy", "contacts-backfill", "contacts-delete"):
+    for n in ("contacts-sync", "contacts-load", "contacts-sync-all", "contacts-delete"):
         s = sub.add_parser(n)
         if n == "contacts-delete":
-            s.add_argument("--account", required=True)
+            s.add_argument("--account")
+            s.add_argument("--check-in", help="refuse unless this account already holds everything about the contact")
+            s.add_argument("--pair", help="daily,full: asks which account when --account is missing; deleting from "
+                                          "daily checks full first")
         else:
             s.add_argument("--from", dest="source", required=True)
             s.add_argument("--to", dest="target", required=True)
-        if n != "contacts-backfill":
+        if n != "contacts-sync-all":
             s.add_argument("--query", required=True)
             s.add_argument("--pick", type=int)
-        if n in ("contacts-retire", "contacts-copy"):
+        if n in ("contacts-sync", "contacts-load"):
             g = s.add_mutually_exclusive_group()
             g.add_argument("--into", type=int)
             g.add_argument("--as-new", action="store_true")
+        if n == "contacts-load":
+            g = s.add_mutually_exclusive_group()
+            g.add_argument("--tag", type=int)
+            g.add_argument("--no-tag", action="store_true")
         s.add_argument("--yes", metavar="CODE")
+    s = sub.add_parser("contacts-find")
+    s.add_argument("--account", action="append", required=True)
+    s.add_argument("--query", required=True)
     s = sub.add_parser("organize")
     s.add_argument("--account", required=True)
     s.add_argument("--max", type=int, default=300)
@@ -1165,9 +1329,9 @@ def main(argv):
     funcs = {**simple, **named, "count": cmd_count, "search": cmd_search, "senders": cmd_senders,
              "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label, "rules": cmd_rules,
              "rules-set": cmd_rules_set, "organize": cmd_organize,
-             "contacts": cmd_contacts, "contacts-retire": cmd_contacts_retire,
-             "contacts-copy": cmd_contacts_copy, "contacts-delete": cmd_contacts_delete,
-             "contacts-backfill": cmd_contacts_backfill}
+             "contacts": cmd_contacts, "contacts-sync": cmd_contacts_sync, "contacts-load": cmd_contacts_load,
+             "contacts-sync-all": cmd_contacts_sync_all, "contacts-delete": cmd_contacts_delete,
+             "contacts-find": cmd_contacts_find}
     try:
         funcs[a.cmd](a)
     except Fail as e:
