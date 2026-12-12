@@ -24,7 +24,7 @@
   hermes-google contacts-copy   (same options as contacts-retire)   copy/merge one contact into B, keep it in A
   hermes-google contacts-delete --account A --query Q [--pick N] [--yes CODE]   delete one contact
   hermes-google contacts-backfill --from A --to B [--yes CODE]      copy/merge every A contact into B, delete nothing
-Contact commands only preview; the preview ends with PREVIEW <code> and the exact NEXT command, which applies it only
+Contact commands only preview; the preview ends with PREVIEW <code>, the ASK question and the exact NEXT command, which applies it only
 while nothing has changed. CHOOSE lists numbered options (--pick: which contact in A; --into: same person in B;
 --as-new: a different person). DONE or ERROR is the last line.
 
@@ -853,7 +853,8 @@ def _again(a, *extra):
 def _confirm(a, code, what):
     """Stop at the preview, or check the code the owner approved still matches what would happen now."""
     if a.yes is None:
-        print(f"PREVIEW {code}: nothing changed yet. Show the owner everything above.")
+        print(f"PREVIEW {code}: nothing changed yet. Show the owner everything above, then ask:")
+        print("ASK: OK to go ahead?")
         print(f"NEXT if the owner says ok: {_again(a, '--yes', code)}")
         return False
     if a.yes != code:
@@ -885,6 +886,7 @@ def _source(a, name):
     print(f"CHOOSE: {len(hits)} contacts in {name} match '{a.query}':")
     for i, p in enumerate(hits[:30], 1):
         print(f"  {i}. {_brief(p)}")
+    print("ASK: Which one do you mean? Reply with the number.")
     print(f"NEXT if the owner picks a number: {_again(a, '--pick', '<number>')}")
     return None
 
@@ -914,6 +916,7 @@ def _move(a, delete):
         print(f"CHOOSE: {a.target} has {len(cands)} possible match(es); the owner decides if one is the same person:")
         for i, t in enumerate(cands, 1):
             print(f"  {i}. {_brief(t)}" + ("  (same email/phone)" if t in by_ids else "  (same name only)"))
+        print("ASK: Is this the same person as one of these? Reply with the number, or 'different person'.")
         print(f"NEXT if the owner says it is the same person as number N: {_again(a, '--into', '<N>')}")
         print(f"NEXT if the owner says it is a different person: {_again(a, '--as-new')}")
         return
