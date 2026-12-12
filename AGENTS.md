@@ -73,7 +73,10 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
   a plain arrow or a key ends it. Without `MENU_MULTI`, or where the terminal sends plain arrows for Shift, Shift+arrow
   moves like an arrow. In submenus put `Back` last.
-  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Never print a menu by hand
+  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
+  a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
+  instead, which pages it 30 per page with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
+  the status line; never split a list into ranges. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
   states: its key, or Space on the highlighted row, turns one item on or off (`"name|[on]  size"`) and redraws the
@@ -189,8 +192,8 @@ destination is padded and its count aligned right too (`USB drive:  32 items`, `
 come from `journalctl -u 'setup-backup*'` and have no item list. Settings holds Backup password, Alert email, GitHub
 repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
-Menus hold at most 35 options: long lists go through `choose_long`, which pages them like Browse (30 per page, `More`,
-`Back` to the previous page, status line `32 items on the USB drive. Page 1 of 2`); never split a list into ranges. Restore first asks which connected destination to restore
+Long lists (Restore's items and copies) go through `choose_long` (status line `32 items on the USB drive. Page 1 of
+2`). Restore first asks which connected destination to restore
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
 destination, or running restic once per item, is too slow on OneDrive. Restore offers the newest or an older copy, one file

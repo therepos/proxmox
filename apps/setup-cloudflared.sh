@@ -237,6 +237,23 @@ menu() {
   _menu_row; _MENU_ROW="$_ROW"
   return 0
 }
+# choose_long <status> <option>...: like menu … "Back" for a list of any length: 30 per page, More for the next,
+# Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+choose_long(){
+  local _cs="$1" _ct="$_MENU_TITLE" _cn=30 _cp=0 _cq _co=(); shift
+  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  while true; do
+    _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
+    menu_back; banner "$_ct"
+    if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
+    menu "${_co[@]}" "Back"
+    case "$CHOICE" in
+      "More") _cp=$((_cp + 1)) ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      *)      return 0 ;;
+    esac
+  done
+}
 # <<< menu
 
 [[ $EUID -eq 0 ]] || fail "Run as root."
