@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-tweaks.sh?$(date +%s))"
-# Name: Tweaks
-# Purpose: Turns small system tweaks on or off on Ubuntu or the PVE host.
+# Run by setup-vm.sh, menu option "Tweaks". Not run directly.
+# Name: VM Tweaks
+# Purpose: Turns small system tweaks on or off inside the Ubuntu VM.
 # =============================================================================
 # Usage:
-#   setup-tweaks.sh                        menu
-#   setup-tweaks.sh status                 state of every tweak
-#   setup-tweaks.sh nosudo on|off [user]   sudo without a password
+#   vm-tweaks.sh                        menu
+#   vm-tweaks.sh status                 state of every tweak
+#   vm-tweaks.sh nosudo on|off [user]   sudo without a password
+# Note:
+#   Exits 20 on Back.
 # =============================================================================
 
 set -euo pipefail
@@ -275,27 +277,13 @@ choose_long(){
 }
 # <<< menu
 
-[[ $EUID -eq 0 ]] || fail "Run as root (on Ubuntu: sudo -i, then run it again)."
+[[ $EUID -eq 0 ]] || fail "Run as root."
+if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
+    fail "Run this inside the Ubuntu VM: setup-vm.sh > Tweaks."
+fi
+# The old main script's shortcut ran a file that no longer exists.
+if [[ -f /root/.bashrc ]]; then sed -i '/^setup-tweaks() /d' /root/.bashrc; fi
 
-SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-tweaks.sh"
-
-# >>> shortcut
-SHORTCUT_RC="${HOME:-/root}/.bashrc"
-shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
-shortcut_line() {
-  # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
-}
-shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
-shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
-shortcut_toggle() {
-  local was=0; shortcut_on && was=1
-  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
-  if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
-  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
-}
-# <<< shortcut
 
 # --- Tweaks ------------------------------------------------------------------
 # "Menu name|id": the main menu lists each with [on]/[off] from <id>_state and runs <id>_toggle.
@@ -303,10 +291,7 @@ TWEAKS=("No sudo|nosudo")
 
 confirm() { local a=""; read -rp "$1 [y/N] " a </dev/tty || a=""; [[ "${a,,}" == y* ]]; }
 
-os_name() {
-    if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then printf 'PVE host'; return 0; fi
-    (. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-Linux}") || printf 'Linux'
-}
+os_name() { (. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-Linux}") || printf 'Linux'; }
 
 # --- No sudo -----------------------------------------------------------------
 NOSUDO_DIR="/etc/sudoers.d"
@@ -353,7 +338,7 @@ nosudo_set() {
     fi
     nosudo_need_sudo || return 1
     mkdir -p "$NOSUDO_DIR"; chmod 750 "$NOSUDO_DIR"
-    tmp="$NOSUDO_DIR/.setup-tweaks.tmp"
+    tmp="$NOSUDO_DIR/.vm-tweaks.tmp"
     install -m 440 -o root -g root /dev/null "$tmp"
     printf '%s\n' "$(nosudo_line "$u")" > "$tmp"
     if ! visudo -c -f "$tmp" >/dev/null 2>&1; then
@@ -375,7 +360,7 @@ nosudo_state() {
 nosudo_checklist() {
     local users=("$@") u n opts
     while true; do
-        banner "Tweaks > No sudo"
+        banner "Ubuntu VM Setup > Tweaks > No sudo"
         n=0; opts=()
         for u in "${users[@]}"; do
             if nosudo_is_on "$u"; then opts+=("$u|[on]"); n=$((n + 1)); else opts+=("$u|[off]"); fi
@@ -411,10 +396,10 @@ nosudo_toggle() {
 
 cmd_nosudo() {
     local want="${1:-}" u="${2:-}" users=()
-    [[ "$want" == on || "$want" == off ]] || fail "Usage: setup-tweaks.sh nosudo on|off [user]"
+    [[ "$want" == on || "$want" == off ]] || fail "Usage: vm-tweaks.sh nosudo on|off [user]"
     if [[ -z "$u" ]]; then
         mapfile -t users < <(nosudo_users)
-        (( ${#users[@]} == 1 )) || fail "Name the account: setup-tweaks.sh nosudo $want <user>"
+        (( ${#users[@]} == 1 )) || fail "Name the account: vm-tweaks.sh nosudo $want <user>"
         u="${users[0]}"
     fi
     id "$u" >/dev/null 2>&1 || fail "No account named '$u'."
@@ -437,29 +422,17 @@ action_status() {
     done
 }
 
-settings_menu() {
-    while true; do
-        banner "Tweaks > Settings"
-        info "Shortcut: '$(shortcut_name)' in a root shell runs the latest version"
-        menu "Shortcut|[$(shortcut_state)]" "Back"
-        case "$CHOICE" in
-            Shortcut) shortcut_toggle ;;
-            Back)     return 0 ;;
-        esac
-    done
-}
-
 main_menu() {
     local t id opts users
     while true; do
-        banner "Tweaks"
+        banner "Ubuntu VM Setup > Tweaks"
         users=$(nosudo_users | paste -sd ' ' -)
         info "$(os_name)  ·  accounts: ${users:-root only}"
         opts=()
         for t in "${TWEAKS[@]}"; do opts+=("${t%%|*}|[$("${t#*|}_state")]"); done
-        menu "${opts[@]}" "Settings"
+        menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            Settings) settings_menu ;;
+            Back)     exit 20 ;;
             *)        id=$(tweak_id "$CHOICE") && "${id}_toggle" ;;
         esac
     done

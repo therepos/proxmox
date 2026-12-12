@@ -2121,13 +2121,13 @@ pick_restore(){ # from one connected destination, asked when there are two, so o
   [[ "$CHOICE" == "Back" ]] && return 0
   for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; [[ "$name" == "$CHOICE" ]] && break; done
   info "Newest copy of $name: $when, $(label "$d")"
-  menu "Restore the newest copy" "Restore an older copy" "Get back one file or folder" "Test this backup" "Back"
+  menu "Restore latest" "Restore historical" "Get back one file or folder" "Test this backup" "Back"
   case "$CHOICE" in
-    "Restore the newest copy")
+    "Restore latest")
       warn "This overwrites $name; its apps stop while it restores"
       yesno "Continue?" n || { info "Cancelled."; return 0; }
       engine restore "$path" "$d" "$sid" || true ;;
-    "Restore an older copy")
+    "Restore historical")
       local vs=() v vwhen
       info "Looking for older copies of $name…"
       mapfile -t vs < <(engine versions "$path" "$d"); opts=()
@@ -2198,7 +2198,7 @@ guide(){
              GitHub stays in deleted/. To use a copy:
              git clone $MIRROR_DIR/<owner>/<name>.git
   Check      History, or the weekly "App data backups OK" email.
-  Restore    The newest or an older copy, one file or folder, or a test
+  Restore    Restore latest or historical, one file or folder, or a test
              that reads a backup back in full, changing nothing.
              New server: setup-portainer.sh → Restore → Settings and app
              data (asks for this backup's password once).

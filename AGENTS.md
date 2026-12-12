@@ -197,7 +197,7 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 2`). Restore first asks which connected destination to restore
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
-destination, or running restic once per item, is too slow on OneDrive. Restore offers the newest or an older copy, one file
+destination, or running restic once per item, is too slow on OneDrive. Restore offers `Restore latest`, `Restore historical` (an older copy), one file
 or folder (Browse opened at that item, on the destination with its newest copy) and a test that reads a copy back in
 full (`restic dump` to nowhere).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
@@ -297,12 +297,12 @@ rewrites that file. The registry, SSH and the CI runner always use the VM's LAN 
 the web and Pages addresses to https names served by a Cloudflare Tunnel (plain http to ports 3028 and 8090). Pages runs
 with `namespace_in_path`, so every site sits under one address and no wildcard DNS is needed.
 
-`setup-tweaks.sh` holds short system tweaks (not installers) for Ubuntu VMs and the PVE host. Each tweak is one
-`# --- <Name> ---` section with `<id>_state` (prints `on`/`off`) and `<id>_toggle`, plus a `"<Menu name>|<id>"` entry in
-`TWEAKS`; the main menu lists every entry as a toggle, so adding a tweak needs no menu code. No sudo writes
-`/etc/sudoers.d/90-nopasswd-<user>` (checked with `visudo -c` before it goes live, installing sudo when missing) for the
-account that ran sudo, or offers a checklist of login accounts when run as root; turning it off also removes a
-hand-made file that holds only that rule.
+`vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
+runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with
+`<id>_state` (prints `on`/`off`) and `<id>_toggle`, plus a `"<Menu name>|<id>"` entry in `TWEAKS`; the menu lists every
+entry as a toggle, so adding a tweak needs no menu code. No sudo writes `/etc/sudoers.d/90-nopasswd-<user>` (checked
+with `visudo -c` before it goes live, installing sudo when missing) for the account that ran sudo, or offers a
+checklist of login accounts when run as root; turning it off also removes a hand-made file that holds only that rule.
 
 ## Reports
 
