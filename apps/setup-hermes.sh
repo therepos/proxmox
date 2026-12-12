@@ -2466,7 +2466,7 @@ action_backup_model() {
             r="${routes[$CHOICE]:-}"; [[ -n "$r" ]] || return
             p="${r%%|*}"; m="${r#*|}"
             if [[ "$cur" == "${m} (${p})" ]]; then ok "Fallback already set to ${cur}. Nothing to change."; return; fi
-            pct exec "$ctid" -- cp "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
+            pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
             backup_model_set "$ctid" "$p" "$m" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
             [[ "$(backup_model_get "$ctid")" == "${m} (${p})" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
             info "Restarting Hermes..."
@@ -2508,7 +2508,7 @@ sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_
         ok "Key saved."
     fi
     if [[ "$cur" != "$target" ]]; then
-        pct exec "$ctid" -- cp "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
+        pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
         backup_model_set "$ctid" openrouter "$BACKUP_MODEL" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
         [[ "$(backup_model_get "$ctid")" == "$target" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
     fi
