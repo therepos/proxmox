@@ -1485,9 +1485,6 @@ Use the owner's words for `<name>` exactly as typed. If they name several people
 "delete ann, ben and cat from primary"), still run ONE command with all of them in the one `--query`, exactly as
 typed (`--query "ann and ben"`). The tool shows one preview for all and asks for one ok.
 
-If the output says primary or secondary is not connected, tell the owner to connect it in setup-hermes.sh >
-Google > Connect account (answer y to contacts).
-
 ## Never
 
 - Never add `--yes`, `--pick`, `--into`, `--tag` or any other option yourself; only the commands above.
@@ -1645,9 +1642,17 @@ def main(argv):
         funcs[a.cmd](a)
     except Fail as e:
         e = str(e)
+        who = next((x for x in (getattr(a, "account", None), getattr(a, "source", None)) if isinstance(x, str)), "")
+        fix = "On the Proxmox host run setup-hermes.sh: Google > Connect account"
         if e == "APP_DEAD":
-            print("Hermes' Google app was deleted or its secret changed. On the Proxmox host run setup-hermes.sh: "
-                  "Google > Connect account, and give it the new JSON.")
+            print(f"Hermes' Google app was deleted or its secret changed. {fix}, and give it the new JSON.")
+        elif e == "NOT_CONNECTED":
+            print((f"The Google account {who} is not" if who else "A Google account Hermes needs is not")
+                  + f" connected to Hermes. {fix}.")
+        elif e == "EXPIRED":
+            print(f"The Google sign-in for {who or 'this account'} has expired. {fix} and pick it to sign in again.")
+        elif e == "NO_CLIENT":
+            print(f"Hermes has no Google app yet. {fix}.")
         elif e.startswith("API_OFF "):
             print(e[len("API_OFF "):])
         else:

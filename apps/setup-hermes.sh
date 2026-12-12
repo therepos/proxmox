@@ -1304,7 +1304,7 @@ google_helper_ready() {
 
 # The Google app (OAuth client JSON) every sign-in shares: first time, or after it was deleted / its secret changed.
 google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new app file was saved
-    local id="$1" why="$2" uid path f="${DATA_DIR}/data/google_client_secret.json" before after
+    local id="$1" why="$2" uid path out f="${DATA_DIR}/data/google_client_secret.json" before after
     uid="$(hermes_uid "$id")"
     echo ""
     if [[ "$why" == replace ]]; then
@@ -1329,12 +1329,19 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     pct exec "$id" -- sh -c "[ -f $f ] && cp -p $f $f.bak-\$(date +%Y%m%d%H%M)" >/dev/null 2>&1 || true
     pct push "$id" "$path" "${DATA_DIR}/data/.client_secret_upload.json" \
         --user "$uid" --group "$uid" --perms 600 || { warn "Could not copy the file."; return 1; }
-    gsetup "$id" --client-secret /opt/data/.client_secret_upload.json >/dev/null 2>&1 || true
+    out="$(gsetup "$id" --client-secret /opt/data/.client_secret_upload.json 2>&1 || true)"
     pct exec "$id" -- rm -f "${DATA_DIR}/data/.client_secret_upload.json"
     pct exec "$id" -- sh -c "chown $uid:$uid $f && chmod 600 $f" >/dev/null 2>&1 || true
     after="$(pct exec "$id" -- sh -c "md5sum < $f 2>/dev/null" || true)"
-    if [[ -z "$after" || ( "$why" == replace && "$after" == "$before" ) ]]; then
-        warn "Hermes did not accept that file. Check it is the Desktop app JSON."; return 1
+    if [[ -z "$after" || "$out" == *ERROR* ]]; then
+        warn "Hermes did not accept that file. Check it is the Desktop app JSON."
+        [[ -n "$out" ]] && echo "       $(tail -n 1 <<<"$out")"
+        return 1
+    fi
+    if [[ "$why" == replace && "$after" == "$before" ]]; then
+        warn "That is the same app file Hermes already has."
+        echo "       Download the new JSON (new client, or new secret) and try again."
+        return 1
     fi
     ok "Google app saved."
     rm -i "$path" </dev/tty || true
@@ -1426,10 +1433,8 @@ action_google_other() {  # action_google_other <name>
         ok "Connected ${name} (${out#CONNECTED })."
         echo "       Ask Hermes on Telegram, e.g. \"show who fills ${name}'s inbox\"; it asks before changing any mail."
         if (( ${#extra[@]} )); then  # contacts need the People API switched on in the Google project
-            out="$(hgo "$id" contacts --account "$name" --max 1 2>&1 || true)"
-            if [[ "$out" == *"switched off"* ]]; then warn "$out"
-            elif [[ "$out" == ERROR* ]]; then warn "Contacts for ${name} don't work yet: ${out#ERROR }"
-            else ok "Contacts for ${name} work."; fi
+            if out="$(hgo "$id" contacts --account "$name" --max 1 2>&1)"; then ok "Contacts for ${name} work."
+            else warn "Contacts for ${name} don't work yet:"; echo "       ${out#ERROR }"; fi
         fi
     else
         warn "Google did not connect ${name}: ${out#ERROR }"
