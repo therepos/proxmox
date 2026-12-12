@@ -19,8 +19,14 @@
   hermes-google rules-set --account N             save rules (JSON on stdin) once the owner has approved them
   hermes-google organize --account N [--max 300] [--yes] [--explain]   sort inbox mail by the saved rules
   hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
-  hermes-google contacts-retire --from A --to B --query Q [--yes]    copy/merge one contact into B, then delete from A
-  hermes-google contacts-backfill --from A --to B [--yes]            copy/merge every A contact into B, delete nothing
+  hermes-google contacts-retire --from A --to B --query Q [--pick N] [--into N|--as-new] [--yes CODE]
+                                                  copy/merge one contact into B, then delete it from A
+  hermes-google contacts-copy   (same options as contacts-retire)   copy/merge one contact into B, keep it in A
+  hermes-google contacts-delete --account A --query Q [--pick N] [--yes CODE]   delete one contact
+  hermes-google contacts-backfill --from A --to B [--yes CODE]      copy/merge every A contact into B, delete nothing
+Contact commands only preview; the preview ends with PREVIEW <code> and the exact NEXT command, which applies it only
+while nothing has changed. CHOOSE lists numbered options (--pick: which contact in A; --into: same person in B;
+--as-new: a different person). DONE or ERROR is the last line.
 
 Account "you" is the owner's own Gmail through the existing google-workspace sign-in (no second sign-in).
 Without --yes, archive/trash/label/organize only report what they would change.
@@ -46,6 +52,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sys
 import time
 import urllib.error
@@ -812,45 +819,146 @@ def _verify(src, after):
     return not missing and want <= have and named
 
 
-def _describe(src, tgt, how, changes, to):
-    dest = f'merge into "{_name(tgt)}" ({how})' if tgt else f'create "{_name(src)}"'
-    print(f'{(src.get("names") or [{}])[0].get("displayName", "(no name)")}')
-    print(f"  {to}: {dest}" + ("" if changes or not tgt else ", nothing new to add"))
-    for c in changes:
-        print(f"    {c}")
+def _brief(p):
+    """One masked line describing a contact, for previews and choices."""
+    d = [(p.get("names") or [{}])[0].get("displayName", "") or _name(p) or "(no name)"]
+    orgs = [o.get("name", "") for o in p.get("organizations", []) if o.get("name")]
+    d += ["company " + ", ".join(orgs)] if orgs else []
+    d += [_mask("phoneNumbers", x.get("value", "")) for x in p.get("phoneNumbers", [])]
+    d += [_mask("emailAddresses", x.get("value", "")) for x in p.get("emailAddresses", [])]
+    b = (p.get("birthdays") or [{}])[0].get("date")
+    d += [f"birthday {b.get('day', '?')}/{b.get('month', '?')}"] if b else []
+    n = (p.get("biographies") or [{}])[0].get("value", "").strip()
+    d += [f"notes {len(n.splitlines())} lines"] if n else []
+    return " | ".join(d)
 
 
-def cmd_contacts_retire(a):
-    src_all = _all(a.source)
+def _code(state):
+    return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()[:6]
+
+
+def _again(a, *extra):
+    """The exact command the agent runs next: this one plus `extra` (which replaces --pick/--into/--as-new)."""
+    out = [a.cmd] + (["--account", a.account] if a.cmd == "contacts-delete" else ["--from", a.source, "--to", a.target])
+    out += ["--query", a.query] if getattr(a, "query", None) else []
+    if getattr(a, "pick", None) and "--pick" not in extra:
+        out += ["--pick", str(a.pick)]
+    if not {"--into", "--as-new"} & set(extra):
+        out += ["--into", str(a.into)] if getattr(a, "into", None) else []
+        out += ["--as-new"] if getattr(a, "as_new", False) else []
+    q = " ".join(shlex.quote(x) for x in out)
+    return "python /opt/data/bin/hermes-google " + q + "".join(" " + x for x in extra)
+
+
+def _confirm(a, code, what):
+    """Stop at the preview, or check the code the owner approved still matches what would happen now."""
+    if a.yes is None:
+        print(f"PREVIEW {code}: nothing changed yet. Show the owner everything above.")
+        print(f"NEXT if the owner says ok: {_again(a, '--yes', code)}")
+        return False
+    if a.yes != code:
+        raise Fail("contacts changed since the preview, or the code is wrong; run the command again without --yes "
+                   "and show the owner the new preview")
+    return True
+
+
+def _source(a, name):
+    """The one contact in account `name` that --query (and --pick) points at; prints choices and returns None."""
     q = a.query.strip().lower()
-    hits = [p for p in src_all if q in _name(p).lower() or
-            q in " ".join(x.get("value", "").lower() for x in p.get("emailAddresses", []) + p.get("phoneNumbers", []))]
+    digits = re.sub(r"\D", "", q)
+    hits = [p for p in _all(name) if q in _name(p).lower() or
+            q in (p.get("names") or [{}])[0].get("displayName", "").lower() or
+            any(q == _email(x.get("value", "")) for x in p.get("emailAddresses", [])) or
+            (len(digits) >= 8 and any(_phone(x.get("value", "")) == digits[-8:] for x in p.get("phoneNumbers", [])))]
+    hits.sort(key=lambda p: (_name(p).lower(), p["resourceName"]))
     exact = [p for p in hits if _name(p).lower() == q]
-    hits = exact if len(exact) == 1 else hits
-    if len(hits) != 1:
-        for p in hits[:20]:
-            print("  " + (p.get("names") or [{}])[0].get("displayName", "(no name)"))
-        raise Fail(f"{len(hits)} contacts in {a.source} match '{a.query}'; give a fuller name")
-    src = hits[0]
-    tgt, how = _match(src, *_index(_all(a.target)))
-    if how.startswith("ambiguous"):
-        raise Fail(f"{_name(src)}: {how} in {a.target}; tidy those first")
+    if len(exact) == 1 and not a.pick:
+        return exact[0]
+    if not hits:
+        raise Fail(f"no contact in {name} matches '{a.query}'; ask the owner for the name as saved, or a phone number")
+    if a.pick:
+        if not 1 <= a.pick <= len(hits):
+            raise Fail(f"--pick must be 1 to {len(hits)}")
+        return hits[a.pick - 1]
+    if len(hits) == 1:
+        return hits[0]
+    print(f"CHOOSE: {len(hits)} contacts in {name} match '{a.query}':")
+    for i, p in enumerate(hits[:30], 1):
+        print(f"  {i}. {_brief(p)}")
+    print(f"NEXT if the owner picks a number: {_again(a, '--pick', '<number>')}")
+    return None
+
+
+def _move(a, delete):
+    src = _source(a, a.source)
+    if src is None:
+        return
+    tgt_all = _all(a.target)
+    index, by_name = _index(tgt_all)
+    by_ids = sorted({id(t): t for k in _ids(src) for t in index.get(k, [])}.values(), key=lambda t: t["resourceName"])
+    named = [t for t in sorted(by_name.get(_name(src).lower(), []), key=lambda t: t["resourceName"])
+             if t not in by_ids]
+    cands = by_ids + named
+    if a.as_new:
+        tgt, how = None, "as a new contact"
+    elif a.into:
+        if not 1 <= a.into <= len(cands):
+            raise Fail(f"--into must be 1 to {len(cands)}" if cands else "there is nothing to merge into; use --as-new")
+        tgt, how = cands[a.into - 1], "chosen by the owner"
+    elif len(by_ids) == 1:
+        tgt, how = by_ids[0], "same email/phone"
+    elif not cands:
+        tgt, how = None, "new"
+    else:
+        print(f"From {a.source}: {_brief(src)}")
+        print(f"CHOOSE: {a.target} has {len(cands)} possible match(es); the owner decides if one is the same person:")
+        for i, t in enumerate(cands, 1):
+            print(f"  {i}. {_brief(t)}" + ("  (same email/phone)" if t in by_ids else "  (same name only)"))
+        print(f"NEXT if the owner says it is the same person as number N: {_again(a, '--into', '<N>')}")
+        print(f"NEXT if the owner says it is a different person: {_again(a, '--as-new')}")
+        return
     groups = _month_groups(a.target)
     body, fields, changes = _plan(src, tgt)
     lab = _label_change(src, tgt, groups)
     changes += [f"+ label {lab[0]}"] if lab else []
-    _describe(src, tgt, how, changes, a.target)
-    if how == "name only":
-        print("  check: same name but no shared email/phone; make sure it is the same person")
-    print(f'  {a.source}: delete "{(src.get("names") or [{}])[0].get("displayName", "")}"')
-    if not a.yes:
-        print("Dry run; nothing changed. Add --yes to apply.")
+    print(f"From {a.source}: {_brief(src)}")
+    if tgt:
+        print(f"  {a.target}: merge into {_brief(tgt)} ({how})")
+    else:
+        print(f'  {a.target}: create "{_name(src)}" ({how})')
+    print("".join(f"    {c}\n" for c in changes) or "    nothing new to add\n", end="")
+    if delete:
+        print(f"  {a.source}: delete {_brief(src)}")
+    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"),
+                  fields, delete, lab])
+    if not _confirm(a, code, "retire" if delete else "copy"):
         return
     after = _apply(a.target, tgt, body, fields, groups)
     if not _verify(src, after):
         raise Fail(f"{a.target} did not keep everything; {a.source} left as it was")
-    _people(a.source, "DELETE", f"{src['resourceName']}:deleteContact")
-    print(f"Retired {_name(src)}: saved in {a.target}, deleted from {a.source}.")
+    if delete:
+        _people(a.source, "DELETE", f"{src['resourceName']}:deleteContact")
+        print(f"DONE: {_name(src)} saved in {a.target} and deleted from {a.source}.")
+    else:
+        print(f"DONE: {_name(src)} saved in {a.target}; {a.source} unchanged.")
+
+
+def cmd_contacts_retire(a):
+    _move(a, delete=True)
+
+
+def cmd_contacts_copy(a):
+    _move(a, delete=False)
+
+
+def cmd_contacts_delete(a):
+    p = _source(a, a.account)
+    if p is None:
+        return
+    print(f"{a.account}: delete {_brief(p)}")
+    if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete"]), "delete"):
+        _people(a.account, "DELETE", f"{p['resourceName']}:deleteContact")
+        print(f"DONE: deleted {_name(p)} from {a.account}.")
 
 
 def cmd_contacts_backfill(a):
@@ -863,25 +971,33 @@ def cmd_contacts_backfill(a):
             continue
         tgt, how = _match(src, index, by_name)
         if how.startswith("ambiguous"):
-            skipped.append(f"{_name(src)}: {how}")
+            skipped.append(src)
             continue
         body, fields, changes = _plan(src, tgt)
         lab = _label_change(src, tgt, groups)
         if how == "name only" and (fields or lab):  # same name, no shared email/phone: maybe someone else
-            skipped.append(f"{_name(src)}: same name in {a.target} but no shared email/phone; retire it by hand")
+            skipped.append(src)
             continue
         if fields or lab:
             plan.append((src, tgt, how, body, fields, changes + ([f"+ label {lab[0]}"] if lab else [])))
-    creates = sum(1 for x in plan if x[1] is None)
     for src, tgt, how, _, _, changes in plan:
-        _describe(src, tgt, how, changes, a.target)
-    for x in skipped:
-        print(f"skipped {x}")
+        print(f"{_brief(src)}")
+        print(f"  {a.target}: " + (f"merge into {_brief(tgt)}" if tgt else f'create "{_name(src)}"'))
+        print("".join(f"    {c}\n" for c in changes), end="")
+    creates = sum(1 for x in plan if x[1] is None)
     print(f"{a.source} -> {a.target}: {creates} to create, {len(plan) - creates} to add details to, "
-          f"{len(skipped)} skipped, {len(src_all) - len(plan) - len(skipped)} already complete. "
+          f"{len(skipped)} need the owner, {len(src_all) - len(plan) - len(skipped)} already complete. "
           f"Nothing is deleted from {a.source}.")
-    if not a.yes:
-        print("Dry run; nothing changed. Add --yes to apply.")
+    for src in skipped:
+        q = (src.get("names") or [{}])[0].get("displayName", "") or _name(src)
+        print(f"NEEDS OWNER: {_brief(src)} -> python /opt/data/bin/hermes-google contacts-copy "
+              f"--from {shlex.quote(a.source)} --to {shlex.quote(a.target)} --query {shlex.quote(q)}")
+    if not plan:
+        print("DONE: nothing to copy.")
+        return
+    code = _code([[s["resourceName"], s.get("etag"), t and t["resourceName"], t and t.get("etag"), f]
+                  for s, t, _, _, f, _ in plan])
+    if not _confirm(a, code, "backfill"):
         return
     done = 0
     for src, tgt, how, body, fields, _ in plan:
@@ -890,7 +1006,7 @@ def cmd_contacts_backfill(a):
             raise Fail(f"{_name(src)} did not save completely; stopped after {done} of {len(plan)}")
         done += 1
         time.sleep(1)  # People API: keep writes under the per-minute limit
-    print(f"Backfilled {done} contacts into {a.target}.")
+    print(f"DONE: backfilled {done} contacts into {a.target}.")
 
 
 # --- skill for Hermes ----------------------------------------------------------
@@ -929,8 +1045,8 @@ Rules:
 
 Contacts: accounts connected with contacts (the menu asks) can be read with
 `python /opt/data/bin/hermes-google contacts --account <name> [--query "tan"] [--max 25]`; `you` reads contacts only.
-Moving contacts between two connected accounts: `contacts-retire` and `contacts-backfill` (see `--help`); run them
-without `--yes` first, show the dry run, and apply only after the owner says ok.
+Moving contacts between two connected accounts: `contacts-retire`, `contacts-copy`, `contacts-delete`,
+`contacts-backfill` (see `--help`). They only preview; run the NEXT command they print, and only after the owner says ok.
 
 Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
 propose one search per group with its count, and apply only the groups the owner approves.
@@ -1004,13 +1120,21 @@ def main(argv):
             s.add_argument("--name", required=True)
     for n in ("rules", "rules-set"):
         sub.add_parser(n).add_argument("--account", required=True)
-    for n in ("contacts-retire", "contacts-backfill"):
+    for n in ("contacts-retire", "contacts-copy", "contacts-backfill", "contacts-delete"):
         s = sub.add_parser(n)
-        s.add_argument("--from", dest="source", required=True)
-        s.add_argument("--to", dest="target", required=True)
-        if n == "contacts-retire":
+        if n == "contacts-delete":
+            s.add_argument("--account", required=True)
+        else:
+            s.add_argument("--from", dest="source", required=True)
+            s.add_argument("--to", dest="target", required=True)
+        if n != "contacts-backfill":
             s.add_argument("--query", required=True)
-        s.add_argument("--yes", action="store_true")
+            s.add_argument("--pick", type=int)
+        if n in ("contacts-retire", "contacts-copy"):
+            g = s.add_mutually_exclusive_group()
+            g.add_argument("--into", type=int)
+            g.add_argument("--as-new", action="store_true")
+        s.add_argument("--yes", metavar="CODE")
     s = sub.add_parser("organize")
     s.add_argument("--account", required=True)
     s.add_argument("--max", type=int, default=300)
@@ -1021,6 +1145,7 @@ def main(argv):
              "archive": cmd_archive, "trash": cmd_trash, "label": cmd_label, "rules": cmd_rules,
              "rules-set": cmd_rules_set, "organize": cmd_organize,
              "contacts": cmd_contacts, "contacts-retire": cmd_contacts_retire,
+             "contacts-copy": cmd_contacts_copy, "contacts-delete": cmd_contacts_delete,
              "contacts-backfill": cmd_contacts_backfill}
     try:
         funcs[a.cmd](a)
