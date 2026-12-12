@@ -26,6 +26,7 @@ Account "you" is the owner's own Gmail through the existing google-workspace sig
 Without --yes, archive/trash/label/organize only report what they would change.
 --contacts also asks for Contacts (read and write); Gmail is then optional. Account "you" reads contacts only.
 Contacts match on email/phone, then on the name without a leading [tag]; ambiguous matches are skipped, never guessed.
+The [tag] moves to Company in B; a birthday also adds B's month label (Jan..Dec) when B has those labels.
 Merging only adds: new emails/phones/details, and note lines B lacks (into B's same "# section:" or a new one at the end).
 Rules: {"match": "first", "sweep": false, "rules": [{"labels": ["@Bank"], "from": ["dbs.com"], "archive": false}, ...]}
   from: sender domains or addresses (subdomains match); from_has: text anywhere in the From line (from_has_all:
@@ -553,12 +554,13 @@ def cmd_contacts(a):
 
 # --- Contacts: retire and backfill ---------------------------------------------
 FULL = ("names,emailAddresses,phoneNumbers,biographies,addresses,birthdays,organizations,urls,nicknames,"
-        "relations,events,occupations,userDefined,imClients")
+        "relations,events,occupations,userDefined,imClients,memberships")
 MULTI = ("emailAddresses", "phoneNumbers", "addresses", "organizations", "urls", "nicknames", "relations",
          "events", "occupations", "userDefined", "imClients")
 OUTPUT_ONLY = {"metadata", "formattedType", "canonicalForm", "displayName", "displayNameLastFirst",
                "unstructuredName", "formattedProtocol", "phoneticFullName"}
 TAG = re.compile(r"^\s*\[[^\]]*\]\s*")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 HEAD = re.compile(r"^\s*#\s*(.+?)\s*:\s*$")
 
 
@@ -577,6 +579,35 @@ def _all(name):
 
 def _name(p):
     return TAG.sub("", (p.get("names") or [{}])[0].get("displayName", "")).strip()
+
+
+def _tag(p):
+    m = re.match(r"^\s*\[([^\]]+)\]", (p.get("names") or [{}])[0].get("displayName", ""))
+    return m.group(1).strip() if m else ""
+
+
+def _with_tag(src):
+    """src with its [tag] added as a Company entry (unless already there), the way B keeps the org."""
+    t, orgs = _tag(src), list(src.get("organizations", []))
+    if t and not any(o.get("name", "").strip().lower() == t.lower() for o in orgs):
+        orgs.insert(0, {"name": t})
+    return {**src, "organizations": orgs} if orgs else src
+
+
+def _month_groups(name):
+    r = _people(name, "GET", "contactGroups?pageSize=1000")
+    return {g.get("formattedName", g.get("name")): g["resourceName"] for g in r.get("contactGroups", [])
+            if g.get("formattedName", g.get("name")) in MONTHS}
+
+
+def _month_label(person, groups):
+    """(month name, group) when person has a birthday month whose label exists and is not set yet."""
+    m = (person.get("birthdays") or [{}])[0].get("date", {}).get("month")
+    if not m or MONTHS[m - 1] not in groups:
+        return None
+    g = groups[MONTHS[m - 1]]
+    have = {x.get("contactGroupMembership", {}).get("contactGroupResourceName") for x in person.get("memberships", [])}
+    return None if g in have else (MONTHS[m - 1], g)
 
 
 def _email(v):
@@ -610,6 +641,8 @@ def _key(field, item):
         return _email(item.get("value", ""))
     if field == "phoneNumbers":
         return _phone(item.get("canonicalForm") or item.get("value", ""))
+    if field == "organizations":
+        return " ".join(item.get("name", "").split()).lower()
     return json.dumps(_clean(item), sort_keys=True).lower()
 
 
@@ -691,6 +724,7 @@ def merge_notes(target, source):
 def _plan(src, tgt):
     """Body and field list to create (tgt None) or update tgt with what src adds; plus human-readable changes."""
     changes, body, fields = [], {}, []
+    src = _with_tag(src)
     if tgt is None:
         n = _clean((src.get("names") or [{}])[0])
         if TAG.match(n.get("honorificPrefix", "")):
@@ -704,7 +738,9 @@ def _plan(src, tgt):
                 body[f] = [_clean(x) for x in src[f]][:1 if f in ("birthdays", "biographies") else None]
         for f in ("emailAddresses", "phoneNumbers"):
             changes += ["+ " + _mask(f, x.get("value", "")) for x in src.get(f, [])]
-        extra = [f for f in body if f not in ("names", "emailAddresses", "phoneNumbers", "biographies")]
+        if body.get("organizations"):
+            changes.append("+ company " + ", ".join(o.get("name", "") for o in body["organizations"]))
+        extra = [f for f in body if f not in ("names", "emailAddresses", "phoneNumbers", "biographies", "organizations")]
         if extra:
             changes.append("+ " + ", ".join(extra))
         if src.get("biographies"):
@@ -717,8 +753,8 @@ def _plan(src, tgt):
         if add:
             body[f] = tgt.get(f, []) + add
             fields.append(f)
-            changes += ["+ " + (_mask(f, x.get("value", "")) if f in ("emailAddresses", "phoneNumbers") else f)
-                        for x in add]
+            changes += ["+ " + (_mask(f, x.get("value", "")) if f in ("emailAddresses", "phoneNumbers") else
+                                "company " + x.get("name", "") if f == "organizations" else f) for x in add]
     if src.get("birthdays") and not tgt.get("birthdays"):
         body["birthdays"], _ = [_clean(src["birthdays"][0])], fields.append("birthdays")
         changes.append("+ birthday")
@@ -736,11 +772,24 @@ def _plan(src, tgt):
     return body, fields, changes
 
 
-def _apply(to, tgt, body, fields):
-    if tgt is None:
-        return _people(to, "POST", "people:createContact?personFields=" + FULL, body)
-    return _people(to, "PATCH", f"{tgt['resourceName']}:updateContact?" + urllib.parse.urlencode(
-        {"updatePersonFields": ",".join(fields), "personFields": FULL}), body)
+def _label_change(src, tgt, groups):
+    """Month label the B record would need once src's birthday is in: preview text and group, or None."""
+    after = tgt if tgt and tgt.get("birthdays") else {**(tgt or {}), "birthdays": src.get("birthdays", [])}
+    return _month_label(after, groups)
+
+
+def _apply(to, tgt, body, fields, groups):
+    if not fields:
+        after = tgt
+    elif tgt is None:
+        after = _people(to, "POST", "people:createContact?personFields=" + FULL, body)
+    else:
+        after = _people(to, "PATCH", f"{tgt['resourceName']}:updateContact?" + urllib.parse.urlencode(
+            {"updatePersonFields": ",".join(fields), "personFields": FULL}), body)
+    lab = _month_label(after, groups)
+    if lab:
+        _people(to, "POST", f"{lab[1]}/members:modify", {"resourceNamesToAdd": [after["resourceName"]]})
+    return after
 
 
 def _verify(src, after):
@@ -776,7 +825,10 @@ def cmd_contacts_retire(a):
     tgt, how = _match(src, *_index(_all(a.target)))
     if how.startswith("ambiguous"):
         raise Fail(f"{_name(src)}: {how} in {a.target}; tidy those first")
+    groups = _month_groups(a.target)
     body, fields, changes = _plan(src, tgt)
+    lab = _label_change(src, tgt, groups)
+    changes += [f"+ label {lab[0]}"] if lab else []
     _describe(src, tgt, how, changes, a.target)
     if how == "name only":
         print("  check: same name but no shared email/phone; make sure it is the same person")
@@ -784,7 +836,7 @@ def cmd_contacts_retire(a):
     if not a.yes:
         print("Dry run; nothing changed. Add --yes to apply.")
         return
-    after = _apply(a.target, tgt, body, fields) if fields else tgt
+    after = _apply(a.target, tgt, body, fields, groups)
     if not _verify(src, after):
         raise Fail(f"{a.target} did not keep everything; {a.source} left as it was")
     _people(a.source, "DELETE", f"{src['resourceName']}:deleteContact")
@@ -794,6 +846,7 @@ def cmd_contacts_retire(a):
 def cmd_contacts_backfill(a):
     src_all, tgt_all = _all(a.source), _all(a.target)
     index, by_name = _index(tgt_all)
+    groups = _month_groups(a.target)
     plan, skipped = [], []
     for src in src_all:
         if not _name(src) and not _ids(src):
@@ -806,8 +859,9 @@ def cmd_contacts_backfill(a):
             skipped.append(f"{_name(src)}: same name in {a.target} but no shared email/phone; retire it by hand")
             continue
         body, fields, changes = _plan(src, tgt)
-        if fields:
-            plan.append((src, tgt, how, body, fields, changes))
+        lab = _label_change(src, tgt, groups)
+        if fields or lab:
+            plan.append((src, tgt, how, body, fields, changes + ([f"+ label {lab[0]}"] if lab else [])))
     creates = sum(1 for x in plan if x[1] is None)
     for src, tgt, how, _, _, changes in plan:
         _describe(src, tgt, how, changes, a.target)
@@ -821,7 +875,7 @@ def cmd_contacts_backfill(a):
         return
     done = 0
     for src, tgt, how, body, fields, _ in plan:
-        after = _apply(a.target, tgt, body, fields)
+        after = _apply(a.target, tgt, body, fields, groups)
         if not _verify(src, after):
             raise Fail(f"{_name(src)} did not save completely; stopped after {done} of {len(plan)}")
         done += 1
