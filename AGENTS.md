@@ -196,7 +196,7 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 2`). Restore first asks which connected destination to restore
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
-destination, or running restic once per item, is too slow on OneDrive. Restore offers the newest or an older copy, one file
+destination, or running restic once per item, is too slow on OneDrive. Restore offers `Restore latest`, `Restore historical` (an older copy), one file
 or folder (Browse opened at that item, on the destination with its newest copy) and a test that reads a copy back in
 full (`restic dump` to nowhere).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
