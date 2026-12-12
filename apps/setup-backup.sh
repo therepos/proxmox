@@ -416,9 +416,6 @@ def gb(n): return f"{n/1e9:.1f} GB" if n >= 1e8 else f"{n/1e6:.0f} MB"
 
 def dests(): return [d for d in E.get("DESTS", "").split() if d in LABEL]
 
-def note(m):                               # progress on stderr, for actions whose output the menu reads
-    print(("\033[37m[INFO]\033[0m " if TTY or E.get("FORCE_COLOR") else "[INFO] ") + m, file=sys.stderr, flush=True)
-
 def items(dest):
     """[(name, path)] for one destination: every app folder except skipped ones, plus chosen folders."""
     skip = set(x for x in E.get(f"SKIP_APPS_{dest}", "").split("|") if x)
@@ -983,26 +980,22 @@ def a_restore(target, dest="", sid=""):
     kept = [x for x in EXCL if x.startswith(path + "/")]
     if kept: info("Kept as they were (not in backups): " + ", ".join(os.path.relpath(x, path) for x in kept))
 
-def a_backed_up():
-    """name<TAB>path<TAB>time<TAB>destination for everything with a backup (the copy a restore would use)."""
-    by = {}; ds = dests()
-    for i, d in enumerate(ds, 1):            # each destination's copies are read once, with a line per destination
-        note(f"Looking for backups: {LABEL[d]} ({i} of {len(ds)})…")
-        try:
-            reachable(d); snaps = json.loads(restic(d, "snapshots", "--json").stdout or "[]")
-        except Fail as e:
-            m = str(e); note(fit(m if m.startswith(LABEL[d]) else f"{LABEL[d]}: {m}")); continue
-        for s in snaps:
-            for p in s.get("paths", []): by.setdefault(p, []).append((d, s))
-    for p in sorted(by, key=lambda x: (not x.startswith(APPS), x)):
-        d, s = prefer(by[p])
-        n = os.path.basename(p) if p.startswith(APPS.rstrip("/") + "/") else p
-        print(f"{n}\t{p}\t{s['time'][:16].replace('T', ' ')}\t{LABEL[d]}")
+def a_backed_up(dest):
+    """name<TAB>path<TAB>time<TAB>id: the newest copy of everything on dest (its snapshot list is read once)."""
+    def run():
+        reachable(dest); new = {}
+        for s in json.loads(restic(dest, "snapshots", "--json").stdout or "[]"):
+            for p in s.get("paths", []):
+                if p not in new or s["time"] > new[p]["time"]: new[p] = s
+        for p in sorted(new, key=lambda x: (not x.startswith(APPS), x)):
+            n = os.path.basename(p) if p.startswith(APPS.rstrip("/") + "/") else p
+            print(f"{n}\t{p}\t{new[p]['time'][:16].replace('T', ' ')}\t{new[p]['id'][:8]}")
+    browse(dest, run)
 
-def a_versions(path):
-    """id<TAB>time<TAB>destination for every kept copy of path, newest first."""
+def a_versions(path, dest=""):
+    """id<TAB>time<TAB>destination for every kept copy of path (on dest, or everywhere), newest first."""
     rows = []
-    for d in dests():
+    for d in ([dest] if dest else dests()):
         try:
             reachable(d)
             for x in json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]"):
@@ -1073,9 +1066,12 @@ def a_extract(dest, sid, item, out):
         ok(f"Saved to {to}" if len(to) <= 63 else f"Saved to {out}")
     browse(dest, run)
 
-def a_test(path):
-    """Read the newest copy back in full (to nowhere): proves every file in it can be restored."""
-    d, snap = latest(path)
+def a_test(path, dest=""):
+    """Read the newest copy (on dest, or anywhere) back in full, to nowhere: proves every file in it can be restored."""
+    if dest:
+        reachable(dest); d = dest
+        snap = max(json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]"), key=lambda x: x["time"], default=None)
+    else: d, snap = latest(path)
     if not snap: raise Fail("No backup found")
     when = snap["time"][:16].replace("T", " ")
     try: st = json.loads(restic(d, "stats", snap["id"], "--json").stdout or "{}")
@@ -1154,15 +1150,15 @@ def main():
         elif a[0] == "status": a_status()
         elif a[0] == "history": a_history(*a[1:2])
         elif a[0] == "restore": a_restore(*a[1:4])
-        elif a[0] == "versions": a_versions(a[1])
+        elif a[0] == "versions": a_versions(*a[1:3])
         elif a[0] == "copies": a_copies(a[1])
         elif a[0] == "ls": a_ls(a[1], a[2], a[3])
         elif a[0] == "extract": a_extract(a[1], a[2], a[3], a[4])
-        elif a[0] == "test": a_test(a[1])
+        elif a[0] == "test": a_test(*a[1:3])
         elif a[0] == "sizes-of": a_sizes_of(a[1:])
         elif a[0] == "retention-preview": a_retention_preview(*a[1:6])
         elif a[0] == "free": a_free(a[1])
-        elif a[0] == "backed-up": a_backed_up()
+        elif a[0] == "backed-up": a_backed_up(a[1])
         elif a[0] == "sizes": a_sizes(a[1])
         elif a[0] == "check-repo": a_check_repo(a[1])
         elif a[0] == "repo-exists": a_repo_exists(a[1])
@@ -2079,36 +2075,57 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
   done
 }
 
-pick_restore(){
-  local rows=() opts=() r name path when where
-  mapfile -t rows < <(engine backed-up)
-  (( ${#rows[@]} )) || { warn "No backups found"; return; }
-  for r in "${rows[@]}"; do IFS=$'\t' read -r name path when where <<<"$r"; opts+=("$name|$when, $where"); done
+pick_restore(){ # from one connected destination, asked when there are two, so only its copies are read
+  local rows=() opts=() ds=() d t x r out name path when sid
+  local -A last=()
+  while IFS='|' read -r d t x; do last[$d]="$t"; done < <(engine status 2>/dev/null || true)
+  for d in $DESTS; do
+    if [[ "$d" == usb ]]; then
+      ls "$USB_MNT" >/dev/null 2>&1 || true                       # triggers the automount
+      if [[ ! -d "$USB_MNT/$REPO_NAME" ]]; then info "USB drive not connected"; continue; fi
+    fi
+    ds+=("$d"); opts+=("$(mlabel "$d")|${last[$d]:-}")
+  done
+  if (( ! ${#ds[@]} )); then warn "Nothing to restore from: plug in the USB drive"; return 0; fi
+  d="${ds[0]}"
+  if (( ${#ds[@]} > 1 )); then
+    info "Restore from where?"
+    menu "${opts[@]}" "Back"
+    case "$CHOICE" in
+      "Back") return 0 ;;
+      "USB")  d=usb ;;
+      *)      d=onedrive ;;
+    esac
+  fi
+  info "Reading the copies on $(the_label "$d")…"
+  out="$(engine backed-up "$d")" || return 0
+  if [[ -z "$out" ]]; then info "No copies on $(the_label "$d") yet"; return 0; fi
+  mapfile -t rows <<<"$out"; opts=()
+  for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; opts+=("$name|$when"); done
   choose_long "${opts[@]}"
   [[ "$CHOICE" == "Back" ]] && return 0
-  for r in "${rows[@]}"; do IFS=$'\t' read -r name path when where <<<"$r"; [[ "$name" == "$CHOICE" ]] && break; done
-  info "Newest copy of $name: $when, $where"
+  for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; [[ "$name" == "$CHOICE" ]] && break; done
+  info "Newest copy of $name: $when, $(label "$d")"
   menu "Restore the newest copy" "Restore an older copy" "Get back one file or folder" "Test this backup" "Back"
   case "$CHOICE" in
     "Restore the newest copy")
       warn "This overwrites $name; its apps stop while it restores"
       yesno "Continue?" n || { info "Cancelled."; return 0; }
-      engine restore "$path" || true ;;
+      engine restore "$path" "$d" "$sid" || true ;;
     "Restore an older copy")
-      local vs=() v sid vwhen vlabel vdest
+      local vs=() v vwhen
       info "Looking for older copies of $name…"
-      mapfile -t vs < <(engine versions "$path"); opts=()
+      mapfile -t vs < <(engine versions "$path" "$d"); opts=()
       (( ${#vs[@]} )) || { warn "No copies found"; return 0; }
-      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen vlabel vdest <<<"$v"; opts+=("$vwhen  $vlabel"); done
+      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen x <<<"$v"; opts+=("$vwhen"); done
       choose_long "${opts[@]}"
       [[ "$CHOICE" == "Back" ]] && return 0
-      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen vlabel vdest <<<"$v"; [[ "$vwhen  $vlabel" == "$CHOICE" ]] && break; done
+      for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen x <<<"$v"; [[ "$vwhen" == "$CHOICE" ]] && break; done
       warn "This overwrites $name; its apps stop while it restores"
       yesno "Continue?" n || { info "Cancelled."; return 0; }
-      engine restore "$path" "$vdest" "$sid" || true ;;
-    "Get back one file or folder")              # the browser at this item, where its newest copy is
-      if [[ "$where" == OneDrive ]]; then browse onedrive "$path" || true; else browse usb "$path" || true; fi ;;
-    "Test this backup") engine test "$path" || true ;;
+      engine restore "$path" "$d" "$sid" || true ;;
+    "Get back one file or folder") browse "$d" "$path" || true ;;   # the browser at this item
+    "Test this backup") engine test "$path" "$d" || true ;;
     "Back") return 0 ;;
   esac
 }
