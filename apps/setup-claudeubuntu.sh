@@ -520,12 +520,25 @@ install_claude() {
 # Login and the two one-time questions (trust folder, enable Remote Control)
 # need a human, so this step runs Remote Control once in the foreground.
 first_run() {
-    local bin home; bin="$(claude_bin "$CLAUDE_USER")"; home="$(user_home "$CLAUDE_USER")"
+    local bin home prev_dir=""
+    bin="$(claude_bin "$CLAUDE_USER")"; home="$(user_home "$CLAUDE_USER")"
 
-    if [[ -f "${home}/.claude/.credentials.json" ]] && \
-       ! confirm "Already logged in. Log in again?" "N"; then
-        ok "Using the existing login."
-    else
+    # Set up before for this folder: the login and both answers are saved, so
+    # the foreground check has nothing to ask. Asking again is the repair path.
+    [[ -f "$SERVICE_FILE" ]] && prev_dir="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$SERVICE_FILE")"
+    local relogin=1
+    if [[ -f "${home}/.claude/.credentials.json" ]]; then
+        if [[ "$prev_dir" == "$CLAUDE_WORKDIR" ]]; then
+            if ! confirm "Remote Control is already set up. Set it up again?" "N"; then
+                ok "Keeping the existing login and Remote Control setup."
+                return 0
+            fi
+        elif ! confirm "Already logged in. Log in again?" "N"; then
+            ok "Using the existing login."
+            relogin=0
+        fi
+    fi
+    if (( relogin )); then
         echo ""
         info "Log in with your Claude account (Pro/Max). Choose the claude.ai option."
         info "The VM has no browser: open the link it shows on your phone or laptop,"
@@ -1232,7 +1245,7 @@ do_logs() {
     desktop_connections 25 | sed 's/^ */       /'
     echo ""
     info "Lines tagged '${SERVICE_NAME}:' show Remote Control's last screen"
-    info "Usual fix: Install, keep the defaults, answer y to 'Log in again?'"
+    info "Usual fix: Install, keep the defaults, answer y to 'Set it up again?'"
 }
 
 # Main menu status line: is Remote Control connected?
