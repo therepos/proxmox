@@ -578,12 +578,18 @@ def _all(name):
 
 
 def _name(p):
-    return TAG.sub("", (p.get("names") or [{}])[0].get("displayName", "")).strip()
+    """Name without a leading [tag]; a contact without a name goes by its company, as Google shows it."""
+    n = TAG.sub("", (p.get("names") or [{}])[0].get("displayName", "")).strip()
+    return n or (p.get("organizations") or [{}])[0].get("name", "").strip()
 
 
 def _tag(p):
-    m = re.match(r"^\s*\[([^\]]+)\]", (p.get("names") or [{}])[0].get("displayName", ""))
-    return m.group(1).strip() if m else ""
+    n = (p.get("names") or [{}])[0]
+    for v in (n.get("honorificPrefix", ""), n.get("givenName", ""), n.get("displayName", "")):
+        m = re.match(r"^\s*\[([^\]]+)\]", v)
+        if m:
+            return m.group(1).strip()
+    return ""
 
 
 def _with_tag(src):
@@ -726,13 +732,16 @@ def _plan(src, tgt):
     changes, body, fields = [], {}, []
     src = _with_tag(src)
     if tgt is None:
-        n = _clean((src.get("names") or [{}])[0])
+        raw = (src.get("names") or [{}])[0]
+        n = _clean(raw)
         if TAG.match(n.get("honorificPrefix", "")):
             n.pop("honorificPrefix")
         for k in ("givenName", "familyName"):
             if k in n:
-                n[k] = TAG.sub("", n[k])
-        body["names"] = [n]
+                n[k] = TAG.sub("", n[k]).strip()
+        if not (n.get("givenName") or n.get("familyName")):  # name kept only as free text, e.g. "Singapore Police"
+            n["unstructuredName"] = TAG.sub("", raw.get("unstructuredName") or raw.get("displayName", "")).strip()
+        body["names"] = [n] if any(n.values()) else []
         for f in MULTI + ("birthdays", "biographies"):
             if src.get(f):
                 body[f] = [_clean(x) for x in src[f]][:1 if f in ("birthdays", "biographies") else None]
@@ -799,7 +808,8 @@ def _verify(src, after):
     have = {_norm(x) for x in note.splitlines() if _content(x)}
     want = {_norm(x) for x in (src.get("biographies") or [{}])[0].get("value", "").splitlines()
             if _content(x) and not HEAD.match(x)}
-    return not missing and want <= have
+    named = bool((after.get("names") or [{}])[0].get("displayName")) or not _name(src)
+    return not missing and want <= have and named
 
 
 def _describe(src, tgt, how, changes, to):
@@ -855,11 +865,11 @@ def cmd_contacts_backfill(a):
         if how.startswith("ambiguous"):
             skipped.append(f"{_name(src)}: {how}")
             continue
-        if how == "name only":  # same name, no shared email/phone: maybe someone else
-            skipped.append(f"{_name(src)}: same name in {a.target} but no shared email/phone; retire it by hand")
-            continue
         body, fields, changes = _plan(src, tgt)
         lab = _label_change(src, tgt, groups)
+        if how == "name only" and (fields or lab):  # same name, no shared email/phone: maybe someone else
+            skipped.append(f"{_name(src)}: same name in {a.target} but no shared email/phone; retire it by hand")
+            continue
         if fields or lab:
             plan.append((src, tgt, how, body, fields, changes + ([f"+ label {lab[0]}"] if lab else [])))
     creates = sum(1 for x in plan if x[1] is None)
