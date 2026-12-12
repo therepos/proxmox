@@ -61,9 +61,10 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
 - Menus use the helper: `menu "Install" "Status|what it shows" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
-  It shows each key as a White block (keys 1-9, then a-z), `Back` and `0 Exit` as DarkGray blocks (0 only ever exits),
-  and `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move a highlight (reverse video,
-  `>` without colours) that starts on the last choice and is redrawn in place; Space picks the highlighted row and
+  It shows each key as a DarkGray block (keys 1-9, then a-z) with `0 Exit` last (0 only ever exits), dims the labels of
+  `Back`, `More` and `Exit`, and shows `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move
+  a highlight (the row's key a White block, `>` without colours; the same in therepos/windows) that starts on the last
+  choice and is redrawn in place; Space picks the highlighted row and
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
   does nothing. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
@@ -75,7 +76,7 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   moves like an arrow. In submenus put `Back` last.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
   a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
-  instead, which pages it 30 per page with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
+  instead, which pages it to fit the terminal (`menu_per`, at most 30 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
   the status line; never split a list into ranges. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
@@ -162,11 +163,11 @@ nothing is chosen (no recommended selection), backed up or scheduled until the u
 before gets its own settings back, and a second destination copies the other one's Source and Retention (Schedule off).
 Backup with nothing chosen points to Source; Browse with no copies says so.
 Source is a folder browser: the top level lists the apps and media folders, each with how many of its items are on,
-plus added folders as items of their own (Add a folder); a folder opens its items, 30 per page, with More for the next
+plus added folders as items of their own (Add a folder); a folder opens its items, a page at a time (`menu_per`), with More for the next
 page, Back to the previous page or up, and All/None for that whole folder. New app folders are backed up, new media
 folders are not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks
 anything. Browse looks inside that destination's copies like a file manager (snapshot list read once per visit, engine
-`copies` and `ls`): the apps and media folders, an item's newest copy with its folders and files (30 per page), Older
+`copies` and `ls`): the apps and media folders, an item's newest copy with its folders and files (paged), Older
 copies, and Get back for a file or folder into `/mnt/sec/restored/<time>`, never over live data; a busy (locked) or
 unreachable destination is one warning.
 Schedule is Every day or Every week (Sunday) at a time, When plugged in (USB drive only) or Off; a daily or weekly one

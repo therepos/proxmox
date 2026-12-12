@@ -142,6 +142,8 @@ _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty;
 _menu_footer() {
   local k
   _menu_echo_off
+  # Keys pressed while the result was coming would skip it
+  while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
   printf '  %s %sMenu%s   %s %sExit%s\n\n' "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
@@ -189,7 +191,7 @@ _menu_enter() {
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead on kc nc pk="" cols v lo hi
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) && pk=" [${_MENU_KEYS:p-1:1}]"
@@ -197,9 +199,9 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
-    lead="  "; on=""; kc="$_MK"; nc="$_CH"; [[ "$name" == Back ]] && { kc="$_MX"; nc="$_CD"; }
-    if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then on=$'\033[7m'; else lead="> "; fi; fi
-    printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc$on")" "$nc$on"
+    lead="  "; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
+    printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; else printf '%s' "$name"; fi
     printf '%s%s\n' "$_C0" "$eol"
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
@@ -279,10 +281,20 @@ menu() {
   _menu_row; _MENU_ROW="$_ROW"
   return 0
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: 30 per page, More for the next,
-# Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
+# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+menu_per(){
+  local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  s=$(( s - 10 - ${1:-0} ))
+  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  echo "$s"
+}
+# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
+# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn=30 _cp=0 _cq _co=(); shift
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
+  _cn=$(menu_per 2)
   local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
@@ -1530,11 +1542,12 @@ src_item(){ # src_item <folder> <name>: the item a row of that folder's page sta
   if [[ "$1" == "$APPS_DIR" ]]; then printf 'app|%s' "$2"; else printf 'dir|%s/%s' "$1" "$2"; fi
 }
 
-# Source is a folder browser: the apps and media folders open a page of their items (30 per page),
+# Source is a folder browser: the apps and media folders open a page of their items (menu_per),
 # added folders are items of their own; Enter is Done.
 pick_items(){ # pick_items <dest>
-  local d="$1" items=() rows=() opts=() sel=() it name p g v on bytes per=30 dir=top page=0 pages=0 base title
+  local d="$1" items=() rows=() opts=() sel=() it name p g v on bytes per dir=top page=0 pages=0 base title
   local -A n=() k=() b=() hl=() keep=()
+  per=$(menu_per 4)                           # More, All, None, Back
   base="Backup > $(mlabel "$d") > Source"
   while true; do
     mapfile -t items < <(all_items "${!keep[@]}"); rows=(); opts=(); on=0; bytes=0; n=(); k=(); b=()
@@ -1947,8 +1960,9 @@ browse_title(){ # browse_title <base> <item> <folder in it>: "<base> > /mnt/sec/
 # file, older (the item's copies). Back goes to the previous page, then up. Returns 1 after a warning.
 browse(){ # browse <dest> [path]: with path, open its newest copy there; Back from it returns
   local d="$1" start="${2:-}" base out rc r id when p b v t name view=top grp="" item="" sid="" cwhen="" sub="" fname="" fsize=""
-  local title page pages per=30 nd nf tot=0 known=0 opts=() list=() paths=()
+  local title page pages per nd nf tot=0 known=0 opts=() list=() paths=()
   local -A newest=() nid=() nsize=() hist=() pg=() hl=() lsc=() gn=()
+  per=$(menu_per 4)                                   # More, Get back this folder, Older copies, Back
   base="Backup > $(mlabel "$d") > Browse"
   info "Reading the copies on $(the_label "$d")…"
   out="$(engine copies "$d")" || return 1
