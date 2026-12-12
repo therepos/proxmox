@@ -184,7 +184,7 @@ Sunday self-update and the weekly OK email at most once a week, and a destinatio
 6.5 days old. Every result of a run (scheduled, plug-in or from the menu) is appended to
 `/var/lib/setup-backup/history.jsonl` (last 200) with its items: `+` saved with its new MB, `-` empty and skipped,
 `!` failed with the reason. History lists the last 20 results, newest last, as a menu (`<time>  Saved  <MB>
-<destination>: N items`); choosing one shows that line and its items. Runs older than the file, and email problems,
+<destination>: N items`); choosing one shows that line and its items. Sizes in a column align right, so `MB` lines up. Runs older than the file, and email problems,
 come from `journalctl -u 'setup-backup*'` and have no item list. Settings holds Backup password, Alert email, GitHub
 repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
