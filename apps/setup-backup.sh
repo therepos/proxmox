@@ -416,6 +416,9 @@ def gb(n): return f"{n/1e9:.1f} GB" if n >= 1e8 else f"{n/1e6:.0f} MB"
 
 def dests(): return [d for d in E.get("DESTS", "").split() if d in LABEL]
 
+def note(m):                               # progress on stderr, for actions whose output the menu reads
+    print(("\033[37m[INFO]\033[0m " if TTY or E.get("FORCE_COLOR") else "[INFO] ") + m, file=sys.stderr, flush=True)
+
 def items(dest):
     """[(name, path)] for one destination: every app folder except skipped ones, plus chosen folders."""
     skip = set(x for x in E.get(f"SKIP_APPS_{dest}", "").split("|") if x)
@@ -561,6 +564,18 @@ def save_state(**kw):
     s = state(); s.update(kw)
     json.dump(s, open(os.path.join(E["STATE_DIR"], "state.json"), "w"))
 
+HIST = os.path.join(E["STATE_DIR"], "history.jsonl")
+DETAIL = {}                                # dest -> [sign, item, text] of its run: + saved, - skipped, ! failed
+def hist(action, mb, detail, its):
+    """History keeps the last 200 results, each with its items."""
+    try:
+        os.makedirs(E["STATE_DIR"], exist_ok=True)
+        try: ls = open(HIST).read().splitlines()[-199:]
+        except OSError: ls = []
+        ls.append(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M"), "a": action, "mb": round(mb, 1), "d": detail, "i": its}))
+        open(HIST, "w").write("\n".join(ls) + "\n")
+    except OSError: pass
+
 def send_mail(subject, body):
     need = ["SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "ALERT_TO"]
     if not all(E.get(k) for k in need): return False
@@ -687,23 +702,25 @@ def backup_dest(dest):
     reachable(dest)
     restic(dest, "unlock", check=False)
     added = total = n = 0; errors = []; empty = []
+    det = DETAIL[dest] = []
     its = items(dest)
     apps = [p for n, p in its if p.startswith(APPS.rstrip("/") + "/")]
     if not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
         raise Fail(f"{APPS} is empty or missing; is /mnt/sec mounted?")
     for name, path in its:
         if not os.path.isdir(path) or not has_files(path):
-            empty.append(name); continue            # never let an empty folder become the latest backup
+            empty.append(name); det.append(["-", name, "empty, skipped"]); continue   # never the latest backup
         frozen, mode = quiesce(path)
         try:
             tag = f"app:{name}" if path.startswith(APPS.rstrip("/") + "/") else "folder"
             s, rc = restic(dest, "backup", path, "--json", "--host", E["SNAP_HOST"], "--tag", tag, *excl_args(path),
                            stream=f"{LABEL[dest]}: {name}")
         except Fail as e:
-            errors.append((name, str(e))); continue
+            errors.append((name, str(e))); det.append(["!", name, str(e)]); continue
         finally:
             resume(frozen, mode)
         if rc == 3: errors.append((name, "some files unreadable (rest saved)"))
+        det.append(["!" if rc == 3 else "+", name, f"{s.get('data_added', 0) / 1e6:.1f} MB" + (", some files unreadable" if rc == 3 else "")])
         added += s.get("data_added", 0); total += s.get("total_bytes_processed", 0); n += 1
     keep = ["--host", E["SNAP_HOST"], *keep_args(retain(dest))]
     prune = E.get("PRUNE") == "1" or time.time() - state().get(f"pruned_{dest}", 0) > 6.5 * 86400   # weekly
@@ -711,7 +728,7 @@ def backup_dest(dest):
     try:
         restic(dest, "forget", *keep)
         if prune: save_state(**{f"pruned_{dest}": time.time()})
-    except Fail as e: errors.append(("cleanup", str(e)))
+    except Fail as e: errors.append(("cleanup", str(e))); det.append(["!", "cleanup", str(e)])
     if errors: raise Fail(summary(errors, len(its)) + (f" ({n} saved)" if n else ""))
     save_state(**{f"{dest}_bytes": total})
     return added / 1e6, n, len(empty)
@@ -759,8 +776,8 @@ def a_run(only=""):
         for c in (["restic", "self-update"], ["rclone", "selfupdate"]):
             if shutil.which(c[0]): subprocess.run(c, capture_output=True)
     lines = []; failed = []; gone = []; saved = 0
-    def log(action, mb, detail, show=None):    # History and email get the line; a run in the menu shows detail
-        ls = line(action, mb, detail); lines.extend(ls)
+    def log(action, mb, detail, show=None, its=()):   # History and email get the line; a run in the menu shows detail
+        ls = line(action, mb, detail); lines.extend(ls); hist(action, mb, detail, list(its))
         if nightly: print("\n".join(ls), flush=True)
         elif show: show(detail)
     try: pve_settings()
@@ -782,14 +799,14 @@ def a_run(only=""):
             save_state(**{f"{d}_last_ok": time.time(), f"{d}_result": "ok"})
             verify(d)
             saved += 1
-            log("Saved", mb, f"{LABEL[d]}: {n} item{'s' * (n != 1)}" + (f", {empty} empty skipped" if empty else ""))
+            log("Saved", mb, f"{LABEL[d]}: {n} item{'s' * (n != 1)}" + (f", {empty} empty skipped" if empty else ""), its=DETAIL.get(d, ()))
             if not nightly:
                 ok(f"{LABEL[d]}: {n} item{'s' * (n != 1)} saved, {mb:.1f} MB new")
                 if empty: warn(f"Skipped {empty} empty folder{'s' * (empty != 1)}")
         except Exception as e:
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
             save_state(**{f"{d}_result": "failed"})
-            failed.append((d, msg)); log("Failed", 0.0, f"{LABEL[d]}: {msg}", warn)
+            failed.append((d, msg)); log("Failed", 0.0, f"{LABEL[d]}: {msg}", warn, DETAIL.get(d, ()))
     if nightly and "usb" in dests() and usb_sched != "off": usb_reminder(host)
     if plugged: subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
     if failed:
@@ -800,7 +817,7 @@ def a_run(only=""):
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-backup → OneDrive → Reconnect.")
-            elif "monthly check" in msg: hints += ["Run setup-backup → Back up now.",
+            elif "monthly check" in msg: hints += ["Run setup-backup → Backup.",
                                                    "Failing again means it is damaged: replace it and set it up again."]
             elif "password" in msg.lower(): hints.append("Run setup-backup → Settings → Backup password.")
         hints = list(dict.fromkeys(hints))
@@ -827,6 +844,39 @@ def a_status():
         t = st.get(f"{d}_last_ok")
         print(f"{d}|{datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M') if t else ''}|{st.get(f'{d}_result', '')}")
 
+def a_history(pick=""):
+    """The last 20 results, newest last, one line each; with a row number, that result and its items."""
+    rows = []
+    try: ls = open(HIST).read().splitlines()
+    except OSError: ls = []
+    for l in ls:
+        try: x = json.loads(l); rows.append((x["t"], x["a"], f"{x['mb']:.1f} MB", x["d"], x.get("i") or []))
+        except (ValueError, KeyError, TypeError): pass
+    first = rows[0][0] if rows else "9"
+    try: out = subprocess.run(["journalctl", "-u", "setup-backup*", "-n", "300", "--no-pager", "-o", "short-iso"],
+                              capture_output=True, text=True).stdout
+    except OSError: out = ""
+    for l in out.splitlines():               # runs from before the history file, and email problems
+        m = re.match(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d)\S* \S+ [^:]+: (?:(Saved|Failed|Skipped) +([0-9.]+ MB)  )?(.*)", l)
+        if not m: continue
+        when = f"{m[1]} {m[2]}"
+        if m[3] and when < first: rows.append((when, m[3], m[4], m[5], None))
+        elif not m[3] and "email" in m[5]: rows.append((when, "Note", "", m[5], None))
+    rows = sorted(rows, key=lambda x: x[0])[-20:]
+    if pick == "":
+        w = max([len(x[2]) for x in rows] or [0])
+        for x in rows:
+            s = f"{x[0]}  {x[1]:<7}  {x[2]:<{w}}  {x[3]}".replace("|", "/").rstrip()
+            print(s if len(s) <= 76 else s[:75] + "…")
+        return
+    x = rows[int(pick)]
+    {"Saved": ok, "Failed": warn}.get(x[1], info)("  ".join(v for v in x[1:4] if v))
+    if x[4] is None:
+        if x[1] in ("Saved", "Failed") and not x[3].startswith("GitHub"): info("Items are listed for backups made from now on")
+        return
+    w = max([len(i[1]) for i in x[4]] or [0])
+    for sign, name, text in x[4]: print(f"       {sign}{name:<{w}}  {fit(text)[:60]}")
+
 def a_retention_preview(dest, *new):
     """N|oldest copy kept now|oldest kept with the new numbers; N = copies they delete on top; exit 2 unreachable"""
     def dry(vals):
@@ -843,22 +893,28 @@ def a_retention_preview(dest, *new):
     print(f"{max(then - now, 0)}|{first_now}|{first_then}")
 
 # ---- Restore ----
+def prefer(cands):
+    """Of [(dest, snapshot)] the copy a restore uses: the newest, or the USB drive's when nearly as new."""
+    best = (None, None); usb = None
+    for d, s in cands:
+        if best[1] is None or s["time"] > best[1]["time"]: best = (d, s)
+        if d == "usb" and (usb is None or s["time"] > usb["time"]): usb = s
+    if best[0] != "usb" and usb and newest(usb) >= newest(best[1]) - 6 * 3600:
+        best = ("usb", usb)                  # much faster than the cloud
+    return best
+
 def latest(path):
     """Newest snapshot of path across destinations: (dest, snapshot) or (None, None)."""
-    best = (None, None); down = []; usb = None
+    cands = []; down = []
     for d in dests():
         try:
             reachable(d)
-            snaps = json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]")
+            cands += [(d, s) for s in json.loads(restic(d, "snapshots", "--json", "--path", path).stdout or "[]")]
         except Fail as e:
-            down.append((LABEL[d], str(e))); continue
-        for s in snaps:
-            if best[1] is None or s["time"] > best[1]["time"]: best = (d, s)
-            if d == "usb" and (usb is None or s["time"] > usb["time"]): usb = s
+            down.append((LABEL[d], str(e)))
+    best = prefer(cands)
     if best[1] is None and down: raise Fail("Cannot check backups. " + "; ".join(f"{l}: {e}" for l, e in down))
     if down and best[1] is not None: best = (best[0], dict(best[1], _down=[l for l, _ in down]))
-    if best[0] != "usb" and usb and newest(usb) >= newest(best[1]) - 6 * 3600:
-        best = ("usb", usb)                  # nearly as new and much faster than the cloud
     return best
 
 def newest(s): return datetime.datetime.fromisoformat(s["time"][:19]).timestamp()
@@ -925,17 +981,19 @@ def a_restore(target, dest="", sid=""):
 
 def a_backed_up():
     """name<TAB>path<TAB>time<TAB>destination for everything with a backup (the copy a restore would use)."""
-    paths = set()
-    for d in dests():
+    by = {}; ds = dests()
+    for i, d in enumerate(ds, 1):            # each destination's copies are read once, with a line per destination
+        note(f"Looking for backups: {LABEL[d]} ({i} of {len(ds)})…")
         try:
             reachable(d); snaps = json.loads(restic(d, "snapshots", "--json").stdout or "[]")
-        except Fail:
-            continue
-        paths.update(p for s in snaps for p in s.get("paths", []))
-    for p in sorted(paths, key=lambda x: (not x.startswith(APPS), x)):
-        d, s = latest(p)
+        except Fail as e:
+            m = str(e); note(fit(m if m.startswith(LABEL[d]) else f"{LABEL[d]}: {m}")); continue
+        for s in snaps:
+            for p in s.get("paths", []): by.setdefault(p, []).append((d, s))
+    for p in sorted(by, key=lambda x: (not x.startswith(APPS), x)):
+        d, s = prefer(by[p])
         n = os.path.basename(p) if p.startswith(APPS.rstrip("/") + "/") else p
-        if s: print(f"{n}\t{p}\t{s['time'][:16].replace('T', ' ')}\t{LABEL[d]}")
+        print(f"{n}\t{p}\t{s['time'][:16].replace('T', ' ')}\t{LABEL[d]}")
 
 def a_versions(path):
     """id<TAB>time<TAB>destination for every kept copy of path, newest first."""
@@ -1090,6 +1148,7 @@ def main():
     try:
         if a[0] == "run": a_run(a[1] if len(a) > 1 else "")
         elif a[0] == "status": a_status()
+        elif a[0] == "history": a_history(*a[1:2])
         elif a[0] == "restore": a_restore(*a[1:4])
         elif a[0] == "versions": a_versions(a[1])
         elif a[0] == "copies": a_copies(a[1])
@@ -1324,6 +1383,7 @@ save_conf(){
 }
 configured(){ [[ -n "${DESTS:-}" && -n "${BACKUP_PASSWORD:-}" ]]; }
 label(){ case "$1" in usb) echo "USB drive" ;; onedrive) echo "OneDrive" ;; esac; }
+mlabel(){ case "$1" in usb) echo "USB" ;; onedrive) echo "OneDrive" ;; esac; }   # its menu option
 the_label(){ case "$1" in usb) echo "the USB drive" ;; onedrive) echo "OneDrive" ;; esac; }
 other(){ if [[ "$1" == usb ]]; then echo onedrive; else echo usb; fi; }
 has_dest(){ [[ " ${DESTS:-} " == *" $1 "* ]]; }
@@ -1474,7 +1534,7 @@ src_item(){ # src_item <folder> <name>: the item a row of that folder's page sta
 pick_items(){ # pick_items <dest>
   local d="$1" items=() rows=() opts=() sel=() it name p g v on bytes per=30 dir=top page=0 pages=0 base title
   local -A n=() k=() b=() hl=() keep=()
-  base="Backup > $(label "$d") > Source"
+  base="Backup > $(mlabel "$d") > Source"
   while true; do
     mapfile -t items < <(all_items "${!keep[@]}"); rows=(); opts=(); on=0; bytes=0; n=(); k=(); b=()
     measure_items "${items[@]}"
@@ -1676,7 +1736,7 @@ set_schedule(){ # set_schedule <dest> off|plugged|daily HH:MM|weekly HH:MM
 schedule_menu(){ # schedule_menu <dest>
   local d="$1" opts=()
   while true; do
-    banner "Backup > $(label "$d") > Schedule"
+    banner "Backup > $(mlabel "$d") > Schedule"
     info "Now: $(sched_text "$(sched_of "$d")")"
     opts=("Every day" "Every week"); [[ "$d" == usb ]] && opts+=("When plugged in")
     menu "${opts[@]}" "Off" "Back"
@@ -1736,19 +1796,29 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
   ok "Saved: $(retain_text "$d" and) copies"
 }
 
-view_log(){ # History: the last 20 results of scheduled and plug-in backups, newest last
-  local out
-  out="$(journalctl -u "$UNIT*" -n 300 --no-pager -o short-iso 2>/dev/null \
-        | grep -E ': (Saved|Failed|Skipped) +[0-9.]+ MB|email' | tail -n 20)" || true
-  if [[ -z "$out" ]]; then info "No scheduled or plug-in backups logged yet"; return; fi
-  sed -E 's/^([0-9-]+)T([0-9:]{5})[^ ]* [^ ]+ [^:]+: /\1 \2  /' <<<"$out"
+view_log(){ # History: the last 20 results, newest last; choosing one shows its items
+  local rows=() i
+  while true; do
+    banner "Backup > History"
+    mapfile -t rows < <(engine history)
+    if (( ! ${#rows[@]} )); then info "No backups logged yet"; return 0; fi
+    info "$(nof "${#rows[@]}" result), newest last. Choose one for its items"
+    menu "${rows[@]}" "Back"
+    case "$CHOICE" in
+      "Back") return 0 ;;
+      *)
+        for i in "${!rows[@]}"; do if [[ "${rows[i]}" == "$CHOICE" ]]; then break; fi; done
+        banner "Backup > History > ${CHOICE:0:16}"
+        engine history "$i" || true ;;
+    esac
+  done
 }
 
 # --- Flows ---------------------------------------------------------------------------------
 pick_dest(){ # sets D: the destination chosen
-  menu "USB drive" "OneDrive"
+  menu "USB" "OneDrive"
   case "$CHOICE" in
-    "USB drive") D=usb ;;
+    "USB")       D=usb ;;
     "OneDrive")  D=onedrive ;;
   esac
 }
@@ -1785,7 +1855,7 @@ setup_dest(){ # setup_dest <dest>: connect it (password), then its screen; nothi
   fi
   save_conf; schedule_apply "$d"
   if [[ "$how" == copy && "$d" == onedrive ]]; then room "$d"; fi  # before its screen, which warns when it may not fit
-  it="Backup > $(label "$d")"; unset '_MENU_LAST[$it]'             # its screen starts with nothing highlighted
+  it="Backup > $(mlabel "$d")"; unset '_MENU_LAST[$it]'             # its screen starts with nothing highlighted
   menu_back
   dest_menu "$d" "$how"
 }
@@ -1817,7 +1887,7 @@ dest_remove(){ # dest_remove <dest>: stop backing up there; its settings stay fo
 dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it was just connected (setup_dest)
   local d="$1" how="${2:-}" items=() it n b t r x first opts=()
   while has_dest "$d"; do
-    banner "Backup > $(label "$d")"
+    banner "Backup > $(mlabel "$d")"
     mapfile -t items < <(all_items); measure_items -q "${items[@]}"; n=0; b=0
     for it in "${items[@]}"; do
       is_on "$d" "${it%%|*}" "${it#*|}" || continue
@@ -1837,14 +1907,14 @@ dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it w
       *)    info "Source: $it. Schedule: $(sched_text "$(sched_of "$d")")" ;;
     esac
     how=""
-    opts=("Browse" "Source" "Schedule" "Retention" "Back up now"); [[ "$d" == onedrive ]] && opts+=("Reconnect")
+    opts=("Browse" "Source" "Schedule" "Retention" "Backup"); [[ "$d" == onedrive ]] && opts+=("Reconnect")
     menu "${opts[@]}" "Remove destination" "Back"
     case "$CHOICE" in
       "Browse")      need_restic; browse "$d" || menu_pause ;;
       "Source")      pick_items "$d" ;;
       "Schedule")    schedule_menu "$d" ;;
       "Retention")   retention_set "$d" ;;
-      "Back up now")
+      "Backup")
         if (( ! n )); then warn "Nothing chosen: open Source first"
         else
           need_restic; first=1
@@ -1878,7 +1948,7 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
   local d="$1" start="${2:-}" base out rc r id when p b v t name view=top grp="" item="" sid="" cwhen="" sub="" fname="" fsize=""
   local title page pages per=30 nd nf tot=0 known=0 opts=() list=() paths=()
   local -A newest=() nid=() nsize=() hist=() pg=() hl=() lsc=() gn=()
-  base="Backup > $(label "$d") > Browse"
+  base="Backup > $(mlabel "$d") > Browse"
   info "Reading the copies on $(the_label "$d")…"
   out="$(engine copies "$d")" || return 1
   while IFS=$'\t' read -r id when p b; do               # newest first, so the first row of a path is its newest copy
@@ -2007,7 +2077,6 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
 
 pick_restore(){
   local rows=() opts=() r name path when where
-  info "Looking for backups…"
   mapfile -t rows < <(engine backed-up)
   (( ${#rows[@]} )) || { warn "No backups found"; return; }
   for r in "${rows[@]}"; do IFS=$'\t' read -r name path when where <<<"$r"; opts+=("$name|$when, $where"); done
@@ -2023,6 +2092,7 @@ pick_restore(){
       engine restore "$path" || true ;;
     "Restore an older copy")
       local vs=() v sid vwhen vlabel vdest
+      info "Looking for older copies of $name…"
       mapfile -t vs < <(engine versions "$path"); opts=()
       (( ${#vs[@]} )) || { warn "No copies found"; return 0; }
       for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen vlabel vdest <<<"$v"; opts+=("$vwhen  $vlabel"); done
@@ -2072,7 +2142,8 @@ guide(){
              Encrypted: unreadable without the password.
   Each       USB drive and OneDrive have their own settings in the main
              menu. Choosing one connects it; nothing is backed up until
-             you choose its Source. Add destination sets up the other.
+             you choose its Source.
+  History    Every backup, newest last; choose one to see its items.
   Browse     Look inside a destination's copies. Get back saves a file
              or folder in $(dirname "$APPS_DIR")/restored, never over live data.
   Source     App folders in $APPS_DIR (new ones too) and folders
@@ -2176,7 +2247,7 @@ host_pass(){
   for n in $(seq 0 13); do grep -qx "$n" <<<"$used" || break; done
   qm set "$VMID" -"usb$n" "host=$id,usb3=1" >/dev/null || fail "Could not pass the drive to VM $VMID"
   ok "$name passed to VM $VMID (usb$n)"
-  info "Next, in the VM: setup-backup → USB drive"
+  info "Next, in the VM: setup-backup → USB"
   info "Not found there? Restart the VM once."
 }
 host_unpass(){
@@ -2238,7 +2309,7 @@ run_action(){
         info "Backups are not connected on this machine yet."
         yesno "Connect to your backups now (USB drive or OneDrive)?" y || exit 3
         connect
-        info "Not scheduled: setup-backup → $(label "$D") → Schedule"
+        info "Not scheduled: setup-backup → $(mlabel "$D") → Schedule"
       fi
       need_restic
       local rc=0; engine restore "$2" || rc=$?
@@ -2259,32 +2330,29 @@ main_menu(){
   banner "Backup"
   if ! configured; then
     info "Not set up"
-    menu "USB drive" "OneDrive" "Guide"
+    menu "USB" "OneDrive" "Guide"
     case "$CHOICE" in
-      "USB drive") DESTS=""; setup_dest usb ;;
+      "USB")       DESTS=""; setup_dest usb ;;
       "OneDrive")  DESTS=""; setup_dest onedrive ;;
       "Guide")     guide ;;
     esac
     return
   fi
-  local d t r st="" lvl=ok usbrow="Add destination" odrow="Add destination"
-  while IFS='|' read -r d t r; do         # when each destination last got a good backup, or that its last run failed
+  local d t r n=0
+  while IFS='|' read -r d t r; do         # one line per destination: its last good backup, or that its last run failed
     has_dest "$d" || continue
-    if [[ "$r" == failed ]]; then t="failed"; lvl=warn
-    elif [[ -z "$t" ]]; then t="never"; if [[ "$lvl" == ok ]]; then lvl=info; fi; fi
-    st+="${st:+, }$(label "$d") $t"
+    n=$((n + 1))
+    if [[ "$r" == failed ]]; then warn "Last backup: $(label "$d") failed${t:+, last good $t}"
+    elif [[ -z "$t" ]]; then info "Last backup: $(label "$d") never"
+    else ok "Last backup: $(label "$d") $t"; fi
   done < <(engine status 2>/dev/null || true)
-  if [[ -n "$st" ]]; then st="Last backup: $st"; else st="Status unknown"; lvl=info; fi
-  case "$lvl" in ok) ok "$st" ;; warn) warn "$st" ;; *) info "$st" ;; esac
-  has_dest usb && usbrow="USB drive"
-  has_dest onedrive && odrow="OneDrive"
-  menu "Back up now" "Restore" "$usbrow" "$odrow" "History" "Settings" "Guide" "Uninstall"
+  (( n )) || info "Status unknown"
+  menu "Backup" "Restore" "USB" "OneDrive" "History" "Settings" "Guide" "Uninstall"
   case "$CHOICE" in
-    "Back up now")     need_restic; run_backup || true ;;
+    "Backup")          need_restic; run_backup || true ;;
     "Restore")         need_restic; pick_restore; if [[ "$CHOICE" != Back ]]; then menu_pause; fi ;;
-    "USB drive")       dest_menu usb ;;
-    "OneDrive")        dest_menu onedrive ;;
-    "Add destination") if has_dest usb; then setup_dest onedrive; else setup_dest usb; fi ;;
+    "USB")             if has_dest usb; then dest_menu usb; else setup_dest usb; fi ;;
+    "OneDrive")        if has_dest onedrive; then dest_menu onedrive; else setup_dest onedrive; fi ;;
     "History")         view_log ;;
     "Settings")        menu_settings ;;
     "Guide")           guide ;;
