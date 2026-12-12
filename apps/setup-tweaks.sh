@@ -1,0 +1,446 @@
+#!/usr/bin/env bash
+# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-tweaks.sh?$(date +%s))"
+# Name: Tweaks
+# Purpose: Turns small system tweaks on or off on Ubuntu or the PVE host.
+# =============================================================================
+# Usage:
+#   setup-tweaks.sh                        menu
+#   setup-tweaks.sh status                 state of every tweak
+#   setup-tweaks.sh nosudo on|off [user]   sudo without a password
+# =============================================================================
+
+set -euo pipefail
+
+# --- Helpers -----------------------------------------------------------------
+# >>> admonition
+if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
+  _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+else
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+fi
+ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
+info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+_RULE='================================================='
+_banner() { printf '\n%s%s%s\n%s  %s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$_C0" "$_CB" "$_RULE" "$_C0"; }
+# With the menu block, a banner after a result first waits for Menu/Exit, then starts a clean screen.
+banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# Status line: value red when missing/failed, yellow while starting, green when OK.
+row() {
+  local c=''
+  case "${2,,}" in
+    not|*"not "*|*not-*|*missing*|*fail*|*error*|*inactive*|*disconnected*) c="$_CE" ;;
+    *activating*|*reconnecting*|*starting*) c="$_CW" ;;
+    *installed*|*active*|*connected*|*"logged in"*|*running*|*enabled*|*mounted*|*loaded*) c="$_CK" ;;
+  esac
+  printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
+}
+# <<< admonition
+
+# >>> menu
+declare -gA _MENU_LAST=() _MENU_ANCHOR=()
+_MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0
+# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
+# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
+unset MENU_ROW MENU_FROM
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
+if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
+_menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
+# On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
+# lets tee catch up before the screen is cleared or the cursor is read.
+_menu_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_menu_clear() { _menu_tty || return 0; [[ -t 1 ]] || sleep 0.2; printf '\033[H\033[2J' >/dev/tty; }
+# Cursor row into _ROW (empty when the terminal does not answer)
+_menu_row() {
+  local _a _b; _ROW=""
+  _menu_tty || return 0
+  [[ -t 1 ]] || sleep 0.2
+  printf '\033[6n' >/dev/tty
+  # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
+  IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
+}
+# Echo stays off while a menu waits, so keys pressed during a redraw do not print (^[[B).
+# Ctrl+C only sets a flag: read restores its own terminal state first, then _menu_echo_on exits.
+_menu_echo_off() {
+  (( _MENU_RAW )) && return 0
+  _MENU_RAW=1; _MENU_SIG=0; _MENU_INT="$(trap -p INT)"; _MENU_STTY="$(stty -g </dev/tty 2>/dev/null || true)"
+  if [[ -n "$_MENU_STTY" ]]; then stty -echo </dev/tty 2>/dev/null || true; fi
+  trap '_MENU_SIG=1' INT
+}
+_menu_echo_on() {
+  (( _MENU_RAW )) || return 0
+  _MENU_RAW=0
+  if [[ -n "$_MENU_STTY" ]]; then stty "$_MENU_STTY" </dev/tty 2>/dev/null || true; fi
+  if [[ -n "$_MENU_INT" ]]; then eval "$_MENU_INT"; else trap - INT; fi
+  if (( _MENU_SIG )); then printf '\n'; exit 130; fi
+  return 0
+}
+# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, SUP/SDOWN with Shift,
+# ESC for other escape keys
+_menu_read() {
+  local -n _k="$1"; local _r _s
+  local _rc
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  while true; do
+    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    _rc=$?
+    (( ! _MENU_SIG )) || _menu_echo_on
+    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+  done
+  [[ "$_k" == $'\033' ]] || return 0
+  _k=ESC
+  IFS= read -rsn1 -t 0.05 _s </dev/tty || return 0
+  [[ "$_s" == "[" || "$_s" == O ]] || return 0
+  # Read to the sequence's final byte only, so a held arrow key moves once per repeat
+  while IFS= read -rsn1 -t 0.05 _r </dev/tty; do _s+="$_r"; [[ "$_s" == O? || "$_r" == [@-~] ]] && break; done
+  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
+}
+# Drop an Enter typed out of habit so it does not reach the next prompt
+_menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
+_menu_footer() {
+  local k
+  _menu_echo_off
+  printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
+  printf '  %s %sMenu%s   %s %sExit%s\n\n' "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
+  while true; do
+    _menu_read k
+    case "$k" in
+      0) echo 0; _menu_echo_on; exit 0 ;;
+      1|"") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
+    esac
+  done
+}
+# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
+# came after it, so a screen never shows two titles; later banners in an action are headings.
+_menu_banner() {
+  local printed=1 first="$_MENU_FIRST"
+  _MENU_FIRST=0
+  if (( _MENU_PENDING )); then
+    _menu_row
+    [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
+    if [[ "$1" == "$_MENU_FROM" ]]; then
+      (( printed )) && _menu_footer
+      _MENU_PENDING=0; _menu_clear
+    elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
+      printed=0; _menu_clear
+    fi
+  elif (( _MENU_BACK )); then
+    _MENU_BACK=0; _menu_clear
+  fi
+  _banner "$1"
+  _MENU_TITLE="$1"
+  if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
+  return 0
+}
+# The row Enter picks into _MENU_ENT: the highlighted row, or MENU_DEFAULT's when that is set and the
+# highlight is on a checklist item ("name|[on]…") or nowhere. _menu_enter <highlighted> <default> <option>...
+_menu_enter() {
+  local c="$1" d="$2" o; shift 2
+  _MENU_ENT=$c
+  (( d )) || return 0
+  if (( c )); then o="${!c}"; [[ "$o" == *"|[on]"* || "$o" == *"|[off]"* ]] || return 0; fi
+  _MENU_ENT=$d
+}
+# Option rows down to the prompt: _menu_draw <highlighted row> <range anchor> <row Enter picks> <name width>
+# <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
+# _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
+_menu_draw() {
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead on kc nc pk="" cols v lo hi
+  shift 6
+  lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
+  (( p )) && pk=" [${_MENU_KEYS:p-1:1}]"
+  cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
+  _MENU_LINES=0
+  for o in "$@"; do
+    i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    lead="  "; on=""; kc="$_MK"; nc="$_CH"; [[ "$name" == Back ]] && { kc="$_MX"; nc="$_CD"; }
+    if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then on=$'\033[7m'; else lead="> "; fi; fi
+    printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc$on")" "$nc$on"
+    if [[ -n "$desc" ]]; then printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; else printf '%s' "$name"; fi
+    printf '%s%s\n' "$_C0" "$eol"
+    v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
+    _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
+  done
+  printf '  %s %sExit%s%s\n%s\n' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0" "$eol" "$eol"
+  printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
+}
+# MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
+# while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
+menu() {
+  local o i=0 w=0 n=$# k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
+  local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
+  last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  _MENU_PENDING=0; _MENU_BACK=0
+  for o in "$@"; do
+    i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
+    [[ -n "$last" && "$o" == "$last" ]] && cur=$i
+    [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
+    [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
+  done
+  MENU_DEFAULT=""; MENU_MULTI=""
+  # A range picked last time stays highlighted when the caller shows the menu again
+  [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
+  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=1
+  if (( n <= 9 )); then range="0-$n"
+  elif (( n == 10 )); then range="0-9, a"
+  else range="0-9, a-${keys:n-1:1}"; fi
+  _menu_echo_off
+  echo ""
+  _menu_enter "$cur" "$dflt" "$@"
+  _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"
+  while (( ! pick )); do
+    _menu_read k
+    # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
+    [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
+    case "$k" in
+      "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; (( pick != cur || ! anc )) || rng=1 ;;
+      " ") pick=$cur; (( ! anc )) || rng=1 ;;
+      0)   echo 0; _menu_echo_on; exit 0 ;;
+      UP|DOWN|SUP|SDOWN)
+        if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
+        o=$anc
+        if [[ "$k" == S* ]]; then (( anc || i == cur )) || anc=$cur; else anc=0; fi
+        (( i != cur || anc != o )) || continue
+        cur=$i; (( anc != cur )) || anc=0
+        # In place on the terminal (not into a log); otherwise the rows again below
+        _menu_enter "$cur" "$dflt" "$@"
+        if _menu_tty; then
+          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
+        else echo ""; _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"; fi ;;
+      *)
+        k="${k,,}"; o="${keys%%"$k"*}"
+        if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); fi ;;
+    esac
+  done
+  if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
+    echo ""; _menu_drain; _menu_echo_on
+    MENU_RANGE=()
+    for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
+    o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
+    CHOICE="__RANGE__"; _MENU_BACK=1; return 0
+  fi
+  unset '_MENU_ANCHOR[$key]'
+  echo "${keys:pick-1:1}"
+  _menu_drain; _menu_echo_on
+  CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
+  if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
+  _MENU_LAST[$key]="$CHOICE"
+  _MENU_FROM="$title"; _MENU_PENDING=1; _MENU_FIRST=1
+  _menu_clear
+  _MENU_TITLE="${title:+$title > }$CHOICE"
+  _banner "$_MENU_TITLE"
+  _menu_row; _MENU_ROW="$_ROW"
+  return 0
+}
+# <<< menu
+
+[[ $EUID -eq 0 ]] || fail "Run as root (on Ubuntu: sudo -i, then run it again)."
+
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-tweaks.sh"
+
+# >>> shortcut
+SHORTCUT_RC="${HOME:-/root}/.bashrc"
+shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
+shortcut_line() {
+  # shellcheck disable=SC2016  # expanded when the shortcut runs
+  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+}
+shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
+shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_toggle() {
+  local was=0; shortcut_on && was=1
+  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
+  if (( was )); then ok "Shortcut removed."; return 0; fi
+  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
+}
+# <<< shortcut
+
+# --- Tweaks ------------------------------------------------------------------
+# "Menu name|id": the main menu lists each with [on]/[off] from <id>_state and runs <id>_toggle.
+TWEAKS=("No sudo|nosudo")
+
+confirm() { local a=""; read -rp "$1 [y/N] " a </dev/tty || a=""; [[ "${a,,}" == y* ]]; }
+
+os_name() {
+    if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then printf 'PVE host'; return 0; fi
+    (. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-Linux}") || printf 'Linux'
+}
+
+# --- No sudo -----------------------------------------------------------------
+NOSUDO_DIR="/etc/sudoers.d"
+
+# The account that ran sudo, else every login account.
+nosudo_users() {
+    if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then printf '%s\n' "$SUDO_USER"; return 0; fi
+    awk -F: '$3>=1000 && $3<60000 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd
+}
+# sudo skips files in sudoers.d whose name has a dot.
+nosudo_file() { printf '%s/90-nopasswd-%s' "$NOSUDO_DIR" "${1//./_}"; }
+nosudo_line() { printf '%s ALL=(ALL) NOPASSWD: ALL' "$1"; }
+# Files holding only this account's rule: this script's, or one added by hand before.
+nosudo_files() {
+    local f body
+    for f in "$NOSUDO_DIR"/*; do
+        [[ -f "$f" ]] || continue
+        body=$(grep -v '^[[:space:]]*\(#\|$\)' "$f" 2>/dev/null || true)
+        [[ "$body" == "$(nosudo_line "$1")" ]] && printf '%s\n' "$f"
+    done
+    return 0
+}
+nosudo_is_on() { [[ -n "$(nosudo_files "$1")" ]]; }
+
+nosudo_need_sudo() {
+    command -v sudo >/dev/null 2>&1 && return 0
+    if [[ -t 0 ]] || { true </dev/tty; } 2>/dev/null; then
+        local a=""; read -rp "sudo is not installed. Install it? [Y/n] " a </dev/tty || a=""
+        [[ "${a,,}" == n* ]] && return 1
+    fi
+    info "Installing sudo..."
+    apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo >/dev/null 2>&1 || { warn "Could not install sudo."; return 1; }
+    ok "sudo installed."
+}
+
+# nosudo_set <user> on|off: quiet, so a checklist redraws in place; warns only on failure.
+nosudo_set() {
+    local u="$1" f tmp o
+    f=$(nosudo_file "$u")
+    if [[ "$2" == off ]]; then
+        while IFS= read -r o; do rm -f "$o"; done < <(nosudo_files "$u")
+        return 0
+    fi
+    nosudo_need_sudo || return 1
+    mkdir -p "$NOSUDO_DIR"; chmod 750 "$NOSUDO_DIR"
+    tmp="$NOSUDO_DIR/.setup-tweaks.tmp"
+    install -m 440 -o root -g root /dev/null "$tmp"
+    printf '%s\n' "$(nosudo_line "$u")" > "$tmp"
+    if ! visudo -c -f "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp"; warn "$u: the sudo rule failed its check; nothing changed."; return 1
+    fi
+    mv -f "$tmp" "$f"
+    while IFS= read -r o; do [[ "$o" == "$f" ]] || rm -f "$o"; done < <(nosudo_files "$u")
+    return 0
+}
+
+nosudo_state() {
+    local users=() u
+    mapfile -t users < <(nosudo_users)
+    (( ${#users[@]} )) || { printf off; return 0; }
+    for u in "${users[@]}"; do nosudo_is_on "$u" || { printf off; return 0; }; done
+    printf on
+}
+
+nosudo_checklist() {
+    local users=("$@") u n opts
+    while true; do
+        banner "Tweaks > No sudo"
+        n=0; opts=()
+        for u in "${users[@]}"; do
+            if nosudo_is_on "$u"; then opts+=("$u|[on]"); n=$((n + 1)); else opts+=("$u|[off]"); fi
+        done
+        if (( n )); then info "$n of ${#users[@]} accounts use sudo without a password."
+        else info "Space or a key turns an account on or off; Enter is done."; fi
+        MENU_DEFAULT=Done
+        menu "${opts[@]}" "All" "None" "Done"
+        case "$CHOICE" in
+            All)  for u in "${users[@]}"; do nosudo_set "$u" on || true; done ;;
+            None) for u in "${users[@]}"; do nosudo_set "$u" off; done ;;
+            Done) menu_back; return 0 ;;
+            *)    if nosudo_is_on "$CHOICE"; then nosudo_set "$CHOICE" off; else nosudo_set "$CHOICE" on || true; fi ;;
+        esac
+    done
+}
+
+nosudo_toggle() {
+    local users=() u
+    mapfile -t users < <(nosudo_users)
+    case ${#users[@]} in
+        0) info "No login accounts besides root, and root never needs sudo." ;;
+        1) u="${users[0]}"
+           if nosudo_is_on "$u"; then
+               confirm "Make sudo ask $u for the password again?" || { info "Nothing changed."; return 0; }
+               nosudo_set "$u" off; ok "$u: sudo asks for the password again."
+           elif nosudo_set "$u" on; then
+               ok "$u: sudo no longer asks for a password."
+           fi ;;
+        *) nosudo_checklist "${users[@]}" ;;
+    esac
+}
+
+cmd_nosudo() {
+    local want="${1:-}" u="${2:-}" users=()
+    [[ "$want" == on || "$want" == off ]] || fail "Usage: setup-tweaks.sh nosudo on|off [user]"
+    if [[ -z "$u" ]]; then
+        mapfile -t users < <(nosudo_users)
+        (( ${#users[@]} == 1 )) || fail "Name the account: setup-tweaks.sh nosudo $want <user>"
+        u="${users[0]}"
+    fi
+    id "$u" >/dev/null 2>&1 || fail "No account named '$u'."
+    nosudo_set "$u" "$want" || exit 1
+    if [[ "$want" == on ]]; then ok "$u: sudo no longer asks for a password."
+    else ok "$u: sudo asks for the password again."; fi
+}
+
+# --- Menus -------------------------------------------------------------------
+tweak_id() {
+    local t
+    for t in "${TWEAKS[@]}"; do [[ "${t%%|*}" == "$1" ]] && { printf '%s' "${t#*|}"; return 0; }; done
+    return 1
+}
+
+action_status() {
+    local t
+    for t in "${TWEAKS[@]}"; do
+        if [[ "$("${t#*|}_state")" == on ]]; then ok "${t%%|*}: on"; else info "${t%%|*}: off"; fi
+    done
+}
+
+settings_menu() {
+    while true; do
+        banner "Tweaks > Settings"
+        info "Shortcut: '$(shortcut_name)' in a root shell runs the latest version"
+        menu "Shortcut|[$(shortcut_state)]" "Back"
+        case "$CHOICE" in
+            Shortcut) shortcut_toggle ;;
+            Back)     return 0 ;;
+        esac
+    done
+}
+
+main_menu() {
+    local t id opts users
+    while true; do
+        banner "Tweaks"
+        users=$(nosudo_users | paste -sd ' ' -)
+        info "$(os_name)  ·  accounts: ${users:-root only}"
+        opts=()
+        for t in "${TWEAKS[@]}"; do opts+=("${t%%|*}|[$("${t#*|}_state")]"); done
+        menu "${opts[@]}" "Settings"
+        case "$CHOICE" in
+            Settings) settings_menu ;;
+            *)        id=$(tweak_id "$CHOICE") && "${id}_toggle" ;;
+        esac
+    done
+}
+
+# --- Main --------------------------------------------------------------------
+case "${1:-}" in
+    "")         if { true </dev/tty; } 2>/dev/null; then main_menu; else action_status; fi ;;
+    status)     action_status ;;
+    nosudo)     shift; cmd_nosudo "$@" ;;
+    -h|--help)  sed -n '6,9p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
+    *)          fail "Unknown command '$1'. Run with --help to see the commands." ;;
+esac
