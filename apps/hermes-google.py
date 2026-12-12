@@ -24,9 +24,9 @@
   hermes-google contacts-copy   (same options as contacts-retire)   copy/merge one contact into B, keep it in A
   hermes-google contacts-delete --account A --query Q [--pick N] [--yes CODE]   delete one contact
   hermes-google contacts-backfill --from A --to B [--yes CODE]      copy/merge every A contact into B, delete nothing
-Contact commands only preview; the preview ends with PREVIEW <code>, the ASK question and the exact NEXT command, which applies it only
-while nothing has changed. CHOOSE lists numbered options (--pick: which contact in A; --into: same person in B;
---as-new: a different person). DONE or ERROR is the last line.
+Contact commands only preview: the text for the owner sits between MESSAGE START and MESSAGE END (ending with the
+question), followed by the exact NEXT command for each answer; --yes CODE applies a preview only while nothing has
+changed. --pick: which contact in A; --into: same person in B; --as-new: a different person. DONE or ERROR ends a run.
 
 Account "you" is the owner's own Gmail through the existing google-workspace sign-in (no second sign-in).
 Without --yes, archive/trash/label/organize only report what they would change.
@@ -853,8 +853,8 @@ def _again(a, *extra):
 def _confirm(a, code, what):
     """Stop at the preview, or check the code the owner approved still matches what would happen now."""
     if a.yes is None:
-        print(f"PREVIEW {code}: nothing changed yet. Show the owner everything above, then ask:")
-        print("ASK: OK to go ahead?")
+        print("Nothing has changed yet. OK to go ahead?")
+        print("MESSAGE END")
         print(f"NEXT if the owner says ok: {_again(a, '--yes', code)}")
         return False
     if a.yes != code:
@@ -883,10 +883,12 @@ def _source(a, name):
         return hits[a.pick - 1]
     if len(hits) == 1:
         return hits[0]
-    print(f"CHOOSE: {len(hits)} contacts in {name} match '{a.query}':")
+    print("MESSAGE START")
+    print(f"{len(hits)} contacts in {name} match '{a.query}':")
     for i, p in enumerate(hits[:30], 1):
         print(f"  {i}. {_brief(p)}")
-    print("ASK: Which one do you mean? Reply with the number.")
+    print("Which one do you mean? Reply with the number.")
+    print("MESSAGE END")
     print(f"NEXT if the owner picks a number: {_again(a, '--pick', '<number>')}")
     return None
 
@@ -912,11 +914,13 @@ def _move(a, delete):
     elif not cands:
         tgt, how = None, "new"
     else:
+        print("MESSAGE START")
         print(f"From {a.source}: {_brief(src)}")
-        print(f"CHOOSE: {a.target} has {len(cands)} possible match(es); the owner decides if one is the same person:")
+        print(f"{a.target} has {len(cands)} contact(s) that might be the same person:")
         for i, t in enumerate(cands, 1):
             print(f"  {i}. {_brief(t)}" + ("  (same email/phone)" if t in by_ids else "  (same name only)"))
-        print("ASK: Is this the same person as one of these? Reply with the number, or 'different person'.")
+        print("Is it the same person as one of these? Reply with the number, or \"different person\".")
+        print("MESSAGE END")
         print(f"NEXT if the owner says it is the same person as number N: {_again(a, '--into', '<N>')}")
         print(f"NEXT if the owner says it is a different person: {_again(a, '--as-new')}")
         return
@@ -924,7 +928,8 @@ def _move(a, delete):
     body, fields, changes = _plan(src, tgt)
     lab = _label_change(src, tgt, groups)
     changes += [f"+ label {lab[0]}"] if lab else []
-    print(f"From {a.source}: {_brief(src)}")
+    print("MESSAGE START")
+    print(f"{'Retire' if delete else 'Copy'} from {a.source}: {_brief(src)}")
     if tgt:
         print(f"  {a.target}: merge into {_brief(tgt)} ({how})")
     else:
@@ -958,7 +963,8 @@ def cmd_contacts_delete(a):
     p = _source(a, a.account)
     if p is None:
         return
-    print(f"{a.account}: delete {_brief(p)}")
+    print("MESSAGE START")
+    print(f"Delete from {a.account}: {_brief(p)}")
     if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete"]), "delete"):
         _people(a.account, "DELETE", f"{p['resourceName']}:deleteContact")
         print(f"DONE: deleted {_name(p)} from {a.account}.")
@@ -983,6 +989,7 @@ def cmd_contacts_backfill(a):
             continue
         if fields or lab:
             plan.append((src, tgt, how, body, fields, changes + ([f"+ label {lab[0]}"] if lab else [])))
+    print("MESSAGE START")
     for src, tgt, how, _, _, changes in plan:
         print(f"{_brief(src)}")
         print(f"  {a.target}: " + (f"merge into {_brief(tgt)}" if tgt else f'create "{_name(src)}"'))
@@ -991,16 +998,27 @@ def cmd_contacts_backfill(a):
     print(f"{a.source} -> {a.target}: {creates} to create, {len(plan) - creates} to add details to, "
           f"{len(skipped)} need the owner, {len(src_all) - len(plan) - len(skipped)} already complete. "
           f"Nothing is deleted from {a.source}.")
-    for src in skipped:
-        q = (src.get("names") or [{}])[0].get("displayName", "") or _name(src)
-        print(f"NEEDS OWNER: {_brief(src)} -> python /opt/data/bin/hermes-google contacts-copy "
-              f"--from {shlex.quote(a.source)} --to {shlex.quote(a.target)} --query {shlex.quote(q)}")
+    if skipped:
+        print(f"These need your decision (same name in {a.target}, nothing else matches):")
+        for i, src in enumerate(skipped, 1):
+            print(f"  {i}. {_brief(src)}")
+        print("To decide one of them, reply with its number" + (" (separately from the ok)." if plan else "."))
+
+    def decide():
+        for i, src in enumerate(skipped, 1):
+            q = (src.get("names") or [{}])[0].get("displayName", "") or _name(src)
+            print(f"NEXT if the owner replies {i}: python /opt/data/bin/hermes-google contacts-copy "
+                  f"--from {shlex.quote(a.source)} --to {shlex.quote(a.target)} --query {shlex.quote(q)}")
     if not plan:
+        print("Nothing to copy.")
+        print("MESSAGE END")
+        decide()
         print("DONE: nothing to copy.")
         return
     code = _code([[s["resourceName"], s.get("etag"), t and t["resourceName"], t and t.get("etag"), f]
                   for s, t, _, _, f, _ in plan])
     if not _confirm(a, code, "backfill"):
+        decide()
         return
     done = 0
     for src, tgt, how, body, fields, _ in plan:
