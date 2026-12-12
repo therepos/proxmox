@@ -28,9 +28,10 @@
                                                   delete one contact; --check-in (or --pair, for A) refuses unless B
                                                   holds everything; --pair without --account asks which account
   hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
-Contact commands only preview: the text for the owner sits between MESSAGE START and MESSAGE END (ending with the
-question), followed by the exact NEXT command for each answer; --yes CODE applies a preview only while nothing has
-changed. --pick: which contact in A; --into: same person in B; --as-new: a different person. DONE or ERROR ends a run.
+  hermes-google contacts-reply --text "<owner's answer>"              answer the last contacts question
+Contact commands only preview and end with a question for the owner; pass the owner's answer, word for word, to
+`contacts-reply --text "..."`, which runs what it means (ok, a number, different person, no tag, an account name).
+--yes CODE applies a preview only while nothing has changed.
 
 Account "you" is the owner's own Gmail through the existing google-workspace sign-in (no second sign-in).
 Without --yes, archive/trash/label/organize only report what they would change.
@@ -859,19 +860,75 @@ def _again(a, *extra):
         if flag in drop or v in (None, False, ""):
             continue
         out += [flag] if v is True else [flag, str(v)]
-    return "python /opt/data/bin/hermes-google " + " ".join(shlex.quote(x) for x in out) + "".join(" " + x for x in extra)
+    return " ".join(shlex.quote(x) for x in out) + "".join(" " + x for x in extra)
+
+
+PENDING = os.path.join(ACCOUNTS, "contacts-question.json")
+APPLIED = "\x1e"  # marks where an approved preview ends and the result begins
+OK_WORDS = {"ok", "okay", "k", "yes", "y", "yep", "yeah", "sure", "go", "go ahead", "proceed", "confirm", "do it"}
+NO_WORDS = {"no", "n", "nope", "stop", "cancel", "wait", "hold", "hold off", "don't", "dont", "abort", "never mind"}
+
+
+def _ask(question, options):
+    """End with a question for the owner; contacts-reply maps the answer to one of `options` (key -> command)."""
+    print(question)
+    _save(PENDING, {"options": options, "at": time.time()})
+
+
+def _done(text):
+    print(text)
+    if os.path.exists(PENDING):
+        os.remove(PENDING)
+
+
+def cmd_contacts_reply(a):
+    """Apply the owner's answer to the last contacts question: ok, a number, different person, no tag, an account."""
+    q = _load(PENDING) if os.path.exists(PENDING) else None
+    if not q or time.time() - q.get("at", 0) > 3600:
+        return _done("No contacts question is waiting for an answer; nothing changed.")
+    opts = q["options"]
+    t = " ".join(re.sub(r"[^\w\s]", " ", a.text.lower()).split())
+    pick = None
+    if t.replace(" ", "") == "notag" and "no tag" in opts:
+        pick = opts["no tag"]
+    elif t in NO_WORDS or t.startswith(("no ", "stop", "cancel", "wait", "don")):
+        return _done("OK, nothing changed.")
+    elif t in OK_WORDS and "ok" in opts:
+        pick = opts["ok"]
+    elif re.fullmatch(r"(no|number|option|#)?\s*(\d+)", t) and (t.split()[-1] in opts or "#" in opts):
+        n = t.split()[-1]
+        pick = opts.get(n) or opts["#"].replace("{n}", n)
+    elif ("different" in t or "new person" in t or t in ("new", "none", "none of them")) and "different" in opts:
+        pick = opts["different"]
+    elif t in opts and t not in ("#",):
+        pick = opts[t]
+    if pick is None:
+        print("Sorry, I didn't get that; nothing changed. Reply with one of: "
+              + ", ".join(sorted("a number" if k == "#" else k for k in opts)) + ".")
+        return None
+    os.remove(PENDING)
+    if "--yes" not in pick:
+        return main(shlex.split(pick))
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main(shlex.split(pick))
+    out = buf.getvalue()
+    print(out.split(APPLIED, 1)[1] if APPLIED in out else out, end="")  # the owner already saw the preview
+    return rc
 
 
 def _confirm(a, code, what):
     """Stop at the preview, or check the code the owner approved still matches what would happen now."""
     if a.yes is None:
-        print("Nothing has changed yet. OK to go ahead?")
-        print("MESSAGE END")
-        print(f"NEXT if the owner says ok: {_again(a, '--yes', code)}")
+        _ask("Nothing has changed yet. OK to go ahead?", {"ok": _again(a, "--yes", code)})
         return False
     if a.yes != code:
-        raise Fail("contacts changed since the preview, or the code is wrong; run the command again without --yes "
-                   "and show the owner the new preview")
+        print("This changed since the last preview, so nothing was done. Above is the up-to-date version.")
+        _ask("OK to go ahead?", {"ok": _again(a, "--yes", code)})
+        return False
+    print(APPLIED, end="")
     return True
 
 
@@ -888,20 +945,17 @@ def _source(a, name):
     if len(exact) == 1 and not a.pick:
         return exact[0]
     if not hits:
-        raise Fail(f"no contact in {name} matches '{a.query}'; ask the owner for the name as saved, or a phone number")
+        return _done(f"No contact in {name} matches \"{a.query}\". How is the name saved, or what is the phone number?")
     if a.pick:
         if not 1 <= a.pick <= len(hits):
             raise Fail(f"--pick must be 1 to {len(hits)}")
         return hits[a.pick - 1]
     if len(hits) == 1:
         return hits[0]
-    print("MESSAGE START")
     print(f"{len(hits)} contacts in {name} match '{a.query}':")
     for i, p in enumerate(hits[:30], 1):
         print(f"  {i}. {_brief(p)}")
-    print("Which one do you mean? Reply with the number.")
-    print("MESSAGE END")
-    print(f"NEXT if the owner picks a number: {_again(a, '--pick', '<number>')}")
+    _ask("Which one do you mean? Reply with the number.", {"#": _again(a, "--pick", "{n}")})
     return None
 
 
@@ -926,15 +980,12 @@ def _target(a, src, tgt_all):
         return by_ids[0], "same email/phone"
     if not cands:
         return None, "new"
-    print("MESSAGE START")
     print(f"From {a.source}: {_brief(src)}")
     print(f"{a.target} has {len(cands)} contact(s) that might be the same person:")
     for i, t in enumerate(cands, 1):
         print(f"  {i}. {_brief(t)}" + ("  (same email/phone)" if t in by_ids else "  (same name only)"))
-    print("Is it the same person as one of these? Reply with the number, or \"different person\".")
-    print("MESSAGE END")
-    print(f"NEXT if the owner says it is the same person as number N: {_again(a, '--into', '<N>')}")
-    print(f"NEXT if the owner says it is a different person: {_again(a, '--as-new')}")
+    _ask("Is it the same person as one of these? Reply with the number, or \"different person\".",
+         {"#": _again(a, "--into", "{n}"), "different": _again(a, "--as-new")})
     return False, ""
 
 
@@ -950,14 +1001,12 @@ def cmd_contacts_sync(a):
     body, fields, changes = _plan(src, tgt)
     lab = _label_change(src, tgt, groups)
     changes += [f"+ label {lab[0]}"] if lab else []
-    print("MESSAGE START")
     print(f"Sync from {a.source}: {_brief(src)}")
     print(f"  {a.target}: merge into {_brief(tgt)} ({how})" if tgt else f'  {a.target}: create "{_name(src)}" ({how})')
     print("".join(f"    {c}\n" for c in changes) or "    nothing new to add\n", end="")
     print(f"  {a.source}: unchanged")
     if not fields and not lab:
-        print("MESSAGE END")
-        print(f"DONE: {_name(src)} is already complete in {a.target}.")
+        _done(f"{_name(src)} is already complete in {a.target}; nothing to do.")
         return
     code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, lab])
     if not _confirm(a, code, "sync"):
@@ -965,7 +1014,7 @@ def cmd_contacts_sync(a):
     after = _apply(a.target, tgt, body, fields, groups)
     if not _verify(src, after):
         raise Fail(f"{a.target} did not keep everything; check it with find")
-    print(f"DONE: {_name(src)} synced to {a.target}; {a.source} unchanged.")
+    _done(f"Done: {_name(src)} synced to {a.target}; {a.source} unchanged.")
 
 
 LOAD = ("phoneNumbers", "emailAddresses", "addresses")
@@ -1027,25 +1076,19 @@ def cmd_contacts_load(a):
         elif len(orgs) == 1:
             tag = orgs[0]
         elif orgs:
-            print("MESSAGE START")
             print(f"{_brief(src)}")
             print("has more than one company. Which one goes in the name tag?")
             for i, o in enumerate(orgs, 1):
                 print(f"  {i}. [{o}] {_name(src)}")
-            print("Reply with the number, or \"no tag\".")
-            print("MESSAGE END")
-            print(f"NEXT if the owner picks a number: {_again(a, '--tag', '<number>')}")
-            print(f"NEXT if the owner says no tag: {_again(a, '--no-tag')}")
+            _ask("Reply with the number, or \"no tag\".", {"#": _again(a, "--tag", "{n}"), "no tag": _again(a, "--no-tag")})
             return
     body, fields, changes = _plan_load(src, tgt, tag)
-    print("MESSAGE START")
     print(f"Load from {a.source}: {_brief(src)}")
     print(f"  {a.target}: add to {_brief(tgt)} ({how})" if tgt else f"  {a.target}: create ({how})")
     print("".join(f"    {c}\n" for c in changes) or "    nothing new to add\n", end="")
     print(f"  {a.source}: unchanged (notes stay there)")
     if not fields:
-        print("MESSAGE END")
-        print(f"DONE: {_name(src)} is already in {a.target} with every phone and email.")
+        _done(f"{_name(src)} is already in {a.target} with every phone and email; nothing to do.")
         return
     code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, tag])
     if not _confirm(a, code, "load"):
@@ -1053,7 +1096,7 @@ def cmd_contacts_load(a):
     after = _apply(a.target, tgt, body, fields, {})
     if _ids(src) - _ids(after) or not (after.get("names") or [{}])[0].get("displayName"):
         raise Fail(f"{a.target} did not keep every phone and email; check it with find")
-    print(f"DONE: {_name(src)} loaded into {a.target}; {a.source} unchanged.")
+    _done(f"Done: {_name(src)} loaded into {a.target}; {a.source} unchanged.")
 
 
 def cmd_contacts_delete(a):
@@ -1063,11 +1106,7 @@ def cmd_contacts_delete(a):
     if not a.account:
         if not pair:
             raise Fail("say which account: --account, or --pair daily,full to ask the owner")
-        print("MESSAGE START")
-        print(f"Delete \"{a.query}\" from {pair[0]} or {pair[1]}?")
-        print("MESSAGE END")
-        for x in pair:
-            print(f"NEXT if the owner says {x}: {_again(a, '--account', x)}")
+        _ask(f"Delete \"{a.query}\" from {pair[0]} or {pair[1]}?", {x: _again(a, "--account", x) for x in pair})
         return
     if pair and a.account == pair[0] and not a.check_in:
         a.check_in = pair[1]  # the daily account only lets go of people the full one already holds
@@ -1080,33 +1119,31 @@ def cmd_contacts_delete(a):
         twin = by_ids[0] if len(by_ids) == 1 else (cands[0] if not by_ids and len(cands) == 1 else None)
         if twin is None:
             why = "is not there" if not cands else "can't be matched to one contact there"
-            print("MESSAGE START")
             print(f"Not deleted: {_brief(p)} {why} in {a.check_in}.")
-            print(f"Sync it to {a.check_in} first, then delete it again.")
-            print("MESSAGE END")
-            print(f"DONE: nothing deleted; sync first.")
+            sync = "contacts-sync --from {} --to {} --query {}".format(
+                shlex.quote(a.account), shlex.quote(a.check_in),
+                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p)))
+            _ask(f"Sync it to {a.check_in} first? Reply ok to see what would be synced (then delete it again).", {"ok": sync})
             return
         _, fields, changes = _plan(p, twin)
         if fields:
-            print("MESSAGE START")
             print(f"Not deleted: {a.check_in} is still missing some of {_brief(p)}:")
             print("".join(f"    {c}\n" for c in changes), end="")
-            print(f"Sync it to {a.check_in} first, then delete it again.")
-            print("MESSAGE END")
-            print(f"DONE: nothing deleted; sync first.")
+            sync = "contacts-sync --from {} --to {} --query {}".format(
+                shlex.quote(a.account), shlex.quote(a.check_in),
+                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p)))
+            _ask(f"Sync it to {a.check_in} first? Reply ok to see what would be synced (then delete it again).", {"ok": sync})
             return
         safe = f"  {a.check_in} keeps everything: {_brief(twin)}"
-    print("MESSAGE START")
     print(f"Delete from {a.account}: {_brief(p)}")
     if safe:
         print(safe)
     if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete", a.check_in]), "delete"):
         _people(a.account, "DELETE", f"{p['resourceName']}:deleteContact")
-        print(f"DONE: deleted {_name(p)} from {a.account}.")
+        _done(f"Done: deleted {_name(p)} from {a.account}.")
 
 
 def cmd_contacts_find(a):
-    print("MESSAGE START")
     for name in a.account:
         q = a.query.strip().lower()
         digits = re.sub(r"\D", "", q)
@@ -1119,8 +1156,6 @@ def cmd_contacts_find(a):
         print(f"{name}: " + ("no match" if not hits else f"{len(hits)} match"))
         for p in hits[:30]:
             print(f"  {_brief(p)}")
-    print("MESSAGE END")
-    print("DONE: shown.")
 
 
 def cmd_contacts_sync_all(a):
@@ -1142,7 +1177,6 @@ def cmd_contacts_sync_all(a):
             continue
         if fields or lab:
             plan.append((src, tgt, how, body, fields, changes + ([f"+ label {lab[0]}"] if lab else [])))
-    print("MESSAGE START")
     for src, tgt, how, _, _, changes in plan:
         print(f"{_brief(src)}")
         print(f"  {a.target}: " + (f"merge into {_brief(tgt)}" if tgt else f'create "{_name(src)}"'))
@@ -1155,24 +1189,22 @@ def cmd_contacts_sync_all(a):
         print(f"These need your decision (same name in {a.target}, nothing else matches):")
         for i, src in enumerate(skipped, 1):
             print(f"  {i}. {_brief(src)}")
-        print("To decide one of them, reply with its number" + (" (separately from the ok)." if plan else "."))
-
-    def decide():
-        for i, src in enumerate(skipped, 1):
-            q = (src.get("names") or [{}])[0].get("displayName", "") or _name(src)
-            print(f"NEXT if the owner replies {i}: python /opt/data/bin/hermes-google contacts-sync "
-                  f"--from {shlex.quote(a.source)} --to {shlex.quote(a.target)} --query {shlex.quote(q)}")
+    decide = {str(i): "contacts-sync --from {} --to {} --query {}".format(
+        shlex.quote(a.source), shlex.quote(a.target),
+        shlex.quote((src.get("names") or [{}])[0].get("displayName", "") or _name(src))) for i, src in enumerate(skipped, 1)}
     if not plan:
-        print("Nothing to copy.")
-        print("MESSAGE END")
-        decide()
-        print("DONE: nothing to copy.")
+        if skipped:
+            _ask("Nothing else to copy. Reply with a number to decide that person, or \"stop\".", decide)
+        else:
+            _done("Nothing to copy; secondary already has everyone.".replace("secondary", a.target))
         return
     code = _code([[s["resourceName"], s.get("etag"), t and t["resourceName"], t and t.get("etag"), f]
                   for s, t, _, _, f, _ in plan])
-    if not _confirm(a, code, "backfill"):
-        decide()
+    if a.yes is None:
+        _ask("Nothing has changed yet. OK to go ahead?" + (" (Reply with a number instead to decide one of the "
+             "people above first.)" if skipped else ""), {"ok": _again(a, "--yes", code), **decide})
         return
+    _confirm(a, code, "backfill")
     done = 0
     for src, tgt, how, body, fields, _ in plan:
         after = _apply(a.target, tgt, body, fields, groups)
@@ -1180,7 +1212,7 @@ def cmd_contacts_sync_all(a):
             raise Fail(f"{_name(src)} did not save completely; stopped after {done} of {len(plan)}")
         done += 1
         time.sleep(1)  # People API: keep writes under the per-minute limit
-    print(f"DONE: synced {done} contacts into {a.target}.")
+    _done(f"Done: synced {done} contacts into {a.target}.")
 
 
 # --- skill for Hermes ----------------------------------------------------------
@@ -1220,8 +1252,8 @@ Rules:
 Contacts: accounts connected with contacts (the menu asks) can be read with
 `python /opt/data/bin/hermes-google contacts --account <name> [--query "tan"] [--max 25]`; `you` reads contacts only.
 Moving contacts between two connected accounts: `contacts-sync`, `contacts-sync-all`, `contacts-load`,
-`contacts-delete`, `contacts-find` (see `--help`). They only preview; send the owner the text between MESSAGE START and
-MESSAGE END, and run the NEXT command that fits the reply.
+`contacts-delete`, `contacts-find` (see `--help`). Send the owner their output exactly; pass the owner's answer to
+`contacts-reply --text "..."` and send its output exactly.
 
 Declutter recipe: run `senders` on the inbox, group the top senders into newsletters, shops, social and people,
 propose one search per group with its count, and apply only the groups the owner approves.
@@ -1317,6 +1349,7 @@ def main(argv):
             g.add_argument("--tag", type=int)
             g.add_argument("--no-tag", action="store_true")
         s.add_argument("--yes", metavar="CODE")
+    sub.add_parser("contacts-reply").add_argument("--text", required=True)
     s = sub.add_parser("contacts-find")
     s.add_argument("--account", action="append", required=True)
     s.add_argument("--query", required=True)
@@ -1331,7 +1364,7 @@ def main(argv):
              "rules-set": cmd_rules_set, "organize": cmd_organize,
              "contacts": cmd_contacts, "contacts-sync": cmd_contacts_sync, "contacts-load": cmd_contacts_load,
              "contacts-sync-all": cmd_contacts_sync_all, "contacts-delete": cmd_contacts_delete,
-             "contacts-find": cmd_contacts_find}
+             "contacts-find": cmd_contacts_find, "contacts-reply": cmd_contacts_reply}
     try:
         funcs[a.cmd](a)
     except Fail as e:
