@@ -968,6 +968,22 @@ def cache_dirs(path):
         if "CACHEDIR.TAG" in fs: out.append(d); dirs[:] = []
     return out
 
+def unpack(dest, sid, target, label):
+    """restic restore of a whole copy into target; on a terminal, one live line with the percentage."""
+    ef = tempfile.TemporaryFile(mode="w+")
+    p = subprocess.Popen(["restic", "-r", repo(dest), "--no-cache" if dest == "usb" else "--cleanup-cache",
+                          "restore", sid, "--target", target, "--json"],
+                         env=dict(E, RESTIC_PASSWORD=E.get("BACKUP_PASSWORD", "")), stdout=subprocess.PIPE, stderr=ef, text=True)
+    for l in p.stdout:
+        try: m = json.loads(l)
+        except ValueError: continue
+        if TTY and m.get("message_type") == "status" and m.get("total_bytes"):
+            done, tot = m.get("bytes_restored", 0), m["total_bytes"]
+            sys.stderr.write(f"\r       {label}: {100 * done // tot:3d}%  ({gb(done)} of {gb(tot)})   ")
+    p.wait(); ef.seek(0); err = ef.read(); ef.close()
+    if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+    if p.returncode != 0: raise Fail(short(err) or "restore failed")
+
 def a_restore(target, dest="", sid=""):
     path = target if target.startswith("/") else os.path.join(APPS, target)
     path = path.rstrip("/")
@@ -990,9 +1006,9 @@ def a_restore(target, dest="", sid=""):
     for c in stopped: docker(c, "stop", "-t", "60")
     try:
         shutil.rmtree(tmp, ignore_errors=True)
-        r = restic(d, "restore", snap["id"], "--target", tmp, check=False)
+        unpack(d, snap["id"], tmp, name)
         src = tmp + path
-        if r.returncode != 0 or not os.path.isdir(src): raise Fail(short(r.stderr) or "restore failed")
+        if not os.path.isdir(src): raise Fail("restore failed")
         os.makedirs(path, exist_ok=True)
         rs = ["rsync", "-aH", "--numeric-ids", "--delete"]
         for x in EXCL:                       # keep re-downloadable data that was never backed up
@@ -1077,22 +1093,19 @@ def si(n):
     if v >= 1000 and i < 6: v, i = 1.0, i + 1
     return (f"{v:.1f}" if v < 10 else f"{int(v)}") + "KMGTPE"[i - 1] + "B"
 
-def a_extract(dest, sid, item, out):
-    """Get back one file or folder of a copy into out (a new folder), never over live data."""
+def a_save(dest, sid, path, to):
+    """Restore a copy of path as the folder `to` (replaced when it exists), never over live data."""
     def run():
-        name = os.path.basename(item.rstrip("/")); tmp = os.path.join(out, f".get-{os.getpid()}")
+        tmp = os.path.join(os.path.dirname(to), f".get-{os.getpid()}")
         os.makedirs(tmp, exist_ok=True)
         try:
-            pat = "".join("\\" + c if c in "*?[]\\" else c for c in item)   # a literal path, not a pattern
-            r = restic(dest, "restore", sid, "--target", tmp, "--include", pat, check=False)
-            if r.returncode != 0 or not os.path.lexists(tmp + item): raise Fail(short(r.stderr) or "nothing restored")
-            base, ext = os.path.splitext(name) if os.path.isfile(tmp + item) else (name, "")
-            to, k = os.path.join(out, name), 2
-            while os.path.lexists(to): to, k = os.path.join(out, f"{base} ({k}){ext}"), k + 1
-            os.rename(tmp + item, to)
+            unpack(dest, sid, tmp, os.path.basename(path))
+            if not os.path.isdir(tmp + path): raise Fail("nothing restored")
+            shutil.rmtree(to, ignore_errors=True)
+            os.rename(tmp + path, to)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        ok(f"Saved to {to}" if len(to) <= 63 else f"Saved to {out}")
+        ok(f"Saved to {to}")
     browse(dest, run)
 
 def a_test(path, dest=""):
@@ -1182,7 +1195,7 @@ def main():
         elif a[0] == "versions": a_versions(*a[1:3])
         elif a[0] == "copies": a_copies(a[1])
         elif a[0] == "ls": a_ls(a[1], a[2], a[3])
-        elif a[0] == "extract": a_extract(a[1], a[2], a[3], a[4])
+        elif a[0] == "save": a_save(a[1], a[2], a[3], a[4])
         elif a[0] == "test": a_test(*a[1:3])
         elif a[0] == "sizes-of": a_sizes_of(a[1:])
         elif a[0] == "retention-preview": a_retention_preview(*a[1:6])
@@ -1945,10 +1958,6 @@ dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it w
 
 # --- Browse: look inside a destination's copies, like a file manager ----------------------
 nof(){ if (( $1 == 1 )); then printf '1 %s' "$2"; else printf '%s %s' "$1" "${3:-$2s}"; fi; }   # nof 2 file -> "2 files"
-get_back(){ # get_back <dest> <copy id> <path>: one file or folder into a new folder, never over live data
-  info "Getting back ${3##*/}…"
-  engine extract "$1" "$2" "$3" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}/$(date +%Y%m%d-%H%M)" || true
-}
 browse_title(){ # browse_title <base> <item> <folder in it>: "<base> > /mnt/sec/apps > immich > library"
   local t p="${2%/*}" rel="${3#"$2"}"
   if [[ "$p" == "$APPS_DIR" || "$p" == "$MEDIA_DIR" ]]; then t="$1 > $p > ${2##*/}"; else t="$1 > $2"; fi
@@ -1959,10 +1968,10 @@ browse_title(){ # browse_title <base> <item> <folder in it>: "<base> > /mnt/sec/
 # Views: top (the apps and media folders, other items), folder (its items), copy (a folder in one copy),
 # file, older (the item's copies). Back goes to the previous page, then up. Returns 1 after a warning.
 browse(){ # browse <dest> [path]: with path, open its newest copy there; Back from it returns
-  local d="$1" start="${2:-}" base out rc r id when p b v t name view=top grp="" item="" sid="" cwhen="" sub="" fname="" fsize=""
+  local d="$1" start="${2:-}" base out rc r id when p b v t name view=top grp="" item="" sid="" cwhen="" sub=""
   local title page pages per nd nf tot=0 known=0 opts=() list=() paths=()
   local -A newest=() nid=() nsize=() hist=() pg=() hl=() lsc=() gn=()
-  per=$(menu_per 4)                                   # More, Get back this folder, Older copies, Back
+  per=$(menu_per 3)                                   # More, Older copies, Back
   base="Backup > $(mlabel "$d") > Browse"
   info "Reading the copies on $(the_label "$d")…"
   out="$(engine copies "$d")" || return 1
@@ -2010,9 +2019,6 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
           [[ -n "$name" ]] || continue
           if [[ "$t" == dir ]]; then list+=("$name/"); nd=$((nd + 1)); else list+=("$name|$v"); nf=$((nf + 1)); fi
         done <<<"${lsc[$sid$sub]}" ;;
-      file)
-        title="$(browse_title "$base" "$item" "$sub") > $fname"
-        opts=("Get back") ;;
       older)
         title="$(browse_title "$base" "$item" "$sub") > Older copies"
         while IFS=$'\t' read -r id when b; do
@@ -2024,7 +2030,7 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
     if (( page >= pages )); then page=$(( pages ? pages - 1 : 0 )); fi
     if (( ${#list[@]} )); then opts=("${list[@]:page*per:per}"); fi
     if (( page + 1 < pages )); then opts+=("More"); fi
-    if [[ "$view" == copy ]]; then opts+=("Get back this folder" "Older copies"); fi
+    if [[ "$view" == copy ]]; then opts+=("Older copies"); fi
     opts+=("Back")
     menu_back; banner "$title"
     v=""; if (( pages > 1 )); then v=". Page $((page + 1)) of $pages"; fi
@@ -2039,7 +2045,6 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
           info "$t" ;;
         folder) t="$(nof "${#list[@]}" item)"; if (( b )); then t+=", $(human "$b")"; fi; info "$t$v" ;;
         copy)   info "Copy of $cwhen: $(nof "$nd" folder), $(nof "$nf" file)$v" ;;
-        file)   info "$fname, $fsize, copy of $cwhen" ;;
         older)  info "$(nof "${#list[@]}" copy copies) on $(the_label "$d")$v" ;;
       esac
     fi
@@ -2062,7 +2067,6 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
         elif [[ -n "$start" ]]; then return 0
         elif [[ "${item%/*}" == "$APPS_DIR" || "${item%/*}" == "$MEDIA_DIR" ]]; then grp="${item%/*}"; view=folder
         else view=top; fi ;;
-      "copy:Get back this folder") get_back "$d" "$sid" "$sub"; menu_pause ;;
       "copy:Older copies")
         view=older; t="$(browse_title "$base" "$item" "$sub") > Older copies"; r=0
         while IFS=$'\t' read -r id when b; do                # start on the copy being shown
@@ -2070,12 +2074,7 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
           r=$((r + 1))
         done <<<"${hist[$item]}" ;;
       copy:*/) sub="$sub/${CHOICE%/}" ;;
-      copy:*)
-        fname="$CHOICE"; fsize=""
-        for v in "${list[@]}"; do if [[ "$v" == "$fname|"* ]]; then fsize="${v#*|}"; break; fi; done
-        view="file" ;;
-      "file:Get back") get_back "$d" "$sid" "$sub/$fname"; menu_pause; view=copy ;;
-      file:Back) view=copy ;;
+      copy:*) ;;                                        # a file: Browse only looks
       older:Back) view=copy ;;
       older:*)
         while IFS=$'\t' read -r id when b; do if [[ "$when" == "$CHOICE" ]]; then break; fi; done <<<"${hist[$item]}"
@@ -2088,6 +2087,28 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
         sid="$id"; cwhen="$when"; view=copy; pg[$(browse_title "$base" "$item" "$sub")]=0 ;;
     esac
   done
+}
+
+restore_to(){ # restore_to <dest> <name> <path> <copy id> <copy time>: over the original folder (asks first) or as a new folder
+  local d="$1" name="$2" path="$3" sid="$4" when="$5" dir to t
+  info "Restore the copy of $when"
+  menu "Original folder|$path" "Another folder" "Back"
+  case "$CHOICE" in
+    "Original folder")
+      warn "This overwrites $name; its apps stop while it restores"
+      yesno "Continue?" n || { info "Cancelled."; return 0; }
+      engine restore "$path" "$d" "$sid" || true ;;
+    "Another folder")
+      dir="$(ask "Folder" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}")"
+      while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
+      if [[ "$dir" != /* ]]; then warn "Not a full path (it starts with /): $dir"; return 0; fi
+      if [[ "$dir/" == "$path/"* ]]; then warn "That is inside the original folder; choose another"; return 0; fi
+      t="${when//-/}"; t="${t/ /-}"; t="${t/:/}"            # 2026-12-09 05:43 -> 20261209-0543
+      to="${dir%/}/${path##*/}-$t"
+      if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { info "Cancelled."; return 0; }; fi
+      engine save "$d" "$sid" "$path" "$to" || true ;;
+    "Back") return 0 ;;
+  esac
 }
 
 pick_restore(){ # from one connected destination, asked when there are two, so only its copies are read
@@ -2120,13 +2141,10 @@ pick_restore(){ # from one connected destination, asked when there are two, so o
   choose_long "$(nof "${#rows[@]}" item) on $(the_label "$d")$off" "${opts[@]}"
   [[ "$CHOICE" == "Back" ]] && return 0
   for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; [[ "$name" == "$CHOICE" ]] && break; done
-  info "Newest copy of $name: $when, $(label "$d")"
-  menu "Restore latest" "Restore historical" "Get back one file or folder" "Test this backup" "Back"
+  info "Latest copy of $name: $when"
+  menu "Restore latest" "Restore historical" "Test this backup" "Back"
   case "$CHOICE" in
-    "Restore latest")
-      warn "This overwrites $name; its apps stop while it restores"
-      yesno "Continue?" n || { info "Cancelled."; return 0; }
-      engine restore "$path" "$d" "$sid" || true ;;
+    "Restore latest") restore_to "$d" "$name" "$path" "$sid" "$when" ;;
     "Restore historical")
       local vs=() v vwhen
       info "Looking for older copies of $name…"
@@ -2136,10 +2154,7 @@ pick_restore(){ # from one connected destination, asked when there are two, so o
       choose_long "$(nof "${#vs[@]}" copy copies) of $name on $(the_label "$d")" "${opts[@]}"
       [[ "$CHOICE" == "Back" ]] && return 0
       for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen x <<<"$v"; [[ "$vwhen" == "$CHOICE" ]] && break; done
-      warn "This overwrites $name; its apps stop while it restores"
-      yesno "Continue?" n || { info "Cancelled."; return 0; }
-      engine restore "$path" "$d" "$sid" || true ;;
-    "Get back one file or folder") browse "$d" "$path" || true ;;   # the browser at this item
+      restore_to "$d" "$name" "$path" "$sid" "$vwhen" ;;
     "Test this backup") engine test "$path" "$d" || true ;;
     "Back") return 0 ;;
   esac
@@ -2180,8 +2195,7 @@ guide(){
              menu. Choosing one connects it; nothing is backed up until
              you choose its Source.
   History    Every backup, newest last; choose one to see its items.
-  Browse     Look inside a destination's copies. Get back saves a file
-             or folder in $(dirname "$APPS_DIR")/restored, never over live data.
+  Browse     Look inside a destination's copies; it changes nothing.
   Source     App folders in $APPS_DIR (new ones too) and folders
              you choose in $MEDIA_DIR. Open a folder to choose;
              Shift+Up/Down marks rows; Space turns them on or off.
@@ -2198,8 +2212,10 @@ guide(){
              GitHub stays in deleted/. To use a copy:
              git clone $MIRROR_DIR/<owner>/<name>.git
   Check      History, or the weekly "App data backups OK" email.
-  Restore    Restore latest or historical, one file or folder, or a test
-             that reads a backup back in full, changing nothing.
+  Restore    Restore latest or historical: over the original folder
+             (asks first) or as a new folder in another one, by default
+             $(dirname "$APPS_DIR")/restored. Test reads a backup back in full,
+             changing nothing.
              New server: setup-portainer.sh → Restore → Settings and app
              data (asks for this backup's password once).
   USB drive  Keep it unplugged; plug it in now and then. With a schedule

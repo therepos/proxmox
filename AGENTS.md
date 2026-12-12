@@ -168,7 +168,7 @@ page, Back to the previous page or up, and All/None for that whole folder. New a
 folders are not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks
 anything. Browse looks inside that destination's copies like a file manager (snapshot list read once per visit, engine
 `copies` and `ls`): the apps and media folders, an item's newest copy with its folders and files (paged), Older
-copies, and Get back for a file or folder into `/mnt/sec/restored/<time>`, never over live data; a busy (locked) or
+copies. Browse only looks (no single file or folder is taken out of a copy); a busy (locked) or
 unreachable destination is one warning.
 Schedule is Every day or Every week (Sunday) at a time, When plugged in (USB drive only) or Off; a daily or weekly one
 is the timer `setup-backup-<d>-schedule.timer` running `setup-backup.sh run <d>`. The first schedule asks for the alert
@@ -197,9 +197,13 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 2`). Restore first asks which connected destination to restore
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
-destination, or running restic once per item, is too slow on OneDrive. Restore offers `Restore latest`, `Restore historical` (an older copy), one file
-or folder (Browse opened at that item, on the destination with its newest copy) and a test that reads a copy back in
-full (`restic dump` to nowhere).
+destination, or running restic once per item, is too slow on OneDrive. Restore shows
+`Latest copy of <item>: <time>` and offers `Restore latest`, `Restore historical` (an older copy, chosen by date) and
+`Test this backup`, which reads a copy back in full (`restic dump` to nowhere). Both restores then show `Restore the
+copy of <time>` and ask where: `Original folder  <path>` overwrites the live folder (asks `[y/N]`, stops and starts its
+apps), `Another folder` asks for a folder (default `/mnt/sec/restored`), refuses one inside the original folder, and
+saves the whole item there as `<name>-<copy time yyyymmdd-HHMM>` (asks before replacing that folder). Restores show one
+live percentage line (engine `unpack`, `restic restore --json`).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
 Settings > GitHub repositories (`setup-backup.sh`) keeps a mirror clone of every repository the owner's read-only token
 lists in `/mnt/sec/apps/github/<owner>/<name>.git`, updated at the start of each run, so it is backed up and restored
