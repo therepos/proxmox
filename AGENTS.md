@@ -216,7 +216,8 @@ installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it wr
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
 Gmail. Keep its interface or change both together: `accounts`, `status --account <n>` (`CONNECTED <email>`,
 `NOT_CONNECTED`, `EXPIRED`, `NO_CLIENT`, `ERROR ...`), `auth-url` (`--contacts` when the menu's contacts question gets
-y: adds Contacts read/write, Gmail then optional), `exchange` (address on stdin), `remove`, `contacts`, `contacts-retire`, `contacts-backfill` (dry run without `--yes`),
+y: adds Contacts read/write, Gmail then optional), `exchange` (address on stdin), `remove`, `contacts`, `contacts-sync`, `contacts-sync-all`, `contacts-load`, `contacts-delete`, `contacts-find` (preview
+only until `--yes <code>`),
 `install-skill`, `rules`, `rules-set` (JSON on stdin), `organize` (`--explain` lists each decision). Account `you` is
 the owner's Gmail through the skill's own sign-in (`google_token.json`, read only; needs its Gmail-modify scope), so
 the owner's sorting runs on the same engine as everyone else's (rules in `google_accounts/you.rules`). The owner's
