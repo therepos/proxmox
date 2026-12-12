@@ -46,6 +46,8 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   `steps` = progress of long installs). Never edit inside the
   markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
+- Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
+  `A key opens an item. Space marks several`).
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
@@ -68,7 +70,8 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
   does nothing. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
-  and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; there the highlight starts on row 1 when there is
+  and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
+  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-backup.sh`); there the highlight starts on row 1 when there is
   no last choice, so Space works at once. `MENU_MULTI=1` on the line before `menu` lets Shift+Up/Down extend the
   highlight to a range (every row in it highlighted, `>` on each without colours); Space on a range sets
   `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
@@ -197,13 +200,20 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 2`). Restore first asks which connected destination to restore
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
-destination, or running restic once per item, is too slow on OneDrive. Restore shows
-`Latest copy of <item>: <time>` and offers `Restore latest`, `Restore historical` (an older copy, chosen by date) and
-`Test this backup`, which reads a copy back in full (`restic dump` to nowhere). Both restores then show `Restore the
-copy of <time>` and ask where: `Original folder  <path>` overwrites the live folder (asks `[y/N]`, stops and starts its
-apps), `Another folder` asks for a folder (default `/mnt/sec/restored`), refuses one inside the original folder, and
-saves the whole item there as `<name>-<copy time yyyymmdd-HHMM>` (asks before replacing that folder). Restores show one
-live percentage line (engine `unpack`, `restic restore --json`).
+destination, or running restic once per item, is too slow on OneDrive. Its list is a paged checklist
+(`name  [off]  <latest copy>`, `More`, `All`, `None`, `Done`, `Back`; status `A key opens an item. Space marks several`,
+then `2 marked: a, b`): a key opens that one item at once (the common case, `_MENU_VIA`), Space or a Shift range marks
+items, and Enter or `Done` goes on with the marked ones (title `> N items`); after `All`/`None` Enter is Done again.
+Back from the next screens returns to the list with the marks kept. One item shows `Latest copy of <item>: <time>`,
+several `N items: a, b`; both offer `Restore latest`, `Restore historical` and `Test this backup` (reads each copy back
+in full, `restic dump` to nowhere). Historical lists one item's copies by time, or for several items the days with
+copies (`2026-12-01  1 of 2 items`, engine `versions <dest> <path>...`, one read): each item restores its newest copy
+of that day and one without a copy is left out and named. The restore then shows `Restore <item> <time>` (`Restore 2
+items, latest`, `Restore paperless 2026-12-01, photoprism has none`) and asks where: `Original folder  <path>`
+(`Original folders` for several) overwrites the live folder (asks `[y/N]`, stops and starts its apps); `Another folder`
+asks for a folder (default `/mnt/sec/restored`), refuses one inside an original folder, and saves each whole item there
+as `<name>-<copy time yyyymmdd-HHMM>` (asks before replacing that folder). Restores show one live percentage line
+(engine `unpack`, `restic restore --json`).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
 Settings > GitHub repositories (`setup-backup.sh`) keeps a mirror clone of every repository the owner's read-only token
 lists in `/mnt/sec/apps/github/<owner>/<name>.git`, updated at the start of each run, so it is backed up and restored
