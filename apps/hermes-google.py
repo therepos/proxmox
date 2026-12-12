@@ -1743,7 +1743,7 @@ def cmd_contacts_sync_all(a):
 # --- skill for Hermes ----------------------------------------------------------
 SKILL_TEXT = """---
 name: gmail-accounts
-description: "Use to sort, archive, label or trash Gmail, or edit sort rules."
+description: "Use to sort, archive, label, trash Gmail or edit sort rules."
 ---
 
 # Gmail: tidying mail and sorting rules
