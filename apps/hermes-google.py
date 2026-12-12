@@ -145,10 +145,16 @@ def _http(method, url, data=None, headers=None, form=False):
                 err = json.loads(e.read() or b"{}")
             except ValueError:
                 err = {}
+            kind = err.get("error") if isinstance(err.get("error"), str) else ""
             msg = err.get("error_description") or (err.get("error") or {})
             if isinstance(msg, dict):
+                off = re.search(r"(\S+ API) has not been used in project \S+ before or it is disabled.*?(https://\S+)",
+                                msg.get("message") or "")
+                if off:  # the API is switched off in the owner's Google Cloud project
+                    raise Fail(f"API_OFF The {off.group(1)} is switched off in your Google project. Turn it on here, "
+                               f"wait a minute, then try again: {off.group(2)}")
                 msg = msg.get("message") or msg.get("status") or ""
-            raise Fail(f"HTTP {e.code}: {msg or e.reason}")
+            raise Fail(f"HTTP {e.code}{' ' + kind if kind else ''}: {msg or e.reason}")
     raise Fail("Google kept refusing the request; try again later")
 
 
@@ -182,7 +188,10 @@ def access_token(name):
         r = _http("POST", TOKEN, {"client_id": c["client_id"], "client_secret": c["client_secret"],
                                   "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"}, form=True)
     except Fail as e:
-        if "invalid_grant" in str(e) or "expired" in str(e).lower() or "revoked" in str(e).lower():
+        if "invalid_client" in str(e) or "deleted_client" in str(e):
+            raise Fail("APP_DEAD")  # the Google app (OAuth client) was deleted, or its secret changed
+        if any(x in str(e) for x in ("invalid_grant", "unauthorized_client")) or "expired" in str(e).lower() \
+                or "revoked" in str(e).lower():
             raise Fail("EXPIRED")
         raise
     return r["access_token"]
@@ -299,24 +308,59 @@ def cmd_status(a):
             g = Gmail(OWN)
             print(f"CONNECTED {g.call('GET', 'profile').get('emailAddress', '')}")
         except Fail as e:
-            print(str(e) if str(e) in ("NOT_CONNECTED", "EXPIRED", "NO_CLIENT") else f"ERROR {e}")
+            print(str(e) if str(e) in STATES else f"ERROR {e}")
         return
     tok = _load(_path(a.account, "json"))
     if not tok:
         print("NOT_CONNECTED")
         return
     try:
-        Gmail(a.account)
+        access_token(a.account)
         print(f"CONNECTED {tok.get('email', '')}")
     except Fail as e:
-        print(str(e) if str(e) in ("EXPIRED", "NO_CLIENT") else f"ERROR {e}")
+        print(str(e) if str(e) in STATES else f"ERROR {e}")
+
+
+STATES = ("NOT_CONNECTED", "EXPIRED", "NO_CLIENT", "APP_DEAD")
+
+
+def _names():
+    out = [OWN] if os.path.exists(OWN_TOKEN) else []
+    if os.path.isdir(ACCOUNTS):
+        out += [f[:-5] for f in sorted(os.listdir(ACCOUNTS)) if f.endswith(".json") and NAME.match(f[:-5])]
+    return out
+
+
+def cmd_app_check(a):
+    """One line per account: <name> CONNECTED|EXPIRED|APP_DEAD|NOT_CONNECTED|NO_CLIENT|ERROR [...]."""
+    for name in _names():
+        try:
+            access_token(name)
+            st = "CONNECTED"
+        except Fail as e:
+            st = str(e) if str(e) in STATES else f"ERROR {e}"
+        print(f"{name} {st}")
+
+
+def cmd_app_sync(a):
+    """After a new Google app file: carry a changed secret into the owner's sign-in (same app, new secret)."""
+    c = client()
+    tok = _load(OWN_TOKEN)
+    if tok and tok.get("client_id") == c["client_id"] and tok.get("client_secret") != c["client_secret"]:
+        tok["client_secret"] = c["client_secret"]
+        tmp = OWN_TOKEN + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(tok, f)
+        os.replace(tmp, OWN_TOKEN)
+    print("PROJECT " + c.get("project_id", ""))
+    cmd_app_check(a)
 
 
 def cmd_accounts(a):
-    if os.path.isdir(ACCOUNTS):
-        for f in sorted(os.listdir(ACCOUNTS)):
-            if f.endswith(".json") and NAME.match(f[:-5]):
-                print(f[:-5])
+    for name in _names():
+        if name != OWN:
+            print(name)
 
 
 def cmd_remove(a):
@@ -869,7 +913,7 @@ def _again(a, *extra):
     return " ".join(shlex.quote(x) for x in out) + "".join(" " + x for x in extra)
 
 
-PENDING = os.path.join(ACCOUNTS, "contacts-question.json")
+PENDING = os.path.join(ACCOUNTS, "contacts.question")  # not *.json: that would list it as an account
 APPLIED = "\x1e"  # marks where an approved preview ends and the result begins
 OK_WORDS = {"ok", "okay", "k", "yes", "y", "yep", "yeah", "sure", "go", "go ahead", "proceed", "confirm", "do it"}
 NO_WORDS = {"no", "n", "nope", "stop", "cancel", "wait", "hold", "hold off", "don't", "dont", "abort", "never mind"}
@@ -1383,11 +1427,140 @@ rule-design problems, then propose lettered rule changes and wait for the owner'
 """
 
 
+CONTACTS_SKILL = os.path.join(DATA, "skills", "productivity", "google-contacts")
+CONTACTS_SKILL_TEXT = r"""---
+name: google-contacts
+description: Use when the owner manages Google Contacts. Daily vs full list.
+---
+
+# Google Contacts (daily account and full list)
+
+- **primary** = the owner's daily account (synced to the phone, kept short).
+- **secondary** = everyone the owner has ever met, with notes. Not synced to the phone.
+- Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect account, answer y to contacts).
+- Four commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find**.
+  To retire someone the owner says "sync X", then "delete X from primary".
+
+The tool does everything, including understanding the owner's answers. You only run commands and pass text along.
+Never write your own code or call Google directly for contacts.
+
+## Every turn, two steps
+
+1. Run ONE command: a new request -> the table below; the owner answering your last contacts message ->
+   `python /opt/data/bin/hermes-google contacts-reply --text "<their message, word for word>"`.
+2. Your reply = everything the command printed, copied in full. Nothing before it, nothing after it.
+   Never describe the output ("The output ends with a question..."), never summarise it, never ask your own question.
+
+## Example
+
+Owner: sync ann tan
+You run: `python /opt/data/bin/hermes-google contacts-sync --from primary --to secondary --query "ann tan"`
+It prints:
+```
+Sync from primary: [ACME] Ann Tan | ***1234
+  secondary: merge into Ann Tan | company ACME (same email/phone)
+    + ***1234
+  primary: unchanged
+Nothing has changed yet. OK to go ahead?
+```
+You reply with exactly those 5 lines.
+Owner: ok
+You run: `python /opt/data/bin/hermes-google contacts-reply --text "ok"`
+It prints: `Done: Ann Tan synced to secondary; primary unchanged.`
+You reply with exactly that line.
+
+## The table: the owner's new request -> command
+
+| Owner says | Run |
+|---|---|
+| "sync <name>" | `python /opt/data/bin/hermes-google contacts-sync --from primary --to secondary --query "<name>"` |
+| "sync all" | `python /opt/data/bin/hermes-google contacts-sync-all --from primary --to secondary` |
+| "load <name>" | `python /opt/data/bin/hermes-google contacts-load --from secondary --to primary --query "<name>"` |
+| "delete <name> from primary" | `python /opt/data/bin/hermes-google contacts-delete --pair primary,secondary --account primary --query "<name>"` |
+| "delete <name> from secondary" | `python /opt/data/bin/hermes-google contacts-delete --pair primary,secondary --account secondary --query "<name>"` |
+| "delete <name>" (no account named) | `python /opt/data/bin/hermes-google contacts-delete --pair primary,secondary --query "<name>"` |
+| "find <name>" | `python /opt/data/bin/hermes-google contacts-find --account primary --account secondary --query "<name>"` |
+
+Use the owner's words for `<name>` exactly as typed. If they name several people ("sync ann and ben",
+"delete ann, ben and cat from primary"), still run ONE command with all of them in the one `--query`, exactly as
+typed (`--query "ann and ben"`). The tool shows one preview for all and asks for one ok.
+
+If the output says primary or secondary is not connected, tell the owner to connect it in setup-hermes.sh >
+Google > Connect account (answer y to contacts).
+
+## Never
+
+- Never add `--yes`, `--pick`, `--into`, `--tag` or any other option yourself; only the commands above.
+- Never use account `you` for contacts, and never remove any Google account.
+
+Tool internals, data shapes, access and how to change the tool: `references/maintaining.md`.
+"""
+CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-day requests)
+
+## Data shapes
+
+- Primary names usually carry an org tag, e.g. `[ACME] Ann Tan` (as the name prefix, or inside the first name);
+  secondary names don't: there the tag is the Company. Match on email/phone, then on the name with the tag stripped.
+- Some contacts keep the name only as free text (`unstructuredName`) with the tag only in the prefix; copying
+  given/family alone would create a nameless contact. A nameless contact shows its company.
+- Short service numbers (under 8 digits) don't count as phone matches.
+- Notes live in `biographies`. Sync adds missing note lines to secondary, never overwrites, never duplicates;
+  load leaves notes behind.
+- Secondary may label contacts by birthday month (`Jan`..`Dec` contact groups); sync adds the month label when a
+  record has a birthday and those groups exist.
+- Never merge on a name-only match without the owner's choice (the tool asks).
+
+## Access and the Google app
+
+- `primary` and `secondary` are hermes-google sign-ins with Contacts read/write. `you` (the google-workspace
+  sign-in) is contacts read-only and runs Gmail, Calendar, Tasks, Drive. Never edit contacts through `you`.
+- Contacts need the People API switched on in the Google Cloud project; when it is off the tool prints the link.
+- Every sign-in hangs off one Desktop OAuth client (`google_client_secret.json`). Hermes uses no API key.
+  Disabling an API breaks only that feature. A new client secret: Hermes needs the new JSON, sign-ins stay valid.
+  A deleted client or project: new JSON, then reconnect every account. `hermes-google app-check` shows
+  `APP_DEAD` for both; setup-hermes.sh > Google > Connect account then asks for the new JSON and runs `app-sync`.
+
+## Changing the tool
+
+- Source: `apps/hermes-google.py` in github.com/therepos/proxmox; setup-hermes.sh re-downloads it from `main` and
+  reruns `install-skill` whenever the Google menu opens, so local-only edits are reverted. Change it by PR
+  (repo AGENTS.md, `scripts/lint.sh --fix --changed origin/main`).
+- `install-skill` writes this skill and gmail-accounts from texts in the script. Keep them free of personal data:
+  fake names, codes and digits in examples, no email addresses.
+- Don't widen scopes by editing the bundled google-workspace skill; new Google permissions go into hermes-google.
+- Output contract the playbook relies on: every contacts command prints only owner-facing text; a stop point ends
+  with a question and saves its options to `google_accounts/contacts.question` (1 h); `contacts-reply --text`
+  maps ok / a number / different person / no tag / an account name / no-stop to the saved step and runs it.
+- Test every write path on live accounts with throwaway contacts (`Zz...` names, fake numbers) in both accounts,
+  walking each flow through `contacts-reply`, then delete them. Never test on real contacts.
+- After any bulk write, rerun `contacts-sync-all` without `--yes`: it must say nothing to copy.
+- People API `people:searchContacts` needs a warm-up call with an empty query first.
+
+## Designing commands for an agent (any model) to run
+
+- Give every owner decision its own flag (`--pick`, `--into`, `--as-new`, `--tag`, `--no-tag`) so the agent
+  never writes code; ad-hoc API scripts are where weaker models go wrong.
+- Before building, list each planned command with its direction and effect (what is copied, kept, deleted,
+  checked) and let the owner pick the words.
+- Put every interpretation of the owner's words in the tool, never in the playbook: answers (`contacts-reply`),
+  several names in one `--query` (", ", "and", "&"), one account question for a multi-person delete.
+- When the model ignores a rule, move that decision into the tool's output; rewording the skill alone fails.
+- Small models follow a worked example better than rules; keep one in SKILL.md.
+- Validate with the local model: `hermes chat -Q --provider local -m <model> -s google-contacts -t terminal
+  --pass-session-id -q "<owner's words>"`, then `--resume <sid> -q "<reply>"` per turn. `session_id` is printed on
+  STDERR; reading only stdout silently starts a fresh chat each turn.
+- Judge transcripts, not just end state: fail a run when ok is asked without a preview shown, when tool internals
+  reach the chat, or when the model summarises instead of relaying.
+"""
+
+
 def cmd_install_skill(a):
-    os.makedirs(os.path.dirname(SKILL), exist_ok=True)
-    with open(SKILL, "w") as f:
-        f.write(SKILL_TEXT)
-    print(f"SKILL {SKILL}")
+    for path, text in ((SKILL, SKILL_TEXT), (os.path.join(CONTACTS_SKILL, "SKILL.md"), CONTACTS_SKILL_TEXT),
+                       (os.path.join(CONTACTS_SKILL, "references", "maintaining.md"), CONTACTS_REF_TEXT)):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        print(f"SKILL {path}")
 
 
 def main(argv):
@@ -1395,7 +1568,8 @@ def main(argv):
     p = argparse.ArgumentParser(prog="hermes-google", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    simple = {"accounts": cmd_accounts, "install-skill": cmd_install_skill}
+    simple = {"accounts": cmd_accounts, "install-skill": cmd_install_skill, "app-check": cmd_app_check,
+              "app-sync": cmd_app_sync}
     named = {"status": cmd_status, "auth-url": cmd_auth_url, "exchange": cmd_exchange, "remove": cmd_remove,
              "labels": cmd_labels}
     for n in simple:
@@ -1470,7 +1644,14 @@ def main(argv):
             a.query = people[0] if people else ""
         funcs[a.cmd](a)
     except Fail as e:
-        print(str(e) if str(e) in ("NOT_CONNECTED", "EXPIRED", "NO_CLIENT") else f"ERROR {e}")
+        e = str(e)
+        if e == "APP_DEAD":
+            print("Hermes' Google app was deleted or its secret changed. On the Proxmox host run setup-hermes.sh: "
+                  "Google > Connect account, and give it the new JSON.")
+        elif e.startswith("API_OFF "):
+            print(e[len("API_OFF "):])
+        else:
+            print(e if e in STATES else f"ERROR {e}")
         return 1
     return 0
 
