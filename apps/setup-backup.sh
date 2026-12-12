@@ -1503,21 +1503,20 @@ and_text(){ # and_text a b c -> "a, b and c"
   if (( $# < 2 )); then printf '%s' "${1:-}"; return 0; fi
   printf '%s and %s' "$(list_text "${@:1:$#-1}")" "${!#}"
 }
-choose_long(){ # like menu … "Back" for a list of any length: a long list is first split into ranges
-  local all=("$@") per=30 i last groups=()
-  if (( ${#all[@]} <= per )); then
-    menu "${all[@]}" "Back"
-    case "$CHOICE" in *) return 0 ;; esac
-  fi
-  for (( i = 0; i < ${#all[@]}; i += per )); do
-    last=$(( i + per - 1 < ${#all[@]} ? i + per - 1 : ${#all[@]} - 1 ))
-    groups+=("${all[i]%%|*} … ${all[last]%%|*}")
+choose_long(){ # choose_long <status> <option>...: like menu … "Back" for a list of any length, 30 per page as in Browse
+  local st="$1" title="$_MENU_TITLE" per=30 page=0 pages opts=(); shift
+  local all=("$@"); pages=$(( (${#all[@]} + per - 1) / per ))
+  while true; do
+    opts=("${all[@]:page*per:per}"); if (( page + 1 < pages )); then opts+=("More"); fi
+    menu_back; banner "$title"
+    if (( pages > 1 )); then info "$st. Page $((page + 1)) of $pages"; else info "$st"; fi
+    menu "${opts[@]}" "Back"
+    case "$CHOICE" in
+      "More") page=$((page + 1)) ;;
+      "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
+      *)      return 0 ;;
+    esac
   done
-  menu "${groups[@]}" "Back"
-  case "$CHOICE" in Back) return 0 ;; esac
-  for (( i = 0; i < ${#groups[@]}; i++ )); do [[ "${groups[i]}" == "$CHOICE" ]] && break; done
-  menu "${all[@]:i*per:per}" "Back"
-  case "$CHOICE" in *) return 0 ;; esac
 }
 
 item_row(){ # item_row <dest> app|dir <name|path> [shown name]: "name|[on]  size" for a checklist
@@ -2076,13 +2075,13 @@ browse(){ # browse <dest> [path]: with path, open its newest copy there; Back fr
 }
 
 pick_restore(){ # from one connected destination, asked when there are two, so only its copies are read
-  local rows=() opts=() ds=() d t x r out name path when sid
+  local rows=() opts=() ds=() d t x r out name path when sid off=""
   local -A last=()
   while IFS='|' read -r d t x; do last[$d]="$t"; done < <(engine status 2>/dev/null || true)
   for d in $DESTS; do
     if [[ "$d" == usb ]]; then
       ls "$USB_MNT" >/dev/null 2>&1 || true                       # triggers the automount
-      if [[ ! -d "$USB_MNT/$REPO_NAME" ]]; then info "USB drive not connected"; continue; fi
+      if [[ ! -d "$USB_MNT/$REPO_NAME" ]]; then off="; USB drive not connected"; continue; fi
     fi
     ds+=("$d"); opts+=("$(mlabel "$d")|${last[$d]:-}")
   done
@@ -2102,7 +2101,7 @@ pick_restore(){ # from one connected destination, asked when there are two, so o
   if [[ -z "$out" ]]; then info "No copies on $(the_label "$d") yet"; return 0; fi
   mapfile -t rows <<<"$out"; opts=()
   for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; opts+=("$name|$when"); done
-  choose_long "${opts[@]}"
+  choose_long "$(nof "${#rows[@]}" item) on $(the_label "$d")$off" "${opts[@]}"
   [[ "$CHOICE" == "Back" ]] && return 0
   for r in "${rows[@]}"; do IFS=$'\t' read -r name path when sid <<<"$r"; [[ "$name" == "$CHOICE" ]] && break; done
   info "Newest copy of $name: $when, $(label "$d")"
@@ -2118,7 +2117,7 @@ pick_restore(){ # from one connected destination, asked when there are two, so o
       mapfile -t vs < <(engine versions "$path" "$d"); opts=()
       (( ${#vs[@]} )) || { warn "No copies found"; return 0; }
       for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen x <<<"$v"; opts+=("$vwhen"); done
-      choose_long "${opts[@]}"
+      choose_long "$(nof "${#vs[@]}" copy copies) of $name on $(the_label "$d")" "${opts[@]}"
       [[ "$CHOICE" == "Back" ]] && return 0
       for v in "${vs[@]}"; do IFS=$'\t' read -r sid vwhen x <<<"$v"; [[ "$vwhen" == "$CHOICE" ]] && break; done
       warn "This overwrites $name; its apps stop while it restores"

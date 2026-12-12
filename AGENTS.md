@@ -189,7 +189,8 @@ destination is padded and its count aligned right too (`USB drive:  32 items`, `
 come from `journalctl -u 'setup-backup*'` and have no item list. Settings holds Backup password, Alert email, GitHub
 repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
-Menus hold at most 35 options: long lists go through `choose_long`. Restore first asks which connected destination to restore
+Menus hold at most 35 options: long lists go through `choose_long`, which pages them like Browse (30 per page, `More`,
+`Back` to the previous page, status line `32 items on the USB drive. Page 1 of 2`); never split a list into ranges. Restore first asks which connected destination to restore
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
 destination, or running restic once per item, is too slow on OneDrive. Restore offers the newest or an older copy, one file
