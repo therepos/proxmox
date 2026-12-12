@@ -665,7 +665,7 @@ def mirror():
             os.makedirs(os.path.dirname(tgt), exist_ok=True); shutil.rmtree(tgt, ignore_errors=True)
             os.rename(os.path.join(od, d), tgt); gone.append(full)
         if not os.listdir(od): os.rmdir(od)
-    detail = f"{len(want)} repositor{'y' if len(want) == 1 else 'ies'}"
+    detail = f"{len(want)} repo{'s' * (len(want) != 1)}"
     if new and len(new) < len(want): detail += f", {len(new)} new"
     if gone: detail += f", {len(gone)} gone from GitHub"
     if errors: raise Fail(summary(errors, len(want), "repositories"))
@@ -862,11 +862,15 @@ def a_history(pick=""):
         when = f"{m[1]} {m[2]}"
         if m[3] and when < first: rows.append((when, m[3], m[4], m[5], None))
         elif not m[3] and "email" in m[5]: rows.append((when, "Note", "", m[5], None))
-    rows = sorted(rows, key=lambda x: x[0])[-20:]
+    rows = [(*x[:3], re.sub(r"repositor(y|ies)", lambda m: "repo" + "s" * (m[1] != "y"), x[3]), x[4])
+            for x in sorted(rows, key=lambda x: x[0])[-20:]]
     if pick == "":
         w = max([len(x[2]) for x in rows] or [0])
-        for x in rows:
-            s = f"{x[0]}  {x[1]:<7}  {x[2]:>{w}}  {x[3]}".replace("|", "/").rstrip()
+        cols = [re.match(r"(USB drive|OneDrive|GitHub): (?:(\d+) )?(.*)", x[3]) for x in rows]   # label, count, rest
+        lw = max([len(c[1]) for c in cols if c] or [0]); nw = max([len(c[2] or "") for c in cols if c] or [0])
+        for x, c in zip(rows, cols):
+            d = f"{c[1] + ':':<{lw + 1}}  " + (f"{c[2]:>{nw}} " if c[2] else "") + c[3] if c else x[3]
+            s = f"{x[0]}  {x[1]:<7}  {x[2]:>{w}}  {d}".replace("|", "/").rstrip()
             print(s if len(s) <= 76 else s[:75] + "…")
         return
     x = rows[int(pick)]
