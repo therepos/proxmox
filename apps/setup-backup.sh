@@ -279,6 +279,23 @@ menu() {
   _menu_row; _MENU_ROW="$_ROW"
   return 0
 }
+# choose_long <status> <option>...: like menu … "Back" for a list of any length: 30 per page, More for the next,
+# Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+choose_long(){
+  local _cs="$1" _ct="$_MENU_TITLE" _cn=30 _cp=0 _cq _co=(); shift
+  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  while true; do
+    _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
+    menu_back; banner "$_ct"
+    if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
+    menu "${_co[@]}" "Back"
+    case "$CHOICE" in
+      "More") _cp=$((_cp + 1)) ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      *)      return 0 ;;
+    esac
+  done
+}
 # <<< menu
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
@@ -1502,21 +1519,6 @@ list_text(){ local IFS=,; printf '%s' "${*}" | sed 's/,/, /g'; }
 and_text(){ # and_text a b c -> "a, b and c"
   if (( $# < 2 )); then printf '%s' "${1:-}"; return 0; fi
   printf '%s and %s' "$(list_text "${@:1:$#-1}")" "${!#}"
-}
-choose_long(){ # choose_long <status> <option>...: like menu … "Back" for a list of any length, 30 per page as in Browse
-  local st="$1" title="$_MENU_TITLE" per=30 page=0 pages opts=(); shift
-  local all=("$@"); pages=$(( (${#all[@]} + per - 1) / per ))
-  while true; do
-    opts=("${all[@]:page*per:per}"); if (( page + 1 < pages )); then opts+=("More"); fi
-    menu_back; banner "$title"
-    if (( pages > 1 )); then info "$st. Page $((page + 1)) of $pages"; else info "$st"; fi
-    menu "${opts[@]}" "Back"
-    case "$CHOICE" in
-      "More") page=$((page + 1)) ;;
-      "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
-      *)      return 0 ;;
-    esac
-  done
 }
 
 item_row(){ # item_row <dest> app|dir <name|path> [shown name]: "name|[on]  size" for a checklist
