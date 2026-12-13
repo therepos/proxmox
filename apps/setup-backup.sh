@@ -12,7 +12,7 @@
 # Stored on this machine (root only, mode 600):
 #   /etc/setup-backup/backup.env   Backup password, GitHub token, destinations and each one's source, schedule, retention
 #   /etc/setup-backup/rclone.conf  OneDrive sign-in
-#   /etc/homelab/mail.env          Alert email settings (shared with setup-portainer.sh)
+#   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
 
@@ -24,7 +24,6 @@ CONF_DIR="${CONF_DIR:-/etc/setup-backup}"
 CONF="$CONF_DIR/backup.env"
 RCLONE_CONFIG="${RCLONE_CONFIG:-$CONF_DIR/rclone.conf}"
 MAIL_CONF="${MAIL_CONF:-/etc/homelab/mail.env}"
-PORTAINER_BACKUP_ENV="/etc/portainer-setup/backup.env"
 STATE_DIR="${STATE_DIR:-/var/lib/setup-backup}"
 USB_MNT="${USB_MNT:-/mnt/backup}"
 FSTAB="${FSTAB:-/etc/fstab}"
@@ -1461,15 +1460,8 @@ prepare_dest(){ # prepare_dest usb|onedrive: connect, then open or create its re
 
 need_password(){
   [[ -n "${BACKUP_PASSWORD:-}" ]] && return
-  local pw=""
-  if [[ -f "$PORTAINER_BACKUP_ENV" ]]; then
-    pw="$(load_env "$PORTAINER_BACKUP_ENV"; printf '%s' "${BACKUP_PASSWORD:-}")"
-  fi
-  if [[ -n "$pw" ]] && yesno "Use the same password as the Portainer backup?" y; then BACKUP_PASSWORD="$pw"
-  else
-    info "Backups are encrypted with this password."
-    BACKUP_PASSWORD="$(ask_new_secret 'Backup password')"
-  fi
+  info "Backups are encrypted with this password."
+  BACKUP_PASSWORD="$(ask_new_secret 'Backup password')"
   export BACKUP_PASSWORD
 }
 
@@ -2269,8 +2261,8 @@ guide(){
              (asks first) or as a new folder in another one, by default
              $(dirname "$APPS_DIR")/restored. Test reads a backup back in full,
              changing nothing.
-             New server: setup-portainer.sh → Restore → Settings and app
-             data (asks for this backup's password once).
+             New server: setup-portainer.sh → Install → Restore from
+             backup brings back Portainer, then its apps' data.
   USB drive  Keep it unplugged; plug it in now and then. With a schedule
              it backs up and emails when safe to unplug. A reminder
              comes after 30 days without one.
