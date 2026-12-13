@@ -282,7 +282,7 @@ token and email only) and uses the same paste-the-localhost-address step, as Goo
 Gmail. Keep its interface or change both together: `accounts` (first word of each line = the name, then the address
 and "same mailbox as you" when it is), `status --account <n>` (`CONNECTED <email>` and exit 0; `NOT_CONNECTED`,
 `EXPIRED`, `NO_CLIENT`, `ERROR ...` and exit 2; judge it by the exit code), `auth-url` (`--contacts` when the menu's contacts question gets
-y: adds Contacts read/write, Gmail then optional), `exchange` (address on stdin), `remove --yes` (keeps a backup of the rules), `contacts`, `contacts-sync`, `contacts-sync-all`, `contacts-load`, `contacts-delete`, `contacts-find`, `contacts-reply` (previews end with a question;
+y: adds Contacts read/write, Gmail then optional), `exchange` (address on stdin), `remove --yes` (keeps a backup of the rules), `contacts`, `contacts-sync`, `contacts-sync-all`, `contacts-load`, `contacts-delete`, `contacts-find`, `contacts-show` (full unmasked details, read only; `--notes` adds the notes), `contacts-reply` (previews end with a question;
 `contacts-reply --text` maps the owner's answer to the saved next step),
 `install-skill`, `rules` (numbered; `--json` raw), `rules-find`, `rules-add`, `rules-remove`, `rules-set` (JSON on
 stdin; backs up, refuses to drop more than 3 rules without `--replace-all`), `organize` (`--explain` lists each
