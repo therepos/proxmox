@@ -38,15 +38,17 @@ Hermes Agent
 └── Uninstall
 ```
 
-1. **Models:** the main model, a local llama.cpp model in the GPU VM, and a fallback used when the main one
+1. **Update:** pulls the latest Hermes image. Opening Google or GitHub reinstalls hermes-google or
+   hermes-github (and their skills) from this repo. Sign-ins, memories and the owner's own skills stay as they are.
+2. **Models:** the main model, a local llama.cpp model in the GPU VM, and a fallback used when the main one
    fails.
-2. **Browser:** a sandbox VM where Hermes browses, cut off from the LAN.
-3. **Shared folder:** a host folder Hermes and the owner both use to exchange files.
-4. **Backups:** items show only when they apply. Move data to host and Delete old copy are one-time steps for
+3. **Browser:** a sandbox VM where Hermes browses, cut off from the LAN.
+4. **Shared folder:** a host folder Hermes and the owner both use to exchange files.
+5. **Backups:** items show only when they apply. Move data to host and Delete old copy are one-time steps for
    installs whose data is still on the container's disk.
-5. **Install and Reinstall:** when Hermes data already exists on the host, choose Keep data or Start fresh
+6. **Install and Reinstall:** when Hermes data already exists on the host, choose Keep data or Start fresh
    (the old folder is set aside, never deleted).
-6. **Supporting scripts in `apps/`:** hermes-data (backups, move, permissions), hermes-llm (local model),
+7. **Supporting scripts in `apps/`:** hermes-data (backups, move, permissions), hermes-llm (local model),
    hermes-sandbox (browser VM), hermes-backup (nightly GitHub copy).
 
 ## App
@@ -93,5 +95,3 @@ proxmox
    App and the model provider. Never edit by hand.
 9. **`state.db`:** chat history and runtime state, rebuilt empty if lost. **`logs`, `cache`:** disposable;
    caches are left out of backups.
-10. **Update:** pulls the latest Hermes image. Opening Google or GitHub reinstalls hermes-google or
-    hermes-github (and their skills) from this repo. Sign-ins, memories and the owner's own skills stay as they are.
