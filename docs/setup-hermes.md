@@ -44,8 +44,13 @@ Hermes Agent
    fails.
 3. **Browser:** a sandbox VM where Hermes browses, cut off from the LAN.
 4. **Shared folder:** a host folder Hermes and the owner both use to exchange files.
-5. **Backups:** items show only when they apply. Move data to host and Delete old copy are one-time steps for
-   installs whose data is still on the container's disk.
+5. **Backups:** Save to file packs all of `/opt/data` except `logs` and `cache` into
+   `/root/hermes-backup-<time>.tar.gz` on the host, `.env`, `secrets` and `state.db` included; Hermes stops while
+   it runs. Nightly to GitHub copies only `config.yaml`, `SOUL.md`, `memories`, `skills`, `scripts` and the `cron`
+   jobs at 03:30, never `.env`, `secrets`, `google_accounts`, `bin`, `plugins` or `state.db`, and pushes nothing
+   if it finds a secret. setup-backup.sh also backs up the whole `/mnt/sec/apps/hermes` folder, caches left out.
+   Items show only when they apply. Move data to host and Delete old copy are one-time steps for installs whose
+   data is still on the container's disk.
 6. **Install and Reinstall:** when Hermes data already exists on the host, choose Keep data or Start fresh
    (the old folder is set aside, never deleted).
 7. **Supporting scripts in `apps/`:** hermes-data (backups, move, permissions), hermes-llm (local model),
