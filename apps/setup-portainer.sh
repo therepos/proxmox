@@ -569,42 +569,19 @@ def label(name, cdef, hint):
 def rand_secret(n=32):
     a = string.ascii_letters + string.digits
     return "".join(secrets.choice(a) for _ in range(n))
-def parse_pick(text, n):
-    text = (text or "").strip().lower()
-    if text == "all": return list(range(1, n + 1))
-    out = set()
-    for tok in re.split(r"[\s,]+", text):
-        if not tok: continue
-        m = re.fullmatch(r"(\d+)(?:-(\d+))?", tok)
-        if not m: return None
-        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
-        if a < 1 or b > n or a > b: return None
-        out.update(range(a, b + 1))
-    return sorted(out) or None
-def pick_apps(free):
-    print("Apps:")
-    w = len(str(len(free))); cols = 3; rows = -(-len(free) // cols)
-    for r in range(rows):
-        print("".join(f"  {i+1:>{w}}) {free[i]:<18}" for i in range(r, len(free), rows)))
-    print(f"  {0:>{w}}) Back")
-    while True:
-        ans = tty_in("Select (e.g. 1 3 5, 2-4, all; Enter or 0 goes back): ")
-        if ans is None: fail("No selection received; pass names instead, e.g. add jellyfin vaultwarden")
-        if ans.strip() in ("", "0"): return []
-        idx = parse_pick(ans, len(free))
-        if idx: return [free[i - 1] for i in idx]
-        print(f"  Use numbers 1-{len(free)}, ranges like 2-4, or all.")
+def free_apps():
+    deployed = {s["Name"].lower() for s in stacks()}
+    avail = sorted(f[:-len("-compose.yml")] for f in gh_tree() if f.endswith("-compose.yml") and "/" not in f)
+    return avail, deployed
+def a_free_apps():
+    avail, deployed = free_apps()
+    for a in avail:
+        if a not in deployed: print(a)
 
 def a_add(names):
     eid = endpoint_id()
-    deployed = {s["Name"].lower() for s in stacks()}
-    tree = gh_tree()
-    avail = sorted(f[:-len("-compose.yml")] for f in tree if f.endswith("-compose.yml") and "/" not in f)
-    if not names:
-        free = [a for a in avail if a not in deployed]
-        if not free: ok("Every app in the repo is already deployed"); return
-        names = pick_apps(free)
-        if not names: return
+    avail, deployed = free_apps()
+    if not names: fail("Pass app names, e.g. add jellyfin vaultwarden")
     names = [n.strip().lower() for n in names]
     bad = [n for n in names if n not in avail]
     if bad: fail(f"Not in repo: {', '.join(bad)}. Available: {', '.join(avail)}")
@@ -665,7 +642,8 @@ act, args = sys.argv[1], sys.argv[2:]
 try:
     {"wait-up": a_wait_up, "setup-token": a_setup_token, "init-admin": a_init_admin, "make-token": a_make_token,
      "check-token": a_check_token, "check-pat": a_check_pat, "update-source": a_update_source,
-     "add": lambda: a_add(args), "redeploy-all": a_redeploy_all, "stack-names": a_stack_names}[act]()
+     "add": lambda: a_add(args), "redeploy-all": a_redeploy_all, "stack-names": a_stack_names,
+     "free-apps": a_free_apps}[act]()
 except KeyboardInterrupt:
     print(file=sys.stderr); sys.exit(130)
 except Fail as e:
@@ -828,6 +806,60 @@ menu_buttons(){
   done
 }
 
+# --- Add stack(s) ------------------------------------------------------------
+# check_list <title> <status> <name|detail>...: a checklist a page at a time (key or Space turns a row on or off,
+# Enter is Done); PICKED gets the names turned on, empty after Back
+check_list(){
+  local title="$1" hint="$2" per page=0 pages o a d v note=""; shift 2
+  local rows=("$@") opts=() on=(); local -A sel=()
+  PICKED=()
+  per=$(menu_per 5); pages=$(( (${#rows[@]} + per - 1) / per ))
+  while true; do
+    on=(); for o in "${rows[@]}"; do a="${o%%|*}"; (( ${sel[$a]:-0} )) && on+=("$a"); done
+    opts=()
+    for o in "${rows[@]:page*per:per}"; do
+      a="${o%%|*}"; d=""; [[ "$o" == *"|"* ]] && d="  ${o#*|}"
+      if (( ${sel[$a]:-0} )); then opts+=("$a|[on]$d"); else opts+=("$a|[off]$d"); fi
+    done
+    (( page + 1 < pages )) && opts+=("More")
+    opts+=("All" "None" "Done" "Back")
+    menu_back; banner "$title"
+    if [[ -n "$note" ]]; then warn "$note"; note=""
+    else
+      if (( ${#on[@]} )); then v="${#on[@]} of ${#rows[@]} on: ${on[*]}"; (( ${#v} <= 56 )) || v="${#on[@]} of ${#rows[@]} on"
+      else v="$hint"; fi
+      (( pages > 1 )) && v+=". Page $((page + 1)) of $pages"
+      info "$v"
+    fi
+    MENU_DEFAULT=Done; MENU_MULTI=1
+    menu "${opts[@]}"
+    case "$CHOICE" in
+      "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
+      "More") page=$((page + 1)) ;;
+      "All")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
+      "None") sel=() ;;
+      "Done") if (( ${#on[@]} )); then PICKED=("${on[@]}"); return 0; fi
+              note="Nothing is on. Turn one on, or choose Back"; unset '_MENU_LAST[$title]' ;;
+      "__RANGE__")                            # Shift+arrows: all on, or all off when all were on
+        v=0
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|All|None|Done|Back) ;; *) (( ${sel[$a]:-0} )) || v=1 ;; esac; done
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|All|None|Done|Back) ;; *) sel[$a]=$v ;; esac; done ;;
+      *)      if (( ${sel[$CHOICE]:-0} )); then sel[$CHOICE]=0; else sel[$CHOICE]=1; fi ;;
+    esac
+  done
+}
+# The apps not deployed yet as a checklist; Done deploys the ones turned on
+add_stacks(){
+  local o free=()
+  have_tty || fail "No terminal; pass app names, e.g. add jellyfin vaultwarden"
+  o="$(engine free-apps)" || return 0
+  [[ -n "$o" ]] || { ok "Every app in the repo is already deployed"; return 0; }
+  mapfile -t free <<<"$o"
+  check_list "Portainer > Add stack(s)" "Space or a key turns an app on or off. Enter is Done" "${free[@]}"
+  (( ${#PICKED[@]} )) || return 0
+  engine add "${PICKED[@]}"
+}
+
 # --- Old nightly backup ------------------------------------------------------
 # Older installs backed up to GitHub every night; the data folder is now backed up like any app.
 drop_old_backup(){
@@ -906,7 +938,7 @@ flow_fresh(){
   PORTAINER_TOKEN="$(P_USER="$u" P_PASS="$p" engine make-token)" || fail "Could not create API token"
   export PORTAINER_TOKEN; write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"
   need_pat
-  engine add || true
+  add_stacks || true
 }
 
 do_install(){
@@ -1007,7 +1039,7 @@ run_action(){
     install)    exists_container && { info "Portainer is already installed"; return; }; do_install ;;
     update)     exists_container || fail "Portainer is not installed (try: install)"; do_update ;;
     backup-run) ;;   # the old nightly timer; drop_old_backup has just removed it
-    add)        shift; need_token; need_pat; engine add "$@" ;;
+    add)        shift; need_token; need_pat; if (( $# )); then engine add "$@"; else add_stacks; fi ;;
     uninstall)  do_uninstall ;;
     help|-h|--help) usage ;;
     *) usage >&2; fail "Unknown action '$1' (try: install|update|add|uninstall)" ;;
@@ -1039,7 +1071,7 @@ main_menu(){
     menu "Update" "Add stack(s)" "Settings" "Uninstall"
     case "$CHOICE" in
       "Update")       do_update ;;
-      "Add stack(s)") need_token; need_pat; engine add ;;
+      "Add stack(s)") need_token; need_pat; add_stacks ;;
       "Settings")     menu_settings ;;
       "Uninstall")    do_uninstall ;;
     esac
