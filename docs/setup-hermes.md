@@ -41,7 +41,7 @@ Hermes Agent
 1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. Opening Google
    or GitHub in the menu also refreshes the hermes-google or hermes-github tool. Update also removes the old
    nightly GitHub backup that earlier versions set up.
-   Opening Google also installs the latest `/contacts` and `/task` commands and Google skills. When the
+   Opening Google also installs the latest `/gcontacts` and `/gtasks` commands and Google skills. When the
    commands changed, its Restart Hermes loads them. Its Status lists them and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
    and a fallback model Hermes switches to when the main one fails.
@@ -105,14 +105,14 @@ proxmox
 7. **`cron`:** the jobs Hermes runs on a schedule, and when each one runs.
 8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
    menu run them.
-9. **`plugins`:** extra features added to Hermes, such as the `/task` and `/contacts` commands.
+9. **`plugins`:** extra features added to Hermes, such as the `/gtasks` and `/gcontacts` commands.
 10. **`bin`:** command-line tools Hermes can run, including the four below.
 11. **`hermes-google`:** reads and sorts Gmail by rules you approved, manages your Google Calendar with a
     preview before every change, connects Gmail and Contacts for extra accounts such as a family member's,
-    answers `/contacts`, and adds the skills that tell Hermes how to use it.
+    answers `/gcontacts`, and adds the skills that tell Hermes how to use it.
 12. **`hermes-time`:** turns plain words such as "Fri 3pm for 90 minutes" into exact times in your time zone
     (Hermes' `timezone` setting, else the server's), so calendar entries land on the right day and hour.
-13. **`hermes-tasks`:** your Google Tasks, through `/task` (see Commands below); a pasted shopping list gets
+13. **`hermes-tasks`:** your Google Tasks, through `/gtasks` (see Commands below); a pasted shopping list gets
     a preview first.
 14. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
@@ -128,11 +128,11 @@ proxmox
 
 ```
 Telegram
-├── /task
+├── /gtasks
 │   ├── add <item>
 │   ├── list
 │   └── done <item>
-└── /contacts
+└── /gcontacts
     ├── address <name>
     ├── phone <name>
     ├── email <name>
@@ -147,15 +147,15 @@ Telegram
     └── ok
 ```
 
-1. **Commands:** typed in a private chat with Hermes, e.g. `/task add milk` or `/contacts address ann tan`. They
+1. **Commands:** typed in a private chat with Hermes, e.g. `/gtasks add milk` or `/gcontacts address ann tan`. They
    run the tool directly with no AI model in between, so the answer is always the tool's own. Send the command
-   on its own (`/task`, `/contacts`) to see how to use it.
-2. **`/task`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
+   on its own (`/gtasks`, `/gcontacts`) to see how to use it.
+2. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
 3. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.
-4. **Accounts:** `/contacts` looks in both Google accounts connected for contacts, `primary` (the short list on
+4. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
 5. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
    `from primary` or `from secondary`.
 6. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
-   `/contacts ok`, `/contacts no`, or the number of the person you mean (`/contacts 2`).
+   `/gcontacts ok`, `/gcontacts no`, or the number of the person you mean (`/gcontacts 2`).

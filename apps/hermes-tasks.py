@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Run by setup-hermes.sh, menu option "Google". Not run directly.
 # Name: Hermes Tasks
-# Purpose: The owner's default Google Tasks list for Hermes, plus the /task command and its skill.
+# Purpose: The owner's default Google Tasks list for Hermes, plus the /gtasks command and its skill.
 # =============================================================================
 # Usage:
 #   hermes-tasks add "<title>"                       add one task, title verbatim (skips an open task with that title)
@@ -9,7 +9,7 @@
 #   hermes-tasks done "<text>"                       mark one open task done (exact title, else one unique substring)
 #   hermes-tasks preview                             items on stdin, one per line: what would be added, and a CODE
 #   hermes-tasks add-many --yes CODE                 add exactly the items of the last preview
-#   hermes-tasks install [--home DIR] [--no-enable]  write the /task plugin and the google-tasks-add skill, enable it
+#   hermes-tasks install [--home DIR] [--no-enable]  write the /gtasks plugin and the google-tasks-add skill, enable it
 # Exit codes:
 #   0  done (including "Already on your list")
 #   1  Google error
@@ -41,7 +41,7 @@ STATE = os.path.join(HOME, "state", "hermes_tasks_preview.json")
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks"
 TASKS_SCOPES = ("https://www.googleapis.com/auth/tasks",)
-TRIES, TIMEOUT = 2, 10  # the /task plugin gives up after 25 s
+TRIES, TIMEOUT = 2, 10  # the /gtasks plugin gives up after 25 s
 NETWORK = (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout, http.client.HTTPException)
 
 FIX = "on the Proxmox host run setup-hermes.sh > Google."
@@ -354,22 +354,22 @@ def cmd_add_many(args):
 
 
 # --- install -----------------------------------------------------------------
-PLUGIN_YAML = """name: task
+PLUGIN_YAML = """name: gtasks
 version: 3.0.0
-description: "/task command: Google Tasks add, list, done through hermes-tasks (no model)."
+description: "/gtasks command: Google Tasks add, list, done through hermes-tasks (no model)."
 author: therepos/proxmox (hermes-tasks install)
 """
 
-PLUGIN_PY = '''"""task: the /task command for the owner's default Google Tasks list, answered by hermes-tasks with no model.
+PLUGIN_PY = '''"""gtasks: the /gtasks command for the owner's default Google Tasks list, answered by hermes-tasks with no model.
 
 Written by `hermes-tasks install` (apps/hermes-tasks.py in therepos/proxmox); local edits are overwritten.
 The reply is exactly what hermes-tasks printed, so nothing can be summarised, reworded or invented.
-    /task add <item>    -> hermes-tasks add "<item>"    (verbatim, commas and all)
-    /task list          -> hermes-tasks list            (trailing punctuation ignored: "/task list." works)
-    /task done <item>   -> hermes-tasks done "<item>"   (trailing punctuation dropped)
-    /task, an unknown action, or add/done without an item -> the usage reply (nothing changes)
+    /gtasks add <item>    -> hermes-tasks add "<item>"    (verbatim, commas and all)
+    /gtasks list          -> hermes-tasks list            (trailing punctuation ignored: "/gtasks list." works)
+    /gtasks done <item>   -> hermes-tasks done "<item>"   (trailing punctuation dropped)
+    /gtasks, an unknown action, or add/done without an item -> the usage reply (nothing changes)
 A pasted list (several lines) needs item extraction, so it goes to the agent as a normal message (google-tasks-add
-skill). /task works in private chats only; the gateway already decides who may talk to Hermes.
+skill). /gtasks works in private chats only; the gateway already decides who may talk to Hermes.
 """
 from __future__ import annotations
 
@@ -384,12 +384,12 @@ TOOL = __TOOL__
 TIMEOUT_S = 25
 _TRAIL = ".,!?;:~ \\t"
 _PRIVATE = ("dm", "private", "direct")
-USAGE = ("**Usage**:\\n/task <action> <item>\\n\\n"
-         "**List**:\\n/task add\\n/task list\\n/task done\\n\\n"
+USAGE = ("📖 **Command /gtasks**\\n\\n**Usage**:\\n/gtasks <action> <item>\\n\\n"
+         "**List**:\\n/gtasks add\\n/gtasks list\\n/gtasks done\\n\\n"
          "**Reference**:\\nRefer to [GitHub readme](https://github.com/therepos/proxmox/blob/main/docs/setup-hermes.md#commands) for details.")
-LIST_HINT = ("That's several lines: paste the list as a normal message (without /task) "
+LIST_HINT = ("That's several lines: paste the list as a normal message (without /gtasks) "
              "and I'll sort it into tasks.")
-GROUP_REPLY = "/task works in a private chat with me."
+GROUP_REPLY = "/gtasks works in a private chat with me."
 
 
 def _tool():
@@ -398,7 +398,7 @@ def _tool():
 
 
 def _route(rest: str):
-    """("run", args) or ("reply", text) for the text after /task."""
+    """("run", args) or ("reply", text) for the text after /gtasks."""
     rest = (rest or "").strip()
     if not rest:
         return ("reply", USAGE)
@@ -413,9 +413,9 @@ def _route(rest: str):
     if action == "done" and item.rstrip(_TRAIL).strip():
         return ("run", ["done", item.rstrip(_TRAIL).strip()])
     if action == "add":
-        return ("reply", 'Say what to add, e.g. "/task add milk".')
+        return ("reply", 'Say what to add, e.g. "/gtasks add milk".')
     if action == "done":
-        return ("reply", 'Say which task to mark done, e.g. "/task done milk". Send "/task list" to see your tasks.')
+        return ("reply", 'Say which task to mark done, e.g. "/gtasks done milk". Send "/gtasks list" to see your tasks.')
     return ("reply", f'Not sure what to do with "{rest}". Start with add, list or done:\\n' + USAGE)
 
 
@@ -450,16 +450,16 @@ async def _task(raw_args: str = "", source=None, platform: str = "", **_kw):
                 pass
             return "Google Tasks is slow right now; try again."
     except Exception:
-        logger.warning("/task failed", exc_info=True)
+        logger.warning("/gtasks failed", exc_info=True)
         return "Couldn't run Google Tasks just now; try again. If it keeps failing, tell me."
     reply = out.decode("utf-8", "replace").strip() or "Done."
     if proc.returncode == 3 and val[0] == "done":
-        reply += '\\n\\nReply "/task done <exact task name>" to pick one.'
+        reply += '\\n\\nReply "/gtasks done <exact task name>" to pick one.'
     return reply
 
 
 def register(ctx):
-    ctx.register_command("task", _task, description="Google Tasks: add, list, done",
+    ctx.register_command("gtasks", _task, description="Google Tasks: add, list, done",
                          args_hint="add <item> | list | done <item>")
 '''
 
@@ -482,7 +482,7 @@ The owner's default Google Tasks list. Always run `/opt/data/bin/hermes-tasks`. 
 
 **Your whole reply = the tool's output pasted in full, every line, nothing added or removed. Never summarise it (not "33 open tasks", the actual list).**
 
-The owner's shortcut is the `/task <action> <item>` command (`/task add milk`, `/task list`, `/task done milk`). The task plugin answers it before any model sees it, so you only get tasks asked for in words, and pasted lists.
+The owner's shortcut is the `/gtasks <action> <item>` command (`/gtasks add milk`, `/gtasks list`, `/gtasks done milk`). The gtasks plugin answers it before any model sees it, so you only get tasks asked for in words, and pasted lists.
 
 | The owner's message | Run |
 |---|---|
@@ -531,7 +531,7 @@ Every hermes-tasks output is already the message for the owner, including errors
 
 ## Changing the tool
 
-`hermes-tasks install` writes this skill and the task plugin from apps/hermes-tasks.py in github.com/therepos/proxmox; local edits are overwritten. Change it by PR.
+`hermes-tasks install` writes this skill and the gtasks plugin from apps/hermes-tasks.py in github.com/therepos/proxmox; local edits are overwritten. Change it by PR.
 """
 
 
@@ -575,30 +575,51 @@ def cmd_install(args):
     home = os.path.abspath(home)
     installed = os.path.join(home, "bin", "hermes-tasks")
     tool = installed if os.path.isfile(installed) else os.path.realpath(__file__)
-    plugin = os.path.join(home, "plugins", "task")
+    plugin = os.path.join(home, "plugins", "gtasks")
     _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
     _write(os.path.join(plugin, "__init__.py"), PLUGIN_PY.replace("__TOOL__", repr(tool)))
     _write(os.path.join(home, "skills", "productivity", "google-tasks-add", "SKILL.md"), SKILL_TEXT)
-    hint = "To turn on /task: hermes plugins enable task, then restart the gateway."
+    hint = "To turn on /gtasks: hermes plugins enable gtasks, then restart the gateway."
     cli = _hermes_cli() if enable else None
+    env = dict(os.environ, HERMES_HOME=home)
+    _drop_old_plugin(cli, home, env)
     if not cli:
         print(hint)
         return 0
-    env = dict(os.environ, HERMES_HOME=home)
     try:
-        r = subprocess.run([cli, "plugins", "enable", "--no-allow-tool-override", "task"], env=env,
+        r = subprocess.run([cli, "plugins", "enable", "--no-allow-tool-override", "gtasks"], env=env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         print(hint)
         return 0
     if r.returncode == 0 and "already enabled" in r.stdout:
-        print("Plugin task already enabled.")
+        print("Plugin gtasks already enabled.")
     elif r.returncode == 0:
-        print("Plugin task enabled; restart the gateway to load /task.")
+        print("Plugin gtasks enabled; restart the gateway to load /gtasks.")
     else:
         print(f"Couldn't enable the plugin. {hint}")
     return 0
+
+
+
+def _drop_old_plugin(cli, home, env):
+    """Turn off and delete the plugin of the old /task name, so it leaves Telegram's command menu."""
+    old = os.path.join(home, "plugins", "task")
+    try:
+        with open(os.path.join(old, "plugin.yaml")) as f:
+            if "therepos/proxmox" not in f.read():
+                return  # someone else's plugin of that name
+    except OSError:
+        return
+    if cli:
+        try:
+            subprocess.run([cli, "plugins", "disable", "task"], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    shutil.rmtree(old, ignore_errors=True)
+    print("Removed the old /task command.")
 
 
 # --- main --------------------------------------------------------------------

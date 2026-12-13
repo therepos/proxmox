@@ -233,7 +233,8 @@ Google Drive is not offered: rclone's shared Google client is being retired and 
 `setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
 `/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
 not tool steps) and `tools.tool_search.enabled false` (local models write the deferred-tool call as text instead of
-making it, so every tool is offered directly).
+making it, so every tool is offered directly). `platforms.telegram.extra.disable_link_previews true` (links stay clickable,
+without a preview card) has its own marker `/opt/hermes/.chat-defaults-2`, set at Install, Update or opening Google.
 
 `setup-hermes.sh` > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
 `hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119), not the retired `hermes dashboard` s6 service.
@@ -311,12 +312,14 @@ skill when it opens, so existing installs get new commands. It also installs `ap
 times a clock change skips), which hermes-google loads for `calendar list|add|move|delete` (account `you` only; changes take
 `--yes CODE` like Gmail) and for the local dates of `search` and `mail read`; its `google-calendar` skill takes every calendar request.
 It also installs `apps/hermes-tasks.py` as `/opt/data/bin/hermes-tasks` (the owner's default Google Tasks list through the same
-sign-in) and runs `hermes-tasks install`, which writes the `task` plugin (`/task add|list|done`, private chats only, no model)
-and the `google-tasks-add` skill, and enables the plugin.
+sign-in) and runs `hermes-tasks install`, which writes the `gtasks` plugin (`/gtasks add|list|done`, private chats only, no model)
+and the `google-tasks-add` skill, and enables the plugin. Both installs turn off and delete the plugin of the old command
+name (`contacts`, `task`) when its `plugin.yaml` is ours, so it leaves Telegram's command menu.
 
-Hermes chat commands (`/task`, `/contacts`) answer the bare command with one help layout: `**Usage**:` and one
-`/<cmd> <action> <item>` line, `**List**:` with one `/<cmd> <action>` per line, and `**Reference**:` with
-`Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the three.
+Hermes chat commands (`/gtasks`, `/gcontacts`) answer the bare command with one help layout: a header
+`📖 **Command /<cmd>**` (the emoji of Hermes' own /help), `**Usage**:` and one `/<cmd> <action> <item>` line,
+`**List**:` with one `/<cmd> <action>` per line, and `**Reference**:` with
+`Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the four.
 
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
 ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
