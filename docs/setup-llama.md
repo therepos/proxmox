@@ -1,0 +1,105 @@
+## Usage
+
+Run `setup-llama.sh` with sudo inside the GPU VM (Ubuntu or Debian with the NVIDIA GPU passed through), not on
+the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
+
+1. **`install -y`:** installs or repairs everything with no questions. Exits 10 when the VM needs a reboot first.
+2. **`presets`:** prints the list of tested models, recommended first, and which one is running or downloaded.
+3. **`fits <repo>`:** lists the model files in a Hugging Face repository that fit this VM's GPU and memory.
+4. **`switch <name>`:** switches to a tested model by name, or `switch <repo> <file>` to any model file, with
+   no questions. If the switch fails, the previous model runs again.
+5. **Hermes:** the Hermes installer on the Proxmox host runs these four commands for you.
+6. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and
+   `uninstall` do the same as the menu options. `retune` searches for the GPU/RAM split again.
+
+## Setup
+
+```
+Local LLM
+├── Install
+├── Status
+├── Pause
+├── Test
+├── Model
+│   ├── Custom GGUF
+│   └── Delete a model
+├── Settings
+│   ├── Turn thinking on
+│   ├── New API key
+│   └── Webmin buttons
+├── Update
+├── Repair
+└── Uninstall
+```
+
+1. **Install:** seven steps, each skipped once done: NVIDIA driver, model storage, llama.cpp, model download,
+   GPU/RAM split, service and test. Takes 20-40 minutes and downloads about 22 GB. When the new driver needs a
+   reboot, it offers to reboot; run it again afterwards and it carries on. When the host's drive is not shared
+   into the VM, it asks before putting the model on the VM's own disk.
+2. **GPU/RAM split:** the install tries settings until the model fits the GPU with the full context, and keeps
+   the fastest. It also checks whether image reading fits on the GPU; if not, images are read on the CPU, a few
+   seconds slower.
+3. **Status:** also shows the address, model name and API key for other apps that use the model.
+4. **Pause:** unloads the model to free the GPU for other apps. The option then reads Resume, which loads it
+   again; a VM reboot also loads it. Hermes uses its fallback model meanwhile, if one is set.
+5. **Test:** sends one tool request and, when the model reads images, one image, then measures the speed.
+6. **Model:** lists the tested models. Choosing one downloads it, finds its GPU/RAM split and restarts the
+   server; the address and API key stay the same. If anything fails, the previous model runs again. Downloaded
+   models stay on disk, so switching back needs no new download.
+7. **Custom GGUF:** asks for a Hugging Face repository and lists only the files that fit this VM, with one
+   marked recommended.
+8. **Delete a model:** deletes a downloaded model other than the running one.
+9. **Turn thinking on:** the model thinks before it answers: smarter, but slower. Off is the default. When on,
+   the option reads Turn thinking off.
+10. **New API key:** replaces the key, and the old one stops working at once. It prints the commands that give
+    Hermes the new key on the Proxmox host; Hermes is offline until you run them.
+11. **Webmin buttons:** adds Local LLM: pause, resume and status buttons under Tools > Custom Commands, when
+    Webmin is in the VM. Install adds them too.
+12. **Update:** installs the newest llama.cpp release, keeping the model and settings, then tests it.
+13. **Repair:** runs Install again; finished steps are skipped.
+14. **Uninstall:** removes the server, its settings and the API key. It asks separately whether to delete the
+    settings copy on the host's drive and the model file. Keep both and a reinstall reconnects to Hermes with no
+    changes and no new download.
+15. **pve-gpu (supporting script in `apps/`):** installs the NVIDIA driver in step 1. setup-llama runs it for
+    you.
+16. **vm-share (supporting script in `apps/`):** mounts the host's drive at `/mnt/sec` in step 2. setup-llama
+    runs it for you.
+
+## App
+
+```
+VM
+├── /opt/llama
+│   ├── current
+│   ├── releases
+│   └── src
+├── /etc/llama/env
+├── /etc/systemd/system/llama.service
+├── /etc/webmin/custom
+├── /var/log/llama-setup-tune.log
+├── /var/log/setup-llama.log
+└── /mnt/sec
+    ├── models
+    └── apps/llama/env
+```
+
+1. **`/opt/llama`:** the llama.cpp program. Without the host's drive, the model goes in `/opt/llama/models`
+   instead.
+2. **`current`:** points to the llama.cpp version in use.
+3. **`releases`:** the two newest prebuilt llama.cpp versions. Older ones are deleted on each update.
+4. **`src`:** only when no prebuilt version suits the NVIDIA driver and llama.cpp was built from source.
+5. **`/etc/llama/env`:** all settings: the API key, port, model, context size, GPU/RAM split, speed, thinking
+   and image reading. Private file (mode 600).
+6. **`llama.service`:** the service `llama` that runs the model on port 8080. It starts with the VM and restarts
+   when it fails. It runs as the user who ran sudo, else root.
+7. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
+   in the VM.
+8. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
+9. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
+10. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
+    rebuild.
+11. **`models`:** one folder per downloaded model, with its image-reading file when it has one. Large, and can
+    be downloaded again; delete one with Model > Delete a model.
+12. **`apps/llama/env`:** a copy of `/etc/llama/env`, updated on every change. A rebuilt VM gets the same API key
+    and settings back, so Hermes keeps working. Private file (mode 600), but anyone with access to the shared
+    drive can read it.
