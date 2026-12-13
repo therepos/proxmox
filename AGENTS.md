@@ -48,10 +48,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Name: `setup-<subject>.sh`. `setup-vm.sh` calls app steps by that name (`docker` -> `setup-docker.sh`).
 - Header: line 2 the bootstrap, `# bash <(wget -qLO- <raw URL of this file>?$(date +%s))`, line 3 `# Name: <display name>`,
   line 4 `# Purpose: <one line>` (the docs generator reads both), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
-- Then `set -euo pipefail`, the shared blocks, and `[[ $EUID -eq 0 ]] || fail "Run as root."`.
+- Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
   `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail and banner, `menu` = the menu helper, `shortcut` = below,
-  `steps` = progress of long installs, `autofix` = the permission auto-fix cron job). Never edit inside the
+  `steps` = progress of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
@@ -132,7 +132,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash <(printf '%s' "$src") <args>`: `bash <(wget ...)` succeeds on a
   failed download, and `bash -c "$src"` passes the script as one argument, which Linux caps at 131072 bytes (lint
   rejects `bash -c "$(wget`). In a Webmin `sh` line, wrap it: `bash -c 'if src=$(wget -qLO- "$0?..."); then bash <(printf %s "$src") <args>; else echo ...; fi' <url>`.
-  `sudo bash <(...)` fails (sudo closes the pipe), so root checks say `Run as root: sudo -i, then run the command again.`
+  `sudo bash <(...)` cannot work (sudo closes the pipe before bash reads it), so users never type sudo: a main
+  script that is not root runs its latest copy again through `sudo` with the same arguments (`root` block, lint
+  checks), and docs and messages never ask for `sudo` or `sudo -i`.
 - Main scripts run again later (like `setup-pve.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`
   command named after the script that runs the latest version from GitHub (set `SCRIPT_URL` above the block).
   Never save a local copy of a script; remove an old one on the next run. Next-step hints name the menu option

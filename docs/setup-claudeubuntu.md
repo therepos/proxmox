@@ -1,6 +1,6 @@
 ## Usage
 
-Run `setup-claudeubuntu.sh` as root (`sudo -i` first) inside the Ubuntu VM, not the Proxmox host, from the Proxmox
+Run `setup-claudeubuntu.sh` inside the Ubuntu VM, not the Proxmox host, from the Proxmox
 console or SSH. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
 1. **Actions:** add an action to the end of the command to skip the menu: `install`, `status`, `update`,

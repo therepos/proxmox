@@ -344,6 +344,15 @@ choose_long(){
   done
 }
 # <<< menu
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-hermes.sh"
+# >>> root
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
+# <<< root
 
 CYAN="\e[36m"
 RESET="\e[0m"

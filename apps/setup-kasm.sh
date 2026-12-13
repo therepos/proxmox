@@ -302,7 +302,15 @@ choose_long(){
 # <<< menu
 
 # --- Root check --------------------------------------------------------------
-[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh"
+# >>> root
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
+# <<< root
 
 # --- Configuration -----------------------------------------------------------
 # "latest" resolves the newest stable release at runtime; pin an explicit
@@ -317,7 +325,6 @@ KASM_PORT="${KASM_PORT:-443}"
 SKIP_QEMU_AGENT="${SKIP_QEMU_AGENT:-false}"
 SKIP_PERSISTENT="${SKIP_PERSISTENT:-false}"
 FORCE="${FORCE:-false}"
-SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh"
 KASM_APP_DIR="${KASM_APP_DIR:-/opt/kasm/current/conf/app}"
 WD_CONF_DIR="${WD_CONF_DIR:-/etc/setup-kasm}"
 WD_CONF="$WD_CONF_DIR/watchdog.env"

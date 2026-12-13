@@ -1,6 +1,6 @@
 ## Usage
 
-Run `setup-llama.sh` as root (`sudo -i` first) inside the GPU VM (Ubuntu or Debian with the NVIDIA GPU passed through), not on
+Run `setup-llama.sh` inside the GPU VM (Ubuntu or Debian with the NVIDIA GPU passed through), not on
 the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
 1. **`install -y`:** installs or repairs everything with no questions. Exits 10 when the VM needs a reboot first.

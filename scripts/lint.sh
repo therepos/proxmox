@@ -134,6 +134,11 @@ for f in "${APPS[@]}"; do
     [[ "$(sed -n 4p "$f")" == "# Purpose: "* ]] || bad "$f" "line 4 must be '# Purpose: ...'"
     awk '/^[[:space:]]*echo "=================+"$/ { if (NR - last <= 2) { found=1 } last=NR } END { exit !found }' "$f" \
         && bad "$f" "title between two ==== lines: use banner \"Title\""
+    if grep -qx '# >>> root' "$f"; then
+        awk -v u="SCRIPT_URL=\"https://github.com/therepos/proxmox/raw/main/$f\"" \
+            '$0 == u { seen=1 } $0 == "# >>> root" { exit !seen }' "$f" \
+            || bad "$f" "root block needs SCRIPT_URL=\"https://github.com/therepos/proxmox/raw/main/$f\" above it"
+    fi
     if grep -qx '# >>> shortcut' "$f"; then
         grep -qx "SCRIPT_URL=\"https://github.com/therepos/proxmox/raw/main/$f\"" "$f" \
             || bad "$f" "shortcut block needs SCRIPT_URL=\"https://github.com/therepos/proxmox/raw/main/$f\""
@@ -147,7 +152,7 @@ done
 # --- Installers only ---------------------------------------------------------
 for f in "${APPS[@]}"; do
     [[ "$f" == apps/setup-* ]] || continue
-    grep -q 'EUID' "$f"                     || bad "$f" "missing root check"
+    grep -qx '# >>> root' "$f"              || bad "$f" "missing root block (# >>> root / # <<< root after SCRIPT_URL)"
 done
 
 # --- Menus: one keypress through the menu helper; long steps through step -----

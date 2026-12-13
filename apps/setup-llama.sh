@@ -376,6 +376,15 @@ choose_long(){
   done
 }
 # <<< menu
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh"
+# >>> root
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
+# <<< root
 
 hr() { echo "----------------------------------------------------------------"; }
 
@@ -446,7 +455,7 @@ is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/n
 is_container()    { systemd-detect-virt -c &>/dev/null; }
 has_cmd()         { command -v "$1" &>/dev/null; }
 
-require_root() { [[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."; }
+require_root() { [[ $EUID -eq 0 ]] || fail "Run as root."; }
 
 require_gpu_vm() {
     if is_proxmox_host; then
@@ -472,7 +481,7 @@ require_gpu_vm() {
 
 usage() {
     cat <<EOF
-  Usage: setup-llama.sh [command]  (run inside the GPU VM with sudo)
+  Usage: setup-llama.sh [command]  (run inside the GPU VM)
     (no args)         menu
     install [-y]      install or repair everything, then test
     status            service, GPU memory, speed, Hermes connection details

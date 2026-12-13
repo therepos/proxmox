@@ -398,7 +398,15 @@ choose_long(){
 }
 # <<< menu
 
-[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh"
+# >>> root
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
+# <<< root
 [[ -d /etc/pve ]] && fail "This is the Proxmox host. Run this inside the Ubuntu VM instead."
 [[ -r /dev/tty ]] || fail "No terminal available. Run from the VM console or SSH."
 
