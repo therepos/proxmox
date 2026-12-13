@@ -2476,10 +2476,7 @@ _TRAIL = ".,!?;:~ \t"
 _PRIVATE = ("dm", "private", "direct")
 FIELDS = ("address", "phone", "email", "birthday")
 ANSWERS = ("ok", "okay", "yes", "y", "no", "n", "stop", "cancel", "different", "new", "none")
-USAGE = ("📖 **Command /gcontacts**\n\n**Usage**:\n/gcontacts <action> <contact-name>\n\n"
-         "**List**:\n/gcontacts address\n/gcontacts phone\n/gcontacts email\n/gcontacts birthday\n/gcontacts show\n"
-         "/gcontacts notes\n/gcontacts find\n/gcontacts sync\n/gcontacts load\n/gcontacts delete\n\n"
-         "**Reference**:\nRefer to [GitHub readme](https://github.com/therepos/proxmox/blob/main/docs/setup-hermes.md#commands) for details.")
+USAGE = __USAGE__
 ANSWER_HINT = 'Answer with /gcontacts and your answer, e.g. "/gcontacts ok", "/gcontacts 2" or "/gcontacts no".'
 GROUP_REPLY = "/gcontacts works in a private chat with me."
 
@@ -2580,6 +2577,21 @@ def register(ctx):
 '''
 
 
+def _help_usage():
+    """/gcontacts's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
+    import importlib.machinery
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "hermes-help"), os.path.join(here, "hermes-help.py"), "/opt/data/bin/hermes-help"):
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader("hermes_help", path)
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
+            loader.exec_module(mod)
+            return mod.usage("gcontacts", "<action> <contact-name>",
+                             ["address", "phone", "email", "birthday", "show", "notes", "find", "sync", "load", "delete"])
+    raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.")
+
+
 def _hermes_cli():
     return next((c for c in (shutil.which("hermes"), "/opt/hermes/.venv/bin/hermes") if c and os.access(c, os.X_OK)),
                 None)
@@ -2629,11 +2641,12 @@ def _enable_plugin():
 def cmd_install_skill(a):
     tool = os.path.join(DATA, "bin", "hermes-google")
     tool = tool if os.path.isfile(tool) else os.path.realpath(__file__)
+    plugin_py = PLUGIN_PY.replace("__TOOL__", repr(tool), 1).replace("__USAGE__", repr(_help_usage()), 1)
     for path, text in ((SKILL, SKILL_TEXT), (CAL_SKILL, CAL_SKILL_TEXT),
                        (os.path.join(CONTACTS_SKILL, "SKILL.md"), CONTACTS_SKILL_TEXT),
                        (os.path.join(CONTACTS_SKILL, "references", "maintaining.md"), CONTACTS_REF_TEXT),
                        (os.path.join(PLUGIN_DIR, "plugin.yaml"), PLUGIN_YAML),
-                       (os.path.join(PLUGIN_DIR, "__init__.py"), PLUGIN_PY.replace("__TOOL__", repr(tool), 1))):
+                       (os.path.join(PLUGIN_DIR, "__init__.py"), plugin_py)):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(path, "w") as f:
             f.write(text)

@@ -1187,10 +1187,11 @@ google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavail
 }
 
 # Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
-# hermes-time (plain phrase -> exact times) and hermes-tasks (Google Tasks, the /gtasks command) come with it.
+# hermes-time (plain phrase -> exact times), hermes-tasks (Google Tasks, the /gtasks command) and hermes-help (the
+# one help layout both commands build theirs with) come with it.
 GO_HELPER="/opt/data/bin/hermes-google"
 GO_HELPER_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-google.py"
-GO_TOOLS="hermes-time hermes-tasks hermes-google"  # hermes-google last: it loads hermes-time
+GO_TOOLS="hermes-help hermes-time hermes-tasks hermes-google"  # helpers first: the installers load them
 hgo() {  # hgo <ctid> <hermes-google args...>
     local id="$1"; shift
     pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python "$GO_HELPER" "$@"

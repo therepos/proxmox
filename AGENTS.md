@@ -319,7 +319,9 @@ name (`contacts`, `task`) when its `plugin.yaml` is ours, so it leaves Telegram'
 Hermes chat commands (`/gtasks`, `/gcontacts`) answer the bare command with one help layout: a header
 `📖 **Command /<cmd>**` (the emoji of Hermes' own /help), `**Usage**:` and one `/<cmd> <action> <item>` line,
 `**List**:` with one `/<cmd> <action>` per line, and `**Reference**:` with
-`Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the four.
+`Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the four. Every
+command builds it with `usage(<cmd>, <args>, <actions>)` from `apps/hermes-help.py` (`/opt/data/bin/hermes-help`,
+installed first in `GO_TOOLS`), never by hand: its installer bakes the text into the plugin at the `__USAGE__` mark.
 
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
 ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
