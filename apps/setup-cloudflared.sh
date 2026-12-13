@@ -304,21 +304,24 @@ find_ctid() {
     done
 }
 
-EXISTING_CTID=$(find_ctid)
+EXISTING_CTID=""
 
 # --- Actions -----------------------------------------------------------------
 
-action_install() {
-    if [[ -n "$EXISTING_CTID" ]]; then
-        echo "Existing LXC found at CTID $EXISTING_CTID. Will be removed first."
-        read -p "Continue? [y/N]: " confirm </dev/tty
-        if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-            status_message "info" "Cancelled."
-            exit 0
-        fi
-        action_uninstall_silent
+action_reinstall() {
+    local confirm=""
+    warn "Reinstall deletes LXC $EXISTING_CTID and builds a new one."
+    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        info "Cancelled."
+        return 0
     fi
+    action_uninstall_silent
+    EXISTING_CTID=""
+    action_install
+}
 
+action_install() {
     # Get token
     local cf_token="${CF_TOKEN:-}"
     if [[ -z "$cf_token" ]]; then
@@ -444,17 +447,17 @@ action_uninstall() {
     if [[ -z "$EXISTING_CTID" ]]; then
         status_message "error" "No Cloudflared LXC installed."
     fi
-    echo "This will permanently destroy LXC $EXISTING_CTID and unregister the tunnel connector."
-    read -p "Type 'yes' to confirm: " confirm </dev/tty
-    if [[ "$confirm" != "yes" ]]; then
-        status_message "info" "Cancelled."
-        exit 0
+    local confirm=""
+    warn "Uninstall deletes LXC $EXISTING_CTID and unregisters the connector."
+    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        info "Cancelled."
+        return 0
     fi
     status_message "info" "Removing connector and destroying LXC $EXISTING_CTID..."
     action_uninstall_silent
     status_message "success" "Cloudflared LXC removed."
-    echo ""
-    echo "  Tunnel itself is still in Cloudflare. Delete from dashboard if no longer needed."
+    info "The tunnel stays in Cloudflare. Delete it there if unused."
 }
 
 action_status() {
@@ -478,16 +481,36 @@ action_status() {
 
 # --- Menu --------------------------------------------------------------------
 
-banner "Cloudflared LXC Manager"
-if [[ -n "$EXISTING_CTID" ]]; then
-    ok "Installed (CTID $EXISTING_CTID)"
-else
-    info "Not installed"
-fi
-menu "Install" "Update" "Status" "Uninstall"
-case "$CHOICE" in
-    Install)   action_install ;;
-    Update)    action_update ;;
-    Status)    action_status ;;
-    Uninstall) action_uninstall ;;
-esac
+menu_status() {
+    if [[ -z "$EXISTING_CTID" ]]; then
+        info "Not installed"
+    elif [[ "$(pct status "$EXISTING_CTID" 2>/dev/null || true)" != *running* ]]; then
+        warn "Installed, container stopped (CTID $EXISTING_CTID)"
+    elif pct exec "$EXISTING_CTID" -- systemctl is-active --quiet cloudflared 2>/dev/null; then
+        ok "Tunnel running (CTID $EXISTING_CTID)"
+    else
+        warn "Installed, tunnel not running (CTID $EXISTING_CTID)"
+    fi
+}
+
+main_menu() {
+    while true; do
+        EXISTING_CTID=$(find_ctid)
+        banner "Cloudflared"
+        menu_status
+        if [[ -z "$EXISTING_CTID" ]]; then
+            menu "Install"
+        else
+            menu "Reinstall" "Update" "Status" "Uninstall"
+        fi
+        case "$CHOICE" in
+            Install)   action_install ;;
+            Reinstall) action_reinstall ;;
+            Update)    action_update ;;
+            Status)    action_status ;;
+            Uninstall) action_uninstall ;;
+        esac
+    done
+}
+
+main_menu

@@ -358,5 +358,5 @@ menu "Install" "Uninstall" "Back"
 case "$CHOICE" in
     Install)   do_install ;;
     Uninstall) do_uninstall ;;
-    Back)      exit 0 ;;
+    Back)      exit 20 ;;  # setup-pve.sh shows its menu again
 esac

@@ -3,10 +3,6 @@
 # Name: File Browser
 # Purpose: Installs FileBrowser.
 # =============================================================================
-# Usage:
-#   Username: admin
-#   Password: password@12345  (change after first login)
-# =============================================================================
 
 set -euo pipefail
 
@@ -17,7 +13,7 @@ FB_ROOT="/"
 FB_CONFIG_DIR="/etc/filebrowser"
 FB_DB="${FB_CONFIG_DIR}/fb.db"
 FB_USER="admin"
-FB_PASS="password@12345"
+FB_PW_FILE="${FB_CONFIG_DIR}/admin.pw"
 FB_BIN="/usr/local/bin/filebrowser"
 SERVICE_FILE="/etc/systemd/system/filebrowser.service"
 INSTALL_URL="https://raw.githubusercontent.com/filebrowser/get/master/get.sh"
@@ -99,8 +95,12 @@ filebrowser config init -d "$FB_DB" >/dev/null
 filebrowser config set -d "$FB_DB" -a "$FB_ADDRESS" -p "$PORT" -r "$FB_ROOT" >/dev/null
 status_message "success" "Configuration applied (${FB_ADDRESS}:${PORT}, root: ${FB_ROOT})."
 
+FB_PASS="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-20)"
+[[ ${#FB_PASS} -eq 20 ]] || fail "Could not generate the admin password."
+( umask 077; printf '%s\n' "$FB_PASS" > "$FB_PW_FILE" )
+chmod 600 "$FB_PW_FILE"
 filebrowser users add "$FB_USER" "$FB_PASS" --perm.admin -d "$FB_DB" >/dev/null
-status_message "success" "Admin user created."
+ok "Admin user created."
 
 # --- systemd service ---------------------------------------------------------
 cat > "$SERVICE_FILE" <<EOF
@@ -120,7 +120,10 @@ systemctl daemon-reload
 systemctl enable --now filebrowser >/dev/null 2>&1
 
 if systemctl is-active --quiet filebrowser; then
-    status_message "success" "FileBrowser running at http://$(hostname -I | awk '{print $1}'):${PORT}"
+    ok "FileBrowser running at http://$(hostname -I | awk '{print $1}'):${PORT}"
+    info "Username: ${FB_USER}"
+    info "Password: ${FB_PASS}"
+    info "Saved in ${FB_PW_FILE}"
 else
     status_message "error" "FileBrowser service failed to start. Check: journalctl -u filebrowser"
 fi

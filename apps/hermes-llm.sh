@@ -704,7 +704,7 @@ llm_switch() {
     while IFS='|' read -r name label state; do
         [[ -n "$name" ]] && opts+=("${name}|${label}${state:+   ${state}}")
     done <<<"$list"
-    menu "${opts[@]}" "Other model|any GGUF from Hugging Face" "Back"
+    menu "${opts[@]}" "Other model" "Back"
     case "$CHOICE" in
         Back) return 0 ;;
         "Other model")

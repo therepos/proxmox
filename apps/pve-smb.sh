@@ -1286,7 +1286,7 @@ if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
             "Repair permissions") server_repair ;;
             Auto-fix)             server_autofix ;;
             Uninstall)            server_uninstall ;;
-            Back)                 exit 0 ;;
+            Back)                 exit 20 ;;  # setup-pve.sh shows its menu again
         esac
     else
         info "File sharing is not set up on this host."
@@ -1301,7 +1301,7 @@ else
         case "$CHOICE" in
             Reinstall) client_install ;;
             Uninstall) client_uninstall ;;
-            Back)      exit 0 ;;
+            Back)      exit 20 ;;
         esac
     else
         info "No SMB shares are mounted in this VM."

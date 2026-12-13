@@ -896,7 +896,8 @@ domain_menu() {
 settings_menu() {
     while true; do
         banner "Settings"
-        menu "Domain" "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
+        info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"
+        menu "Domain" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             Domain)   domain_menu ;;
             Shortcut) shortcut_toggle ;;

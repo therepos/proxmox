@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-hermes.sh?$(date +%s))"
-# Name: Hermes
+# Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
 
@@ -2078,7 +2078,7 @@ action_consent_pages() {
     echo "  expiring every 7 days. Google requires three public pages first."
     echo "  This serves them from Hermes on port ${PAGES_PORT}."
     echo ""
-    menu "Install|or update the pages" "Remove|the pages" "Back"
+    menu "Install" "Remove" "Back"
     case "$CHOICE" in
         Back)    return 0 ;;
         Install) ;;
@@ -2302,7 +2302,7 @@ action_backup_model() {
         [[ -z "$p" || "$p" == openrouter ]] && continue
         routes["$label"]="${p}|${m}"; opts+=("${label}|${m}, saved key")
     done < <(saved_cloud_routes "$ctid")
-    menu "${opts[@]}" "OpenRouter|${BACKUP_MODEL}, pay per use" "Remove|no fallback" "Back"
+    menu "${opts[@]}" "OpenRouter|${BACKUP_MODEL}" "Remove" "Back"
     case "$CHOICE" in
         OpenRouter) ;;
         Back) return ;;

@@ -19,7 +19,7 @@ VM Setup
 │   └── Stop sharing
 └── Remove VM
 
-Ubuntu VM Setup
+VM Setup
 ├── Full setup
 ├── Mount VirtIO-FS share
 ├── Disk space
@@ -34,9 +34,9 @@ Ubuntu VM Setup
 └── Status
 ```
 
-1. **VM Setup:** the menu on the Proxmox host. Every option except Create VM first lists the VMs and asks
-   which one.
-2. **Ubuntu VM Setup:** the menu inside the VM.
+1. **VM Setup (first tree):** the menu on the Proxmox host. Every option except Create VM first lists the
+   VMs and asks which one.
+2. **VM Setup (second tree):** the menu inside the VM. Both menus come back after each option until 0 Exit.
 3. **Create VM:** asks for the VM ID (200 by default), name, CPU cores, memory, disk size and network, then the
    graphics card to pass through (or none) and an ISO from the `local` storage, so upload an Ubuntu ISO
    first. With a card it checks that the host is ready for passthrough (IOMMU on, host graphics drivers
@@ -56,7 +56,8 @@ Ubuntu VM Setup
 8. **Full setup:** installs Webmin, claims free disk space, installs Docker, installs the NVIDIA driver and
    mounts the shared folder, in that order. Steps that are already done are skipped, and the NVIDIA driver is
    skipped when the VM has no NVIDIA card. A new driver restarts the VM once; setup then carries on by
-   itself. The account that ran sudo can use Docker without sudo.
+   itself. The account that ran sudo can use Docker without sudo. Without a restart, the menu comes back
+   when setup ends.
 9. **Mount VirtIO-FS share:** mounts the folder the host shares at `/mnt/sec`, now and at every start. Share
    a folder on the host comes first.
 10. **Disk space:** Status shows what takes up space (folders, Docker images and containers) and whether the

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh?$(date +%s))"
-# Name: Llama
+# Name: Local LLM
 # Purpose: Installs Local LLM server (llama.cpp).
 # =============================================================================
 # Usage (run inside the GPU VM, e.g. VM 200 — not on the Proxmox host or in an LXC):
@@ -17,6 +17,7 @@
 #   switch <model>   switch without questions: a preset name, or <repo> <file>
 #   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
 #   resume           load the model again
+#   retune           redo the GPU/RAM split search
 #   uninstall        remove server + settings; asks separately about the model file
 #
 # What install does (safe to re-run, finished steps are skipped):
@@ -393,7 +394,7 @@ ask_yn() { # ask_yn "question" default(y|n)
 PORT="${LLM_PORT:-8080}"
 CTX="${LLM_CTX:-65536}"                 # Hermes rejects anything below 64K
 QUANT="${LLM_QUANT:-UD-Q4_K_XL}"
-THINKING="${LLM_THINKING:-off}"        # off = fast replies; judgement work goes to Claude anyway
+THINKING="${LLM_THINKING:-off}"        # off = fast replies; judgement work goes to the fallback model
 VIRTIOFS_TAG="${VIRTIOFS_TAG:-sec}"
 MOUNT_POINT="${MOUNT_POINT:-/mnt/sec}"
 
@@ -465,7 +466,7 @@ require_gpu_vm() {
 
 usage() {
     cat <<EOF
-  Usage: llama-setup [command]  (run inside the GPU VM with sudo)
+  Usage: setup-llama.sh [command]  (run inside the GPU VM with sudo)
     (no args)         menu
     install [-y]      install or repair everything, then test
     status            service, GPU memory, speed, Hermes connection details
@@ -474,9 +475,12 @@ usage() {
     thinking on|off   smarter (on) or faster (off) replies
     new-key           replace the API key (then update Hermes)
     model             switch model (Hermes needs no change)
-    retune            redo the GPU/RAM split search
+    presets           list the built-in models, recommended first
+    fits <repo>       GGUF files in a Hugging Face repo that fit this VM
+    switch <model>    switch without questions: a preset name, or <repo> <file>
     pause             stop the model to free the GPU
     resume            load the model again
+    retune            redo the GPU/RAM split search
     uninstall         remove server and settings (asks about the model file)
 EOF
 }
@@ -563,7 +567,7 @@ action_switch() {
     is_installed || fail "Not installed yet."
     if [[ -n "${2:-}" ]]; then
         repo="$(repo_from_input "$1")"; file="$2"; label="${file##*/}"; label="${repo##*/} (${label%.gguf})"
-        [[ "${LLM_CALLER:-}" == "hermes" ]] || not_qwen_warning "$repo"
+        [[ "${LLM_CALLER:-}" == "hermes" ]] || untested_model_warning "$repo"
         switch_model "$repo" "$file" "$label" || exit 1; return
     fi
     for p in "${PRESETS[@]}"; do
@@ -1077,12 +1081,12 @@ $(journalctl -u "$SERVICE" --no-pager -n 15 | sed 's/^/    /')"
 run_test() {
     load_env || fail "Not installed yet."
     local base="http://127.0.0.1:${PORT}" props nctx resp tool tps
-    curl -sf --max-time 3 "$base/health" >/dev/null || fail "Server not responding. Run: llama-setup status"
+    curl -sf --max-time 3 "$base/health" >/dev/null || fail "Server not responding. Choose Status to see why."
 
     props="$(curl -s --max-time 5 "$base/props" -H "Authorization: Bearer ${LLAMA_API_KEY}" || true)"
     nctx="$(echo "$props" | jq -r '.default_generation_settings.n_ctx // 0' 2>/dev/null || echo 0)"
     if (( nctx >= 64000 )); then ok "Context: ${nctx} tokens (Hermes needs 64,000+)."
-    else warn "Context is ${nctx}; Hermes needs 64,000+. Re-run install."; fi
+    else warn "Context is ${nctx}; Hermes needs 64,000+. Choose Repair."; fi
 
     info "Sending one tool-calling request..."
     resp=$(curl -s --max-time 180 "$base/v1/chat/completions" \
@@ -1155,7 +1159,7 @@ action_status_brief() {
     echo ""
     local st; st="$(svc_state)"
     echo "  Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
-    echo "  Model    : ${MODEL_LABEL:-Qwen3.6-35B-A3B (official)}  (${MODEL_PATH:-?})"
+    echo "  Model    : ${MODEL_LABEL:-?}  (${MODEL_PATH:-?})"
     echo "  Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
     case "${VISION:-off}" in
         gpu) echo "  Images   : read on the GPU" ;;
@@ -1230,7 +1234,7 @@ action_uninstall() {
     fi
     rmdir "$APP_DIR" 2>/dev/null || true
     echo ""
-    echo "  Hermes: on the Proxmox host run setup-hermes.sh and choose Models > Main model to go back to Claude."
+    info "Hermes: pick another model in setup-hermes.sh > Models > Main model"
 }
 
 # Replace the API key. The server restarts with the new key; Hermes keeps the old
@@ -1343,14 +1347,14 @@ custom_model() {
     case "$CHOICE" in
         Back) return 0 ;;
         *)  while IFS='|' read -r name gb rec; do [[ "${name##*/}" == "$CHOICE" ]] && break; done < <(tail -n +2 <<< "$out")
-            not_qwen_warning "$repo"
+            untested_model_warning "$repo"
             switch_model "$repo" "$name" "${repo##*/} (${CHOICE%.gguf})" || true ;;
     esac
 }
 
-not_qwen_warning() {
+untested_model_warning() {
     [[ "${1,,}" == *qwen* ]] && return 0
-    warn "This is not a Qwen model, so the reply settings may not suit it."
+    warn "Not a tested model family; the reply settings may not suit it."
     echo "       Hermes needs working tool calls; the test at the end shows whether they work."
 }
 
@@ -1508,7 +1512,7 @@ main_menu() {
     while true; do
         banner "Local LLM"
         if ! is_installed; then
-            info "Not installed. Runs Qwen3.6-35B-A3B for Hermes (20-40 min, 22 GB)"
+            info "Not installed. Runs a tested model for Hermes (20-40 min, 22 GB)"
             menu "Install"
             case "$CHOICE" in
                 Install) action_install ;;

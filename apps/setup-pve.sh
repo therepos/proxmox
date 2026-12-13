@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-pve.sh?$(date +%s))"
-# Name: Proxmox
+# Name: Proxmox Host
 # Purpose: Installs Proxmox host features.
 # =============================================================================
 # Usage:
@@ -304,7 +304,11 @@ run_part() {
     local script="$1" src; shift
     src=$(wget -qLO- "${APPS_URL}/${script}?$(date +%s)") && [[ -n "$src" ]] \
         || { warn "Could not download ${script}. Is this host online?"; return 1; }
-    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash -c "$src" "$script" "$@"
+    local rc=0
+    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash -c "$src" "$script" "$@" || rc=$?
+    # 20 = the script's Back: show this menu again without a stop.
+    if (( rc == 20 )); then menu_back; return 0; fi
+    return "$rc"
 }
 
 # --- Status line -------------------------------------------------------------
@@ -319,7 +323,8 @@ status_line() {
 settings_menu() {
     while true; do
         banner "Settings"
-        menu "Shortcut|[$(shortcut_state)]  type '$(shortcut_name)' in a new shell" "Back"
+        info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"
+        menu "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             Shortcut) shortcut_toggle ;;
             Back)     return 0 ;;

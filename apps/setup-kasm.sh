@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh?$(date +%s))"
-# Name: Kasm
+# Name: Kasm Workspaces
 # Purpose: Installs Kasm Workspaces.
 # =============================================================================
 # Usage:
@@ -11,11 +11,11 @@
 #   setup-kasm watchdog            Check the gateways once (what the watchdog timer runs)
 #
 # Stored on this machine (root only, mode 600):
+#   /etc/setup-kasm/logins         Admin and user passwords set at install
 #   /etc/setup-kasm/watchdog.env   Component Registration Token for the watchdog
 #   /etc/homelab/mail.env          Alert email settings (shared with setup-backup.sh)
 #
 # Defaults:
-#   Password                                                    (default: password)
 #   KASM_VERSION             Target version, or "latest"        (default: latest)
 #   KASM_SWAP_GB             Swap size in GB                    (default: 4)
 #   KASM_PORT                Web UI port                        (default: 443)
@@ -311,11 +311,11 @@ KASM_PORT="${KASM_PORT:-443}"
 SKIP_QEMU_AGENT="${SKIP_QEMU_AGENT:-false}"
 SKIP_PERSISTENT="${SKIP_PERSISTENT:-false}"
 FORCE="${FORCE:-false}"
-DEFAULT_PASS="password"
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh"
 KASM_APP_DIR="${KASM_APP_DIR:-/opt/kasm/current/conf/app}"
 WD_CONF_DIR="${WD_CONF_DIR:-/etc/setup-kasm}"
 WD_CONF="$WD_CONF_DIR/watchdog.env"
+LOGINS="$WD_CONF_DIR/logins"
 WD_STATE_DIR="${WD_STATE_DIR:-/var/lib/setup-kasm}"
 MAIL_CONF="${MAIL_CONF:-/etc/homelab/mail.env}"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
@@ -353,6 +353,30 @@ askyn(){ # askyn "prompt"  -> exit 0 if yes
     read -rp "$p [y/N]: " in || in=""
   fi
   [[ "$in" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+# --- Logins ------------------------------------------------------------------
+# Letters and digits only: Kasm's installer hashes the password unquoted.
+gen_pass(){ head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-20; }
+login_get(){ ( load_env "$LOGINS"; printf '%s' "${!1:-}" ); }
+pw_state(){ # pw_state <username> <password> -> same | changed | unknown (Kasm's sha256 of password + salt)
+  local row="" salt="" hash=""
+  command -v docker >/dev/null 2>&1 || { echo unknown; return 0; }
+  row="$(docker exec kasm_db psql -U kasmapp -d kasm -tA -F ' ' \
+    -c "SELECT salt, pw_hash FROM users WHERE username='$1'" 2>/dev/null || true)"
+  read -r salt hash <<<"$row" || true
+  [[ -n "$salt" && -n "$hash" ]] || { echo unknown; return 0; }
+  if [[ "$(printf '%s%s' "$2" "$salt" | sha256sum | cut -c-64)" == "$hash" ]]; then echo same; else echo changed; fi
+}
+login_lines(){ # login_lines <label> <username> <saved password>; the password only on a terminal, never into a log
+  local shown
+  if [[ -n "$3" ]]; then
+    if [[ "$(pw_state "$2" "$3")" == changed ]]; then shown="changed in Kasm since install"
+    elif [[ -t 1 ]]; then shown="$3"
+    else shown="in $LOGINS"; fi
+  elif [[ "$(pw_state "$2" password)" == same ]]; then shown="password   (old default: change it in Admin > Users)"
+  else shown="as set in Kasm"; fi
+  printf '  %-13s %s\n  %-13s %s\n' "$1" "$2" "Password" "$shown"
 }
 
 # --- Version resolution ------------------------------------------------------
@@ -566,30 +590,6 @@ wd_turn_on(){
   wd_enable
 }
 
-wd_menu(){ # returns 1 on Back
-  banner "Token Watchdog"
-  load_env "$MAIL_CONF"
-  if wd_on; then
-    ok "On: checks every 10 minutes, alerts $(mail_ready && printf 'to %s' "$ALERT_TO" || printf 'not emailed')"
-    menu "Check now" "Change token|after you regenerate it in Kasm" "Change alert email" "Test email" "Turn off" "Back"
-    case "$CHOICE" in
-      "Check now")          wd_check ;;
-      "Change token")       wd_save_token || true ;;
-      "Change alert email") setup_mail ;;
-      "Test email")         if mail_ready; then mail_test; else setup_mail; fi ;;
-      "Turn off")           wd_disable ;;
-      "Back")               return 1 ;;
-    esac
-  else
-    info "Off"
-    menu "Turn on|re-register the RDP gateways when their token expires" "Back"
-    case "$CHOICE" in
-      "Turn on") wd_turn_on ;;
-      "Back")    return 1 ;;
-    esac
-  fi
-}
-
 # --- Uninstall ---------------------------------------------------------------
 uninstall_kasm(){
   local HAVE_DOCKER=false
@@ -612,11 +612,11 @@ uninstall_kasm(){
 
   echo ""
 
-  if [[ -f "$UNIT_DIR/$WD_UNIT.timer" || -d "$WD_CONF_DIR" ]]; then
+  if [[ -f "$UNIT_DIR/$WD_UNIT.timer" || -f "$WD_CONF" ]]; then
     wd_disable
-    rm -rf "${WD_CONF_DIR:?}" "${WD_STATE_DIR:?}"
     ok "Token watchdog removed (alert email settings kept: $MAIL_CONF)."
   fi
+  rm -rf "${WD_CONF_DIR:?}" "${WD_STATE_DIR:?}"
 
   # Stop services
   if [[ -x /opt/kasm/current/bin/stop ]]; then
@@ -724,9 +724,9 @@ show_guide(){
   echo ""
   echo "  Web UI        https://${ip}:${port}"
   echo ""
-  echo "  Admin login   admin@kasm.local"
-  echo "  User login    user@kasm.local"
-  echo "  Password      ${DEFAULT_PASS}   (default; change it if you haven't)"
+  login_lines "Admin login" admin@kasm.local "$(login_get KASM_ADMIN_PASSWORD)"
+  echo ""
+  login_lines "User login" user@kasm.local "$(login_get KASM_USER_PASSWORD)"
   echo ""
   echo "  A self-signed certificate warning is expected."
   echo ""
@@ -735,9 +735,9 @@ show_guide(){
   echo "  1. Open https://${ip}:${port} in your browser."
   echo "     Accept the self-signed certificate warning."
   echo ""
-  echo "  2. Log in as admin@kasm.local with password: ${DEFAULT_PASS}"
+  echo "  2. Log in as admin@kasm.local with the password above."
   echo ""
-  echo "  3. CHANGE BOTH PASSWORDS IMMEDIATELY."
+  echo "  3. To change a password:"
   echo "     Admin > Users > select user > edit > update password."
   echo ""
   banner "Persistent Profiles Setup Guide"
@@ -775,7 +775,7 @@ show_guide(){
   echo "    Profiles    /data/kasm-profiles/"
   echo "    Shared      /data/kasm-shared/"
   echo ""
-  banner "Token Watchdog"
+  banner "Token watchdog"
   echo ""
   echo "  Kasm's RDP gateways renew their own login token. If that fails,"
   echo "  they restart every few minutes and RDP stops working."
@@ -790,203 +790,245 @@ show_guide(){
   echo ""
 }
 
-# --- Determine action --------------------------------------------------------
-ACTION="${1:-}"
-
-MODE="install"
-EXISTING_VERSION=""
-if [[ -d /opt/kasm/current ]]; then
+# --- Install state -----------------------------------------------------------
+# MODE: "upgrade" when Kasm is installed (an install over it would reset its logins), else "install".
+detect_install(){
+  MODE="install"; EXISTING_VERSION=""
+  if [[ -d /opt/kasm/current ]]; then
     EXISTING_VERSION=$(readlink -f /opt/kasm/current | grep -oP '\d+\.\d+\.\d+' || true)
     MODE="upgrade"
-fi
+  fi
+}
 
-# These actions never resolve a version / touch the network.
-case "$ACTION" in
-    uninstall)      uninstall_kasm; exit 0 ;;
-    guide)          show_guide; exit 0 ;;
-    watchdog)       wd_check; exit 0 ;;
-    help|-h|--help) echo "Usage: setup-kasm.sh [install|upgrade|uninstall|guide|watchdog]"; exit 0 ;;
-    install)        MODE="install" ;;
-    upgrade)        MODE="upgrade" ;;
-    "")             : ;;  # interactive / automated default handled below
-    *)              fail "Unknown action '$ACTION' (try: install|upgrade|uninstall|guide|watchdog)" ;;
-esac
+# --- Install or update ------------------------------------------------------
+do_install(){
+  local admin_pw="" user_pw="" rc=0 f
+  if [[ "$MODE" == "upgrade" ]]; then banner "Kasm Workspaces > Update"; else banner "Kasm Workspaces > Install"; fi
+  resolve_target
 
-# Interactive menu (only when a real terminal is present). Never auto-installs:
-# a fresh box asks first. Non-interactive runs fall through to the default MODE.
+  # Existing install already on the target version -> nothing to do.
+  if [[ -d /opt/kasm/current && "$EXISTING_VERSION" == "$KASM_VERSION" ]]; then
+      ok "Kasm ${KASM_VERSION} is already installed (latest). Nothing to do."
+      return 0
+  fi
+
+  if [[ "$MODE" == "upgrade" ]]; then
+      info "Updating Kasm ${EXISTING_VERSION} -> ${KASM_VERSION}"
+  else
+      info "Installing Kasm ${KASM_VERSION}"
+  fi
+
+  # --- System update ---------------------------------------------------------
+  info "Updating system packages..."
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get upgrade -y -qq
+  ok "System packages updated."
+
+  # --- Prerequisites ---------------------------------------------------------
+  info "Installing prerequisites..."
+  apt-get install -y -qq curl wget apt-transport-https ca-certificates > /dev/null 2>&1
+  ok "Prerequisites installed."
+
+  # QEMU Guest Agent (install only)
+  if [[ "$MODE" == "install" && "${SKIP_QEMU_AGENT}" != "true" ]]; then
+      info "Installing QEMU guest agent..."
+      apt-get install -y -qq qemu-guest-agent > /dev/null 2>&1
+      systemctl enable --now qemu-guest-agent 2>/dev/null || true
+      ok "QEMU guest agent active."
+  elif [[ "${SKIP_QEMU_AGENT}" == "true" ]]; then
+      warn "Skipping QEMU guest agent."
+  fi
+
+  # Swap (install only)
+  if [[ "$MODE" == "install" ]]; then
+      SWAP_FILE="/mnt/${KASM_SWAP_GB}GiB.swap"
+      if [[ ! -f "${SWAP_FILE}" ]]; then
+          info "Creating ${KASM_SWAP_GB} GB swap file..."
+          fallocate -l "${KASM_SWAP_GB}g" "${SWAP_FILE}"
+          chmod 600 "${SWAP_FILE}"
+          mkswap "${SWAP_FILE}"
+          swapon "${SWAP_FILE}"
+          grep -q "${SWAP_FILE}" /etc/fstab || echo "${SWAP_FILE} none swap sw 0 0" >> /etc/fstab
+          ok "Swap configured (${KASM_SWAP_GB} GB, persistent)."
+      else
+          warn "Swap file already exists at ${SWAP_FILE} - skipping."
+      fi
+  fi
+
+  # --- Download --------------------------------------------------------------
+  info "Downloading Kasm Workspaces v${KASM_VERSION}..."
+  cd /tmp
+  if [[ -f "${KASM_TARBALL}" ]]; then
+      warn "Tarball already present in /tmp - reusing."
+  else
+      curl -fSL -O "${KASM_URL}" || fail "Download failed. Check KASM_VERSION or network connectivity."
+  fi
+  ok "Download complete."
+
+  # --- Extract ---------------------------------------------------------------
+  info "Extracting..."
+  tar -xf "${KASM_TARBALL}"
+  ok "Extracted."
+
+  # --- Install or Upgrade ----------------------------------------------------
+  if [[ "$MODE" == "upgrade" ]]; then
+
+      info "Backing up database before upgrade..."
+      mkdir -p /opt/kasm/backups
+      chown -R 70:70 /opt/kasm/backups
+
+      BACKUP_FILE="/opt/kasm/backups/kasm_db_backup_pre_${KASM_VERSION}.tar"
+      bash /opt/kasm/current/bin/utils/db_backup -f "${BACKUP_FILE}" -p /opt/kasm/current/ \
+          && ok "Database backed up to ${BACKUP_FILE}." \
+          || warn "Database backup failed. Consider a VM snapshot as fallback."
+
+      info "Running upgrade (this may take several minutes)..."
+      echo ""
+      bash kasm_release/upgrade.sh -L "${KASM_PORT}" || fail "Upgrade failed. Check /tmp for kasm_upgrade_*.log."
+      echo ""
+      ok "Upgraded from ${EXISTING_VERSION} to ${KASM_VERSION}."
+
+  else
+
+      admin_pw="$(gen_pass)"; user_pw="$(gen_pass)"
+      [[ ${#admin_pw} -ge 16 && ${#user_pw} -ge 16 ]] || fail "Could not generate the login passwords."
+      write_env "$LOGINS" "KASM_ADMIN_PASSWORD=$admin_pw" "KASM_USER_PASSWORD=$user_pw"
+      ok "Login passwords generated, saved to $LOGINS (root only)"
+
+      info "Running installer (this may take several minutes)..."
+      echo ""
+      local args=(-L "${KASM_PORT}" -e --admin-password "$admin_pw" --user-password "$user_pw")
+      # Kasm's installer prints the passwords at the end: keep them out of a caller's log
+      if [[ -t 1 ]]; then
+          bash kasm_release/install.sh "${args[@]}" || rc=$?
+      else
+          bash kasm_release/install.sh "${args[@]}" 2>&1 | sed -u 's/\(password: \).*/\1<hidden>/' || rc=$?
+      fi
+      # Its own log (cwd) holds them too: delete it, or blank them when it is needed to debug
+      for f in /tmp/kasm_install_*.log; do
+          [[ -f "$f" ]] || continue
+          if (( rc == 0 )); then rm -f "$f"; else sed -i 's/\(password: \).*/\1<removed>/' "$f"; fi
+      done
+      (( rc == 0 )) || fail "Installer failed. Its log: /tmp/kasm_install_*.log"
+      echo ""
+      ok "Kasm Workspaces ${KASM_VERSION} installed."
+  fi
+
+  # --- Docker group ----------------------------------------------------------
+  # Kasm's installer sets up Docker. Add the invoking user to the docker group
+  # so they can run docker commands without sudo.
+  if [[ "$MODE" == "install" ]]; then
+      REAL_USER="${SUDO_USER:-root}"
+      if getent group docker > /dev/null 2>&1; then
+          usermod -aG docker "${REAL_USER}" 2>/dev/null || true
+          ok "'${REAL_USER}' added to the docker group (takes effect at next login)"
+      fi
+  fi
+
+  # --- Persistent storage ----------------------------------------------------
+  if [[ "${SKIP_PERSISTENT}" != "true" ]]; then
+      info "Ensuring persistent storage directories exist..."
+      mkdir -p /data/kasm-profiles
+      chown -R 1000:1000 /data/kasm-profiles
+      mkdir -p /data/kasm-shared
+      chown -R 1000:1000 /data/kasm-shared
+      ok "Persistent storage ready."
+  fi
+
+  # --- Cleanup ---------------------------------------------------------------
+  info "Cleaning up /tmp..."
+  rm -rf /tmp/kasm_release /tmp/"${KASM_TARBALL}"
+  ok "Cleanup done."
+
+  # --- Token watchdog --------------------------------------------------------
+  if [[ -n "${KASM_REGISTRATION_TOKEN:-}" ]]; then
+      wd_save_token "$KASM_REGISTRATION_TOKEN" && wd_enable
+  elif ! wd_on; then
+      info "Tip: Token watchdog fixes an expired gateway token by itself"
+  fi
+
+  # --- Summary ---------------------------------------------------------------
+  echo ""
+  if [[ "$MODE" == "upgrade" ]]; then
+      SERVER_IP=$(hostname -I | awk '{print $1}')
+      banner "Upgrade Complete"
+      echo ""
+      echo "  ${EXISTING_VERSION} -> ${KASM_VERSION}"
+      echo "  Web UI        https://${SERVER_IP}:${KASM_PORT}"
+      echo "  Backup        ${BACKUP_FILE}"
+      echo ""
+      echo "  Log in with your existing credentials."
+      echo "  Check the Workspace Registry for updated images."
+      echo ""
+      echo "  Tip: run this again and choose Guide to see setup info."
+      echo ""
+  else
+      banner "Install Complete"
+      show_guide
+  fi
+}
+
+# --- Menu --------------------------------------------------------------------
+wd_menu(){
+  while true; do
+    banner "Kasm Workspaces > Token watchdog"
+    load_env "$MAIL_CONF"
+    if wd_on; then
+      ok "On: checks every 10 minutes, alerts $(mail_ready && printf 'to %s' "$ALERT_TO" || printf 'not emailed')"
+      menu "Check now" "Change token" "Change alert email" "Test email" "Turn off" "Back"
+      case "$CHOICE" in
+        "Check now")          wd_check ;;
+        "Change token")       wd_save_token || true ;;
+        "Change alert email") setup_mail ;;
+        "Test email")         if mail_ready; then mail_test; else setup_mail; fi ;;
+        "Turn off")           wd_disable ;;
+        "Back")               return 0 ;;
+      esac
+    else
+      info "Off: when on, it re-registers RDP gateways whose token expired"
+      menu "Turn on" "Back"
+      case "$CHOICE" in
+        "Turn on") wd_turn_on ;;
+        "Back")    return 0 ;;
+      esac
+    fi
+  done
+}
+
+# Never auto-installs: a fresh box asks first.
 main_menu(){
+  while true; do
+    detect_install
     banner "Kasm Workspaces"
     if [[ -d /opt/kasm/current ]]; then
-        ok "Kasm ${EXISTING_VERSION:-unknown} installed, token watchdog $(wd_state)"
-        menu "Update|to the latest version" \
-             "Token watchdog|re-registers the RDP gateways when their token expires" \
-             "Guide|login, getting started, persistent profiles" "Uninstall"
-        case "$CHOICE" in
-            "Update")         MODE="upgrade" ;;
-            "Token watchdog") if wd_menu; then exit 0; else main_menu; fi ;;
-            "Guide")          show_guide; exit 0 ;;
-            "Uninstall")      uninstall_kasm; exit 0 ;;
-        esac
+      ok "Kasm ${EXISTING_VERSION:-unknown} installed, token watchdog $(wd_state)"
+      menu "Update" "Token watchdog" "Guide" "Uninstall"
+      case "$CHOICE" in
+        "Update")         MODE="upgrade"; do_install ;;
+        "Token watchdog") wd_menu ;;
+        "Guide")          show_guide ;;
+        "Uninstall")      uninstall_kasm ;;
+      esac
     else
-        info "Not installed"
-        menu "Install|the latest version" "Guide|login, getting started, persistent profiles"
-        case "$CHOICE" in
-            "Install") MODE="install" ;;
-            "Guide")   show_guide; exit 0 ;;
-        esac
+      info "Not installed"
+      menu "Install" "Guide"
+      case "$CHOICE" in
+        "Install") MODE="install"; do_install ;;
+        "Guide")   show_guide ;;
+      esac
     fi
+  done
 }
-if [[ -z "$ACTION" ]] && have_tty; then main_menu; fi
 
-# We are installing or upgrading -> resolve the target version now.
-resolve_target
-
-# Existing install already on the target version -> nothing to do.
-if [[ -d /opt/kasm/current && "$EXISTING_VERSION" == "$KASM_VERSION" ]]; then
-    ok "Kasm ${KASM_VERSION} is already installed (latest). Nothing to do."
-    exit 0
-fi
-
-if [[ "$MODE" == "upgrade" ]]; then
-    banner "Kasm Workspaces - Upgrade ${EXISTING_VERSION} -> ${KASM_VERSION}"
-else
-    banner "Kasm Workspaces ${KASM_VERSION} - Fresh Install"
-fi
-
-# --- System update -----------------------------------------------------------
-info "Updating system packages..."
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get upgrade -y -qq
-ok "System packages updated."
-
-# --- Prerequisites -----------------------------------------------------------
-info "Installing prerequisites..."
-apt-get install -y -qq curl wget apt-transport-https ca-certificates > /dev/null 2>&1
-ok "Prerequisites installed."
-
-# QEMU Guest Agent (install only)
-if [[ "$MODE" == "install" && "${SKIP_QEMU_AGENT}" != "true" ]]; then
-    info "Installing QEMU guest agent..."
-    apt-get install -y -qq qemu-guest-agent > /dev/null 2>&1
-    systemctl enable --now qemu-guest-agent 2>/dev/null || true
-    ok "QEMU guest agent active."
-elif [[ "${SKIP_QEMU_AGENT}" == "true" ]]; then
-    warn "Skipping QEMU guest agent."
-fi
-
-# Swap (install only)
-if [[ "$MODE" == "install" ]]; then
-    SWAP_FILE="/mnt/${KASM_SWAP_GB}GiB.swap"
-    if [[ ! -f "${SWAP_FILE}" ]]; then
-        info "Creating ${KASM_SWAP_GB} GB swap file..."
-        fallocate -l "${KASM_SWAP_GB}g" "${SWAP_FILE}"
-        chmod 600 "${SWAP_FILE}"
-        mkswap "${SWAP_FILE}"
-        swapon "${SWAP_FILE}"
-        grep -q "${SWAP_FILE}" /etc/fstab || echo "${SWAP_FILE} none swap sw 0 0" >> /etc/fstab
-        ok "Swap configured (${KASM_SWAP_GB} GB, persistent)."
-    else
-        warn "Swap file already exists at ${SWAP_FILE} - skipping."
-    fi
-fi
-
-# --- Download ----------------------------------------------------------------
-info "Downloading Kasm Workspaces v${KASM_VERSION}..."
-cd /tmp
-if [[ -f "${KASM_TARBALL}" ]]; then
-    warn "Tarball already present in /tmp - reusing."
-else
-    curl -fSL -O "${KASM_URL}" || fail "Download failed. Check KASM_VERSION or network connectivity."
-fi
-ok "Download complete."
-
-# --- Extract -----------------------------------------------------------------
-info "Extracting..."
-tar -xf "${KASM_TARBALL}"
-ok "Extracted."
-
-# --- Install or Upgrade ------------------------------------------------------
-if [[ "$MODE" == "upgrade" ]]; then
-
-    info "Backing up database before upgrade..."
-    mkdir -p /opt/kasm/backups
-    chown -R 70:70 /opt/kasm/backups
-
-    BACKUP_FILE="/opt/kasm/backups/kasm_db_backup_pre_${KASM_VERSION}.tar"
-    bash /opt/kasm/current/bin/utils/db_backup -f "${BACKUP_FILE}" -p /opt/kasm/current/ \
-        && ok "Database backed up to ${BACKUP_FILE}." \
-        || warn "Database backup failed. Consider a VM snapshot as fallback."
-
-    info "Running upgrade (this may take several minutes)..."
-    echo ""
-    bash kasm_release/upgrade.sh -L "${KASM_PORT}" || fail "Upgrade failed. Check /tmp for kasm_upgrade_*.log."
-    echo ""
-    ok "Upgraded from ${EXISTING_VERSION} to ${KASM_VERSION}."
-
-else
-
-    info "Running installer (this may take several minutes)..."
-    echo ""
-    bash kasm_release/install.sh \
-        -L "${KASM_PORT}" \
-        -e \
-        --admin-password "${DEFAULT_PASS}" \
-        --user-password "${DEFAULT_PASS}" \
-        || fail "Installer failed."
-    echo ""
-    ok "Kasm Workspaces ${KASM_VERSION} installed."
-fi
-
-# --- Docker group ------------------------------------------------------------
-# Kasm's installer sets up Docker. Add the invoking user to the docker group
-# so they can run docker commands without sudo.
-if [[ "$MODE" == "install" ]]; then
-    REAL_USER="${SUDO_USER:-root}"
-    if getent group docker > /dev/null 2>&1; then
-        usermod -aG docker "${REAL_USER}" 2>/dev/null || true
-        ok "'${REAL_USER}' added to the docker group (takes effect at next login)"
-    fi
-fi
-
-# --- Persistent storage ------------------------------------------------------
-if [[ "${SKIP_PERSISTENT}" != "true" ]]; then
-    info "Ensuring persistent storage directories exist..."
-    mkdir -p /data/kasm-profiles
-    chown -R 1000:1000 /data/kasm-profiles
-    mkdir -p /data/kasm-shared
-    chown -R 1000:1000 /data/kasm-shared
-    ok "Persistent storage ready."
-fi
-
-# --- Cleanup -----------------------------------------------------------------
-info "Cleaning up /tmp..."
-rm -rf /tmp/kasm_release /tmp/"${KASM_TARBALL}"
-ok "Cleanup done."
-
-# --- Token watchdog ----------------------------------------------------------
-if [[ -n "${KASM_REGISTRATION_TOKEN:-}" ]]; then
-    wd_save_token "$KASM_REGISTRATION_TOKEN" && wd_enable
-elif ! wd_on; then
-    info "Tip: Token watchdog fixes an expired gateway token by itself"
-fi
-
-# --- Summary -----------------------------------------------------------------
-echo ""
-if [[ "$MODE" == "upgrade" ]]; then
-    SERVER_IP=$(hostname -I | awk '{print $1}')
-    banner "Upgrade Complete"
-    echo ""
-    echo "  ${EXISTING_VERSION} -> ${KASM_VERSION}"
-    echo "  Web UI        https://${SERVER_IP}:${KASM_PORT}"
-    echo "  Backup        ${BACKUP_FILE}"
-    echo ""
-    echo "  Log in with your existing credentials."
-    echo "  Check the Workspace Registry for updated images."
-    echo ""
-    echo "  Tip: re-run this script and choose 'Guide' to see setup info."
-    echo ""
-else
-    banner "Install Complete"
-    show_guide
-fi
+# --- Main --------------------------------------------------------------------
+detect_install
+case "${1:-}" in
+  uninstall)      uninstall_kasm ;;
+  guide)          show_guide ;;
+  watchdog)       wd_check ;;
+  help|-h|--help) echo "Usage: setup-kasm.sh [install|upgrade|uninstall|guide|watchdog]" ;;
+  install|upgrade) do_install ;;
+  "")             if have_tty; then main_menu; else do_install; fi ;;
+  *)              fail "Unknown action '$1' (try: install|upgrade|uninstall|guide|watchdog)" ;;
+esac
