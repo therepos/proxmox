@@ -819,12 +819,16 @@ server_repair() {
     server_autofix_on
 }
 
+CHECK_ON=(); CHECK_DONE=0; PICKED=()
 # check_list <title> <status> <name|detail>...: a checklist a page at a time (key or Space turns a row on or off,
-# Enter is Done); PICKED gets the names turned on, empty after Back
+# Enter is Done); PICKED gets the names turned on, CHECK_DONE is 0 after Back. CHECK_ON=(names) on the line
+# before starts those rows on and lets Done leave every row off.
+# shellcheck disable=SC2034  # CHECK_DONE is for callers that need it
 check_list(){
-  local title="$1" hint="$2" per page=0 pages o a d v note=""; shift 2
+  local title="$1" hint="$2" per page=0 pages o a d v note="" preset=${#CHECK_ON[@]}; shift 2
   local rows=("$@") opts=() on=(); local -A sel=()
-  PICKED=()
+  for a in "${CHECK_ON[@]}"; do sel[$a]=1; done
+  CHECK_ON=(); PICKED=(); CHECK_DONE=0
   per=$(menu_per 5); pages=$(( (${#rows[@]} + per - 1) / per ))
   while true; do
     on=(); for o in "${rows[@]}"; do a="${o%%|*}"; (( ${sel[$a]:-0} )) && on+=("$a"); done
@@ -850,7 +854,7 @@ check_list(){
       "More") page=$((page + 1)) ;;
       "All")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
       "None") sel=() ;;
-      "Done") if (( ${#on[@]} )); then PICKED=("${on[@]}"); return 0; fi
+      "Done") if (( ${#on[@]} || preset )); then PICKED=("${on[@]}"); CHECK_DONE=1; return 0; fi
               note="Nothing is on. Turn one on, or choose Back"; unset '_MENU_LAST[$title]' ;;
       "__RANGE__")                            # Shift+arrows: all on, or all off when all were on
         v=0
