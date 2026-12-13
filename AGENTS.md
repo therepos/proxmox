@@ -314,6 +314,10 @@ It also installs `apps/hermes-tasks.py` as `/opt/data/bin/hermes-tasks` (the own
 sign-in) and runs `hermes-tasks install`, which writes the `task` plugin (`/task add|list|done`, private chats only, no model)
 and the `google-tasks-add` skill, and enables the plugin.
 
+Hermes chat commands (`/task`, `/contacts`) answer the bare command with one help layout: `**Usage**:` and one
+`/<cmd> <action> <item>` line, `**List**:` with one `/<cmd> <action>` per line, and `**Reference**:` with
+`Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the three.
+
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
 ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
 owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`, downloaded and rewritten on each

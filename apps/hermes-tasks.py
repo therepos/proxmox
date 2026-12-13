@@ -384,8 +384,9 @@ TOOL = __TOOL__
 TIMEOUT_S = 25
 _TRAIL = ".,!?;:~ \\t"
 _PRIVATE = ("dm", "private", "direct")
-USAGE = ("/task add milk: add a task\\n/task list: show your tasks\\n/task done milk: mark one done\\n"
-         "For a list of several items, paste it as a normal message.")
+USAGE = ("**Usage**:\\n/task <action> <item>\\n\\n"
+         "**List**:\\n/task add\\n/task list\\n/task done\\n\\n"
+         "**Reference**:\\nRefer to [GitHub readme](https://github.com/therepos/proxmox/blob/main/docs/setup-hermes.md#commands) for details.")
 LIST_HINT = ("That's several lines: paste the list as a normal message (without /task) "
              "and I'll sort it into tasks.")
 GROUP_REPLY = "/task works in a private chat with me."

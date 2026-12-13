@@ -2478,7 +2478,7 @@ ANSWERS = ("ok", "okay", "yes", "y", "no", "n", "stop", "cancel", "different", "
 USAGE = ("**Usage**:\n/contacts <action> <contact-name>\n\n"
          "**List**:\n/contacts address\n/contacts phone\n/contacts email\n/contacts birthday\n/contacts show\n"
          "/contacts notes\n/contacts find\n/contacts sync\n/contacts load\n/contacts delete\n\n"
-         "**Reference**:\nRefer to GitHub readme for details.")
+         "**Reference**:\nRefer to [GitHub readme](https://github.com/therepos/proxmox/blob/main/docs/setup-hermes.md#commands) for details.")
 ANSWER_HINT = 'Answer with /contacts and your answer, e.g. "/contacts ok", "/contacts 2" or "/contacts no".'
 GROUP_REPLY = "/contacts works in a private chat with me."
 
