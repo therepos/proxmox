@@ -348,7 +348,7 @@ ensure_host_deps() {
 # --- Where the data lives ----------------------------------------------------
 # The LXC is unprivileged with the default map: its uid N is host uid 100000+N.
 host_uid() { echo $(( 100000 + $(hermes_uid "$1") )); }
-mb() { echo $(( ${1:-0} / 1048576 )); }
+mb() { if [[ "${1:-}" =~ ^[0-9]+$ ]]; then echo $(( $1 / 1048576 )); else echo "?"; fi; }
 
 on_host() { pct exec "$1" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; }
 old_copies() { pct exec "$1" -- sh -c "ls -d ${DATA_DIR}/data.pre-host-* 2>/dev/null" 2>/dev/null || true; }
@@ -449,8 +449,9 @@ move_undo() {
 }
 
 # Count and total size of everything under a folder in the container.
+# printf: print s turns totals over 2 GB into 2.15254e+09, which breaks bash math and the compare.
 tree_sum() {
-    pct exec "$EXISTING_CTID" -- sh -c "cd '$1' && echo \$(find . | wc -l) \$(find . -type f -printf '%s\n' | awk '{s+=\$1} END {print s+0}')"
+    pct exec "$EXISTING_CTID" -- sh -c "cd '$1' && echo \$(find . | wc -l) \$(find . -type f -printf '%s\n' | awk '{s+=\$1} END {printf \"%.0f\\n\", s}')"
 }
 
 # data_move [noask]: 0 moved, 1 failed or refused (nothing changed), 2 cancelled.
