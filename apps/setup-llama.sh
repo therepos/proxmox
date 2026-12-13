@@ -1390,7 +1390,7 @@ model_menu() {
         load_model_choice
         cur="$HF_REPO|$MODEL_FILE_NAME"
         banner "Local LLM > Model"
-        info "Current: ${MODEL_LABEL}  ·  ${MODEL_FILE_NAME}"
+        info "Current: ${MODEL_LABEL}"
         opts=()
         for p in "${PRESETS[@]}"; do
             IFS='|' read -r name repo file label <<< "$p"

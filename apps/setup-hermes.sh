@@ -407,8 +407,8 @@ ensure_host_deps() {
     command -v curl >/dev/null || missing+=(curl)
     command -v jq   >/dev/null || missing+=(jq)
     if (( ${#missing[@]} )); then
-        info "Installing host prerequisites: ${missing[*]}"
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null 2>&1 \
+        steps 0 "$LOG_FILE.steps"
+        step "Installing host prerequisites" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" \
             || fail "Could not install: ${missing[*]}. Install them manually and re-run."
     fi
 }
@@ -1245,7 +1245,8 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     fi
     ok "Google app saved."
     rm -i "$path" </dev/tty || true
-    google_helper_ready "$id" >/dev/null 2>&1 || true
+    steps 0 "$LOG_FILE.steps"
+    step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null && GO_FRESH=1
     hgo "$id" app-sync >/dev/null 2>&1 || true  # a new secret for the same app keeps your own sign-in working
     return 0
 }
@@ -1258,7 +1259,10 @@ google_connect() {
     local id="$EXISTING_CTID" line name st label checks
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $id is not running. Start it with: pct start $id"
-    google_helper_ready "$id" >/dev/null 2>&1 || true
+    if (( ! GO_FRESH )); then
+        steps 0 "$LOG_FILE.steps"
+        step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null && GO_FRESH=1
+    fi
     if ! pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json"; then
         google_app_upload "$id" first || return 0
     else
@@ -2425,6 +2429,7 @@ google_remove() {  # google_remove <names...>
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
 GO_CMDS="contacts task"
+GO_FRESH=0  # 1 once the Google tools were installed in this run
 GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"
 
 # One line per installed item with a checksum of its files: "cmd /contacts <sum>", "skill google-calendar <sum>".
@@ -2447,6 +2452,7 @@ google_refresh() {  # google_refresh <ctid>
         steps 0 "$LOG_FILE.steps"
         # Only the live line shows; the result is the lines below.
         if step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null; then
+            GO_FRESH=1
             after="$(google_installed "$id")"
             for kind in cmd skill; do
                 n="$(grep -c "^$kind " <<<"$after" || true)"
@@ -2539,13 +2545,11 @@ outlook_menu() {
     while true; do
         banner "Outlook"
         local -a accts=() opts=()
-        local a
         if outlook_ready "$EXISTING_CTID"; then
             mapfile -t accts < <(outlook_accounts "$EXISTING_CTID")
             case "${#accts[@]}" in
                 0) info "Not connected. Hermes can read and send Outlook mail for anyone you add" ;;
-                1) ok "Connected: ${accts[0]}" ;;
-                *) a="${accts[*]}"; ok "Connected (${#accts[@]}): ${a// /, }" ;;
+                *) ok "Connected: $(plural "${#accts[@]}" account)" ;;
             esac
         else
             info "Not set up in this Hermes"
