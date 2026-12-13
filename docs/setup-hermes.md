@@ -18,7 +18,8 @@ Hermes Agent
 ├── Google
 │   ├── Connect account
 │   ├── Remove account
-│   └── Consent pages
+│   ├── Consent pages
+│   └── Restart Hermes
 ├── Outlook
 │   └── Connect account
 ├── GitHub
@@ -39,6 +40,8 @@ Hermes Agent
 1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. Opening Google
    or GitHub in the menu also refreshes the hermes-google or hermes-github tool. Update also removes the old
    nightly GitHub backup that earlier versions set up.
+   Opening Google also installs the latest `/contacts` and `/task` commands. When they changed, its Restart
+   Hermes loads them.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
    and a fallback model Hermes switches to when the main one fails.
 3. **Dashboard:** a web page on your home network, `http://<host-ip>:9119`, with logs, skills, memory and
