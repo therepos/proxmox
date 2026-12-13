@@ -8,9 +8,13 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 ## Layout
 
 - Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`), plus `apps/`, `scripts/`, `docs/`, `.github/`.
-- `docs/`: one readme per setup script, `<setup-name>.md` (README style: Usage, a Setup tree
-  (the menu), an App tree (where things live); notes as numbered points under each tree, never beside it,
-  each opening with its label in bold, `**Backups:**`), linked from README.md > References.
+- Readmes (README.md and docs/): plain English, no prose paragraphs, only what a user needs to grasp
+  the design. Trees show structure with no comments beside the lines; notes go under each tree as
+  numbered points, each opening with its label in bold (`**Backups:**`).
+- README.md: Usage, Structure (repo tree), Shared blocks (sync-blocks.sh), References, Resources.
+- `docs/`: one readme per setup script, `<setup-name>.md`: Usage, a Setup tree (the menu), an App
+  tree (where things live), linked from README.md > References. It explains only its own app and
+  never mentions other setup scripts.
 - `apps/`, flat. Main scripts, run by users and listed on the script page: `setup-<app>.sh` (menu-driven
   installer, run as root on the PVE host; docker-related ones such as `setup-portainer.sh` run on the Docker VM)
   and `report-<subject>.sh`. Supporting scripts, run only by a main script: `<app>-<whatitdoes>.sh`
