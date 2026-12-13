@@ -306,8 +306,9 @@ something only with `--yes CODE` from their preview, and only while the preview 
 mail by the person's saved rules (`<name>.rules`; first match wins, or `"match": "all"` to add up labels with
 `stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
 mail stays in the inbox);
-approved rules are the one standing yes: `organize --yes` without a code, for the scheduled job. The Google menu refreshes the helper and
-skill when it opens, so existing installs get new commands. It also installs `apps/hermes-time.py` as `/opt/data/bin/hermes-time`
+approved rules are the one standing yes: `organize --yes` without a code, for the scheduled job. The Google menu installs the helper and
+skills when it opens only if a part is missing; Google > Update tools and the main Update refresh them (`google_update_tools`)
+and restart Hermes when a command or skill changed, so existing installs get new commands. It also installs `apps/hermes-time.py` as `/opt/data/bin/hermes-time`
 (the owner's words to exact times in Hermes' `timezone` setting, else the system zone; refuses numeric dates like 18/12 and
 times a clock change skips), which hermes-google loads for `calendar list|add|move|delete` (account `you` only; changes take
 `--yes CODE` like Gmail) and for the local dates of `search` and `mail read`; its `google-calendar` skill takes every calendar request.

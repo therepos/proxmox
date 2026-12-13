@@ -1136,6 +1136,9 @@ action_update() {
     sleep 15
     ok "Updated. Memory, skills and scheduled jobs were preserved."
     google_deps "$EXISTING_CTID" || true
+    if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
+        google_update_tools "$EXISTING_CTID" || true
+    fi
 }
 
 action_logs() {
@@ -1269,10 +1272,7 @@ google_connect() {
     local id="$EXISTING_CTID" line name st label checks
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $id is not running. Start it with: pct start $id"
-    if (( ! GO_FRESH )); then
-        steps 0 "$LOG_FILE.steps"
-        step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null && GO_FRESH=1
-    fi
+    (( GO_FRESH )) || google_update_tools "$id" quiet || true
     if ! pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json"; then
         google_app_upload "$id" first || return 0
     else
@@ -2439,7 +2439,8 @@ google_remove() {  # google_remove <names...>
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
 GO_CMDS="gcontacts gtasks"
-GO_FRESH=0  # 1 once the Google tools were installed in this run
+GO_FRESH=0    # 1 once the Google tools were installed in this run
+GO_RESTART=0  # 1 while Hermes still has to load changed commands or skills
 GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"
 
 # One line per installed item with a checksum of its files: "cmd /gcontacts <sum>", "skill google-calendar <sum>".
@@ -2454,30 +2455,50 @@ google_installed() {  # google_installed <ctid>
 
 plural() { if (( $1 == 1 )); then echo "1 $2"; else echo "$1 ${2}s"; fi; }  # plural <n> <word>
 
-# Keep the helper, its skills and the /gcontacts and /gtasks commands current once Google is set up.
-google_refresh() {  # google_refresh <ctid>
-    local id="$1" before after kind n
+# 0 when a part of the Google tools is missing: never installed, or deleted since.
+google_tools_missing() {  # google_tools_missing <ctid>
+    pct exec "$1" -- sh -c "d=${DATA_DIR}/data
+        for t in $GO_TOOLS; do [ -f \$d/bin/\$t ] || exit 0; done
+        for c in $GO_CMDS; do [ -f \$d/plugins/\$c/__init__.py ] || exit 0; done
+        exit 1" 2>/dev/null
+}
+
+# Install the latest Google tools; restart Hermes when commands or skills changed, so it loads them.
+google_update_tools() {  # google_update_tools <ctid> [quiet]; quiet: no line when nothing changed
+    local id="$1" quiet="${2:-}" before after kind n
+    local -a changed=()
+    before="$(google_installed "$id")"
+    steps 0 "$LOG_FILE.steps"
+    step "Updating commands and Google skills" google_helper_ready "$id" >/dev/null || return 1
+    GO_FRESH=1
+    after="$(google_installed "$id")"
+    for kind in cmd skill; do
+        [[ "$(grep "^$kind " <<<"$after" || true)" != "$(grep "^$kind " <<<"$before" || true)" ]] || continue
+        n="$(grep -c "^$kind " <<<"$after" || true)"
+        if [[ "$kind" == cmd ]]; then changed+=("$(plural "$n" command)"); else changed+=("$(plural "$n" "Google skill")"); fi
+    done
+    if (( ${#changed[@]} )); then
+        ok "Updated: ${changed[0]}${changed[1]:+, ${changed[1]}}"
+        GO_RESTART=1
+    elif (( ! GO_RESTART )); then
+        [[ -n "$quiet" ]] || ok "Up to date"
+        return 0
+    fi
+    if step "Restarting Hermes" hermes_restart "$id" >/dev/null; then
+        GO_RESTART=0
+        ok "Hermes restarted"
+    else
+        warn "Hermes did not restart: Google > Update tools tries again"
+    fi
+}
+
+# Opening Google: install the tools only when a part is missing; put back what a rebuilt container loses.
+google_open() {  # google_open <ctid>
+    local id="$1"
     if pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        before="$(google_installed "$id")"
-        steps 0 "$LOG_FILE.steps"
-        # Only the live line shows; the result is the lines below.
-        if step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null; then
-            GO_FRESH=1
-            # The commands' help links to the readme; older installs get link cards off once.
-            pct exec "$id" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$id"
-            after="$(google_installed "$id")"
-            for kind in cmd skill; do
-                n="$(grep -c "^$kind " <<<"$after" || true)"
-                if [[ "$kind" == cmd ]]; then n="$(plural "$n" command)"; else n="$(plural "$n" "Google skill")"; fi
-                if [[ "$(grep "^$kind " <<<"$after" || true)" != "$(grep "^$kind " <<<"$before" || true)" ]]; then
-                    ok "Installed: $n"
-                else
-                    ok "Up to date: $n"
-                fi
-            done
-            [[ "$(grep '^cmd ' <<<"$after" || true)" == "$(grep '^cmd ' <<<"$before" || true)" ]] \
-                || info "Restart Hermes to load new commands"
-        fi
+        if google_tools_missing "$id"; then google_update_tools "$id" quiet || true; fi
+        # The commands' help links to the readme; older installs get link cards off once.
+        pct exec "$id" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$id"
     fi
     # A recreated container loses the pip-installed Google libraries; put them back before checking.
     [[ "$(google_status "$id")" == *AUTHENTICATED* ]] || google_deps "$id" >/dev/null 2>&1 || true
@@ -2522,7 +2543,11 @@ google_menu() {
     local first=1
     while true; do
         banner "Google"
-        if (( first )); then first=0; google_refresh "$EXISTING_CTID"; fi
+        if (( first )); then first=0; google_open "$EXISTING_CTID"; fi
+        local items nc ns
+        items="$(google_installed "$EXISTING_CTID")"
+        nc="$(grep -c '^cmd ' <<<"$items" || true)"; ns="$(grep -c '^skill ' <<<"$items" || true)"
+        if (( nc + ns )); then ok "Commands: ${nc}"; ok "Google skills: ${ns}"; fi
         local st; st="$(google_status "$EXISTING_CTID")"
         local -a who=() others=()
         [[ "$st" == AUTHENTICATED* ]] && who+=("you")
@@ -2538,16 +2563,14 @@ google_menu() {
         else
             info "Google: ${st}"
         fi
-        if (( ${#others[@]} )); then menu "Status" "Connect account" "Remove account" "Consent pages" "Restart Hermes" "Back"
-        else menu "Status" "Connect account" "Consent pages" "Restart Hermes" "Back"; fi
+        if (( ${#others[@]} )); then menu "Status" "Connect account" "Remove account" "Consent pages" "Update tools" "Back"
+        else menu "Status" "Connect account" "Consent pages" "Update tools" "Back"; fi
         case "$CHOICE" in
             Status)            google_status_screen "${who[@]}" ;;
             "Connect account") google_connect ;;
             "Remove account")  google_remove "${others[@]}" ;;
             "Consent pages")   action_consent_pages ;;
-            "Restart Hermes")  steps 0 "$LOG_FILE.steps"
-                               step "Restarting Hermes" hermes_restart "$EXISTING_CTID" >/dev/null \
-                                   && ok "Hermes restarted." ;;
+            "Update tools")    google_update_tools "$EXISTING_CTID" || true ;;
             Back)              return ;;
         esac
     done
