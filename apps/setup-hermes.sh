@@ -794,10 +794,18 @@ set_model() {
 
 # Chats show replies only, and every tool is offered directly: local models mishandle the tool-search step.
 CHAT_DEFAULTS_MARK="${DATA_DIR}/.chat-defaults-1"
+LINK_CARDS_MARK="${DATA_DIR}/.chat-defaults-2"
 chat_defaults() {
     hx "$1" config set display.tool_progress off >/dev/null 2>&1 || true
     hx "$1" config set tools.tool_search.enabled false >/dev/null 2>&1 || true
     pct exec "$1" -- touch "$CHAT_DEFAULTS_MARK" 2>/dev/null || true
+    link_cards_off "$1"
+}
+
+# Telegram links stay clickable, without the preview card under the message.
+link_cards_off() {
+    hx "$1" config set platforms.telegram.extra.disable_link_previews true >/dev/null 2>&1 || true
+    pct exec "$1" -- touch "$LINK_CARDS_MARK" 2>/dev/null || true
 }
 
 enable_telegram_platform() {
@@ -943,7 +951,7 @@ YAML
     if [[ -n "$KEEP_DATA" ]]; then
         # Its settings, model and sign-ins are in the kept data; only the dashboard is new.
         write_dashboard_env "$ctid"
-        pct exec "$ctid" -- touch "$CHAT_DEFAULTS_MARK" 2>/dev/null || true
+        pct exec "$ctid" -- touch "$CHAT_DEFAULTS_MARK" "$LINK_CARDS_MARK" 2>/dev/null || true
         TG_BOTNAME="$(tg_bot_name "$ctid")"
         TG_USERID=$(pct exec "$ctid" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
     else
@@ -1113,6 +1121,7 @@ action_update() {
     ghb_remove "$EXISTING_CTID"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
+    pct exec "$EXISTING_CTID" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
     info "Downloading the latest version..."
     # Docker installs do not support `hermes update`; pull a new image instead.
@@ -1178,7 +1187,7 @@ google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavail
 }
 
 # Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
-# hermes-time (plain phrase -> exact times) and hermes-tasks (Google Tasks, the /task command) come with it.
+# hermes-time (plain phrase -> exact times) and hermes-tasks (Google Tasks, the /gtasks command) come with it.
 GO_HELPER="/opt/data/bin/hermes-google"
 GO_HELPER_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-google.py"
 GO_TOOLS="hermes-time hermes-tasks hermes-google"  # hermes-google last: it loads hermes-time
@@ -1188,7 +1197,7 @@ hgo() {  # hgo <ctid> <hermes-google args...>
 }
 google_others() { hgo "$1" accounts 2>/dev/null | awk '{print $1}' || true; }  # first word = name
 
-# Installs the latest Google tools, their skills and the /task and /contacts commands.
+# Installs the latest Google tools, their skills and the /gtasks and /gcontacts commands.
 google_helper_ready() {
     local id="$1" src t
     for t in $GO_TOOLS; do
@@ -1199,7 +1208,7 @@ google_helper_ready() {
     done
     hgo "$id" install-skill >/dev/null || fail "Could not add the Google skills to Hermes."
     pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python /opt/data/bin/hermes-tasks \
-        install >/dev/null || fail "Could not add the /task command to Hermes."
+        install >/dev/null || fail "Could not add the /gtasks command to Hermes."
 }
 
 # The Google app (OAuth client JSON) every sign-in shares: first time, or after it was deleted / its secret changed.
@@ -2428,11 +2437,11 @@ google_remove() {  # google_remove <names...>
 }
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
-GO_CMDS="contacts task"
+GO_CMDS="gcontacts gtasks"
 GO_FRESH=0  # 1 once the Google tools were installed in this run
 GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"
 
-# One line per installed item with a checksum of its files: "cmd /contacts <sum>", "skill google-calendar <sum>".
+# One line per installed item with a checksum of its files: "cmd /gcontacts <sum>", "skill google-calendar <sum>".
 google_installed() {  # google_installed <ctid>
     pct exec "$1" -- sh -c "d=${DATA_DIR}/data
         for c in $GO_CMDS; do [ -f \$d/plugins/\$c/__init__.py ] \
@@ -2444,7 +2453,7 @@ google_installed() {  # google_installed <ctid>
 
 plural() { if (( $1 == 1 )); then echo "1 $2"; else echo "$1 ${2}s"; fi; }  # plural <n> <word>
 
-# Keep the helper, its skills and the /contacts and /task commands current once Google is set up.
+# Keep the helper, its skills and the /gcontacts and /gtasks commands current once Google is set up.
 google_refresh() {  # google_refresh <ctid>
     local id="$1" before after kind n
     if pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
@@ -2453,6 +2462,8 @@ google_refresh() {  # google_refresh <ctid>
         # Only the live line shows; the result is the lines below.
         if step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null; then
             GO_FRESH=1
+            # The commands' help links to the readme; older installs get link cards off once.
+            pct exec "$id" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$id"
             after="$(google_installed "$id")"
             for kind in cmd skill; do
                 n="$(grep -c "^$kind " <<<"$after" || true)"

@@ -10,7 +10,7 @@ Never prints secrets.
   hermes-google exchange --account N              redirected address on stdin; saves the sign-in
   hermes-google remove   --account N --yes        forget the sign-in (the rules file is kept as a backup)
   hermes-google install-skill                     (re)write the gmail-accounts, google-contacts, google-calendar skills
-                                                  and the /contacts plugin (enables it; restart the gateway after)
+                                                  and the /gcontacts plugin (enables it; restart the gateway after)
   hermes-google count    --account N --query Q    number of messages matching a Gmail search
   hermes-google senders  --account N [--query Q] [--max 500]   top senders (who fills the mailbox)
   hermes-google search   --account N --query Q [--max 25]      id, local date, date, sender, subject per message
@@ -2245,7 +2245,7 @@ description: Use for Google Contacts. Find, sync, load, delete.
 - Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
   list), **show** (one person's full details: address, phones, emails, birthday; notes on request).
   To retire someone the owner says "sync X", then "delete X from primary".
-- The owner's shortcut is `/contacts <action> <name>` (`/contacts address ann tan`). The contacts plugin answers it
+- The owner's shortcut is `/gcontacts <action> <name>` (`/gcontacts address ann tan`). The gcontacts plugin answers it
   before any model sees it, so you only get requests asked for in words.
 
 The tool does everything, including understanding the owner's answers. You only run commands and pass text along.
@@ -2337,8 +2337,8 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Source: `apps/hermes-google.py` in github.com/therepos/proxmox; setup-hermes.sh re-downloads it from `main` and
   reruns `install-skill` whenever the Google menu opens, so local-only edits are reverted. Change it by PR
   (repo AGENTS.md, `scripts/lint.sh --fix --changed origin/main`).
-- `install-skill` writes this skill, gmail-accounts, google-calendar and the `/contacts` plugin
-  (`plugins/contacts`, `PLUGIN_PY`: the owner's words -> one command, no model) from texts in the script, then
+- `install-skill` writes this skill, gmail-accounts, google-calendar and the `/gcontacts` plugin
+  (`plugins/gcontacts`, `PLUGIN_PY`: the owner's words -> one command, no model) from texts in the script, then
   enables the plugin; a gateway restart loads plugin changes. Keep them free of personal data:
   fake names, codes and digits in examples, no email addresses.
 - Don't widen scopes by editing the bundled google-workspace skill; new Google permissions go into hermes-google.
@@ -2437,26 +2437,27 @@ ask the owner to say it another way (like "Fri 18 Dec 3pm").
 """
 
 
-PLUGIN_DIR = os.path.join(DATA, "plugins", "contacts")
-PLUGIN_YAML = """name: contacts
+PLUGIN_DIR = os.path.join(DATA, "plugins", "gcontacts")
+OLD_PLUGIN = "contacts"  # the command's name before /gcontacts
+PLUGIN_YAML = """name: gcontacts
 version: 1.0.0
-description: "/contacts command: Google Contacts through hermes-google (no model)."
+description: "/gcontacts command: Google Contacts through hermes-google (no model)."
 author: therepos/proxmox (hermes-google install-skill)
 """
-PLUGIN_PY = r'''"""contacts: the /contacts command, answered by hermes-google with no model in between.
+PLUGIN_PY = r'''"""gcontacts: the /gcontacts command, answered by hermes-google with no model in between.
 
 Written by `hermes-google install-skill` (apps/hermes-google.py in therepos/proxmox); local edits are overwritten.
 The reply is exactly what hermes-google printed, so nothing can be summarised, reworded or invented.
-    /contacts address|phone|email|birthday <name>   -> contacts-show --field ...  (one detail per match)
-    /contacts show <name> / notes <name>            -> contacts-show [--notes]   (the full card / the notes)
-    /contacts find <name>                           -> contacts-find             (short masked list)
+    /gcontacts address|phone|email|birthday <name>   -> contacts-show --field ...  (one detail per match)
+    /gcontacts show <name> / notes <name>            -> contacts-show [--notes]   (the full card / the notes)
+    /gcontacts find <name>                           -> contacts-find             (short masked list)
     ... in primary | in secondary                   -> only that account (default: both)
-    /contacts sync <name> | sync all                -> contacts-sync / contacts-sync-all  (preview)
-    /contacts load <name>                           -> contacts-load             (preview)
-    /contacts delete <name> [from primary|secondary]-> contacts-delete           (preview)
-    /contacts ok | no | 2 | different person | no tag -> contacts-reply           (answers the last question)
-    /contacts, an unknown action, or an action without a name -> the usage reply (nothing changes)
-/contacts works in private chats only; the gateway already decides who may talk to Hermes.
+    /gcontacts sync <name> | sync all                -> contacts-sync / contacts-sync-all  (preview)
+    /gcontacts load <name>                           -> contacts-load             (preview)
+    /gcontacts delete <name> [from primary|secondary]-> contacts-delete           (preview)
+    /gcontacts ok | no | 2 | different person | no tag -> contacts-reply           (answers the last question)
+    /gcontacts, an unknown action, or an action without a name -> the usage reply (nothing changes)
+/gcontacts works in private chats only; the gateway already decides who may talk to Hermes.
 """
 from __future__ import annotations
 
@@ -2475,12 +2476,12 @@ _TRAIL = ".,!?;:~ \t"
 _PRIVATE = ("dm", "private", "direct")
 FIELDS = ("address", "phone", "email", "birthday")
 ANSWERS = ("ok", "okay", "yes", "y", "no", "n", "stop", "cancel", "different", "new", "none")
-USAGE = ("**Usage**:\n/contacts <action> <contact-name>\n\n"
-         "**List**:\n/contacts address\n/contacts phone\n/contacts email\n/contacts birthday\n/contacts show\n"
-         "/contacts notes\n/contacts find\n/contacts sync\n/contacts load\n/contacts delete\n\n"
+USAGE = ("📖 **Command /gcontacts**\n\n**Usage**:\n/gcontacts <action> <contact-name>\n\n"
+         "**List**:\n/gcontacts address\n/gcontacts phone\n/gcontacts email\n/gcontacts birthday\n/gcontacts show\n"
+         "/gcontacts notes\n/gcontacts find\n/gcontacts sync\n/gcontacts load\n/gcontacts delete\n\n"
          "**Reference**:\nRefer to [GitHub readme](https://github.com/therepos/proxmox/blob/main/docs/setup-hermes.md#commands) for details.")
-ANSWER_HINT = 'Answer with /contacts and your answer, e.g. "/contacts ok", "/contacts 2" or "/contacts no".'
-GROUP_REPLY = "/contacts works in a private chat with me."
+ANSWER_HINT = 'Answer with /gcontacts and your answer, e.g. "/gcontacts ok", "/gcontacts 2" or "/gcontacts no".'
+GROUP_REPLY = "/gcontacts works in a private chat with me."
 
 
 def _tool():
@@ -2495,7 +2496,7 @@ def _split_account(name: str, words: tuple):
 
 
 def _route(rest: str):
-    """("run", args) or ("reply", text) for the text after /contacts."""
+    """("run", args) or ("reply", text) for the text after /gcontacts."""
     rest = " ".join((rest or "").split()).rstrip(_TRAIL)
     if not rest:
         return ("reply", USAGE)
@@ -2504,11 +2505,11 @@ def _route(rest: str):
     if action in ANSWERS or action.isdigit():
         return ("run", ["contacts-reply", "--text", rest])
     if action in FIELDS + ("show", "notes", "find", "sync", "load", "delete") and not name:
-        return ("reply", f'Say who, e.g. "/contacts {action} ann tan".')
+        return ("reply", f'Say who, e.g. "/gcontacts {action} ann tan".')
     if action in FIELDS + ("show", "notes", "find"):
         name, acct = _split_account(name, ("in",))
         if not name:
-            return ("reply", f'Say who, e.g. "/contacts {action} ann tan".')
+            return ("reply", f'Say who, e.g. "/gcontacts {action} ann tan".')
         args = ["contacts-find" if action == "find" else "contacts-show"]
         for a in ([acct] if acct else ACCOUNTS):
             args += ["--account", a]
@@ -2527,7 +2528,7 @@ def _route(rest: str):
     if action == "delete":
         name, acct = _split_account(name, ("from", "in"))
         if not name:
-            return ("reply", 'Say who, e.g. "/contacts delete ann tan from primary".')
+            return ("reply", 'Say who, e.g. "/gcontacts delete ann tan from primary".')
         return ("run", ["contacts-delete", "--pair", "primary,secondary"]
                 + (["--account", acct] if acct else []) + ["--query", name])
     return ("reply", f'Not sure what to do with "{rest}". Start with one of these:\n' + USAGE)
@@ -2564,7 +2565,7 @@ async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
                 pass
             return "Google Contacts is slow right now; try again."
     except Exception:
-        logger.warning("/contacts failed", exc_info=True)
+        logger.warning("/gcontacts failed", exc_info=True)
         return "Couldn't run Google Contacts just now; try again. If it keeps failing, tell me."
     reply = out.decode("utf-8", "replace").replace("\x1e", "").strip() or "Done."
     last = reply.splitlines()[-1]
@@ -2574,28 +2575,53 @@ async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
 
 
 def register(ctx):
-    ctx.register_command("contacts", _contacts, description="Google Contacts: address, show, find, sync, load, delete",
+    ctx.register_command("gcontacts", _contacts, description="Google Contacts: address, show, find, sync, load, delete",
                          args_hint="address <name> | show <name> | find <name> | sync <name> | ok")
 '''
 
 
+def _hermes_cli():
+    return next((c for c in (shutil.which("hermes"), "/opt/hermes/.venv/bin/hermes") if c and os.access(c, os.X_OK)),
+                None)
+
+
+def _drop_old_plugin():
+    """Turn off and delete the plugin of the old /contacts name, so it leaves Telegram's command menu."""
+    old = os.path.join(DATA, "plugins", OLD_PLUGIN)
+    try:
+        with open(os.path.join(old, "plugin.yaml")) as f:
+            if "therepos/proxmox" not in f.read():
+                return  # someone else's plugin of that name
+    except OSError:
+        return
+    cli = _hermes_cli()
+    if cli:
+        try:
+            subprocess.run([cli, "plugins", "disable", OLD_PLUGIN], env=dict(os.environ, HERMES_HOME=DATA),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    shutil.rmtree(old, ignore_errors=True)
+    print("Removed the old /contacts command.")
+
+
 def _enable_plugin():
-    """Turn the contacts plugin on with the hermes CLI; one plain line either way (never fails install-skill)."""
-    hint = "To turn on /contacts: hermes plugins enable contacts, then restart the gateway."
-    cli = next((c for c in (shutil.which("hermes"), "/opt/hermes/.venv/bin/hermes") if c and os.access(c, os.X_OK)),
-               None)
+    """Turn the gcontacts plugin on with the hermes CLI; one plain line either way (never fails install-skill)."""
+    hint = "To turn on /gcontacts: hermes plugins enable gcontacts, then restart the gateway."
+    cli = _hermes_cli()
     if not cli:
         return print(hint)
     try:
-        r = subprocess.run([cli, "plugins", "enable", "--no-allow-tool-override", "contacts"],
+        r = subprocess.run([cli, "plugins", "enable", "--no-allow-tool-override", "gcontacts"],
                            env=dict(os.environ, HERMES_HOME=DATA), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return print(hint)
     if r.returncode == 0 and "already enabled" in r.stdout:
-        print("Plugin contacts already enabled.")
+        print("Plugin gcontacts already enabled.")
     elif r.returncode == 0:
-        print("Plugin contacts enabled; restart the gateway to load /contacts.")
+        print("Plugin gcontacts enabled; restart the gateway to load /gcontacts.")
     else:
         print(f"Couldn't enable the plugin. {hint}")
 
@@ -2612,6 +2638,7 @@ def cmd_install_skill(a):
         with open(path, "w") as f:
             f.write(text)
         print(f"{'PLUGIN' if path.startswith(PLUGIN_DIR) else 'SKILL'} {path}")
+    _drop_old_plugin()
     _enable_plugin()
 
 
