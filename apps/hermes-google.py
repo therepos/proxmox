@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Run by setup-hermes.sh, menu option "Google". Not run directly.
-"""Gmail (and optionally Contacts) for extra Google accounts (one sign-in per person). Never prints secrets.
+"""Gmail (and optionally Contacts) for extra Google accounts (one sign-in per person), and the owner's Calendar.
+Never prints secrets.
 
   hermes-google accounts                          connected accounts: name, address, "same mailbox as you"
                                                   (scripts: the first word of each line is the name)
@@ -8,10 +9,11 @@
   hermes-google auth-url --account N [--contacts] sign-in link (the browser ends on http://localhost:1/...)
   hermes-google exchange --account N              redirected address on stdin; saves the sign-in
   hermes-google remove   --account N --yes        forget the sign-in (the rules file is kept as a backup)
-  hermes-google install-skill                     (re)write the gmail-accounts skill for Hermes
+  hermes-google install-skill                     (re)write the gmail-accounts, google-contacts, google-calendar skills
   hermes-google count    --account N --query Q    number of messages matching a Gmail search
   hermes-google senders  --account N [--query Q] [--max 500]   top senders (who fills the mailbox)
-  hermes-google search   --account N --query Q [--max 25]      date, sender, subject per message
+  hermes-google search   --account N --query Q [--max 25]      id, local date, date, sender, subject per message
+  hermes-google mail read --account N ID          one message as JSON (body as plain text, attachment names)
   hermes-google labels   --account N              label names
   hermes-google archive  --account N --query Q [--limit 500|--all] [--yes CODE]   take out of the inbox
   hermes-google trash    --account N --query Q [--limit 500|--all] [--yes CODE]   move to Trash (kept 30 days)
@@ -34,12 +36,21 @@
                     (--query takes several people: "A, B and C" -> one preview, one question)
   hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
   hermes-google contacts-reply --text "<owner's answer>"              answer the last contacts question
+  hermes-google calendar list   --account you [--when "<day>"] [--days N] [--calendar NAME|ID|all] [--query Q]
+  hermes-google calendar add    --account you --title T --when "<start>" [--for 1h | --until "<end>"] [--all-day]
+                    [--calendar NAME|ID] [--location L] [--description D] [--yes CODE]
+  hermes-google calendar move   --account you ID --when "<start>" [--for 1h | --until "<end>"] [--all-day] [--yes CODE]
+  hermes-google calendar delete --account you ID [--calendar NAME|ID] [--yes CODE]
+Calendar: account you only. --when/--until take the owner's own words ("Fri 3pm", "18 Dec"); hermes-time
+(installed next to this tool) turns them into times in the owner's time zone. list prints JSON (start_local and
+end_local in that zone); move keeps the event's length unless --for/--until; move/delete find the event in any
+calendar the owner can change unless --calendar. add/move/delete preview first, like the Gmail changes below.
 Contact commands only preview and end with a question for the owner; pass the owner's answer, word for word, to
 `contacts-reply --text "..."`, which runs what it means (ok, a number, different person, no tag, an account name).
 --yes CODE applies a preview only while nothing has changed.
 
 Account "you" is the owner's own Gmail through the existing google-workspace sign-in (no second sign-in).
-Without --yes, archive/trash/label/organize/rules-add/rules-remove only preview, ending with a short code made from
+Without --yes, archive/trash/label/organize/rules-add/rules-remove/calendar add|move|delete only preview, ending with a short code made from
 the command, the account, the search and the exact messages (or rules) it would touch. --yes CODE applies only while
 that is unchanged; otherwise nothing is done and the up-to-date preview (with a new code) is printed.
 organize also takes a plain --yes: it only applies rules the owner already approved, so the scheduled job
@@ -65,6 +76,7 @@ Uses the Google app of Hermes' own google-workspace sign-in (google_client_secre
 """
 import base64
 import concurrent.futures
+import datetime as _dt
 import hashlib
 import http.client
 import json
@@ -531,7 +543,8 @@ def cmd_search(a):
     g = Gmail(a.account)
     ids = g.ids(a.query, a.max)
     for i, h in g.headers(ids).items():
-        print(f"{h.get('Date', '')[:25]:25}  {h.get('From', '')[:40]:40}  {h.get('Subject', '')[:80]}")
+        print(f"{i:16}  {_mail_local(h.get('Date', '')):21}  "
+              f"{h.get('Date', '')[:25]:25}  {h.get('From', '')[:40]:40}  {h.get('Subject', '')[:80]}")
     print(f"({len(ids)} shown)")
 
 
@@ -1736,19 +1749,350 @@ def cmd_contacts_sync_all(a):
     _done(f"Done: synced {done} contacts into {a.target}.")
 
 
+# --- times (hermes-time) -------------------------------------------------------
+_TIME = {}
+
+
+def _time():
+    """hermes-time as a module: next to this file (bin/hermes-time, or apps/hermes-time.py in the repo)."""
+    if "mod" not in _TIME:
+        import importlib.machinery
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        for path in (os.path.join(here, "hermes-time"), os.path.join(here, "hermes-time.py"),
+                     "/opt/data/bin/hermes-time"):
+            if os.path.isfile(path):
+                loader = importlib.machinery.SourceFileLoader("hermes_time", path)
+                mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_time", loader))
+                loader.exec_module(mod)
+                _TIME["mod"] = mod
+                _TIME["zone"] = mod.user_zone()
+                break
+        else:
+            raise Fail("hermes-time is missing; run setup-hermes > Google to reinstall.")
+    return _TIME["mod"]
+
+
+def _when(fn, *args, **kw):
+    """Call a hermes-time parser in the owner's zone; its refusal becomes one plain Fail line."""
+    t = _time()
+    try:
+        return getattr(t, fn)(*args, tz=_TIME["zone"][0], **kw)
+    except t.Bad as e:
+        raise Fail(str(e))
+
+
+def _mail_local(raw, ms=None):
+    """A mail Date header (or Gmail's internalDate) as 'Fri 18 Dec 2026 15:00' in the owner's zone; '' if unknown."""
+    from email.utils import parsedate_to_datetime
+    try:
+        t = _time()
+    except Fail:
+        return ""
+    try:
+        d = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
+        d = None
+    if d is None and ms:
+        d = _dt.datetime.fromtimestamp(int(ms) / 1000, tz=_dt.timezone.utc)
+    if d is None:
+        return ""
+    return t.local_text(d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc), _TIME["zone"][0])
+
+
+# --- Calendar (account you only) -------------------------------------------------
+CAL = "https://www.googleapis.com/calendar/v3/"
+
+
+def _q(v):
+    return urllib.parse.quote(str(v), safe="")
+
+
+def _cal_name(c):
+    return c.get("summaryOverride") or c.get("summary") or c.get("id", "")
+
+
+class Calendar:
+    def __init__(self, a):
+        if a.account != OWN:
+            raise Fail("Calendar is only available for your own account (you).")
+        tok = _own()
+        scopes = tok.get("scopes") or tok.get("scope") or []
+        scopes = scopes.split() if isinstance(scopes, str) else scopes
+        if scopes and not any("/auth/calendar" in x for x in scopes):
+            raise Fail("Your Google sign-in has no Calendar permission. On the Proxmox host run setup-hermes.sh: "
+                       "Google > Connect account, then Enter.")
+        self.tok = access_token(OWN)
+        self.cals = None
+
+    def call(self, method, path, data=None, q=None):
+        url = CAL + path + ("?" + urllib.parse.urlencode(q) if q else "")
+        return _http(method, url, data, {"Authorization": f"Bearer {self.tok}"})
+
+    def calendars(self):
+        if self.cals is None:
+            self.cals, page = [], None
+            while True:
+                r = self.call("GET", "users/me/calendarList", q={"pageToken": page} if page else None)
+                self.cals += r.get("items", [])
+                page = r.get("nextPageToken")
+                if not page:
+                    break
+        return self.cals
+
+    def find(self, value, write=False):
+        """The calendar named or with the id `value` (default: the main calendar)."""
+        v = (value or "primary").strip()
+        cals = self.calendars()
+        hit = [c for c in cals if c["id"] == v or (v.lower() == "primary" and c.get("primary"))]
+        hit = hit or [c for c in cals
+                      if v.lower() in {(c.get(k) or "").lower() for k in ("summary", "summaryOverride")}]
+        if not hit:
+            raise Fail(f"No calendar named {v}. Your calendars: {', '.join(_cal_name(c) for c in cals)}")
+        if len(hit) > 1:
+            raise Fail(f"Several calendars are named {v}; give one of these ids with --calendar: "
+                       + ", ".join(c["id"] for c in hit))
+        if write and hit[0].get("accessRole") not in ("owner", "writer"):
+            raise Fail(f"The calendar {_cal_name(hit[0])} is read-only, so nothing was changed.")
+        return hit[0]
+
+    def event(self, a, write=True):
+        """(calendar, event) for a.id: in --calendar, else the main calendar first, then the others."""
+        cals = [self.find(a.calendar, write)] if a.calendar else sorted(
+            (c for c in self.calendars() if not write or c.get("accessRole") in ("owner", "writer")),
+            key=lambda c: not c.get("primary"))
+        for cal in cals:
+            try:
+                ev = self.call("GET", f"calendars/{_q(cal['id'])}/events/{_q(a.id)}")
+            except Fail as e:
+                if str(e).startswith(("HTTP 404", "HTTP 410", "HTTP 400")):
+                    continue
+                raise
+            if ev.get("status") != "cancelled":
+                return cal, ev
+        raise Fail(f"Calendar event not found: {a.id} (it may already be deleted)")
+
+
+def _event_row(ev, cal):
+    s, e = ev.get("start") or {}, ev.get("end") or {}
+    t, z = _time(), _TIME["zone"][0]
+    if s.get("date"):
+        d0 = _dt.date.fromisoformat(s["date"])
+        last = max(d0, _dt.date.fromisoformat(e.get("date") or s["date"]) - _dt.timedelta(days=1))
+        sl, el = (x.strftime("%a %-d %b %Y") + " (all day)" for x in (d0, last))
+    else:
+        sl, el = t.local_text(s.get("dateTime", ""), z), t.local_text(e.get("dateTime", ""), z)
+    return {"id": ev.get("id", ""), "title": ev.get("summary") or "(no title)",
+            "start": s.get("dateTime") or s.get("date", ""), "end": e.get("dateTime") or e.get("date", ""),
+            "start_local": sl, "end_local": el, "all_day": bool(s.get("date")), "calendar": _cal_name(cal),
+            "location": ev.get("location", "")}
+
+
+def _span(r):
+    """'Fri 18 Dec 2026 15:00 – 16:00' (or the all-day days) for an _event_row."""
+    if r["start_local"] == r["end_local"]:
+        return r["start_local"]
+    if r["start_local"][:-5] == r["end_local"][:-5] and not r["all_day"]:
+        return f"{r['start_local']} – {r['end_local'][-5:]}"
+    return f"{r['start_local']} – {r['end_local']}"
+
+
+def _event_times(ev, clear=False):
+    """Calendar start/end for a hermes-time result; clear=True blanks the other kind (for a move)."""
+    if ev.get("all_day"):
+        return {k: {"date": ev[k], **({"dateTime": None, "timeZone": None} if clear else {})}
+                for k in ("start", "end")}
+    return {k: {"dateTime": ev[k], "timeZone": ev["tz"], **({"date": None} if clear else {})}
+            for k in ("start", "end")}
+
+
+def _notes(ev):
+    for k in ("warning", "note"):
+        if ev.get(k):
+            print(f"Note: {ev[k]}.")
+
+
+def _cal_list(a, c):
+    rng = _when("parse_day", a.when, a.days)
+    cals = [x for x in c.calendars() if x.get("selected")] if a.calendar == "all" else [c.find(a.calendar)]
+    rows = []
+    for cal in cals:
+        page = None
+        while len(rows) < 1000:
+            q = {"timeMin": rng["start"], "timeMax": rng["end"], "singleEvents": "true", "orderBy": "startTime",
+                 "maxResults": 250, "timeZone": rng["tz"], **({"q": a.query} if a.query else {}),
+                 **({"pageToken": page} if page else {})}
+            try:
+                r = c.call("GET", f"calendars/{_q(cal['id'])}/events", q=q)
+            except Fail as e:
+                if a.calendar == "all" and str(e).startswith(("HTTP 403", "HTTP 404")):
+                    break  # a calendar shown as free/busy only: skip it in the all-calendars view
+                raise
+            rows += [_event_row(ev, cal) for ev in r.get("items", []) if ev.get("status") != "cancelled"]
+            page = r.get("nextPageToken")
+            if not page:
+                break
+
+    def key(r):
+        v = r["start"]
+        d = _dt.datetime.fromisoformat(v.replace("Z", "+00:00") if "T" in v else v + "T00:00")
+        return (d if d.tzinfo else d.replace(tzinfo=_TIME["zone"][0])).astimezone(_dt.timezone.utc)
+
+    print(json.dumps(sorted(rows, key=key), ensure_ascii=False, indent=1))
+
+
+def _cal_add(a, c):
+    title = " ".join((a.title or "").split())
+    if not title:
+        raise Fail("Give the event a title with --title.")
+    ev = _when("parse_event", a.when, a.for_, a.until, a.all_day)
+    cal = c.find(a.calendar, write=True)
+    body = {"summary": title, **_event_times(ev), **({"location": a.location} if a.location else {}),
+            **({"description": a.description} if a.description else {})}
+    code = _code(["calendar add", OWN, cal["id"], body])
+
+    def preview():
+        print(f'Would add "{title}" to the calendar {_cal_name(cal)}: {ev["show"]}'
+              + (f", at {a.location}" if a.location else "") + ".")
+        _notes(ev)
+
+    if not _gate(a, code, preview):
+        return
+    r = c.call("POST", f"calendars/{_q(cal['id'])}/events", body)
+    print(f'Done: added "{title}" to the calendar {_cal_name(cal)}: {ev["show"]} (event id {r.get("id", "")}).')
+
+
+def _cal_move(a, c):
+    cal, old = c.event(a)
+    row = _event_row(old, cal)
+    span = a.for_
+    if not (a.for_ or a.until or a.all_day or row["all_day"]):  # keep the event's own length
+        mins = (_dt.datetime.fromisoformat(row["end"]) - _dt.datetime.fromisoformat(row["start"])).total_seconds()
+        span = f"{max(1, int(mins // 60))}m"
+    ev = _when("parse_event", a.when, span, a.until, a.all_day)
+    code = _code(["calendar move", OWN, cal["id"], old.get("id"), old.get("updated"), ev["start"], ev["end"]])
+
+    def preview():
+        print(f'Would move "{row["title"]}" ({_cal_name(cal)}) from {_span(row)} to {ev["show"]}.')
+        _notes(ev)
+
+    if not _gate(a, code, preview):
+        return
+    c.call("PATCH", f"calendars/{_q(cal['id'])}/events/{_q(old['id'])}", _event_times(ev, clear=True))
+    print(f'Done: moved "{row["title"]}" to {ev["show"]} (event id {old["id"]}).')
+
+
+def _cal_delete(a, c):
+    cal, ev = c.event(a)
+    row = _event_row(ev, cal)
+    code = _code(["calendar delete", OWN, cal["id"], ev.get("id"), ev.get("updated")])
+    repeat = (" It repeats: every repeat is deleted." if ev.get("recurrence") else
+              " Only this one repeat is deleted." if ev.get("recurringEventId") else "")
+
+    def preview():
+        print(f'Would delete "{row["title"]}" from the calendar {_cal_name(cal)}: {_span(row)}.{repeat}')
+
+    if not _gate(a, code, preview):
+        return
+    c.call("DELETE", f"calendars/{_q(cal['id'])}/events/{_q(ev['id'])}")
+    print(f'Done: deleted "{row["title"]}" ({_span(row)}) from the calendar {_cal_name(cal)}.')
+
+
+def cmd_calendar(a):
+    _time()  # a missing hermes-time is reported before anything else
+    c = Calendar(a)
+    {"list": _cal_list, "add": _cal_add, "move": _cal_move, "delete": _cal_delete}[a.action](a, c)
+
+
+# --- reading one message -------------------------------------------------------
+BODY_MAX = 8000
+
+
+def _b64(data):
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+
+
+def _html_text(html):
+    from html.parser import HTMLParser
+
+    class P(HTMLParser):
+        out, skip = [], 0
+
+        def handle_starttag(self, tag, attrs):
+            self.skip += tag in ("script", "style", "head")
+            if tag in ("br", "p", "div", "tr", "li", "h1", "h2", "h3", "table"):
+                self.out.append("\n")
+
+        def handle_endtag(self, tag):
+            self.skip -= tag in ("script", "style", "head") and self.skip > 0
+
+        def handle_data(self, data):
+            if not self.skip:
+                self.out.append(data)
+
+    p = P(convert_charrefs=True)
+    p.out = []
+    p.feed(html)
+    text = re.sub(r"[ \t\r\f\v\u00a0\u200c\u200b]+", " ", "".join(p.out))
+    return re.sub(r"\n\s*\n+", "\n\n", "\n".join(x.strip() for x in text.split("\n"))).strip()
+
+
+def cmd_mail(a):
+    g = Gmail(a.account)
+    try:
+        m = g.call("GET", f"messages/{_q(a.id)}?format=full")
+    except Fail as e:
+        if str(e).startswith(("HTTP 404", "HTTP 400")):
+            raise Fail(f"Gmail message not found: {a.id}")
+        raise
+    plain, html, files = [], [], []
+
+    def walk(part):
+        data = (part.get("body") or {}).get("data")
+        if part.get("filename"):
+            files.append(part["filename"])
+        elif data and part.get("mimeType") == "text/plain":
+            plain.append(_b64(data))
+        elif data and part.get("mimeType") == "text/html":
+            html.append(_b64(data))
+        for sub in part.get("parts") or []:
+            walk(sub)
+
+    payload = m.get("payload") or {}
+    walk(payload)
+    h = {x["name"].lower(): x["value"] for x in payload.get("headers", [])}
+    body = "\n".join(plain).strip() or _html_text("\n".join(html))
+    names = {x["id"]: x["name"] for x in g.call("GET", "labels").get("labels", [])}
+    out = {"id": m.get("id", a.id), "from": h.get("from", ""), "to": h.get("to", ""), "subject": h.get("subject", ""),
+           "date": h.get("date", ""), "date_local": _mail_local(h.get("date", ""), m.get("internalDate")),
+           "labels": [names.get(x, x) for x in m.get("labelIds", [])], "body": body[:BODY_MAX], "attachments": files}
+    if len(body) > BODY_MAX:
+        out["note"] = f"The body is cut to the first {BODY_MAX} of {len(body)} characters."
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+
+
 # --- skill for Hermes ----------------------------------------------------------
 SKILL_TEXT = """---
 name: gmail-accounts
-description: "Use to sort, archive, label, trash Gmail or edit sort rules."
+description: "Use for Gmail: read, sort, archive, label, trash, rules."
 ---
 
-# Gmail: tidying mail and sorting rules
+# Gmail: reading, tidying mail and sorting rules
 
 Account `you` is the owner's own Gmail. Other names are people the owner connected:
 `python /opt/data/bin/hermes-google accounts` lists them with their address. A line marked "same mailbox as you"
 is the owner's own mailbox under another name, not another person. Someone not listed: tell the owner to run
 setup-hermes.sh > Google > Connect account; that person signs in themselves.
-Reading the owner's mail and Calendar stays with google-workspace. Contacts: use the google-contacts skill.
+Calendar: use the google-calendar skill. Contacts: use the google-contacts skill.
+
+## Reading mail (no preview needed, nothing changes)
+
+1. `search --account A --query "<search>" --max 25` prints one line per message: the message id, the date in the
+   owner's time zone, the raw date, the sender, the subject.
+2. To read one: `mail read --account A <id>`. It prints JSON: from, to, subject, `date_local` (the owner's time;
+   use it, not `date`), labels, body (plain text), attachments (names only). A `note` says when the body was cut.
+3. Tell the owner what the mail says in plain words. There is no command to send or reply; never write code to
+   send mail.
 
 ## Every change: preview, the owner's ok, then --yes CODE
 
@@ -1781,6 +2125,7 @@ It prints `Done: archived 120 messages for mum matching: ...`; you reply with ex
 | who fills the inbox | `senders --account A --query "in:inbox" --max 500` |
 | how many match | `count --account A --query "<search>"` |
 | look at the mail | `search --account A --query "<search>" --max 25` |
+| read one message | `mail read --account A <id from search>` |
 | out of the inbox | `archive --account A --query "<search>"` |
 | add a label | `label --account A --query "<search>" --name "<Label>"` |
 | move to Trash | `trash --account A --query "<search>"` |
@@ -1804,7 +2149,8 @@ owner wants the new rule to win, run rules-add again with `--before <that number
   add one.
 - A scheduled job may run `organize --account A --yes` with no code: the saved rules are the owner's standing ok.
   Offer one only after the owner approved the rules; any new rule still needs its own preview and ok.
-- If the output says an account is not connected or Google can't be reached, send that sentence and stop.
+- If the output says an account is not connected, Google can't be reached, or a message is not found, send that
+  sentence and stop.
 - The owner's Outlook (if set up) sorts by the same `you` rules, so a rule change affects both.
 - Reviewing how well mail is categorised: see `references/categorisation-audit.md` if it exists.
 """
@@ -1905,7 +2251,7 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Source: `apps/hermes-google.py` in github.com/therepos/proxmox; setup-hermes.sh re-downloads it from `main` and
   reruns `install-skill` whenever the Google menu opens, so local-only edits are reverted. Change it by PR
   (repo AGENTS.md, `scripts/lint.sh --fix --changed origin/main`).
-- `install-skill` writes this skill and gmail-accounts from texts in the script. Keep them free of personal data:
+- `install-skill` writes this skill, gmail-accounts and google-calendar from texts in the script. Keep them free of personal data:
   fake names, codes and digits in examples, no email addresses.
 - Don't widen scopes by editing the bundled google-workspace skill; new Google permissions go into hermes-google.
 - Output contract the playbook relies on: every contacts command prints only owner-facing text; a stop point ends
@@ -1934,8 +2280,78 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 """
 
 
+CAL_SKILL = os.path.join(DATA, "skills", "productivity", "google-calendar", "SKILL.md")
+CAL_SKILL_TEXT = r"""---
+name: google-calendar
+description: "Use for ANY calendar request, instead of google-workspace."
+---
+
+# Google Calendar (the owner's own calendar)
+
+Every calendar request goes through these four commands, account `you` only (other people's calendars are not
+connected). Never use google-workspace's calendar commands, never write your own code to call Google.
+
+## Times: pass the owner's words
+
+Never build dates, times or time zones yourself. Put the owner's words in `--when` (and `--until`) exactly as said:
+`--when "Fri 3pm"`, `--when "tomorrow"`, `--when "18 Dec 10am"`, `--until "5pm"`. The tool works out the date in
+the owner's time zone. A numeric date like 18/12 is refused: ask the owner for it like "18 Dec".
+
+## The table
+
+| Owner wants | Run `python /opt/data/bin/hermes-google ...` |
+|---|---|
+| what's on (a day) | `calendar list --account you --when "<day>"` |
+| what's on (several days) | `calendar list --account you --when "<first day>" --days 7` |
+| find an event | `calendar list --account you --when "<first day>" --days 30 --query "<words>"` |
+| every calendar, not just the main one | add `--calendar all` to `calendar list` |
+| a new event | `calendar add --account you --title "<title>" --when "<start>" [--for 90m \| --until "<end>"]` |
+| an all-day event | `calendar add --account you --title "<title>" --when "<day>" --all-day [--until "<last day>"]` |
+| move / reschedule an event | `calendar move --account you <id> --when "<new start>"` |
+| delete an event | `calendar delete --account you <id>` |
+
+Optional on add: `--location "..."`, `--description "..."`, `--calendar "<calendar name>"` (default: the main
+calendar). An event is 1 hour unless the owner gives a length or an end. Move keeps the event's length unless the
+owner gives a new one. `<id>` comes from `calendar list`; to move or delete, list first to find the id.
+
+## Reading the list
+
+`calendar list` prints JSON, `[]` when there is nothing. Tell the owner each event's `title`, `start_local` (and
+`end_local`), `location` when set, in plain words. Never read out `start`/`end` (raw times) or the id.
+
+## Every change: preview, the owner's ok, then --yes CODE
+
+1. Run add, move or delete WITHOUT `--yes`. It changes nothing and ends with
+   "Nothing changed yet. Reply ok to go ahead (code ...)".
+2. Your reply = the output, copied in full (it may include a Note, e.g. the time is in the past).
+3. When the owner says ok, run the SAME command again with `--yes <that code>` added, and send its output.
+   If it says something is different now, nothing was done: send the new preview and wait for a new ok.
+
+Never add `--yes` before the owner's ok, never make up a code.
+
+## Example
+
+Owner: put dentist on Friday 3pm for 90 minutes
+You run: `python /opt/data/bin/hermes-google calendar add --account you --title "Dentist" --when "Friday 3pm" --for 90m`
+It prints:
+```
+Would add "Dentist" to the calendar Home: Fri 18 Dec 2026, 3:00pm – 4:30pm (GMT).
+Nothing changed yet. Reply ok to go ahead (code 3fa9c1).
+```
+You reply with exactly those lines. Owner: ok
+You run the same command with `--yes 3fa9c1` added. It prints `Done: added "Dentist" ...`; you reply with that.
+
+## When something fails
+
+The tool prints one plain line (a date it could not read, an event not found, not connected, Google unreachable).
+Send that line to the owner and stop: no retries with other options, no workarounds. If it could not read a date,
+ask the owner to say it another way (like "Fri 18 Dec 3pm").
+"""
+
+
 def cmd_install_skill(a):
-    for path, text in ((SKILL, SKILL_TEXT), (os.path.join(CONTACTS_SKILL, "SKILL.md"), CONTACTS_SKILL_TEXT),
+    for path, text in ((SKILL, SKILL_TEXT), (CAL_SKILL, CAL_SKILL_TEXT),
+                       (os.path.join(CONTACTS_SKILL, "SKILL.md"), CONTACTS_SKILL_TEXT),
                        (os.path.join(CONTACTS_SKILL, "references", "maintaining.md"), CONTACTS_REF_TEXT)):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
@@ -2037,6 +2453,33 @@ def main(argv):
     s.add_argument("--yes", metavar="CODE", nargs="?", const=True,
                    help="CODE from the preview; a plain --yes is the scheduled job's standing approval of the rules")
     s.add_argument("--explain", action="store_true")
+    s = sub.add_parser("calendar", help="your own Calendar (account you)")
+    cal = s.add_subparsers(dest="action", required=True)
+    for n in ("list", "add", "move", "delete"):
+        s = cal.add_parser(n)
+        s.add_argument("--account", required=True)
+        s.add_argument("--calendar", help="a calendar name or id (default: your main calendar; list: also all)")
+        if n == "list":
+            s.add_argument("--when", default="today", help="the owner's words for the day, e.g. tomorrow, Fri")
+            s.add_argument("--days", type=int, default=1)
+            s.add_argument("--query", default="")
+            continue
+        if n in ("move", "delete"):
+            s.add_argument("id", help="the event id from calendar list")
+        if n == "add":
+            s.add_argument("--title", required=True)
+            s.add_argument("--location", default="")
+            s.add_argument("--description", default="")
+        if n in ("add", "move"):
+            s.add_argument("--when", required=True, help="the owner's words, e.g. \"Fri 3pm\"")
+            g = s.add_mutually_exclusive_group()
+            g.add_argument("--for", dest="for_", metavar="LENGTH", help="length: 1h, 30m, 2h30m (default 1h; move keeps the length)")
+            g.add_argument("--until", help="the owner's words for the end (last day with --all-day)")
+            s.add_argument("--all-day", action="store_true")
+        s.add_argument("--yes", metavar="CODE", nargs="?", const="")
+    s = sub.add_parser("mail").add_subparsers(dest="action", required=True).add_parser("read")
+    s.add_argument("--account", required=True)
+    s.add_argument("id", help="the message id from search")
     try:
         a = p.parse_args(argv)
     except SystemExit as e:  # argparse exits 2 on a bad option, but 2 means "not connected" here
@@ -2047,7 +2490,8 @@ def main(argv):
              "rules-find": cmd_rules_find, "organize": cmd_organize,
              "contacts": cmd_contacts, "contacts-sync": cmd_contacts_sync, "contacts-load": cmd_contacts_load,
              "contacts-sync-all": cmd_contacts_sync_all, "contacts-delete": cmd_contacts_delete,
-             "contacts-find": cmd_contacts_find, "contacts-reply": cmd_contacts_reply}
+             "contacts-find": cmd_contacts_find, "contacts-reply": cmd_contacts_reply, "calendar": cmd_calendar,
+             "mail": cmd_mail}
     try:
         if a.cmd in ("contacts-sync", "contacts-load", "contacts-delete"):
             people = [x for q in a.query for x in re.split(r"\s*(?:,|&|\band\b)\s*", q.strip()) if x]
@@ -2099,7 +2543,8 @@ def main(argv):
 
 
 def _unreachable(a):
-    what = "Google Contacts" if str(getattr(a, "cmd", "")).startswith("contacts") else "Gmail"
+    cmd = str(getattr(a, "cmd", ""))
+    what = "Google Contacts" if cmd.startswith("contacts") else "Google Calendar" if cmd == "calendar" else "Gmail"
     print(f"Couldn't reach {what} (connection or Google issue); try again later.")
     return 3
 

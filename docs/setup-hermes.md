@@ -76,6 +76,8 @@ proxmox
                 ├── plugins
                 ├── bin
                 │   ├── hermes-google
+                │   ├── hermes-time
+                │   ├── hermes-tasks
                 │   └── hermes-github
                 ├── google_accounts
                 ├── secrets
@@ -96,16 +98,21 @@ proxmox
 7. **`cron`:** the jobs Hermes runs on a schedule, and when each one runs.
 8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
    menu run them.
-9. **`plugins`:** extra features added to Hermes.
-10. **`bin`:** command-line tools Hermes can run, including the two below.
-11. **`hermes-google`:** connects Gmail and Google Contacts for extra Google accounts, such as a family
-    member's, sorts their mail by rules you approved, and adds the skills that tell Hermes how to use it.
-12. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
+9. **`plugins`:** extra features added to Hermes, such as the `/task` command.
+10. **`bin`:** command-line tools Hermes can run, including the four below.
+11. **`hermes-google`:** reads and sorts Gmail by rules you approved, manages your Google Calendar with a
+    preview before every change, connects Gmail and Contacts for extra accounts such as a family member's,
+    and adds the skills that tell Hermes how to use it.
+12. **`hermes-time`:** turns plain words such as "Fri 3pm for 90 minutes" into exact times in your time zone
+    (Hermes' `timezone` setting, else the server's), so calendar entries land on the right day and hour.
+13. **`hermes-tasks`:** your Google Tasks. In Telegram, `/task add milk`, `/task list` and `/task done milk`
+    run it directly; a pasted shopping list gets a preview first.
+14. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
-13. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
+15. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
     these files by hand.
-14. **`secrets`:** saved sign-ins for Google, Outlook, the GitHub bot and the AI model provider, such as
+16. **`secrets`:** saved sign-ins for Google, Outlook, the GitHub bot and the AI model provider, such as
     `google_*.json` and `auth.json`. Don't edit these files by hand.
-15. **`state.db`:** chat history and Hermes' current state. If it is lost, Hermes starts a new, empty one.
-16. **`logs`:** Hermes' log files, safe to delete. They are not backed up.
-17. **`cache`:** temporary files, safe to delete. They are not backed up.
+17. **`state.db`:** chat history and Hermes' current state. If it is lost, Hermes starts a new, empty one.
+18. **`logs`:** Hermes' log files, safe to delete. They are not backed up.
+19. **`cache`:** temporary files, safe to delete. They are not backed up.
