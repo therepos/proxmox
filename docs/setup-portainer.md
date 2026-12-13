@@ -41,8 +41,8 @@ Portainer
    then starts Portainer on the folder. If the copy does not match or Portainer does not start, Portainer goes
    back to the volume and the folder is kept as `/mnt/sec/apps/.portainer-failed-<time>`. The volume is
    always kept.
-6. **Add stack(s):** lists the apps in `therepos/docker` that are not deployed yet. Pick by number, a range
-   (`2-4`) or `all`. It asks each app's settings, Enter keeps the default. Values marked random get a
+6. **Add stack(s):** lists the apps in `therepos/docker` that are not deployed yet. Pick by number, a range (`2-4`)
+   or `all`; Enter or 0 goes back. It asks each app's settings, Enter keeps the default. Values marked random get a
    generated password, shown once at the end and kept in Portainer under the stack's Environment variables.
 7. **Change GitHub PAT:** also updates the copy Portainer uses to pull the stacks. Delete the old token on
    GitHub afterwards.

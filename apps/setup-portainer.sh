@@ -586,8 +586,9 @@ def pick_apps(free):
     w = len(str(len(free))); cols = 3; rows = -(-len(free) // cols)
     for r in range(rows):
         print("".join(f"  {i+1:>{w}}) {free[i]:<18}" for i in range(r, len(free), rows)))
+    print(f"  {0:>{w}}) Back")
     while True:
-        ans = tty_in("Select (e.g. 1 3 5, 2-4, all): ")
+        ans = tty_in("Select (e.g. 1 3 5, 2-4, all; Enter or 0 goes back): ")
         if ans is None: fail("No selection received; pass names instead, e.g. add jellyfin vaultwarden")
         if ans.strip() in ("", "0"): return []
         idx = parse_pick(ans, len(free))
@@ -603,7 +604,7 @@ def a_add(names):
         free = [a for a in avail if a not in deployed]
         if not free: ok("Every app in the repo is already deployed"); return
         names = pick_apps(free)
-        if not names: info("Nothing selected"); return
+        if not names: return
     names = [n.strip().lower() for n in names]
     bad = [n for n in names if n not in avail]
     if bad: fail(f"Not in repo: {', '.join(bad)}. Available: {', '.join(avail)}")
@@ -665,6 +666,8 @@ try:
     {"wait-up": a_wait_up, "setup-token": a_setup_token, "init-admin": a_init_admin, "make-token": a_make_token,
      "check-token": a_check_token, "check-pat": a_check_pat, "update-source": a_update_source,
      "add": lambda: a_add(args), "redeploy-all": a_redeploy_all, "stack-names": a_stack_names}[act]()
+except KeyboardInterrupt:
+    print(file=sys.stderr); sys.exit(130)
 except Fail as e:
     c(31, "[FAIL]", str(e), True); sys.exit(1)
 except urllib.error.URLError as e:

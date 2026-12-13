@@ -874,9 +874,11 @@ server_uninstall() {
             echo "  $((i + 1))) [${entries[$i]}] -> ${paths[$i]}"
         done
         echo "  a) All"
+        echo "  0) Back"
         echo ""
 
-        read -rp "Select shares to remove (e.g. 1, 1 3, or a): " selection </dev/tty
+        read -rp "Select shares to remove (e.g. 1, 1 3, or a; Enter or 0 goes back): " selection </dev/tty
+        [[ -z "${selection// /}" || "$selection" == 0 ]] && return 0
 
         if [[ "$selection" == "a" || "$selection" == "A" ]]; then
             for i in "${!entries[@]}"; do
@@ -1152,9 +1154,11 @@ client_uninstall() {
             echo "  $((i + 1))) ${entries[$i]} (${statuses[$i]})"
         done
         echo "  a) All"
+        echo "  0) Back"
         echo ""
 
-        read -rp "Select entries to uninstall (e.g. 1, 1 3, or a): " selection </dev/tty
+        read -rp "Select entries to uninstall (e.g. 1, 1 3, or a; Enter or 0 goes back): " selection </dev/tty
+        [[ -z "${selection// /}" || "$selection" == 0 ]] && return 0
 
         if [[ "$selection" == "a" || "$selection" == "A" ]]; then
             selected=("${entries[@]}")
