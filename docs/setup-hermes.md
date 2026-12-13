@@ -55,7 +55,7 @@ Hermes Agent
 proxmox
 ├── /mnt/sec/apps/hermes
 └── LXC
-    └── Docker
+    └── docker
         └── hermes
             └── /opt/data
                 ├── config.yaml
