@@ -41,21 +41,24 @@ Hermes Agent
    nightly GitHub backup that earlier versions set up.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
    and a fallback model Hermes switches to when the main one fails.
-3. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
+3. **Dashboard:** a web page on your home network, `http://<host-ip>:9119`, with logs, skills, memory and
+   settings, behind the username and password you choose. Update moves older installs to the new Hermes
+   Webapp at the same address and login.
+4. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
    network.
-4. **Shared folder:** a folder on the host that you and Hermes both use to pass files to each other.
-5. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, so a backup of the host's
+5. **Shared folder:** a folder on the host that you and Hermes both use to pass files to each other.
+6. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, so a backup of the host's
    app folders covers it. That is everything under `/opt/data` below, including keys, sign-ins and chat
    history. Only `logs` and `cache` are skipped.
    This menu shows only the options that apply to your install. Move data to host and Delete old copy are
    one-time steps for older installs that still keep their data inside the container.
-6. **Install:** when Hermes data is already on the host, you choose Keep data or Start fresh. Start fresh
+7. **Install:** when Hermes data is already on the host, you choose Keep data or Start fresh. Start fresh
    moves the old data aside and never deletes it.
-7. **Reinstall:** rebuilds the container and asks the same Keep data or Start fresh question as Install.
-8. **hermes-data (supporting script in `apps/`):** where the data is kept, moving it and permissions.
+8. **Reinstall:** rebuilds the container and asks the same Keep data or Start fresh question as Install.
+9. **hermes-data (supporting script in `apps/`):** where the data is kept, moving it and permissions.
    setup-hermes runs it for you.
-9. **hermes-llm (supporting script in `apps/`):** the local model. setup-hermes runs it for you.
-10. **hermes-sandbox (supporting script in `apps/`):** the browser VM. setup-hermes runs it for you.
+10. **hermes-llm (supporting script in `apps/`):** the local model. setup-hermes runs it for you.
+11. **hermes-sandbox (supporting script in `apps/`):** the browser VM. setup-hermes runs it for you.
 
 ## App
 

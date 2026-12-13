@@ -725,13 +725,13 @@ EOSH
 }
 
 write_dashboard_env() {
-    # Dashboard settings live in their own file so they survive updates and
+    # Dashboard login lives in its own file so it survives updates and
     # can be changed later without editing docker-compose.yml.
+    # The gateway serves the dashboard (Hermes Webapp); HERMES_DASHBOARD=1 would start the retired one.
     local ctid="$1" secret
     secret="$(openssl rand -hex 32)"
     if [[ -n "$DASH_ENABLE" ]]; then
         pct exec "$ctid" -- bash -c "umask 077; cat > ${DATA_DIR}/dashboard.env <<EOF
-HERMES_DASHBOARD=1
 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}
 HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${DASH_PASS}
 HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}
@@ -741,7 +741,31 @@ sed -i 's/127\.0\.0\.1:${DASH_PORT}:/0.0.0.0:${DASH_PORT}:/' ${DATA_DIR}/docker-
         pct exec "$ctid" -- bash -c "umask 077; : > ${DATA_DIR}/dashboard.env
 sed -i 's/0\.0\.0\.0:${DASH_PORT}:/127.0.0.1:${DASH_PORT}:/' ${DATA_DIR}/docker-compose.yml"
     fi
+    webapp_config "$ctid" "${DASH_ENABLE:+on}" || warn "Could not save the dashboard setting."
     ok "Dashboard settings saved."
+}
+
+# Turns the gateway's Webapp on (at 0.0.0.0:DASH_PORT) or off in config.yaml.
+webapp_config() {
+    local ctid="$1"
+    if [[ "$2" == on ]]; then
+        hx "$ctid" config set webapp.enabled true >/dev/null \
+            && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null \
+            && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null
+    else
+        hx "$ctid" config set webapp.enabled false >/dev/null
+    fi
+}
+
+# Older installs start the retired dashboard (HERMES_DASHBOARD=1): move its login to the Webapp.
+dash_migrate() {
+    local ctid="$1"
+    pct exec "$ctid" -- grep -q '^HERMES_DASHBOARD=' "${DATA_DIR}/dashboard.env" 2>/dev/null || return 0
+    if pct exec "$ctid" -- grep -q '^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=.' "${DATA_DIR}/dashboard.env" 2>/dev/null; then
+        webapp_config "$ctid" on || { warn "Dashboard not moved to the Webapp; Update again."; return 0; }
+    fi
+    pct exec "$ctid" -- sed -i '/^HERMES_DASHBOARD=/d' "${DATA_DIR}/dashboard.env"
+    ok "Dashboard moved to the Hermes Webapp."
 }
 
 # Hermes reads the active model from model.default / model.provider.
@@ -1083,6 +1107,7 @@ action_update() {
     ghb_remove "$EXISTING_CTID"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
+    dash_migrate "$EXISTING_CTID"
     info "Downloading the latest version..."
     # Docker installs do not support `hermes update`; pull a new image instead.
     if ! pct exec "$EXISTING_CTID" -- bash -c "
@@ -2033,7 +2058,7 @@ action_status() {
         ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
         local dash="off" sb
-        pct exec "$id" -- grep -q '^HERMES_DASHBOARD=1' "${DATA_DIR}/dashboard.env" 2>/dev/null \
+        pct exec "$id" -- grep -q '^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=.' "${DATA_DIR}/dashboard.env" 2>/dev/null \
             && dash="http://${ip:-<container-ip>}:${DASH_PORT}"
         sb="$(sandbox_vmid)"
         info "Dashboard ${dash} · Sandbox ${sb:+VM }${sb:-none}"
