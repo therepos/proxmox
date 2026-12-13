@@ -86,13 +86,19 @@ proxmox
    after a restart. No keys here.
 3. **`SOUL.md`:** Hermes's standing instructions and personality, read at the start of every chat.
 4. **`.env`:** API keys and the Telegram bot token (mode 600).
-5. **`memories`:** facts Hermes keeps across chats. **`skills`:** step-by-step know-how it loads when a task
-   matches.
-6. **`cron`:** scheduled jobs. **`scripts`:** the owner's own scripts those jobs run. **`plugins`:** add-ons.
-7. **`bin`:** tools. hermes-google adds Gmail and Contacts for extra Google accounts, sorts mail by saved
-   rules and installs the gmail-accounts and google-contacts skills. hermes-github lets Hermes work as a GitHub App,
-   opening pull requests without holding the owner's token.
-8. **`google_accounts`, `secrets` (with `google_*.json`, `auth.json`):** sign-ins for Google, Outlook, the GitHub
-   App and the model provider. Never edit by hand.
-9. **`state.db`:** chat history and runtime state, rebuilt empty if lost. **`logs`, `cache`:** disposable;
-   caches are left out of backups.
+5. **`memories`:** facts Hermes keeps across chats.
+6. **`skills`:** step-by-step know-how it loads when a task matches.
+7. **`cron`:** scheduled jobs.
+8. **`scripts`:** the owner's own scripts those jobs run.
+9. **`plugins`:** add-ons.
+10. **`bin`:** tools Hermes runs.
+11. **`hermes-google`:** adds Gmail and Contacts for extra Google accounts, sorts mail by saved rules and
+    installs the gmail-accounts and google-contacts skills.
+12. **`hermes-github`:** lets Hermes work as a GitHub App, opening pull requests without holding the owner's
+    token.
+13. **`google_accounts`:** a Gmail sign-in and the saved mail rules for each Google account hermes-google uses.
+    Never edit by hand.
+14. **`secrets` (with `google_*.json`, `auth.json`):** sign-ins for Google, Outlook, the GitHub App and the model
+    provider. Never edit by hand.
+15. **`state.db`:** chat history and runtime state, rebuilt empty if lost.
+16. **`logs`, `cache`:** disposable; left out of backups.
