@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run by setup-hermes.sh, menu option "Backups" (also Install and Reinstall). Not run directly.
 # Name: Hermes Data
-# Purpose: Hermes data in a host folder for setup-backup: move, keep, permissions, file and GitHub backups
+# Purpose: Hermes data in a host folder for setup-backup: move, keep and permissions
 # =============================================================================
 # Usage:
 #   hermes-data.sh                     Backups menu
@@ -586,187 +586,20 @@ attach() {
     mp_add "$1" || { warn "Could not add ${HOST_DATA} to CT ${1}."; return 1; }
 }
 
-# --- GitHub backup -----------------------------------------------------------
-# A nightly job inside the container copies skills, scripts, scheduled jobs,
-# settings and memories to a private GitHub repo, using a deploy key that can
-# only reach that one repo. The job itself is apps/hermes-backup.sh.
-GHB_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-backup.sh"
-GHB_KEY="/root/.ssh/hermes_backup"
-GHB_CONF="/etc/hermes-backup.conf"
-GHB_REPO_DEFAULT="therepos/backups"      # one repo for every app's backups (as setup-portainer)
-GHB_DIR_DEFAULT="hermes"
-GHB_CRON="/etc/cron.d/hermes-backup"
-GHB_LOG="/var/log/hermes-backup.log"
-
-ghb_conf_get() {  # ghb_conf_get <ctid> <VAR>
-    pct exec "$1" -- sh -c ". $GHB_CONF 2>/dev/null; printf '%s' \"\$$2\"" 2>/dev/null || true
-}
-
-action_github_backup() {
-    [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-    local id="$EXISTING_CTID" c
-
-    if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
-        echo "  GitHub backup is on, nightly at 03:30."
-        echo "    Repo   : $(ghb_conf_get "$id" HERMES_BACKUP_REPO)"
-        echo "    Folder : $(ghb_conf_get "$id" HERMES_BACKUP_DIR)/"
-        echo "  Last run:"
-        pct exec "$id" -- tail -n 3 "$GHB_LOG" 2>/dev/null | sed 's/^/    /' \
-            || echo "    (no runs yet)"
-        menu "Back up now" "Restore" "Change repo or folder" "Turn off" "Back"
-        case "$CHOICE" in
-            "Back up now")           pct exec "$id" -- /usr/local/bin/hermes-backup.sh || fail "Backup failed."; return ;;
-            Restore)                 ghb_restore "$id"; return ;;
-            "Change repo or folder") ;;
-            "Turn off")              ghb_off "$id"; return ;;
-            Back)                    return ;;
-        esac
-    fi
-    ghb_setup "$id"
-}
-
-# True when GitHub accepts the container's key for <repo>. Output in GHB_SSH_OUT.
-# Read access is enough to pass; a key added without write access fails at push.
-GHB_SSH_OUT=""
-ghb_key_works() {  # ghb_key_works <ctid> <owner/repo>
-    GHB_SSH_OUT=$(pct exec "$1" -- ssh -i "$GHB_KEY" -o IdentitiesOnly=yes \
-        -o StrictHostKeyChecking=accept-new -o BatchMode=yes -T git@github.com 2>&1 || true)
-    [[ "${GHB_SSH_OUT,,}" == *"hi ${2,,}!"* ]]
-}
-
-ghb_setup() {
-    local id="$1" repo dir c code pub
-
-    banner "Back up Hermes to GitHub"
-    echo ""
-    echo "  Every night Hermes copies its skills, scripts, scheduled jobs,"
-    echo "  settings and memories to a GitHub repo. API keys and the Google"
-    echo "  sign-in are never copied."
-    echo ""
-    echo "  Use a PRIVATE repo: memories and job prompts are personal."
-    echo "  No repo yet? Create one at https://github.com/new (tick Private)."
-    echo ""
-    read -p "  Repo (owner/name) [${GHB_REPO_DEFAULT}]: " repo </dev/tty
-    repo="${repo:-$GHB_REPO_DEFAULT}"
-    repo="${repo#https://github.com/}"; repo="${repo%.git}"; repo="${repo%/}"
-    [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "Enter it as owner/name, e.g. jane/backups."
-
-    read -p "  Folder inside the repo [${GHB_DIR_DEFAULT}]: " dir </dev/tty
-    dir="${dir:-$GHB_DIR_DEFAULT}"; dir="${dir#/}"; dir="${dir%/}"
-    [[ "$dir" =~ ^[A-Za-z0-9_./-]+$ && "$dir" != *..* ]] || fail "Use letters, digits, - _ . and / only."
-    if [[ "$dir" =~ ^(docs|static|public|src/pages)(/|$) ]]; then
-        warn "Website builders (Docusaurus, MkDocs...) publish '${dir%%/*}/'."
-        read -p "  Use '$dir' anyway? [y/N]: " c </dev/tty
-        [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
-    fi
-
-    ensure_host_deps
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://github.com/$repo" || echo 000)
-    if [[ "$code" == "200" ]]; then
-        warn "github.com/$repo is PUBLIC. Anyone could read your memories and prompts."
-        read -p "  Continue anyway? [y/N]: " c </dev/tty
-        [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled. Make the repo private and try again."; return; }
-    fi
-
-    info "Preparing the container..."
-    pct exec "$id" -- bash -c "apt-get install -y git rsync cron openssh-client >/dev/null 2>&1" \
-        || fail "Could not install git/rsync/cron in the container."
-    pct exec "$id" -- bash -c "mkdir -p /root/.ssh && chmod 700 /root/.ssh && \
-        { [ -f $GHB_KEY ] || ssh-keygen -t ed25519 -N '' -C hermes-backup -f $GHB_KEY >/dev/null; }" \
-        || fail "Could not create the backup key."
-    # Reuse an existing key: only ask the user to add it if GitHub refuses it.
-    if ghb_key_works "$id" "$repo"; then
-        ok "GitHub already accepts this container's key for $repo."
-    else
-        pub=$(pct exec "$id" -- cat "$GHB_KEY.pub")
-        echo ""
-        banner "Add this key to GitHub (it can only reach $repo):"
-        echo ""
-        echo "  1. Open https://github.com/$repo/settings/keys/new"
-        echo "  2. Title: hermes-backup"
-        echo "  3. Key:"
-        echo ""
-        echo "     $pub"
-        echo ""
-        echo "  4. Tick 'Allow write access', then click 'Add key'."
-        echo ""
-        read -p "  Press Enter once the key is added..." _ </dev/tty
-        echo ""
-        if ! ghb_key_works "$id" "$repo"; then
-            warn "GitHub did not accept the key for $repo:"
-            echo "$GHB_SSH_OUT" | sed 's/^/    /'
-            fail "Check the key is on $repo with write access, then retry this option"
-        fi
-        ok "GitHub accepted the key."
-    fi
-
-    pct exec "$id" -- bash -c "umask 077; printf '%s\n' \
-        'HERMES_BACKUP_REPO=git@github.com:${repo}.git' 'HERMES_BACKUP_DIR=${dir}' > $GHB_CONF" \
-        || fail "Could not save backup settings."
-
-    ghb_push_tool "$id"
-
-    pct exec "$id" -- /usr/local/bin/hermes-backup.sh --install || fail "First backup failed."
-    echo ""
-    ok "GitHub backup is on: github.com/$repo/tree/HEAD/$dir"
-}
-
-ghb_push_tool() {  # refresh the backup job in the container from main
-    local tmp; tmp=$(mktemp)
-    curl -fsSL --max-time 30 "${GHB_TOOL_URL}?$(date +%s)" -o "$tmp" || { rm -f "$tmp"; fail "Could not download the backup job."; }
-    pct push "$1" "$tmp" /usr/local/bin/hermes-backup.sh --perms 755 || { rm -f "$tmp"; fail "Could not copy the backup job."; }
-    rm -f "$tmp"
-}
-
-ghb_restore() {
-    local id="$1" c rc=0
-    warn "This replaces Hermes' skills, scripts, jobs, settings and memories"
-    warn "with the latest GitHub backup. API keys and Google sign-in stay."
-    read -p "  Restore now? [y/N]: " c </dev/tty
-    [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
-    ghb_push_tool "$id"
-    info "Stopping Hermes..."
-    pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose stop" >/dev/null 2>&1 || true
-    pct exec "$id" -- env HERMES_DATA="${DATA_DIR}/data" /usr/local/bin/hermes-backup.sh --restore || rc=$?
-    info "Starting Hermes..."
-    pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null || fail "Could not start Hermes."
-    (( rc == 0 )) || fail "Restore failed. Hermes was started with its previous files."
-    ok "Hermes restored and running."
-}
-
-ghb_off() {
-    local id="$1" c repo
-    repo=$(ghb_conf_get "$id" HERMES_BACKUP_REPO)
-    read -p "  Turn off the nightly GitHub backup? [y/N]: " c </dev/tty
-    [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
-    pct exec "$id" -- rm -rf "$GHB_CRON" "$GHB_CONF" /root/hermes-backup-repo \
-        "$GHB_KEY" "$GHB_KEY.pub" /usr/local/bin/hermes-backup.sh \
-        /etc/cron.d/backup-hermes /etc/backup-hermes.conf /root/backup-hermes-repo \
-        /root/.ssh/backup_hermes /root/.ssh/backup_hermes.pub /usr/local/bin/backup-hermes.sh
-    ok "Nightly backup off. Files already on GitHub stay."
-    repo="${repo#git@github.com:}"; repo="${repo%.git}"
-    if [[ -n "$repo" ]]; then
-        echo "  Also delete the 'hermes-backup' (or older 'backup-hermes') key at https://github.com/$repo/settings/keys"
-    fi
-}
-
 # --- Menu --------------------------------------------------------------------
 backups_menu() {
-    local id="$EXISTING_CTID" opts host gh
+    local id="$EXISTING_CTID" opts host
     while true; do
         banner "Backups"
-        host=0; gh="off"
+        host=0
         on_host "$id" && host=1
-        pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null && gh="on"
-        if (( host )); then ok "Data in ${HOST_DATA} for setup-backup; nightly GitHub backup ${gh}"
-        else warn "Data on the container's disk, out of setup-backup's reach; GitHub ${gh}"; fi
-        opts=("Nightly to GitHub")
+        if (( host )); then ok "Data in ${HOST_DATA}, backed up by setup-backup"
+        else warn "Data on the container's disk, out of setup-backup's reach"; fi
+        opts=()
         if (( host )); then opts+=("Fix permissions"); else opts+=("Move data to host"); fi
         [[ -z "$(old_copies "$id")" ]] || opts+=("Delete old copy")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            "Nightly to GitHub") action_github_backup ;;
             "Move data to host") data_move || true ;;
             "Fix permissions")   fix_perms "$(host_uid "$id")" || true ;;
             "Delete old copy")   drop_old || true ;;

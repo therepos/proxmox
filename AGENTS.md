@@ -14,7 +14,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 - `apps/`, flat. Main scripts, run by users and listed on the script page: `setup-<app>.sh` (menu-driven
   installer, run as root on the PVE host; docker-related ones such as `setup-portainer.sh` run on the Docker VM)
   and `report-<subject>.sh`. Supporting scripts, run only by a main script: `<app>-<whatitdoes>.sh`
-  (`hermes-backup.sh`, `pve-nosub.sh`, `vm-disk.sh`), named after the `setup-<app>.sh` that owns it; another
+  (`hermes-data.sh`, `pve-nosub.sh`, `vm-disk.sh`), named after the `setup-<app>.sh` that owns it; another
   main script may call it too (`setup-vm.sh` > NVIDIA driver runs `pve-gpu.sh`). Each part is one lowercase
   word. Lint checks the names.
 - A script in `apps/` stays at or under 126000 bytes (lint): the bootstrap passes it as one argument, which Linux
@@ -233,10 +233,11 @@ making it, so every tool is offered directly).
 so `setup-backup.sh` backs it up like any app: an `mpN` mount at the same path in the LXC (setup-backup links a container
 to an app by the `/apps/<name>/` part of its bind source), the compose volume `- /mnt/sec/apps/hermes:/opt/data`, and
 `/opt/hermes/data` a link to it, so every `${DATA_DIR}/data` caller (and `hermes-llm.sh`, `hermes-sandbox.sh`,
-`hermes-backup.sh`, `report-pve.sh`) works unchanged; read its owner with `stat -L`. The folder belongs to host uid
+`report-pve.sh`) works unchanged; read its owner with `stat -L`. The folder belongs to host uid
 100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
-lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. Backups and the data folder live in the supporting
-script `hermes-data.sh` (Backups menu: Nightly to GitHub, then Move data to host while the data is still on
+lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. setup-backup is Hermes' only backup; Update removes the nightly
+GitHub job of older installs (`ghb_remove`). The data folder lives in the supporting
+script `hermes-data.sh` (Backups menu: Move data to host while the data is still on
 the LXC's disk, or Fix permissions once it is on the host, and Delete old copy while a `data.pre-host-*` copy exists).
 Move data to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
 themselves), compares item count and bytes, keeps the old folder as `/opt/hermes/data.pre-host-<time>`, switches the

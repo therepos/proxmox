@@ -29,7 +29,6 @@ Hermes Agent
 ├── Browser
 ├── Shared folder
 ├── Backups
-│   ├── Nightly to GitHub
 │   ├── Move data to host
 │   ├── Fix permissions
 │   └── Delete old copy
@@ -39,20 +38,19 @@ Hermes Agent
 
 1. **Update:** pulls the latest Hermes image. Opening Google or GitHub reinstalls hermes-google or
    hermes-github (and their skills) from this repo. Sign-ins, memories and the owner's own skills stay as they are.
+   It also removes the old nightly GitHub backup of earlier installs.
 2. **Models:** the main model, a local llama.cpp model in the GPU VM, and a fallback used when the main one
    fails.
 3. **Browser:** a sandbox VM where Hermes browses, cut off from the LAN.
 4. **Shared folder:** a host folder Hermes and the owner both use to exchange files.
 5. **Backups:** setup-backup.sh on the host backs up the whole `/mnt/sec/apps/hermes` folder, which is all of
-   `/opt/data` below, `.env`, `secrets` and `state.db` included, `logs` and `cache` left out. Nightly to GitHub
-   copies only `config.yaml`, `SOUL.md`, `memories`, `skills`, `scripts` and the `cron` jobs at 03:30, never
-   `.env`, `secrets`, `google_accounts`, `bin`, `plugins` or `state.db`, and pushes nothing if it finds a secret.
+   `/opt/data` below, `.env`, `secrets` and `state.db` included, `logs` and `cache` left out.
    Items show only when they apply. Move data to host and Delete old copy are one-time steps for installs whose
    data is still on the container's disk.
 6. **Install and Reinstall:** when Hermes data already exists on the host, choose Keep data or Start fresh
    (the old folder is set aside, never deleted).
-7. **Supporting scripts in `apps/`:** hermes-data (backups, move, permissions), hermes-llm (local model),
-   hermes-sandbox (browser VM), hermes-backup (nightly GitHub copy).
+7. **Supporting scripts in `apps/`:** hermes-data (host data folder, move, permissions), hermes-llm (local
+   model), hermes-sandbox (browser VM).
 
 ## App
 
