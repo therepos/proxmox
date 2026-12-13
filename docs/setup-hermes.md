@@ -55,21 +55,41 @@ Proxmox host
     └── Docker
         └── hermes
             └── /opt/data
+                ├── config.yaml
+                ├── SOUL.md
+                ├── .env
+                ├── memories
+                ├── skills
+                ├── cron
+                ├── scripts
+                ├── plugins
                 ├── bin
                 │   ├── hermes-google
                 │   └── hermes-github
-                ├── skills
-                ├── cron
-                ├── memories
-                └── config.yaml
+                ├── google_accounts
+                ├── secrets
+                ├── state.db
+                ├── logs
+                └── cache
 ```
 
-1. `/mnt/sec/apps/hermes` holds all Hermes data, mounted into the container as `/opt/data`, so setup-backup
-   backs it up like any other app. A rule in the permission auto-fix keeps it owned by Hermes.
-2. hermes-google: Gmail and Contacts for extra Google accounts; sorts mail by saved rules and installs the
-   gmail-accounts and google-contacts skills.
-3. hermes-github: Hermes works as a GitHub App, so it opens pull requests without holding the owner's token.
-4. Supporting scripts in `apps/`: hermes-data (backups, move, permissions), hermes-llm (local model),
-   hermes-sandbox (browser VM), hermes-backup (nightly GitHub copy).
-5. Update pulls the latest Hermes image. Opening Google or GitHub reinstalls hermes-google or hermes-github
-   (and their skills) from this repo. Sign-ins, memories and the owner's own skills stay as they are.
+1. `/mnt/sec/apps/hermes` holds all Hermes data on the host, mounted into the container as `/opt/data`, so
+   the data survives a reinstall of the container.
+2. `config.yaml`: how Hermes runs. Main and fallback model and provider, which tools it may use on each
+   platform (Telegram, dashboard), Telegram settings, memory, skills and context options. A change applies
+   after a restart. No keys here.
+3. `SOUL.md`: Hermes's standing instructions and personality, read at the start of every chat.
+4. `.env`: API keys and the Telegram bot token (mode 600).
+5. `memories`: facts Hermes keeps across chats. `skills`: step-by-step know-how it loads when a task matches.
+6. `cron`: scheduled jobs. `scripts`: the owner's own scripts those jobs run. `plugins`: add-ons.
+7. `bin`: tools. hermes-google adds Gmail and Contacts for extra Google accounts, sorts mail by saved rules
+   and installs the gmail-accounts and google-contacts skills. hermes-github lets Hermes work as a GitHub App,
+   opening pull requests without holding the owner's token.
+8. `google_accounts`, `secrets` (with `google_*.json`, `auth.json`): sign-ins for Google, Outlook, the GitHub App
+   and the model provider. Never edit by hand.
+9. `state.db`: chat history and runtime state, rebuilt empty if lost. `logs`, `cache`: disposable; caches
+   are left out of backups.
+10. Supporting scripts in `apps/`: hermes-data (backups, move, permissions), hermes-llm (local model),
+    hermes-sandbox (browser VM), hermes-backup (nightly GitHub copy).
+11. Update pulls the latest Hermes image. Opening Google or GitHub reinstalls hermes-google or hermes-github
+    (and their skills) from this repo. Sign-ins, memories and the owner's own skills stay as they are.
