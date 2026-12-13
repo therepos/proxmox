@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s))
 # Name: Portainer
 # Purpose: Installs Portainer.
 # =============================================================================
@@ -11,10 +11,7 @@
 #   setup-portainer uninstall            Remove Portainer (needs CONFIRM=yes when run without a terminal)
 #
 # Non-interactive (for Webmin custom commands):
-#   bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s))" -- update
-#
-# Note: keep the `--` placeholder — bash assigns the first word after the
-#       script body to $0, not $1, so without it the action is lost.
+#   bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s)) update
 #
 # Stored on this machine (root only, mode 600):
 #   /etc/portainer-setup/github.env    GitHub PAT for the docker repo
@@ -319,7 +316,7 @@ SHORTCUT_RC="${HOME:-/root}/.bashrc"
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+  printf '%s() { bash <(wget -qLO- %s?$(date +%%s)) "$@"; }' "$(shortcut_name)" "$SCRIPT_URL"
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
@@ -330,6 +327,10 @@ shortcut_toggle() {
   printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
+# A shortcut of the older bash -c form moves to the current one.
+if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+fi
 # <<< shortcut
 # True only if a controlling terminal can actually be opened. Testing -r alone
 # is not enough: /dev/tty exists and looks readable even with no controlling
@@ -383,7 +384,7 @@ write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
 load_env(){ [[ -f "$1" ]] && { set -a; . "$1"; set +a; }; return 0; }
 
 # --- Prechecks ---------------------------------------------------------------
-[[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
+[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
 if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
   fail "Run this on the Docker VM, not the Proxmox host."
 fi
@@ -391,8 +392,9 @@ if ! command -v docker >/dev/null; then
   have_tty || fail "Docker not found. Install it first: setup-docker.sh"
   read -rp "Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
   [[ "${c:-y}" =~ ^[Yy]$ ]] || fail "Docker is required."
-  bash -c "$(wget -qLO- "https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh?$(date +%s)")" \
-    || fail "Docker install failed."
+  src=$(wget -qLO- "https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh?$(date +%s)") && [[ -n "$src" ]] \
+    || fail "Could not download setup-docker.sh."
+  bash <(printf '%s' "$src") || fail "Docker install failed."
   command -v docker >/dev/null || fail "Docker still not found."
 fi
 command -v python3 >/dev/null || fail "python3 not found"
@@ -778,8 +780,8 @@ button_cmd(){ # the one-line sh command Webmin runs for a button
   case "$1" in
     "Portainer Update")
       # shellcheck disable=SC2016  # expanded when the button runs
-      printf 'if src=$(wget -qLO- %s?$(date +%%s)); then bash -c "$src" setup-portainer.sh update; else echo %s; fi' \
-        "$SCRIPT_URL" "'Could not download setup-portainer.sh: check the internet connection.'" ;;
+      printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s" \
+        "\"Could not download setup-portainer.sh: check the internet connection.\"" "$SCRIPT_URL" ;;
   esac
 }
 
@@ -921,7 +923,7 @@ backup_restore(){ # backup_restore <app> -> setup-backup's exit code (2: tool no
     BACKUP_TOOL="$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null)" || BACKUP_TOOL=""
     [[ -n "$BACKUP_TOOL" ]] || return 2
   fi
-  local rc=0; bash -c "$BACKUP_TOOL" setup-backup.sh restore "$1" || rc=$?
+  local rc=0; bash <(printf '%s' "$BACKUP_TOOL") restore "$1" || rc=$?
   return "$rc"
 }
 
@@ -1061,8 +1063,8 @@ Usage:
   setup-portainer.sh add [app ...]     # deploy apps from the docker repo
   setup-portainer.sh uninstall         # CONFIRM=yes when no terminal
 
-Piped from wget (Webmin custom command) — keep the '--' placeholder:
-  bash -c "$(wget -qLO- .../setup-portainer.sh?$(date +%s))" -- update
+Straight from GitHub (Webmin custom command):
+  bash <(wget -qLO- .../setup-portainer.sh?$(date +%s)) update
 EOF
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-gitlab.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-gitlab.sh?$(date +%s))
 # Name: GitLab
 # Purpose: GitLab CE with a ready CI runner, Container Registry and Pages, on the Docker VM
 # =============================================================================
@@ -291,7 +291,7 @@ SHORTCUT_RC="${HOME:-/root}/.bashrc"
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+  printf '%s() { bash <(wget -qLO- %s?$(date +%%s)) "$@"; }' "$(shortcut_name)" "$SCRIPT_URL"
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
@@ -302,6 +302,10 @@ shortcut_toggle() {
   printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
+# A shortcut of the older bash -c form moves to the current one.
+if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+fi
 # <<< shortcut
 
 [[ $EUID -eq 0 ]] || fail "Run as root."
@@ -476,7 +480,7 @@ ensure_docker() {
         read -rp "  Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Nn] ]] && fail "GitLab needs Docker."
         src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
-        bash -c "$src" setup-docker.sh || fail "Docker install failed."
+        bash <(printf '%s' "$src") || fail "Docker install failed."
         command -v docker >/dev/null 2>&1 || fail "Docker is still not found."
     fi
     docker compose version >/dev/null 2>&1 || fail "Docker Compose is missing. Run setup-docker.sh to repair Docker."

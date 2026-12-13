@@ -413,7 +413,7 @@ detect_hermes() {
         if yes_no "Run the Hermes installer now?"; then
             local src
             src=$(wget -qLO- "${SETUP_HERMES_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-hermes.sh."
-            bash -c "$src" setup-hermes
+            bash <(printf '%s' "$src")
         fi
         exit 0
     fi

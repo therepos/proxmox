@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-filebrowser.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-filebrowser.sh?$(date +%s))
 # Name: File Browser
 # Purpose: Installs FileBrowser.
 # =============================================================================

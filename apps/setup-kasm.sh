@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh?$(date +%s))
 # Name: Kasm Workspaces
 # Purpose: Installs Kasm Workspaces.
 # =============================================================================
@@ -302,7 +302,7 @@ choose_long(){
 # <<< menu
 
 # --- Root check --------------------------------------------------------------
-[[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
+[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
 
 # --- Configuration -----------------------------------------------------------
 # "latest" resolves the newest stable release at runtime; pin an explicit

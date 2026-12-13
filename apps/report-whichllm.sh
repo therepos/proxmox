@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-whichllm.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-whichllm.sh?$(date +%s))
 # Name: Report WhichLLM
 # Purpose: Rank the best local LLMs this machine can run, by benchmarks and speed.
 # =============================================================================
@@ -293,7 +293,7 @@ SHORTCUT_RC="${HOME:-/root}/.bashrc"
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+  printf '%s() { bash <(wget -qLO- %s?$(date +%%s)) "$@"; }' "$(shortcut_name)" "$SCRIPT_URL"
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
@@ -304,6 +304,10 @@ shortcut_toggle() {
   printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
+# A shortcut of the older bash -c form moves to the current one.
+if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+fi
 # <<< shortcut
 
 LIMIT="${LIMIT:-10}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh?$(date +%s))
 # Name: Webmin
 # Purpose: Installs Webmin and adds its Custom Commands buttons.
 # =============================================================================
@@ -290,7 +290,7 @@ SHORTCUT_RC="${HOME:-/root}/.bashrc"
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+  printf '%s() { bash <(wget -qLO- %s?$(date +%%s)) "$@"; }' "$(shortcut_name)" "$SCRIPT_URL"
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
@@ -301,6 +301,10 @@ shortcut_toggle() {
   printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
+# A shortcut of the older bash -c form moves to the current one.
+if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+fi
 # <<< shortcut
 
 GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
@@ -429,8 +433,8 @@ button_cmd() {
                 note="echo 'Reports only this machine. Click Get SystemInfo on the Proxmox host to cover every guest.'; echo; "
             fi
             # shellcheck disable=SC2016  # expanded when the button runs
-            printf '%sif src=$(wget -qLO- %s?$(date +%%s)); then bash -c "$src" report-pve.sh%s; else echo %s; fi' \
-                "$note" "$url" "$args" "'Could not download report-pve.sh: check the internet connection.'" ;;
+            printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
+                "$note" "$args" "\"Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
         "Get Storage")
             printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA" ;;
     esac

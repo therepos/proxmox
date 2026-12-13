@@ -22,8 +22,8 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   (`hermes-data.sh`, `pve-nosub.sh`, `vm-disk.sh`), named after the `setup-<app>.sh` that owns it; another
   main script may call it too (`setup-vm.sh` > NVIDIA driver runs `pve-gpu.sh`). Each part is one lowercase
   word. Lint checks the names.
-- A script in `apps/` stays at or under 126000 bytes (lint): the bootstrap passes it as one argument, which Linux
-  caps at 131072 bytes. Move a large feature or embedded file out instead, e.g. `hermes-llm.sh`, or `hermes-github.py`, the Python
+- A script in `apps/` should stay at or under 100000 bytes (lint warns): move a large feature or embedded file out
+  instead, e.g. `hermes-llm.sh`, `hermes-accounts.sh`, or `hermes-github.py`, the Python
   helper setup-hermes downloads into the container (line 2 `# Run by setup-hermes.sh, ...`; lint checks only `.sh`).
 - A script is a main script only when users start it themselves. Host-only features belong to `setup-pve.sh`
   (`pve-*.sh`), anything that exists to serve a VM to `setup-vm.sh` (`vm-*.sh`); a script with a host side and
@@ -43,10 +43,10 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 
 ## Installers
 
-Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothing.
+Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 
 - Name: `setup-<subject>.sh`. `setup-vm.sh` calls app steps by that name (`docker` -> `setup-docker.sh`).
-- Header: line 2 the bootstrap, `# bash -c "$(wget -qLO- <raw URL of this file>?$(date +%s))"`, line 3 `# Name: <display name>`,
+- Header: line 2 the bootstrap, `# bash <(wget -qLO- <raw URL of this file>?$(date +%s))`, line 3 `# Name: <display name>`,
   line 4 `# Purpose: <one line>` (the docs generator reads both), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
 - Then `set -euo pipefail`, the shared blocks, and `[[ $EUID -eq 0 ]] || fail "Run as root."`.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
@@ -129,7 +129,10 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   (`setup-llama.sh` 17901000xx, `setup-webmin.sh` 17902000xx), so re-runs update them. Each command is one `sh` line;
   a button that cannot work on that machine says why when clicked instead of being hidden.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
-  Run fetched scripts as `src=$(wget ...) || fail ...; bash -c "$src"`: `bash -c "$(wget ...)"` succeeds on a failed download.
+  Run fetched scripts as `src=$(wget ...) || fail ...; bash <(printf '%s' "$src") <args>`: `bash <(wget ...)` succeeds on a
+  failed download, and `bash -c "$src"` passes the script as one argument, which Linux caps at 131072 bytes (lint
+  rejects `bash -c "$(wget`). In a Webmin `sh` line, wrap it: `bash -c 'if src=$(wget -qLO- "$0?..."); then bash <(printf %s "$src") <args>; else echo ...; fi' <url>`.
+  `sudo bash <(...)` fails (sudo closes the pipe), so root checks say `Run as root: sudo -i, then run the command again.`
 - Main scripts run again later (like `setup-pve.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`
   command named after the script that runs the latest version from GitHub (set `SCRIPT_URL` above the block).
   Never save a local copy of a script; remove an old one on the next run. Next-step hints name the menu option

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh?$(date +%s))
 # Name: Report PVE
 # Purpose: Dump a full Proxmox VE configuration/health report
 # =============================================================================
@@ -1498,7 +1498,7 @@ guest_report() {
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh"
 # shellcheck disable=SC2016  # expanded inside the guest
 _guest_cmd='src=$(cat); f=$(mktemp); l=$(mktemp)
-SECTION_TIMEOUT="$1" bash -c "$src" report-pve guest "$f" >"$l" 2>&1 || true
+SECTION_TIMEOUT="$1" bash <(printf "%s" "$src") guest "$f" >"$l" 2>&1 || true
 if [ -s "$f" ]; then cat "$f"; else echo "GUEST-ERROR: $(grep . "$l" | tail -1)"; fi
 rm -f "$f" "$l"'
 
@@ -1587,7 +1587,7 @@ sec_guests() {
 }
 
 # --- Pre-flight --------------------------------------------------------------
-[[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
+[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
 MODE=host
 [[ "${1:-}" == guest ]] && { MODE=guest; shift; }
 if [[ "$MODE" == host ]] && ! is_proxmox_host; then

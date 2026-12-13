@@ -465,7 +465,7 @@ LLM_RUNNER='#!/bin/bash
 exec >>/var/log/hermes-llama.log 2>&1
 rc=0
 src=$(wget -qLO- "$1?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download setup-llama.sh. Is the VM online?"; rc=1; }
-[ "$rc" = 0 ] && { bash -c "$src" setup-llama ${LLM_ARGS:-install} -y || rc=$?; }
+[ "$rc" = 0 ] && { bash <(printf "%s" "$src") ${LLM_ARGS:-install} -y || rc=$?; }
 echo "$rc" > /var/lib/hermes-llama/rc'
 # shellcheck disable=SC2016
 LLM_LAUNCH='systemctl is-active -q hermes-llama && exit 0
@@ -567,7 +567,7 @@ llm_choose_model() {
     local src list name label rec reclabel opts=() c
     LLM_PRESET=""
     src="$(curl -fsSL --max-time 30 "${LLAMA_URL}?$(date +%s)" 2>/dev/null)" || return 0
-    list="$(bash -c "$src" setup-llama presets 2>/dev/null || true)"
+    list="$(bash <(printf '%s' "$src") presets 2>/dev/null || true)"
     [[ -n "$list" ]] || return 0
     IFS='|' read -r rec reclabel <<<"$(head -n 1 <<<"$list")"
     read -rp "  Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
@@ -664,7 +664,7 @@ cfg_drop_entry() {
 llm_vm_cmd() {
     local id="$1"; shift
     # shellcheck disable=SC2016
-    vm_exec "$id" bash -c 'src=$(wget -qLO- "$1?$(date +%s)") && [ -n "$src" ] || exit 99; shift; bash -c "$src" setup-llama "$@"' \
+    vm_exec "$id" bash -c 'src=$(wget -qLO- "$1?$(date +%s)") && [ -n "$src" ] || exit 99; shift; bash <(printf "%s" "$src") "$@"' \
         _ "$LLAMA_URL" "$@"
 }
 

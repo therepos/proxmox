@@ -62,7 +62,7 @@ def extract_bootstrap(filepath):
     with open(filepath, 'r') as f:
         f.readline()
         line = f.readline().strip()
-    if line.startswith('# bash -c "$(wget'):
+    if line.startswith('# bash <(wget'):
         return line[2:]
     return None
 

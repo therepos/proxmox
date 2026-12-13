@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh?$(date +%s))
 # Name: Backup
 # Purpose: Encrypted backup of app data and chosen folders.
 # =============================================================================
@@ -320,7 +320,7 @@ SHORTCUT_RC="${HOME:-/root}/.bashrc"
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
-  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+  printf '%s() { bash <(wget -qLO- %s?$(date +%%s)) "$@"; }' "$(shortcut_name)" "$SCRIPT_URL"
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
@@ -331,6 +331,10 @@ shortcut_toggle() {
   printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
+# A shortcut of the older bash -c form moves to the current one.
+if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+fi
 # <<< shortcut
 
 # True only if a controlling terminal can actually be opened.
@@ -2368,7 +2372,7 @@ host_unpass(){
 }
 
 # --- Main --------------------------------------------------------------------------------------
-[[ $EUID -eq 0 ]] || fail "Run as root (or via sudo)."
+[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
 
 load_env "$CONF"
 load_env "$MAIL_CONF"
