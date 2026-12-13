@@ -392,7 +392,7 @@ vm_user() { qm config "$1" 2>/dev/null | sed -n 's/^ciuser: //p'; }
 
 hermes_uid() {
     local uid
-    uid=$(pct exec "$CTID" -- stat -c %u "$HERMES_DATA" 2>/dev/null || true)
+    uid=$(pct exec "$CTID" -- stat -L -c %u "$HERMES_DATA" 2>/dev/null || true)
     [[ "$uid" =~ ^[1-9][0-9]*$ ]] || uid=10000
     echo "$uid"
 }

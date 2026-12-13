@@ -13,7 +13,7 @@
 #
 # Note: PVE 8.x/9.x syntax (pvesh dir mapping, qm set -virtiofsN); verified 9.2.x.
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
-#   CHOWN_PATH, CHOWN_UID, CHOWN_GID, SHUTDOWN_TIMEOUT.
+#   CHOWN_PATH, CHOWN_UID, CHOWN_GID, CHOWN_SKIP, SHUTDOWN_TIMEOUT.
 # =============================================================================
 
 set -euo pipefail
@@ -297,6 +297,7 @@ CHOWN_ENABLE="${CHOWN_ENABLE:-1}"               # 1 = offer to chown the share, 
 CHOWN_PATH="${CHOWN_PATH:-/mnt/sec}"            # what to chown
 CHOWN_UID="${CHOWN_UID:-1000}"                  # target owner UID
 CHOWN_GID="${CHOWN_GID:-1000}"                  # target owner GID
+CHOWN_SKIP="${CHOWN_SKIP:-/mnt/sec/apps}"       # left alone: app data keeps its own owners
 SHUTDOWN_TIMEOUT="${SHUTDOWN_TIMEOUT:-120}"     # seconds to wait for graceful VM shutdown
 
 # ============================================================================
@@ -363,13 +364,16 @@ host_setup() {
         echo ""
         warn "About to: chown -R ${CHOWN_UID}:${CHOWN_GID} ${CHOWN_PATH}"
         warn "This changes the owner of ALL files under that path, for good."
+        [[ -z "$CHOWN_SKIP" ]] || info "Skipped, as app data keeps its own owners: ${CHOWN_SKIP}"
         local ans="n"
         if [[ -r /dev/tty ]]; then
             read -rp "Proceed with chown? [y/N]: " ans </dev/tty || ans="n"
         fi
         if [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]; then
             info "Chowning ${CHOWN_PATH} (this may take a while on large drives)..."
-            chown -R "${CHOWN_UID}:${CHOWN_GID}" "$CHOWN_PATH" \
+            local s skip=()
+            for s in $CHOWN_SKIP; do skip+=(-path "${s%/}" -prune -o); done
+            find "$CHOWN_PATH" "${skip[@]}" -exec chown -h "${CHOWN_UID}:${CHOWN_GID}" {} + \
                 && ok "Ownership set to ${CHOWN_UID}:${CHOWN_GID} on ${CHOWN_PATH}." \
                 || warn "chown encountered errors; review manually."
         else

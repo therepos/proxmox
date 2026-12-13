@@ -14,9 +14,10 @@
 #
 # Note: Samba runs as root (force user) to match FileBrowser, so its files stay editable.
 #       A cron job (auto-fix) keeps shared folders writable for VM users; see
-#       SHARE_AUTOFIX_PATHS below for why and where.
+#       SHARE_AUTOFIX_PATHS below for why and where. Install and repair skip
+#       SHARE_SKIP_PATHS (app data keeps its own owners and modes).
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
-#   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES.
+#   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
 
 set -euo pipefail
@@ -284,6 +285,41 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> autofix
+AUTOFIX_CRON="${AUTOFIX_CRON:-/etc/cron.d/smb-share-autofix}"
+AUTOFIX_DIR="${AUTOFIX_DIR:-/etc/smb-share-autofix.d}"
+_autofix_sh() {
+  printf '%s' "for f in ${AUTOFIX_DIR}/*.group ${AUTOFIX_DIR}/*.rule; do [ -f \"\$f\" ] || continue;" \
+    " while read -r p u g; do [ -d \"\$p\" ] || continue; case \"\$f\" in" \
+    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
+    " , \\( -type d ! -perm -g=s -exec chmod g+s {} + \\) ;;" \
+    " *) find \"\$p\" \\( ! -user \"\$u\" -o ! -group \"\$g\" \\) -exec chown -h \"\$u:\$g\" {} +" \
+    " , \\( ! -type l \\( -perm /077 -o ! -perm -u=rw -o -type d ! -perm -u=x \\) -exec chmod go-rwx,u+rwX {} + \\) ;;" \
+    " esac; done <\"\$f\"; done"
+}
+autofix_sync() {
+  local _m="${1:-}" _old _p
+  mkdir -p "$AUTOFIX_DIR"
+  # An older pve-smb.sh wrote its folders into the cron line itself: keep them as a rule.
+  if [[ -f "$AUTOFIX_CRON" && ! -f "$AUTOFIX_DIR/media.group" ]] && ! grep -qF "$AUTOFIX_DIR" "$AUTOFIX_CRON"; then
+    _old="$(sed -n 's/.* ionice -c3 find \(.*\) \\( ! -group \([^ ]*\) -exec .*/\2 \1/p' "$AUTOFIX_CRON" | head -n 1 || true)"
+    if [[ -n "$_old" ]]; then
+      for _p in ${_old#* }; do printf '%s %s\n' "$_p" "${_old%% *}"; done > "$AUTOFIX_DIR/media.group"
+    fi
+  fi
+  [[ -n "$_m" ]] || _m="$(sed -n 's|^\*/\([0-9]*\) .*|\1|p' "$AUTOFIX_CRON" 2>/dev/null | head -n 1 || true)"
+  if compgen -G "$AUTOFIX_DIR/*.group" >/dev/null || compgen -G "$AUTOFIX_DIR/*.rule" >/dev/null; then
+    { printf '# Managed by pve-smb.sh and setup-hermes.sh. Rules: %s/*.group (group, g+w, setgid)\n' "$AUTOFIX_DIR"
+      printf '# and *.rule (owner, private). Only entries that are wrong change.\n'
+      printf '*/%s * * * * root nice -n 19 ionice -c3 sh -c '\''%s'\'' >/dev/null 2>&1\n' "${_m:-5}" "$(_autofix_sh)"
+    } > "$AUTOFIX_CRON"
+    chmod 644 "$AUTOFIX_CRON"
+  else
+    rm -f "$AUTOFIX_CRON"
+  fi
+}
+autofix_run() { sh -c "$(_autofix_sh)" >/dev/null 2>&1 || true; }
+# <<< autofix
 
 [[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
 
@@ -347,9 +383,14 @@ SHARE_ACCESS_UIDS="${SHARE_ACCESS_UIDS:-1000}"
 # every few minutes. It is scoped to the folders people share with VMs rather
 # than the whole share on purpose: app data such as Postgres directories must
 # stay 0700/0750 or the app refuses to start.
+# The cron job is the autofix block: these folders are its media.group rule; other scripts add owner
+# rules of their own (setup-hermes.sh keeps /mnt/sec/apps/hermes private to Hermes).
 SHARE_AUTOFIX_PATHS="${SHARE_AUTOFIX_PATHS:-/mnt/sec/media}"
 SHARE_AUTOFIX_MINUTES="${SHARE_AUTOFIX_MINUTES:-5}"
-AUTOFIX_CRON="/etc/cron.d/smb-share-autofix"
+
+# For the same reason, install and repair never touch app data: nothing under these
+# folders is chown'd, chgrp'd, chmod'd or given ACLs (space-separated; "" for none).
+SHARE_SKIP_PATHS="${SHARE_SKIP_PATHS:-/mnt/sec/apps}"
 
 SMB_USER="${SMB_USER:-toor}"
 SMB_PASS="${SMB_PASS:-}"   # prompted at install time; never hardcoded
@@ -427,65 +468,77 @@ check_server() {
 #     existing or created later by ANY app, is writable by them regardless of
 #     the creator's umask (this is what tames root-owned FileBrowser/SMB files).
 # Requires the 'acl' package (installed by server_install). Idempotent.
+# find arguments that prune SHARE_SKIP_PATHS: find "$path" "${SKIP[@]}" <tests> -exec ...
+skip_args() {
+    local s
+    SKIP=()
+    for s in $SHARE_SKIP_PATHS; do SKIP+=(-path "${s%/}" -prune -o); done
+}
+
+# share_own <path> <owner[:group]|:group>: chown -R that leaves SHARE_SKIP_PATHS alone.
+share_own() {
+    skip_args
+    find "$1" "${SKIP[@]}" -exec chown -h "$2" {} +
+}
+
+# share_mode <path> <mode>: chmod -R that leaves SHARE_SKIP_PATHS alone and never follows symlinks.
+share_mode() {
+    skip_args
+    find "$1" "${SKIP[@]}" ! -type l -exec chmod "$2" {} +
+}
+
 apply_share_access() {
     local path="$1"
     [[ -d "$path" ]] || return 0
 
-    chgrp -R "$SAMBA_GROUP" "$path" 2>/dev/null || true
-    chmod -R g+rwX "$path"
-    find "$path" -type d -exec chmod g+s {} + 2>/dev/null || true
+    share_own "$path" ":$SAMBA_GROUP" 2>/dev/null || true
+    share_mode "$path" g+rwX
+    skip_args
+    find "$path" "${SKIP[@]}" -type d -exec chmod g+s {} + 2>/dev/null || true
 
     if command -v setfacl >/dev/null 2>&1; then
         local spec="g:${SAMBA_GROUP}:rwX" u
         for u in $SHARE_ACCESS_UIDS; do spec="${spec},u:${u}:rwX"; done
         # Apply to existing tree and as the inherited default for new entries.
-        setfacl -R    -m "$spec" "$path" 2>/dev/null || warn "setfacl (existing) failed on $path"
-        setfacl -R -d -m "$spec" "$path" 2>/dev/null || warn "setfacl (default) failed on $path"
+        find "$path" "${SKIP[@]}" ! -type l -exec setfacl -m "$spec" {} + 2>/dev/null \
+            || warn "setfacl (existing) failed on $path"
+        find "$path" "${SKIP[@]}" -type d -exec setfacl -d -m "$spec" {} + 2>/dev/null \
+            || warn "setfacl (default) failed on $path"
     else
         warn "acl tools not found; skipping ACLs (install the 'acl' package)."
     fi
 }
 
-# One walk, three checks (GNU find's ',' runs each branch independently):
+# The cron job comes from the autofix block. Each SHARE_AUTOFIX_PATHS folder is
+# one line of its media.group rule: one walk, three checks (GNU find's ','),
 # wrong group -> chgrp; group write bit (the ACL mask, when ACLs are present)
 # missing -> chmod g+rwX; directory without setgid -> chmod g+s. Only entries
 # that fail a check are touched, so a steady-state run is a metadata walk and
-# nothing else. Prints the command; shared by the cron job and the one-off run.
-autofix_cmd() {
-    local p paths=()
-    for p in $SHARE_AUTOFIX_PATHS; do [[ -d "$p" ]] && paths+=("$p"); done
-    [[ ${#paths[@]} -gt 0 ]] || return 1
-    printf 'find %s \\( ! -group %s -exec chgrp %s {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\) , \\( -type d ! -perm -g=s -exec chmod g+s {} + \\)' \
-        "${paths[*]}" "$SAMBA_GROUP" "$SAMBA_GROUP"
-}
-
-autofix_run() {
-    local cmd
-    if ! cmd=$(autofix_cmd); then
-        warn "No SHARE_AUTOFIX_PATHS exist (${SHARE_AUTOFIX_PATHS}); nothing to fix"
-        return 0
-    fi
-    eval "$cmd" 2>/dev/null || true
+# nothing else. Owner rules of other scripts (*.rule) run in the same job.
+autofix_media_on() {
+    [[ -f "$AUTOFIX_DIR/media.group" ]] && return 0
+    # An older version wrote the folders into the cron line; autofix_sync turns it into the rule.
+    [[ -f "$AUTOFIX_CRON" ]] && ! grep -qF "$AUTOFIX_DIR" "$AUTOFIX_CRON"
 }
 
 server_autofix_on() {
-    local cmd
-    cmd=$(autofix_cmd) || fail "None of SHARE_AUTOFIX_PATHS exist: ${SHARE_AUTOFIX_PATHS}"
-    cat >"$AUTOFIX_CRON" <<EOF
-# Managed by pve-smb.sh. Keeps shared folders writable for VM users: fixes
-# the group, the setgid bit and the group/ACL mask on anything a root process
-# created with umask 022 or the wrong group.
-*/${SHARE_AUTOFIX_MINUTES} * * * * root nice -n 19 ionice -c3 ${cmd} >/dev/null 2>&1
-EOF
-    chmod 644 "$AUTOFIX_CRON"
+    local p paths=()
+    for p in $SHARE_AUTOFIX_PATHS; do [[ -d "$p" ]] && paths+=("$p"); done
+    [[ ${#paths[@]} -gt 0 ]] || fail "None of SHARE_AUTOFIX_PATHS exist: ${SHARE_AUTOFIX_PATHS}"
+    mkdir -p "$AUTOFIX_DIR"
+    printf "%s ${SAMBA_GROUP}\n" "${paths[@]}" > "$AUTOFIX_DIR/media.group"
+    autofix_sync "$SHARE_AUTOFIX_MINUTES"
     autofix_run
     ok "Auto-fix: every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS}"
 }
 
 server_autofix_off() {
-    if [[ -f "$AUTOFIX_CRON" ]]; then
-        rm -f "$AUTOFIX_CRON"
-        ok "Auto-fix off (${AUTOFIX_CRON} removed)."
+    if autofix_media_on; then
+        autofix_sync
+        rm -f "$AUTOFIX_DIR/media.group"
+        autofix_sync
+        ok "Auto-fix off for ${SHARE_AUTOFIX_PATHS}."
+        [[ ! -f "$AUTOFIX_CRON" ]] || info "Owner rules of other apps (${AUTOFIX_DIR}) keep running."
     else
         ok "Auto-fix was not enabled."
     fi
@@ -497,7 +550,7 @@ server_autofix() {
         on)  server_autofix_on ;;
         off) server_autofix_off ;;
         "")
-            if [[ -f "$AUTOFIX_CRON" ]]; then
+            if autofix_media_on; then
                 echo "Auto-fix is ON: every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS}."
                 if [[ "$(askstr 'Turn it off? [y/N]: ' n)" =~ ^[yY]$ ]]; then
                     server_autofix_off
@@ -583,8 +636,8 @@ GLOBAL_EOF
         # as root), but the share is group-owned by $SAMBA_GROUP and made
         # writable to the group + the VM/container UIDs via setgid and ACLs, so
         # VM users reaching /mnt/sec over virtiofs can read/write too.
-        chown -R "${SHARE_OWNER}:${SHARE_OWNER_GROUP}" "$SHARE_PATH"
-        chmod -R 2775 "$SHARE_PATH"
+        share_own "$SHARE_PATH" "${SHARE_OWNER}:${SHARE_OWNER_GROUP}"
+        share_mode "$SHARE_PATH" 2775
         apply_share_access "$SHARE_PATH"
 
         ok "Permissions set on '$SHARE_PATH': ${SHARE_OWNER}, ${SAMBA_GROUP} + ACLs"
@@ -664,7 +717,7 @@ server_status() {
     echo ""
     echo "  Samba users: ${users:-none}"
 
-    if [[ -f "$AUTOFIX_CRON" ]]; then
+    if autofix_media_on; then
         echo "  Auto-fix:    on (every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS})"
     else
         echo "  Auto-fix:    off (turn it on with the Auto-fix option)"
@@ -750,8 +803,8 @@ server_repair() {
         local SHARE_PATH="${ENTRY#*:}"
         [[ -d "$SHARE_PATH" ]] || { echo "Skipping $SHARE_PATH (not present)"; continue; }
         echo "Repairing $SHARE_PATH ..."
-        chown -R "${SHARE_OWNER}:${SHARE_OWNER_GROUP}" "$SHARE_PATH"
-        chmod -R u+rwX "$SHARE_PATH"
+        share_own "$SHARE_PATH" "${SHARE_OWNER}:${SHARE_OWNER_GROUP}"
+        share_mode "$SHARE_PATH" u+rwX
         apply_share_access "$SHARE_PATH"
         ok "  done."
     done
@@ -759,6 +812,7 @@ server_repair() {
     echo "=== Repair complete ==="
     echo "Files stay owned by ${SHARE_OWNER}; group ${SAMBA_GROUP} + ACLs make"
     echo "them read/write for VM users, containers (uid ${SHARE_ACCESS_UIDS// /, }), and SMB."
+    [[ -z "$SHARE_SKIP_PATHS" ]] || echo "Left as they were (app data keeps its own owners): ${SHARE_SKIP_PATHS}"
     echo ""
     # A one-off repair does not stop the next umask-022 folder from clamping
     # the mask again, so (re)enable the cron that keeps it open.

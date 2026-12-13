@@ -43,7 +43,7 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
 - Then `set -euo pipefail`, the shared blocks, and `[[ $EUID -eq 0 ]] || fail "Run as root."`.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
   `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail and banner, `menu` = the menu helper, `shortcut` = below,
-  `steps` = progress of long installs). Never edit inside the
+  `steps` = progress of long installs, `autofix` = the permission auto-fix cron job). Never edit inside the
   markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
@@ -226,6 +226,33 @@ Google Drive is not offered: rclone's shared Google client is being retired and 
 not tool steps) and `tools.tool_search.enabled false` (local models write the deferred-tool call as text instead of
 making it, so every tool is offered directly).
 
+`setup-hermes.sh` keeps Hermes data in the host folder `/mnt/sec/apps/hermes` (`HERMES_HOST_DATA`, or `APPS_DIR`/hermes),
+so `setup-backup.sh` backs it up like any app: an `mpN` mount at the same path in the LXC (setup-backup links a container
+to an app by the `/apps/<name>/` part of its bind source), the compose volume `- /mnt/sec/apps/hermes:/opt/data`, and
+`/opt/hermes/data` a link to it, so every `${DATA_DIR}/data` caller (and `hermes-llm.sh`, `hermes-sandbox.sh`,
+`hermes-backup.sh`, `report-pve.sh`) works unchanged; read its owner with `stat -L`. The folder belongs to host uid
+100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
+lsp logs`) get a `CACHEDIR.TAG`, so restic and Save to file skip them. Backups and the data folder live in the supporting
+script `hermes-data.sh` (Backups menu: Save to file, Nightly to GitHub, then Move data to host while the data is still on
+the LXC's disk, or Fix permissions once it is on the host, and Delete old copy while a `data.pre-host-*` copy exists).
+Move data to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
+themselves), compares item count and bytes, keeps the old folder as `/opt/hermes/data.pre-host-<time>`, switches the
+compose volume, checks Hermes runs and can write, and on any failure puts everything back. Install with data in the folder
+(`config.yaml`) shows its size and last change and asks Keep data (settings, model and sign-ins kept; only the
+dashboard is asked) or Start fresh (the folder moves to `/mnt/sec/apps/.hermes-old-<time>`; the dot keeps it out of
+setup-backup; never deleted). Reinstall of a container whose data is still on its disk offers the move first; Uninstall
+takes the mount off before `pct destroy` and never deletes the folder. Fix permissions (also after Install and a move)
+chowns to Hermes, strips ACLs, sets `go-rwx`, keeps `#!` files in `bin/` executable, turns CRLF into LF in text scripts
+under `bin/` and `scripts/` (binaries untouched), and registers the owner rule `/etc/smb-share-autofix.d/hermes.rule`.
+
+The `autofix` block is one cron job (`/etc/cron.d/smb-share-autofix`, every 5 minutes) that reads rules at run time from
+`/etc/smb-share-autofix.d`: `<name>.group` lines `<path> <group>` (group, g+w, setgid: `pve-smb.sh` writes `media.group`
+from `SHARE_AUTOFIX_PATHS`) and `<name>.rule` lines `<path> <uid> <gid>` (owner, private). Only wrong entries change and a
+missing path is skipped. `autofix_sync` writes the cron file while any rule exists and removes it otherwise, so each
+script changes only its own rule file. `pve-smb.sh` install and Repair permissions, and `vm-share.sh`'s chown, skip
+`/mnt/sec/apps` (`SHARE_SKIP_PATHS`, `CHOWN_SKIP`): app data keeps its own owners and modes. Samba shows the folder
+unfiltered; files root creates there (Samba, FileBrowser) get Hermes' owner back within 5 minutes.
+
 `setup-hermes.sh` > Shared folder bind-mounts a host folder (`/mnt/sec/media/shared` offered with `[Y/n]`, `n` asks
 for another under `/mnt`, `/media` or `/srv`, since the ACL is applied recursively) into the LXC and the
 Hermes container as `/mnt/shared` (an `mpN` entry plus one compose volume line), gives Hermes' host UID (100000 + its
@@ -331,7 +358,8 @@ guests need no internet), runs there as `report-pve.sh guest`, then writes one f
 `GUEST_REPORTS=0` skips the guests. The file goes to `/mnt/sec/media/shared` (`REPORT_DIR`), or the current
 directory when that folder does not exist, and is overwritten each run. Guest-side functions are prefixed `guest_`; top-level names must stay unique
 across both halves. They read llama.cpp from `setup-llama.sh`'s layout (`/etc/llama/env`, service `llama`,
-`/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`); keep the paths in step when those change.
+`/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`, a link to the host folder on current installs,
+so its owner is read with `stat -L`); keep the paths in step when those change.
 `collect` passes every section through `_redact`, so new sections need no masking of their own; `.env` files are
 listed by variable name only, and of the Hermes log only warnings and errors are kept (it can hold chat text).
 The Hermes section also shows its compose file, the shared folder as Hermes sees it (`rw`/`ro`/`off`), every scheduled

@@ -748,7 +748,7 @@ _hermes_route() { # "provider<TAB>model<TAB>base_url"; base_url from providers.<
         END { if (b == "" && (p in pb)) b = pb[p]; if (p m b != "") printf "%s\t%s\t%s\n", p, m, b }' \
         "$HERMES_DATA/config.yaml" 2>/dev/null | tr -d "'\""
 }
-_hermes_uid() { stat -c %u "$HERMES_DATA" 2>/dev/null || echo 10000; }
+_hermes_uid() { stat -L -c %u "$HERMES_DATA" 2>/dev/null || echo 10000; }
 _hermes_py() { # python inside the Hermes container, as the Hermes user; code on stdin
     timeout 25 docker exec -i -u "$(_hermes_uid)" hermes sh -c \
         'p=/opt/hermes/.venv/bin/python; [ -x "$p" ] || p=python3; exec "$p" - "$@"' _ "$@" 2>&1

@@ -1247,7 +1247,7 @@ action_new_key() {
     echo ""
     echo "  Now give Hermes the new key (copy-paste on the Proxmox host shell):"
     echo ""
-    echo "  CT=${HERMES_CT}; HU=\$(pct exec \$CT -- stat -c %u /opt/hermes/data)"
+    echo "  CT=${HERMES_CT}; HU=\$(pct exec \$CT -- stat -L -c %u /opt/hermes/data)"
     echo "  pct exec \$CT -- docker exec -u \$HU hermes hermes config set LLAMA_API_KEY ${key}"
     echo "  pct exec \$CT -- docker restart hermes"
     echo ""

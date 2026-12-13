@@ -294,7 +294,7 @@ EXISTING_CTID="${HERMES_CTID:-}"
 # --- Hermes helpers (same as setup-hermes.sh) --------------------------------
 hermes_uid() {
     local uid
-    uid=$(pct exec "$1" -- stat -c %u "${DATA_DIR}/data" 2>/dev/null || true)
+    uid=$(pct exec "$1" -- stat -L -c %u "${DATA_DIR}/data" 2>/dev/null || true)
     [[ "$uid" =~ ^[1-9][0-9]*$ ]] || uid=10000
     echo "$uid"
 }

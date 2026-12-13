@@ -129,7 +129,7 @@ restore() {
     fetch
     [[ -d "$DEST" ]] || fail "No backup found in $REPO_URL ($DEST/)."
     [[ -d "$SRC" ]] || fail "Hermes data folder $SRC not found."
-    local owner; owner=$(stat -c %u:%g "$SRC")
+    local owner; owner=$(stat -L -c %u:%g "$SRC")
     mkdir -p "$SRC/cron"
     copy_dir "$DEST/skills"   "$SRC/skills" --exclude='.*'
     copy_dir "$DEST/scripts"  "$SRC/scripts"
