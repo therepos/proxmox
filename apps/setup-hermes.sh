@@ -1147,22 +1147,28 @@ google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavail
 }
 
 # Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
+# hermes-time (plain phrase -> exact times) and hermes-tasks (Google Tasks, the /task command) come with it.
 GO_HELPER="/opt/data/bin/hermes-google"
 GO_HELPER_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-google.py"
+GO_TOOLS="hermes-time hermes-tasks hermes-google"  # hermes-google last: it loads hermes-time
 hgo() {  # hgo <ctid> <hermes-google args...>
     local id="$1"; shift
     pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python "$GO_HELPER" "$@"
 }
 google_others() { hgo "$1" accounts 2>/dev/null | awk '{print $1}' || true; }  # first word = name
 
-# Installs the latest helper and the gmail-accounts skill that tells Hermes how to use it.
+# Installs the latest Google tools and the skills (and /task plugin) that tell Hermes how to use them.
 google_helper_ready() {
-    local id="$1" src
-    src="$(wget -qLO- "${GO_HELPER_URL}?$(date +%s)")" && [[ -n "$src" ]] || fail "Could not download hermes-google.py."
-    printf '%s\n' "$src" | pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \
-        sh -c "mkdir -p /opt/data/bin && umask 022 && cat > $GO_HELPER && chmod 755 $GO_HELPER" \
-        || fail "Could not install the Google helper in Hermes."
-    hgo "$id" install-skill >/dev/null || fail "Could not add the gmail-accounts skill to Hermes."
+    local id="$1" src t
+    for t in $GO_TOOLS; do
+        src="$(wget -qLO- "${GO_HELPER_URL%/*}/${t}.py?$(date +%s)")" && [[ -n "$src" ]] || fail "Could not download ${t}.py."
+        printf '%s\n' "$src" | pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \
+            sh -c "mkdir -p /opt/data/bin && umask 022 && cat > /opt/data/bin/$t && chmod 755 /opt/data/bin/$t" \
+            || fail "Could not install $t in Hermes."
+    done
+    hgo "$id" install-skill >/dev/null || fail "Could not add the Google skills to Hermes."
+    pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python /opt/data/bin/hermes-tasks \
+        install >/dev/null || fail "Could not add the /task command to Hermes."
 }
 
 # The Google app (OAuth client JSON) every sign-in shares: first time, or after it was deleted / its secret changed.

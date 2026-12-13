@@ -297,7 +297,13 @@ mail by the person's saved rules (`<name>.rules`; first match wins, or `"match":
 `stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
 mail stays in the inbox);
 approved rules are the one standing yes: `organize --yes` without a code, for the scheduled job. The Google menu refreshes the helper and
-skill when it opens, so existing installs get new commands.
+skill when it opens, so existing installs get new commands. It also installs `apps/hermes-time.py` as `/opt/data/bin/hermes-time`
+(the owner's words to exact times in Hermes' `timezone` setting, else the system zone; refuses numeric dates like 18/12 and
+times a clock change skips), which hermes-google loads for `calendar list|add|move|delete` (account `you` only; changes take
+`--yes CODE` like Gmail) and for the local dates of `search` and `mail read`; its `google-calendar` skill takes every calendar request.
+It also installs `apps/hermes-tasks.py` as `/opt/data/bin/hermes-tasks` (the owner's default Google Tasks list through the same
+sign-in) and runs `hermes-tasks install`, which writes the `task` plugin (`/task add|list|done`, private chats only, no model)
+and the `google-tasks-add` skill, and enables the plugin.
 
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
 ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
