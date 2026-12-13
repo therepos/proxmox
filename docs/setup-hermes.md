@@ -98,15 +98,15 @@ proxmox
 7. **`cron`:** the jobs Hermes runs on a schedule, and when each one runs.
 8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
    menu run them.
-9. **`plugins`:** extra features added to Hermes, such as the `/task` command.
+9. **`plugins`:** extra features added to Hermes, such as the `/task` and `/contacts` commands.
 10. **`bin`:** command-line tools Hermes can run, including the four below.
 11. **`hermes-google`:** reads and sorts Gmail by rules you approved, manages your Google Calendar with a
     preview before every change, connects Gmail and Contacts for extra accounts such as a family member's,
-    and adds the skills that tell Hermes how to use it.
+    answers `/contacts`, and adds the skills that tell Hermes how to use it.
 12. **`hermes-time`:** turns plain words such as "Fri 3pm for 90 minutes" into exact times in your time zone
     (Hermes' `timezone` setting, else the server's), so calendar entries land on the right day and hour.
-13. **`hermes-tasks`:** your Google Tasks. In Telegram, `/task add milk`, `/task list` and `/task done milk`
-    run it directly; a pasted shopping list gets a preview first.
+13. **`hermes-tasks`:** your Google Tasks, through `/task` (see Commands below); a pasted shopping list gets
+    a preview first.
 14. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
 15. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
@@ -116,3 +116,39 @@ proxmox
 17. **`state.db`:** chat history and Hermes' current state. If it is lost, Hermes starts a new, empty one.
 18. **`logs`:** Hermes' log files, safe to delete. They are not backed up.
 19. **`cache`:** temporary files, safe to delete. They are not backed up.
+
+## Commands
+
+```
+Telegram
+├── /task
+│   ├── add <item>
+│   ├── list
+│   └── done <item>
+└── /contacts
+    ├── address <name>
+    ├── phone <name>
+    ├── email <name>
+    ├── birthday <name>
+    ├── show <name>
+    ├── notes <name>
+    ├── find <name>
+    ├── sync <name>
+    ├── sync all
+    ├── load <name>
+    ├── delete <name>
+    └── ok
+```
+
+1. **Commands:** typed in a private chat with Hermes, e.g. `/task add milk` or `/contacts address ann tan`. They
+   run the tool directly with no AI model in between, so the answer is always the tool's own. Send the command
+   on its own (`/task`, `/contacts`) to see how to use it.
+2. **`/task`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
+3. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
+   `notes` their notes, `find` everyone matching in short.
+4. **Accounts:** `/contacts` looks in both Google accounts connected for contacts, `primary` (the short list on
+   your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
+5. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
+   `from primary` or `from secondary`.
+6. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
+   `/contacts ok`, `/contacts no`, or the number of the person you mean (`/contacts 2`).

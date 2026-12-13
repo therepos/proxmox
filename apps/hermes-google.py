@@ -10,6 +10,7 @@ Never prints secrets.
   hermes-google exchange --account N              redirected address on stdin; saves the sign-in
   hermes-google remove   --account N --yes        forget the sign-in (the rules file is kept as a backup)
   hermes-google install-skill                     (re)write the gmail-accounts, google-contacts, google-calendar skills
+                                                  and the /contacts plugin (enables it; restart the gateway after)
   hermes-google count    --account N --query Q    number of messages matching a Gmail search
   hermes-google senders  --account N [--query Q] [--max 500]   top senders (who fills the mailbox)
   hermes-google search   --account N --query Q [--max 25]      id, local date, date, sender, subject per message
@@ -35,7 +36,8 @@ Never prints secrets.
   hermes-google contacts-delete --account A --query Q [--check-in B]   preview: delete contacts from A
                     (--query takes several people: "A, B and C" -> one preview, one question)
   hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
-  hermes-google contacts-show --account A [--account B] --query Q   full details (address, phones ...); --notes adds notes
+  hermes-google contacts-show --account A [--account B] --query Q   full details (address, phones ...); --notes adds notes,
+                    --field address|phone|email|birthday prints only that one detail per match
   hermes-google contacts-reply --text "<owner's answer>"              answer the last contacts question
   hermes-google calendar list   --account you [--when "<day>"] [--days N] [--calendar NAME|ID|all] [--query Q]
   hermes-google calendar add    --account you --title T --when "<start>" [--for 1h | --until "<end>"] [--all-day]
@@ -85,7 +87,9 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import socket
+import subprocess
 import sys
 import time
 import urllib.error
@@ -1740,6 +1744,13 @@ def _full(p, notes=False):
     return "\n".join(out)
 
 
+def _field(p, field):
+    """One detail of one contact: '<name>: <value>' per value, or '<name>: no <field> saved'."""
+    lines = _full(p).splitlines()
+    vals = [ln.split(": ", 1)[1] for ln in lines[1:] if ln.startswith(f"  {field}: ")]
+    return "\n".join(f"  {lines[0]}: {v}" for v in vals) or f"  {lines[0]}: no {field} saved"
+
+
 def cmd_contacts_show(a):
     """Full, unmasked details of the matching contacts in each account (read only)."""
     for name in a.account:
@@ -1753,7 +1764,7 @@ def cmd_contacts_show(a):
         else:
             print(f"{name}: {len(hits)} match")
         for p in hits[:SHOW_MAX]:
-            print(_full(p, a.notes))
+            print(_field(p, a.field) if a.field else _full(p, a.notes))
 
 
 def cmd_contacts_sync_all(a):
@@ -2234,6 +2245,8 @@ description: Use for Google Contacts. Find, sync, load, delete.
 - Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
   list), **show** (one person's full details: address, phones, emails, birthday; notes on request).
   To retire someone the owner says "sync X", then "delete X from primary".
+- The owner's shortcut is `/contacts <action> <name>` (`/contacts address ann tan`). The contacts plugin answers it
+  before any model sees it, so you only get requests asked for in words.
 
 The tool does everything, including understanding the owner's answers. You only run commands and pass text along.
 Never write your own code or call Google directly for contacts.
@@ -2324,7 +2337,9 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Source: `apps/hermes-google.py` in github.com/therepos/proxmox; setup-hermes.sh re-downloads it from `main` and
   reruns `install-skill` whenever the Google menu opens, so local-only edits are reverted. Change it by PR
   (repo AGENTS.md, `scripts/lint.sh --fix --changed origin/main`).
-- `install-skill` writes this skill, gmail-accounts and google-calendar from texts in the script. Keep them free of personal data:
+- `install-skill` writes this skill, gmail-accounts, google-calendar and the `/contacts` plugin
+  (`plugins/contacts`, `PLUGIN_PY`: the owner's words -> one command, no model) from texts in the script, then
+  enables the plugin; a gateway restart loads plugin changes. Keep them free of personal data:
   fake names, codes and digits in examples, no email addresses.
 - Don't widen scopes by editing the bundled google-workspace skill; new Google permissions go into hermes-google.
 - Output contract the playbook relies on: every contacts command prints only owner-facing text; a stop point ends
@@ -2422,14 +2437,187 @@ ask the owner to say it another way (like "Fri 18 Dec 3pm").
 """
 
 
+PLUGIN_DIR = os.path.join(DATA, "plugins", "contacts")
+PLUGIN_YAML = """name: contacts
+version: 1.0.0
+description: "/contacts command: Google Contacts through hermes-google (no model)."
+author: therepos/proxmox (hermes-google install-skill)
+"""
+PLUGIN_PY = r'''"""contacts: the /contacts command, answered by hermes-google with no model in between.
+
+Written by `hermes-google install-skill` (apps/hermes-google.py in therepos/proxmox); local edits are overwritten.
+The reply is exactly what hermes-google printed, so nothing can be summarised, reworded or invented.
+    /contacts address|phone|email|birthday <name>   -> contacts-show --field ...  (one detail per match)
+    /contacts show <name> / notes <name>            -> contacts-show [--notes]   (the full card / the notes)
+    /contacts find <name>                           -> contacts-find             (short masked list)
+    ... in primary | in secondary                   -> only that account (default: both)
+    /contacts sync <name> | sync all                -> contacts-sync / contacts-sync-all  (preview)
+    /contacts load <name>                           -> contacts-load             (preview)
+    /contacts delete <name> [from primary|secondary]-> contacts-delete           (preview)
+    /contacts ok | no | 2 | different person | no tag -> contacts-reply           (answers the last question)
+    /contacts, an unknown action, or an action without a name -> the usage reply (nothing changes)
+/contacts works in private chats only; the gateway already decides who may talk to Hermes.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import sys
+
+logger = logging.getLogger(__name__)
+
+TOOL = __TOOL__
+TIMEOUT_S = 90
+ACCOUNTS = ("primary", "secondary")
+_TRAIL = ".,!?;:~ \t"
+_PRIVATE = ("dm", "private", "direct")
+FIELDS = ("address", "phone", "email", "birthday")
+ANSWERS = ("ok", "okay", "yes", "y", "no", "n", "stop", "cancel", "different", "new", "none")
+USAGE = ("/contacts address ann tan: her address (also phone, email, birthday)\n"
+         "/contacts show ann tan: everything saved about her\n"
+         "/contacts notes ann tan: her notes\n"
+         "/contacts find ann: everyone matching, in short\n"
+         "/contacts sync ann tan: copy her from primary to secondary (or: sync all)\n"
+         "/contacts load ann tan: copy her from secondary to primary\n"
+         "/contacts delete ann tan from primary: delete her there\n"
+         "Add \"in primary\" or \"in secondary\" to look in one account only.\n"
+         "Changes show a preview first; answer with /contacts ok (or a number, or no).")
+ANSWER_HINT = 'Answer with /contacts and your answer, e.g. "/contacts ok", "/contacts 2" or "/contacts no".'
+GROUP_REPLY = "/contacts works in a private chat with me."
+
+
+def _tool():
+    home = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "bin", "hermes-google")
+    return TOOL if os.path.isfile(TOOL) else home
+
+
+def _split_account(name: str, words: tuple):
+    """(name without a trailing "in/from <account>", that account or None)."""
+    m = re.fullmatch(r"(?:(.*?)\s+)?(?:%s)\s+(%s)" % ("|".join(words), "|".join(ACCOUNTS)), name, re.I)
+    return ((m.group(1) or "").strip(), m.group(2).lower()) if m else (name, None)
+
+
+def _route(rest: str):
+    """("run", args) or ("reply", text) for the text after /contacts."""
+    rest = " ".join((rest or "").split()).rstrip(_TRAIL)
+    if not rest:
+        return ("reply", USAGE)
+    action, _, name = rest.partition(" ")
+    action, name = action.rstrip(_TRAIL).lower(), name.strip()
+    if action in ANSWERS or action.isdigit():
+        return ("run", ["contacts-reply", "--text", rest])
+    if action in FIELDS + ("show", "notes", "find", "sync", "load", "delete") and not name:
+        return ("reply", f'Say who, e.g. "/contacts {action} ann tan".')
+    if action in FIELDS + ("show", "notes", "find"):
+        name, acct = _split_account(name, ("in",))
+        if not name:
+            return ("reply", f'Say who, e.g. "/contacts {action} ann tan".')
+        args = ["contacts-find" if action == "find" else "contacts-show"]
+        for a in ([acct] if acct else ACCOUNTS):
+            args += ["--account", a]
+        args += ["--query", name]
+        if action in FIELDS:
+            args += ["--field", action]
+        elif action == "notes":
+            args += ["--notes"]
+        return ("run", args)
+    if action == "sync" and name.lower() == "all":
+        return ("run", ["contacts-sync-all", "--from", "primary", "--to", "secondary"])
+    if action == "sync":
+        return ("run", ["contacts-sync", "--from", "primary", "--to", "secondary", "--query", name])
+    if action == "load":
+        return ("run", ["contacts-load", "--from", "secondary", "--to", "primary", "--query", name])
+    if action == "delete":
+        name, acct = _split_account(name, ("from", "in"))
+        if not name:
+            return ("reply", 'Say who, e.g. "/contacts delete ann tan from primary".')
+        return ("run", ["contacts-delete", "--pair", "primary,secondary"]
+                + (["--account", acct] if acct else []) + ["--query", name])
+    return ("reply", f'Not sure what to do with "{rest}". Start with one of these:\n' + USAGE)
+
+
+def _get(source, key, default=""):
+    if isinstance(source, dict):
+        return source.get(key, default)
+    return getattr(source, key, default)
+
+
+def _private(source) -> bool:
+    if source is None:
+        return True  # CLI / desktop: the owner's own session
+    return str(_get(source, "chat_type", "dm") or "dm").lower() in _PRIVATE
+
+
+async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
+    if not _private(source):
+        return GROUP_REPLY
+    kind, val = _route(raw_args)
+    if kind == "reply":
+        return val
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, _tool(), *val, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_S)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            return "Google Contacts is slow right now; try again."
+    except Exception:
+        logger.warning("/contacts failed", exc_info=True)
+        return "Couldn't run Google Contacts just now; try again. If it keeps failing, tell me."
+    reply = out.decode("utf-8", "replace").replace("\x1e", "").strip() or "Done."
+    last = reply.splitlines()[-1]
+    if last.endswith("?") or "Reply with" in last:
+        reply += "\n\n" + ANSWER_HINT
+    return reply
+
+
+def register(ctx):
+    ctx.register_command("contacts", _contacts, description="Google Contacts: address, show, find, sync, load, delete",
+                         args_hint="address <name> | show <name> | find <name> | sync <name> | ok")
+'''
+
+
+def _enable_plugin():
+    """Turn the contacts plugin on with the hermes CLI; one plain line either way (never fails install-skill)."""
+    hint = "To turn on /contacts: hermes plugins enable contacts, then restart the gateway."
+    cli = next((c for c in (shutil.which("hermes"), "/opt/hermes/.venv/bin/hermes") if c and os.access(c, os.X_OK)),
+               None)
+    if not cli:
+        return print(hint)
+    try:
+        r = subprocess.run([cli, "plugins", "enable", "--no-allow-tool-override", "contacts"],
+                           env=dict(os.environ, HERMES_HOME=DATA), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return print(hint)
+    if r.returncode == 0 and "already enabled" in r.stdout:
+        print("Plugin contacts already enabled.")
+    elif r.returncode == 0:
+        print("Plugin contacts enabled; restart the gateway to load /contacts.")
+    else:
+        print(f"Couldn't enable the plugin. {hint}")
+
+
 def cmd_install_skill(a):
+    tool = os.path.join(DATA, "bin", "hermes-google")
+    tool = tool if os.path.isfile(tool) else os.path.realpath(__file__)
     for path, text in ((SKILL, SKILL_TEXT), (CAL_SKILL, CAL_SKILL_TEXT),
                        (os.path.join(CONTACTS_SKILL, "SKILL.md"), CONTACTS_SKILL_TEXT),
-                       (os.path.join(CONTACTS_SKILL, "references", "maintaining.md"), CONTACTS_REF_TEXT)):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+                       (os.path.join(CONTACTS_SKILL, "references", "maintaining.md"), CONTACTS_REF_TEXT),
+                       (os.path.join(PLUGIN_DIR, "plugin.yaml"), PLUGIN_YAML),
+                       (os.path.join(PLUGIN_DIR, "__init__.py"), PLUGIN_PY.replace("__TOOL__", repr(tool), 1))):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
-        print(f"SKILL {path}")
+        print(f"{'PLUGIN' if path.startswith(PLUGIN_DIR) else 'SKILL'} {path}")
+    _enable_plugin()
 
 
 def main(argv):
@@ -2523,6 +2711,8 @@ def main(argv):
         s.add_argument("--query", required=True)
         if n == "contacts-show":
             s.add_argument("--notes", action="store_true", help="print the notes in full")
+            s.add_argument("--field", choices=("address", "phone", "email", "birthday"),
+                           help="print only this detail for each match")
     s = sub.add_parser("organize")
     s.add_argument("--account", required=True)
     s.add_argument("--max", type=int, default=300)

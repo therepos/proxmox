@@ -13,7 +13,8 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   numbered points, each opening with its label in bold (`**Backups:**`).
 - README.md: Usage, Structure (repo tree), Shared blocks (sync-blocks.sh), References, Resources.
 - `docs/`: one readme per setup script, `<setup-name>.md`: Usage, a Setup tree (the menu), an App
-  tree (where things live), linked from README.md > References. It explains only its own app and
+  tree (where things live), and a Commands tree when the app adds chat commands, linked from
+  README.md > References. It explains only its own app and
   never mentions other setup scripts.
 - `apps/`, flat. Main scripts, run by users and listed on the script page: `setup-<app>.sh` (menu-driven
   installer, run as root on the PVE host; docker-related ones such as `setup-portainer.sh` run on the Docker VM)
