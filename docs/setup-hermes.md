@@ -39,7 +39,7 @@ Hermes Agent
 ```
 
 1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. It also updates
-   the Google tools, the `/gcontacts` and `/gtasks` commands and the Google skills, and restarts Hermes when they
+   the Google tools, the `/gcontacts`, `/gtasks` and `/menu` commands and the Google skills, and restarts Hermes when they
    changed; Google > Update tools does the same on its own. Opening GitHub in the menu refreshes the
    hermes-github tool. Update also removes the old nightly GitHub backup that earlier versions set up.
    Opening Google installs the Google tools only when they are missing. Its Status lists the commands, skills
@@ -107,7 +107,7 @@ proxmox
 7. **`cron`:** the jobs Hermes runs on a schedule, and when each one runs.
 8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
    menu run them.
-9. **`plugins`:** extra features added to Hermes, such as the `/gtasks` and `/gcontacts` commands.
+9. **`plugins`:** extra features added to Hermes, such as the `/gtasks`, `/gcontacts` and `/menu` commands.
 10. **`bin`:** command-line tools Hermes can run, including the five below.
 11. **`hermes-google`:** reads and sorts Gmail by rules you approved, manages your Google Calendar with a
     preview before every change, connects Gmail and Contacts for extra accounts such as a family member's,
@@ -117,7 +117,7 @@ proxmox
 13. **`hermes-tasks`:** your Google Tasks, through `/gtasks` (see Commands below); a pasted shopping list gets
     a preview first.
 14. **`hermes-help`:** builds the help that `/gtasks` and `/gcontacts` show when sent on their own, so every
-    command lists its actions in the same layout.
+    command lists its actions in the same layout, and adds `/menu`.
 15. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
 16. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
@@ -132,6 +132,7 @@ proxmox
 
 ```
 Telegram
+├── /menu
 ├── /gtasks
 │   ├── add <item>
 │   ├── list
@@ -154,12 +155,14 @@ Telegram
 1. **Commands:** typed in a private chat with Hermes, e.g. `/gtasks add milk` or `/gcontacts address ann tan`. They
    run the tool directly with no AI model in between, so the answer is always the tool's own. Send the command
    on its own (`/gtasks`, `/gcontacts`) to see how to use it.
-2. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
-3. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
+2. **`/menu`:** lists the commands and skills this setup adds, then the skills Hermes made for itself. Hermes'
+   own commands and skills are in `/help`.
+3. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
+4. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.
-4. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
+5. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
-5. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
+6. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
    `from primary` or `from secondary`.
-6. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
+7. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
    `/gcontacts ok`, `/gcontacts no`, or the number of the person you mean (`/gcontacts 2`).

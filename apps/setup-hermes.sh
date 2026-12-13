@@ -1201,9 +1201,10 @@ hgo() {  # hgo <ctid> <hermes-google args...>
 }
 google_others() { hgo "$1" accounts 2>/dev/null | awk '{print $1}' || true; }  # first word = name
 
-# Installs the latest Google tools, their skills and the /gtasks and /gcontacts commands.
+# Installs the latest Google tools, their skills and the /gtasks, /gcontacts and /menu commands.
 google_helper_ready() {
     local id="$1" src t
+    local -a py=(pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python)
     for t in $GO_TOOLS; do
         src="$(wget -qLO- "${GO_HELPER_URL%/*}/${t}.py?$(date +%s)")" && [[ -n "$src" ]] || fail "Could not download ${t}.py."
         printf '%s\n' "$src" | pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \
@@ -1211,8 +1212,11 @@ google_helper_ready() {
             || fail "Could not install $t in Hermes."
     done
     hgo "$id" install-skill >/dev/null || fail "Could not add the Google skills to Hermes."
-    pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python /opt/data/bin/hermes-tasks \
-        install >/dev/null || fail "Could not add the /gtasks command to Hermes."
+    "${py[@]}" /opt/data/bin/hermes-tasks install >/dev/null || fail "Could not add the /gtasks command to Hermes."
+    "${py[@]}" /opt/data/bin/hermes-help install >/dev/null || fail "Could not add the /menu command to Hermes."
+    # Older shared-folder skills lack the repo mark /menu sorts by.
+    local f="$SHARE_SKILL/SKILL.md"
+    if pct exec "$id" -- docker exec hermes sh -c "test -f $f && ! grep -q therepos/proxmox $f"; then share_skill "$id" || true; fi
 }
 
 # The Google app (OAuth client JSON) every sign-in shares: first time, or after it was deleted / its secret changed.
@@ -1776,6 +1780,7 @@ share_skill() {
 ---
 name: shared-folder
 description: Use when the owner sends, wants or should get a file.
+author: therepos/proxmox (setup-hermes.sh)
 ---
 
 # Shared folder
@@ -2438,7 +2443,7 @@ google_remove() {  # google_remove <names...>
 }
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
-GO_CMDS="gcontacts gtasks"
+GO_CMDS="gcontacts gtasks menu"
 GO_FRESH=0    # 1 once the Google tools were installed in this run
 GO_RESTART=0  # 1 while Hermes still has to load changed commands or skills
 GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"

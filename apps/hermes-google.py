@@ -2150,6 +2150,7 @@ def cmd_mail(a):
 SKILL_TEXT = """---
 name: gmail-accounts
 description: "Use for Gmail: read, sort, archive, label, trash, rules."
+author: therepos/proxmox (hermes-google install-skill)
 ---
 
 # Gmail: reading, tidying mail and sorting rules
@@ -2235,6 +2236,7 @@ CONTACTS_SKILL = os.path.join(DATA, "skills", "productivity", "google-contacts")
 CONTACTS_SKILL_TEXT = r"""---
 name: google-contacts
 description: Use for Google Contacts. Find, sync, load, delete.
+author: therepos/proxmox (hermes-google install-skill)
 ---
 
 # Google Contacts (daily account and full list)
@@ -2372,6 +2374,7 @@ CAL_SKILL = os.path.join(DATA, "skills", "productivity", "google-calendar", "SKI
 CAL_SKILL_TEXT = r"""---
 name: google-calendar
 description: "Use for ANY calendar request, instead of google-workspace."
+author: therepos/proxmox (hermes-google install-skill)
 ---
 
 # Google Calendar (the owner's own calendar)

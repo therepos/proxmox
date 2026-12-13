@@ -323,6 +323,12 @@ Hermes chat commands (`/gtasks`, `/gcontacts`) answer the bare command with one 
 `Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the four. Every
 command builds it with `usage(<cmd>, <args>, <actions>)` from `apps/hermes-help.py` (`/opt/data/bin/hermes-help`,
 installed first in `GO_TOOLS`), never by hand: its installer bakes the text into the plugin at the `__USAGE__` mark.
+`/menu` (`hermes-help install`, run with the Google tools; `GO_CMDS` lists it) uses the same header and
+`**Reference**:` lines through `page()`, with `**Commands**:`, `**Skills**:` and `**Made by Hermes**:` built at run
+time: our plugins (`therepos/proxmox` in `plugin.yaml`) with the description before its `:`, our skills (`author:`
+holding `therepos/proxmox` in the front matter), and skills neither bundled with Hermes (`skills/.bundled_manifest`)
+nor from its hub (`skills/.hub/lock.json`). Every plugin or skill the repo writes carries that mark. It never takes
+over Hermes' `/help`.
 
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
 ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
