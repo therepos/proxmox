@@ -20,7 +20,8 @@ Portainer
 │   ├── Change GitHub PAT
 │   ├── Reset Portainer admin password
 │   ├── Delete old copy
-│   ├── Webmin button
+│   ├── Webmin buttons
+│   │   └── Portainer Update
 │   └── Shortcut
 └── Uninstall
 ```
@@ -49,8 +50,9 @@ Portainer
    account. Log in with it, then change it in Portainer (My account).
 9. **Delete old copy:** shown once the data runs from the folder and the old volume still exists. Deletes the
    volume after a `[y/N]`.
-10. **Webmin button:** adds the button Portainer Update under Webmin > Tools > Custom Commands, when Webmin runs
-    on this VM. It does the same as Update. Update keeps it current; Uninstall removes it.
+10. **Webmin buttons:** lists the buttons for Webmin > Tools > Custom Commands, each with `[on]` or `[off]`, when
+    Webmin runs on this VM. Choosing one adds it, or removes it after a `[y/N]`. Portainer Update does the same as
+    Update. Update keeps the buttons current; Uninstall removes them.
 11. **Shortcut:** shows `[on]` or `[off]`. On adds the command `setup-portainer` to root's `.bashrc`, which runs
     the latest version from GitHub in a new shell; actions work there too (`setup-portainer update`).
 12. **Uninstall:** removes Portainer, its image, the old volume and saved secrets, after a `[y/N]`. Stacks keep
@@ -80,7 +82,7 @@ GitHub
 3. **`/mnt/sec/apps`:** the apps' data folder on the VM, also visible inside Portainer at the same path.
 4. **`github.env`:** the GitHub token and the repository name, in a private file (mode 600).
 5. **`portainer.env`:** the Portainer API token the menu uses, in a private file (mode 600).
-6. **`/etc/webmin/custom`:** the Webmin button, with a fixed number so a re-run updates the same button.
+6. **`/etc/webmin/custom`:** the Webmin buttons, each with a fixed number so a re-run updates the same button.
 7. **Older installs:** kept the data in the Docker volume `portainer_data` and backed it up to GitHub each night.
    The next run removes the nightly backup (`portainer-backup.timer` and its service, `backup.env`,
    `/var/lib/portainer-setup`, a local copy in `/usr/local/sbin/portainer-setup`); Update moves the data.
