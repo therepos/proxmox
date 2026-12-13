@@ -53,7 +53,20 @@ sync-blocks.sh
 
 ## References
 
+- [setup-backup](docs/setup-backup.md)
+- [setup-claudeubuntu](docs/setup-claudeubuntu.md)
+- [setup-cloudflared](docs/setup-cloudflared.md)
+- [setup-docker](docs/setup-docker.md)
+- [setup-filebrowser](docs/setup-filebrowser.md)
+- [setup-gitlab](docs/setup-gitlab.md)
 - [setup-hermes](docs/setup-hermes.md)
+- [setup-kasm](docs/setup-kasm.md)
+- [setup-llama](docs/setup-llama.md)
+- [setup-portainer](docs/setup-portainer.md)
+- [setup-pve](docs/setup-pve.md)
+- [setup-tailscale](docs/setup-tailscale.md)
+- [setup-vm](docs/setup-vm.md)
+- [setup-webmin](docs/setup-webmin.md)
 
 ## Resources
 
