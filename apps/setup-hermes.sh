@@ -2417,16 +2417,42 @@ google_remove() {  # google_remove <names...>
     esac
 }
 
-google_menu() {
-    # Keep the helper and its skill current once Google is set up (quietly; the menu works without it).
-    if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        ( google_helper_ready "$EXISTING_CTID" ) >/dev/null 2>&1 || true
+# The /contacts and /task plugin files, as one checksum: a change needs a restart to load.
+google_cmd_sum() {
+    pct exec "$1" -- sh -c "cat ${DATA_DIR}/data/plugins/contacts/*.py ${DATA_DIR}/data/plugins/contacts/*.yaml \
+        ${DATA_DIR}/data/plugins/task/*.py ${DATA_DIR}/data/plugins/task/*.yaml 2>/dev/null | md5sum" 2>/dev/null || true
+}
+
+# Keep the helper, its skills and the /contacts and /task commands current once Google is set up.
+google_refresh() {  # google_refresh <ctid>
+    local id="$1" before
+    if pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
+        before="$(google_cmd_sum "$id")"
+        steps 0 "$LOG_FILE.steps"
+        # Only the live line shows; the result is the line below.
+        if step "Installing /contacts, /task and Google skills" google_helper_ready "$id" >/dev/null; then
+            if [[ "$(google_cmd_sum "$id")" != "$before" ]]; then
+                ok "Installed: /contacts, /task, Google skills  $(steps_time)"
+                info "Choose Restart Hermes to load the new commands"
+            else
+                ok "Up to date: /contacts, /task, Google skills  $(steps_time)"
+            fi
+        fi
     fi
     # A recreated container loses the pip-installed Google libraries; put them back before checking.
-    [[ "$(google_status "$EXISTING_CTID")" == *AUTHENTICATED* ]] \
-        || google_deps "$EXISTING_CTID" >/dev/null 2>&1 || true
+    [[ "$(google_status "$id")" == *AUTHENTICATED* ]] || google_deps "$id" >/dev/null 2>&1 || true
+}
+
+hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
+    pct exec "$1" -- docker restart hermes >/dev/null && sleep 15 \
+        && pct exec "$1" -- docker ps --filter name=hermes --format '{{.Status}}' | grep -q '^Up'
+}
+
+google_menu() {
+    local first=1
     while true; do
         banner "Google"
+        if (( first )); then first=0; google_refresh "$EXISTING_CTID"; fi
         local st; st="$(google_status "$EXISTING_CTID")"
         local -a who=() others=()
         [[ "$st" == AUTHENTICATED* ]] && who+=("you")
@@ -2442,12 +2468,15 @@ google_menu() {
         else
             info "Google: ${st}"
         fi
-        if (( ${#others[@]} )); then menu "Connect account" "Remove account" "Consent pages" "Back"
-        else menu "Connect account" "Consent pages" "Back"; fi
+        if (( ${#others[@]} )); then menu "Connect account" "Remove account" "Consent pages" "Restart Hermes" "Back"
+        else menu "Connect account" "Consent pages" "Restart Hermes" "Back"; fi
         case "$CHOICE" in
             "Connect account") google_connect ;;
             "Remove account")  google_remove "${others[@]}" ;;
             "Consent pages")   action_consent_pages ;;
+            "Restart Hermes")  steps 0 "$LOG_FILE.steps"
+                               step "Restarting Hermes" hermes_restart "$EXISTING_CTID" >/dev/null \
+                                   && ok "Hermes restarted." ;;
             Back)              return ;;
         esac
     done
