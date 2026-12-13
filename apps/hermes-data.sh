@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by setup-hermes.sh, menu option "Backups" (also Install, Reinstall and Update). Not run directly.
+# Run by setup-hermes.sh, menu option "Backups" (also Install and Reinstall). Not run directly.
 # Name: Hermes Data
 # Purpose: Hermes data in a host folder for setup-backup: move, keep, permissions, file and GitHub backups
 # =============================================================================
@@ -322,7 +322,7 @@ DATA_DIR="/opt/hermes"
 # Same path on the host and in the LXC, so setup-backup links Hermes' container to this app folder.
 HOST_DATA="${HERMES_HOST_DATA:-${APPS_DIR:-/mnt/sec/apps}/hermes}"
 HOST_DATA="${HOST_DATA%/}"
-# Re-downloadable folders: a CACHEDIR.TAG makes setup-backup (restic --exclude-caches) and tar skip them.
+# Re-downloadable folders: a CACHEDIR.TAG makes setup-backup (restic --exclude-caches) skip them.
 CACHE_DIRS="cache .cache home/.cache .npm home/.npm lsp logs"
 EXISTING_CTID="${HERMES_CTID:-}"
 
@@ -396,7 +396,7 @@ write_tags() {
         [[ -d "$HOST_DATA/$d" && ! -L "$HOST_DATA/$d" ]] || continue
         [[ "$(head -c 43 "$t" 2>/dev/null)" == 'Signature: 8a477f597d28d172789f06886806bc55' ]] && continue
         printf '%s\n%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
-            '# Cache folder: setup-backup and tar --exclude-caches skip it.' > "$t"
+            '# Cache folder: setup-backup skips it.' > "$t"
         chown "$u:$g" "$t"; chmod 600 "$t"
     done
 }
@@ -586,67 +586,6 @@ attach() {
     mp_add "$1" || { warn "Could not add ${HOST_DATA} to CT ${1}."; return 1; }
 }
 
-# --- Save to file ------------------------------------------------------------
-# Restarts Hermes after a backup, but only if the backup stopped it.
-hermes_restart_after_backup() {
-    [[ -z "${1:-}" ]] && return 0
-    pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose up -d" \
-        >/dev/null 2>&1 || warn "Hermes did not restart. Run this again and choose Status."
-}
-
-action_backup() {
-    if [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" != "status: running" ]]; then
-        warn "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-        return 1
-    fi
-    if ! pct exec "$EXISTING_CTID" -- test -d "${DATA_DIR}/data" 2>/dev/null; then
-        warn "Nothing to back up: ${DATA_DIR}/data is missing in CTID $EXISTING_CTID"
-        return 1
-    fi
-
-    local stamp dest tmp err rc was_running=""
-    on_host "$EXISTING_CTID" && write_tags
-    stamp="$(date +%Y%m%d-%H%M%S)"
-    dest="/root/hermes-backup-${stamp}.tar.gz"
-    tmp="/tmp/hermes-backup-${stamp}.tar.gz"
-
-    # Hermes keeps writing to its data dir, so stop it for a consistent copy.
-    if [[ "$(pct exec "$EXISTING_CTID" -- docker inspect -f '{{.State.Running}}' hermes 2>/dev/null)" == true ]]; then
-        was_running=1
-        info "Pausing Hermes for a consistent copy..."
-        pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
-    fi
-
-    # pct exec streams stdout line by line, which corrupts a tar stream, so the
-    # archive is written inside the container and copied out with pct pull.
-    rc=0
-    err="$(pct exec "$EXISTING_CTID" -- \
-        tar --warning=no-file-changed --exclude-caches -czf "$tmp" -C "${DATA_DIR}/data" --transform 's,^\.,data,' . 2>&1)" || rc=$?
-    # tar exits 1 for warnings such as a file changing as it was read; the
-    # archive is still usable. Only 2 and above means it did not finish.
-    if (( rc >= 2 )); then
-        pct exec "$EXISTING_CTID" -- rm -f "$tmp" >/dev/null 2>&1 || true
-        hermes_restart_after_backup "$was_running"
-        [[ -n "$err" ]] && warn "$err"
-        return 1
-    fi
-    [[ $rc -eq 1 && -n "$err" ]] && warn "$err"
-
-    if ! err="$(pct pull "$EXISTING_CTID" "$tmp" "$dest" 2>&1)"; then
-        pct exec "$EXISTING_CTID" -- rm -f "$tmp" >/dev/null 2>&1 || true
-        rm -f "$dest"
-        hermes_restart_after_backup "$was_running"
-        [[ -n "$err" ]] && warn "$err"
-        return 1
-    fi
-    pct exec "$EXISTING_CTID" -- rm -f "$tmp" >/dev/null 2>&1 || true
-    hermes_restart_after_backup "$was_running"
-
-    # The archive contains data/.env, so it holds API keys in plain text.
-    chmod 600 "$dest"
-    ok "Backup saved to: $dest ($(du -h "$dest" | awk '{print $1}'))"
-}
-
 # --- GitHub backup -----------------------------------------------------------
 # A nightly job inside the container copies skills, scripts, scheduled jobs,
 # settings and memories to a private GitHub repo, using a deploy key that can
@@ -822,12 +761,11 @@ backups_menu() {
         pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null && gh="on"
         if (( host )); then ok "Data in ${HOST_DATA} for setup-backup; nightly GitHub backup ${gh}"
         else warn "Data on the container's disk, out of setup-backup's reach; GitHub ${gh}"; fi
-        opts=("Save to file" "Nightly to GitHub")
+        opts=("Nightly to GitHub")
         if (( host )); then opts+=("Fix permissions"); else opts+=("Move data to host"); fi
         [[ -z "$(old_copies "$id")" ]] || opts+=("Delete old copy")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            "Save to file")      action_backup || warn "Backup failed." ;;
             "Nightly to GitHub") action_github_backup ;;
             "Move data to host") data_move || true ;;
             "Fix permissions")   fix_perms "$(host_uid "$id")" || true ;;
@@ -846,8 +784,7 @@ esac
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Backups."
 case "${1:-}" in
     "")        backups_menu ;;
-    save)      action_backup ;;
     reinstall) before_reinstall ;;
     fix)       fix_perms "$(host_uid "$EXISTING_CTID")" "${3:-}" ;;
-    *)         fail "Usage: hermes-data.sh [save|reinstall|detect|attach <ctid>|fix <ctid>]" ;;
+    *)         fail "Usage: hermes-data.sh [reinstall|detect|attach <ctid>|fix <ctid>]" ;;
 esac

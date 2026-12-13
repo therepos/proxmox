@@ -235,8 +235,8 @@ to an app by the `/apps/<name>/` part of its bind source), the compose volume `-
 `/opt/hermes/data` a link to it, so every `${DATA_DIR}/data` caller (and `hermes-llm.sh`, `hermes-sandbox.sh`,
 `hermes-backup.sh`, `report-pve.sh`) works unchanged; read its owner with `stat -L`. The folder belongs to host uid
 100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
-lsp logs`) get a `CACHEDIR.TAG`, so restic and Save to file skip them. Backups and the data folder live in the supporting
-script `hermes-data.sh` (Backups menu: Save to file, Nightly to GitHub, then Move data to host while the data is still on
+lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. Backups and the data folder live in the supporting
+script `hermes-data.sh` (Backups menu: Nightly to GitHub, then Move data to host while the data is still on
 the LXC's disk, or Fix permissions once it is on the host, and Delete old copy while a `data.pre-host-*` copy exists).
 Move data to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
 themselves), compares item count and bytes, keeps the old folder as `/opt/hermes/data.pre-host-<time>`, switches the

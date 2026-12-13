@@ -817,7 +817,7 @@ action_install() {
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
             echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now and choose Backups > Save to file first."
+            echo "  To keep them, quit now and choose Backups > Move data to host first."
         fi
         echo ""
         local c
@@ -1078,8 +1078,8 @@ action_update() {
         recover_container_network "$EXISTING_CTID" \
             || fail "Update stopped before any change was made."
     fi
-    info "Taking a backup first..."
-    run_data save || fail "Backup failed, so the update was stopped. Your data was not touched."
+    pct exec "$EXISTING_CTID" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null \
+        || warn "Data on the container's disk, not backed up: Backups > Move data to host"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     info "Downloading the latest version..."
