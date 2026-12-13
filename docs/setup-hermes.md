@@ -2,7 +2,7 @@
 
 Run `setup-hermes.sh` on the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
-## Menu
+## Setup
 
 ```
 Hermes Agent
@@ -46,7 +46,7 @@ Hermes Agent
 5. Install and Reinstall: when Hermes data already exists on the host, choose Keep data or Start fresh
    (the old folder is set aside, never deleted).
 
-## Setup
+## Structure
 
 ```
 Proxmox host
