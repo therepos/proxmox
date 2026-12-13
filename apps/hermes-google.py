@@ -2475,15 +2475,10 @@ _TRAIL = ".,!?;:~ \t"
 _PRIVATE = ("dm", "private", "direct")
 FIELDS = ("address", "phone", "email", "birthday")
 ANSWERS = ("ok", "okay", "yes", "y", "no", "n", "stop", "cancel", "different", "new", "none")
-USAGE = ("/contacts address ann tan: her address (also phone, email, birthday)\n"
-         "/contacts show ann tan: everything saved about her\n"
-         "/contacts notes ann tan: her notes\n"
-         "/contacts find ann: everyone matching, in short\n"
-         "/contacts sync ann tan: copy her from primary to secondary (or: sync all)\n"
-         "/contacts load ann tan: copy her from secondary to primary\n"
-         "/contacts delete ann tan from primary: delete her there\n"
-         "Add \"in primary\" or \"in secondary\" to look in one account only.\n"
-         "Changes show a preview first; answer with /contacts ok (or a number, or no).")
+USAGE = ("**Usage**:\n/contacts <action> <contact-name>\n\n"
+         "**List**:\n/contacts address\n/contacts phone\n/contacts email\n/contacts birthday\n/contacts show\n"
+         "/contacts notes\n/contacts find\n/contacts sync\n/contacts load\n/contacts delete\n\n"
+         "**Reference**:\nRefer to GitHub readme for details.")
 ANSWER_HINT = 'Answer with /contacts and your answer, e.g. "/contacts ok", "/contacts 2" or "/contacts no".'
 GROUP_REPLY = "/contacts works in a private chat with me."
 
