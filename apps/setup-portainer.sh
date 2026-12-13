@@ -7,10 +7,8 @@
 #   setup-portainer                      Interactive menu
 #   setup-portainer install              Install and start Portainer (setup continues in the menu)
 #   setup-portainer update               Pull latest image, recreate container
-#   setup-portainer backup               Back up Portainer to GitHub now
 #   setup-portainer add [app ...]        Deploy apps from the docker repo (no names: pick from a list)
 #   setup-portainer uninstall            Remove Portainer (needs CONFIRM=yes when run without a terminal)
-#   setup-portainer backup-run           Nightly job (called by the systemd timer)
 #
 # Non-interactive (for Webmin custom commands):
 #   bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s))" -- update
@@ -20,11 +18,8 @@
 #
 # Stored on this machine (root only, mode 600):
 #   /etc/portainer-setup/github.env    GitHub PAT for the docker repo
-#   /etc/portainer-setup/portainer.env Portainer API token used by the nightly backup
-#   /etc/portainer-setup/backup.env    Backup password and nightly backup time
-#   /etc/homelab/mail.env              Alert email settings (shared with setup-backup.sh)
-# Backups: <backups repo>/portainer/portainer-backup.tar.gz (encrypted; git keeps history)
-#          backups over 20 MB are stored as portainer-backup.tar.gz.part01, .part02, ... (see .json "parts")
+#   /etc/portainer-setup/portainer.env Portainer API token
+# Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
 
 set -euo pipefail
@@ -34,18 +29,16 @@ IMAGE="portainer/portainer-ce:lts"
 NAME="portainer"
 PORT_HTTPS="9443"
 HOST_BIND="${HOST_BIND-/mnt/sec/apps}"   # optional; leave empty to disable. Also the app data folder.
+DATA_DIR="${PORTAINER_DATA:-/mnt/sec/apps/portainer}"   # Portainer's /data, backed up like any app
+OLD_VOLUME="portainer_data"   # where older installs kept it; moved by Update
 PORTAINER_URL="${PORTAINER_URL:-https://127.0.0.1:${PORT_HTTPS}}"
 GH_REPO_DEFAULT="therepos/docker"      # compose files
-BK_REPO_DEFAULT="therepos/backups"     # encrypted Portainer backups (same PAT)
 GH_BRANCH="main"
-BACKUP_FILE="portainer/portainer-backup.tar.gz"
-BACKUP_TIME="02:15"         # default; changeable in Settings (stored in backup.env)
 CONF_DIR="${CONF_DIR:-/etc/portainer-setup}"
-MAIL_CONF="${MAIL_CONF:-/etc/homelab/mail.env}"
-STATE_DIR="${STATE_DIR:-/var/lib/portainer-setup}"
+STATE_DIR="${STATE_DIR:-/var/lib/portainer-setup}"   # older installs only, removed on the next run
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh"
 OLD_SELF="${OLD_SELF:-/usr/local/sbin/portainer-setup}"   # local copy of older installs, removed on the next run
-TIMER="portainer-backup"
+TIMER="portainer-backup"   # nightly GitHub backup of older installs, removed on the next run
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
 
 # --- Helpers -----------------------------------------------------------------
@@ -398,40 +391,22 @@ command -v python3 >/dev/null || fail "python3 not found"
 
 load_env "$CONF_DIR/github.env"
 load_env "$CONF_DIR/portainer.env"
-load_env "$CONF_DIR/backup.env"
-load_env "$MAIL_CONF"
 GH_REPO="${GH_REPO:-$GH_REPO_DEFAULT}"
-BK_REPO="${BK_REPO:-$BK_REPO_DEFAULT}"
-if [[ "${BK_REPO,,}" == "${GH_REPO,,}" ]]; then   # stacks clone GH_REPO, so backups there snowball in size
-  warn "Backups went to ${GH_REPO} (the compose repo); now ${BK_REPO_DEFAULT}"
-  BK_REPO="$BK_REPO_DEFAULT"
-  if [[ -f "$CONF_DIR/github.env" ]]; then
-    sed -i '/^BK_REPO=/d' "$CONF_DIR/github.env" && echo "BK_REPO=$BK_REPO" >>"$CONF_DIR/github.env"
-  fi
-fi
 
 exists_container(){ docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; }
-timer_on(){ systemctl is-enabled "$TIMER.timer" >/dev/null 2>&1; }
 
-# --- Engine: Portainer, GitHub and mail API calls ------------------------------
+# --- Engine: Portainer and GitHub API calls -----------------------------------
 engine(){ # engine <action> [args]  — secrets are passed via environment, never argv
   local py rc=0; py="$(mktemp)"
   cat >"$py" <<'PY'
-import base64, datetime, hashlib, json, os, re, secrets, smtplib, ssl, string, sys, time
+import datetime, json, os, re, secrets, ssl, string, sys, time
 import urllib.error, urllib.request
-from email.message import EmailMessage
 
 E = os.environ
 P = E.get("PORTAINER_URL", "https://127.0.0.1:9443").rstrip("/")
 GHAPI = E.get("GH_API", "https://api.github.com").rstrip("/")
 REPO = E.get("GH_REPO", "")       # compose files
-BKREPO = E.get("BK_REPO", REPO)   # encrypted backups
 BRANCH = E.get("GH_BRANCH", "main")
-BFILE = E.get("BACKUP_FILE", "portainer/portainer-backup.tar.gz")
-BMETA = BFILE.rsplit(".tar.gz", 1)[0] + ".json"
-MAX_MB = float(E.get("BACKUP_MAX_MB") or 25)   # a healthy backup is ~2 MB; bigger means junk got into /data
-PART = 20_000_000   # GitHub contents API rejects large bodies (413); split bigger backups into parts
-def part_name(i): return f"{BFILE}.part{i:02d}"
 COLOR = bool(E.get("FORCE_COLOR") or sys.stdout.isatty())
 def c(code, tag, m, err=False):
     s = f"\033[1;{code}m{tag}\033[0m" if COLOR else tag
@@ -487,51 +462,12 @@ def gh_tree(repo=None):
     repo = repo or REPO
     try: t = http("GET", f"{GHAPI}/repos/{repo}/git/trees/{BRANCH}?recursive=1", headers=ghdr(), timeout=30, ctx=None)
     except urllib.error.HTTPError as e:
-        if e.code == 409 and repo == BKREPO: return set()      # empty repo (no commits yet)
-        fail(f"GitHub PAT cannot read {repo} ({e.code}). Needs Repository access: {repo}, Contents: Read and write")
+        fail(f"GitHub PAT cannot read {repo} ({e.code}). Needs Repository access: {repo}, Contents: Read")
     return {x["path"] for x in t.get("tree", []) if x.get("type") == "blob"}
 def gh_get(path, raw=True, repo=None):
     return http("GET", f"{GHAPI}/repos/{repo or REPO}/contents/{path}?ref={BRANCH}",
                 headers=ghdr("application/vnd.github.raw" if raw else "application/vnd.github+json"),
                 raw=raw, timeout=120, ctx=None)
-def gh_put(path, content_bytes, message, repo=None):
-    repo = repo or REPO; sha = None
-    try: sha = gh_get(path, raw=False, repo=repo).get("sha")
-    except urllib.error.HTTPError as e:
-        if e.code != 404: raise
-    body = {"message": message, "content": base64.b64encode(content_bytes).decode(), "branch": BRANCH}
-    if sha: body["sha"] = sha
-    try: http("PUT", f"{GHAPI}/repos/{repo}/contents/{path}", body, ghdr(), timeout=300, ctx=None)
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403, 404):
-            fail(f"GitHub PAT cannot write to {repo} ({e.code}). Needs Repository access: {repo}, Contents: Read and write")
-        if e.code == 413: fail(f"GitHub rejected {path} as too large ({len(content_bytes)/1e6:.1f} MB)")
-        raise
-def gh_delete(path, message, repo=None):
-    repo = repo or REPO
-    try: sha = gh_get(path, raw=False, repo=repo)["sha"]
-    except urllib.error.HTTPError as e:
-        if e.code == 404: return
-        raise
-    http("DELETE", f"{GHAPI}/repos/{repo}/contents/{path}", {"message": message, "sha": sha, "branch": BRANCH},
-         ghdr(), timeout=60, ctx=None)
-
-# ---- Mail ----
-def send_mail(subject, body):
-    need = ["SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "ALERT_TO"]
-    if not all(E.get(k) for k in need): return False
-    m = EmailMessage(); m["Subject"] = subject; m["From"] = E.get("SMTP_FROM") or E["SMTP_USERNAME"]; m["To"] = E["ALERT_TO"]
-    m.set_content(body)
-    port = int(E.get("SMTP_PORT") or 587)
-    if (E.get("SMTP_SECURITY") or "starttls") == "force_tls" or port == 465:
-        s = smtplib.SMTP_SSL(E["SMTP_HOST"], port, timeout=30)
-    else:
-        s = smtplib.SMTP(E["SMTP_HOST"], port, timeout=30)
-        if (E.get("SMTP_SECURITY") or "starttls") != "off": s.starttls()
-    with s:
-        s.login(E["SMTP_USERNAME"], E["SMTP_PASSWORD"]); s.send_message(m)
-    return True
-
 # ---- tty prompts (stdin is not usable under bash -c "$(wget …)") ----
 TTY_FD = None
 def tty_in(prompt, secret=False):
@@ -592,9 +528,7 @@ def a_check_token():
     except Exception: sys.exit(3)
 
 def a_check_pat():
-    gh_tree(); 
-    if BKREPO != REPO: gh_tree(BKREPO)
-    ok(f"PAT works ({REPO}, {BKREPO})" if BKREPO != REPO else f"PAT works ({REPO})")
+    gh_tree(); ok(f"PAT works ({REPO})")
 
 def a_update_source():
     # Portainer keeps its own copy of the PAT on the git source shared by the stacks
@@ -703,137 +637,6 @@ def a_add(names):
         for n, k, v in generated: print(f"  {n}: {k} = {v}")
     if failed: fail(f"{len(failed)} app(s) failed: {', '.join(failed)}")
 
-# ---- backup ----
-def snapshot():
-    """Hashes only (never values): one per stack, one for users, one overall."""
-    h = lambda o: hashlib.sha256(json.dumps(o, sort_keys=True).encode()).hexdigest()
-    per = {}
-    for s_ in stacks():
-        g = s_.get("GitConfig") or {}
-        per[s_["Name"]] = h([s_.get("Env"), s_.get("Type"), [g.get(k) for k in ("URL", "ConfigFilePath", "ReferenceName")]])
-    users = h(sorted((u.get("Username"), u.get("Role")) for u in api("GET", "/users")))
-    return per, users, h([per, users])
-
-def describe(prev, per, users):
-    if not prev.get("fingerprint"): return f"First backup ({len(per)} stack{'' if len(per) == 1 else 's'})"
-    old = prev.get("stacks_hash")
-    if old is None: return f"Updated ({len(per)} stack{'' if len(per) == 1 else 's'})"
-    tok = [f"+{n}" for n in sorted(set(per) - set(old))] + [f"-{n}" for n in sorted(set(old) - set(per))] + \
-          [f"~{n}" for n in sorted(set(per) & set(old)) if per[n] != old[n]]
-    d = " ".join(tok)
-    if users != prev.get("users_hash"): d = f"{d}, users changed" if d else "Users changed"
-    return d or "Settings changed"
-
-def state_path(): return os.path.join(E.get("STATE_DIR", "/var/lib/portainer-setup"), "state.json")
-def state():
-    try: return json.load(open(state_path()))
-    except Exception: return {}
-def save_state(**kw):
-    s = state(); s.update(kw); os.makedirs(os.path.dirname(state_path()), exist_ok=True)
-    json.dump(s, open(state_path(), "w"))
-
-def do_backup(force):
-    """-> (action, MB, detail): ('Pushed', 1.3, '+jellyfin') or ('Skipped', 0.0, 'No changes')"""
-    per, users, fp = snapshot()
-    try: meta = json.loads(gh_get(BMETA, repo=BKREPO).decode())
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403): fail(f"GitHub PAT cannot read {BKREPO} ({e.code})")
-        meta = {}
-    if not force and meta.get("fingerprint") == fp:
-        return "Skipped", 0.0, "No changes"
-    detail = describe(meta, per, users)
-    if detail == "Settings changed" and meta.get("fingerprint") == fp: detail = "No changes (forced)"
-    if BKREPO.lower() == REPO.lower():
-        fail(f"Backups must not go to {REPO}: every stack clones it, so each backup would contain the last one")
-    data = api("POST", "/backup", {"Password": E["BACKUP_PASSWORD"]}, raw=True)
-    if len(data) > MAX_MB * 1e6:
-        fail(f"Backup is {len(data)/1e6:.0f} MB (limit {MAX_MB:.0f} MB; normally ~2 MB), not uploaded. "
-             f"Usually a large file in {REPO} (each stack keeps a copy). Check: "
-             "docker run --rm -v portainer_data:/d alpine du -sh /d/compose")
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    ver = http("GET", P + "/api/system/status", timeout=10)["Version"]
-    chunks = [data[i:i + PART] for i in range(0, len(data), PART)] or [b""]
-    if len(chunks) == 1:
-        gh_put(BFILE, data, f"Portainer backup {now}", repo=BKREPO)
-        keep = {BFILE}
-    else:
-        for i, c in enumerate(chunks, 1):
-            gh_put(part_name(i), c, f"Portainer backup {now} (part {i}/{len(chunks)})", repo=BKREPO)
-        keep = {part_name(i) for i in range(1, len(chunks) + 1)}
-    gh_put(BMETA, json.dumps({"created": now, "portainer_version": ver, "stacks": len(per), "fingerprint": fp,
-                              "parts": len(chunks), "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                              "stacks_hash": per, "users_hash": users}, indent=1).encode(), f"Portainer backup {now} (meta)", repo=BKREPO)
-    for f in sorted(gh_tree(BKREPO)):   # drop leftovers from an earlier single-file / multi-part layout
-        if (f == BFILE or f.startswith(BFILE + ".part")) and f not in keep:
-            gh_delete(f, f"Portainer backup {now} (remove stale {os.path.basename(f)})", repo=BKREPO)
-    return "Pushed", len(data) / 1e6, detail
-
-def line(action, mb, detail): return f"{action:<8} {mb:.1f} MB  {detail}"
-
-def a_backup(force=False):
-    action, mb, detail = do_backup(force)
-    ok(f"{action} {mb:.1f} MB: {detail}")
-    save_state(last_run=time.time(), last_result="ok")
-
-def a_backup_run():
-    host = os.uname().nodename
-    try:
-        action, mb, detail = do_backup(False)
-        save_state(last_run=time.time(), last_result="ok")
-        print(line(action, mb, detail), flush=True)
-        st = state()
-        if time.time() - st.get("last_ok_mail", 0) > 7 * 86400 - 3600:
-            if send_mail(f"[{host}] Backups OK", f"Portainer backup is working.\nLast run: {line(action, mb, detail)}\nRepo: {BKREPO}/{BFILE}\n"):
-                save_state(last_ok_mail=time.time())
-    except Exception as e:
-        msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
-        save_state(last_run=time.time(), last_result="failed: " + msg)
-        print(line("Failed", 0.0, msg), flush=True)
-        hint = ""
-        if "PAT" in msg: hint = "\nFix: run setup-portainer.sh and choose Settings > Change GitHub PAT"
-        elif "token" in msg.lower() or "401" in msg: hint = "\nFix: run setup-portainer.sh (it asks you to log in to Portainer once)"
-        try: send_mail(f"[{host}] Portainer backup FAILED", f"{msg}{hint}\n")
-        except Exception as m: print(f"alert email failed too: {m}", file=sys.stderr)
-        sys.exit(1)
-
-def a_backup_status():
-    st = state()
-    if not st.get("last_run"): print("never run"); return
-    t = datetime.datetime.fromtimestamp(st["last_run"]).strftime("%Y-%m-%d %H:%M")
-    r = st.get("last_result", "?")
-    print(f"last: {t} {'OK' if r == 'ok' else 'FAILED'}")
-
-# ---- restore ----
-def a_restore_fetch(path):
-    try: meta = json.loads(gh_get(BMETA, repo=BKREPO).decode())
-    except urllib.error.HTTPError as e:
-        if e.code in (404, 409): fail(f"No backup found in {BKREPO}/{os.path.dirname(BFILE)}")
-        raise
-    n = int(meta.get("parts") or 1)
-    data = gh_get(BFILE, repo=BKREPO) if n == 1 else b"".join(gh_get(part_name(i), repo=BKREPO) for i in range(1, n + 1))
-    if meta.get("sha256") and hashlib.sha256(data).hexdigest() != meta["sha256"]:
-        fail("Downloaded backup is incomplete or corrupt (checksum mismatch)")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f: f.write(data)
-    cur = wait_up()
-    print(json.dumps({"created": meta.get("created"), "version": meta.get("portainer_version"), "current": cur}))
-
-def a_restore_post(path):
-    bnd = "----portainersetup" + secrets.token_hex(8)
-    blob = open(path, "rb").read()
-    body = (f"--{bnd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"portainer-backup.tar.gz\"\r\n"
-            f"Content-Type: application/gzip\r\n\r\n").encode() + blob + \
-           (f"\r\n--{bnd}\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{E.get('BACKUP_PASSWORD','')}\r\n--{bnd}--\r\n").encode()
-    h = {"Content-Type": f"multipart/form-data; boundary={bnd}"}
-    if E.get("SETUP_TOKEN"): h["X-Setup-Token"] = E["SETUP_TOKEN"]
-    try: http("POST", P + "/api/restore", headers=h, data=body, raw=True, timeout=300)
-    except urllib.error.HTTPError as e:
-        t = errtext(e)
-        if "password" in t.lower() or "decrypt" in t.lower() or "gzip" in t.lower(): fail("Wrong backup password")
-        fail(f"Restore failed ({e.code}): {t}")
-    time.sleep(5); wait_up(180)   # Portainer restarts itself after a restore
-    ok("Portainer restored")
-
 def a_redeploy_all():
     eid = endpoint_id(); failed = []
     st = sorted(stacks(), key=lambda s: s["Name"])
@@ -853,37 +656,33 @@ def a_redeploy_all():
 def a_stack_names():
     for s in sorted(stacks(), key=lambda s: s["Name"]): print(s["Name"])
 
-def a_mail_test():
-    host = os.uname().nodename
-    try:
-        if not send_mail(f"[{host}] Test alert", "Alert email is working.\n"): fail("Email settings incomplete")
-    except Exception as e:
-        if isinstance(e, Fail): raise
-        fail(f"Email not sent: {e}")
-    ok("Test email sent. Check your inbox.")
-
 act, args = sys.argv[1], sys.argv[2:]
 try:
     {"wait-up": a_wait_up, "setup-token": a_setup_token, "init-admin": a_init_admin, "make-token": a_make_token,
      "check-token": a_check_token, "check-pat": a_check_pat, "update-source": a_update_source,
-     "add": lambda: a_add(args), "backup": lambda: a_backup("--force" in args), "backup-run": a_backup_run,
-     "backup-status": a_backup_status, "restore-fetch": lambda: a_restore_fetch(args[0]),
-     "restore-post": lambda: a_restore_post(args[0]), "redeploy-all": a_redeploy_all, "stack-names": a_stack_names, "mail-test": a_mail_test}[act]()
+     "add": lambda: a_add(args), "redeploy-all": a_redeploy_all, "stack-names": a_stack_names}[act]()
 except Fail as e:
     c(31, "[FAIL]", str(e), True); sys.exit(1)
 except urllib.error.URLError as e:
     c(31, "[FAIL]", f"Network error: {getattr(e, 'reason', e)}", True); sys.exit(1)
 PY
-  PORTAINER_URL="$PORTAINER_URL" GH_REPO="$GH_REPO" BK_REPO="$BK_REPO" GH_BRANCH="$GH_BRANCH" BACKUP_FILE="$BACKUP_FILE" \
-    STATE_DIR="$STATE_DIR" NAME="$NAME" python3 "$py" "$@" || rc=$?
+  PORTAINER_URL="$PORTAINER_URL" GH_REPO="$GH_REPO" GH_BRANCH="$GH_BRANCH" NAME="$NAME" python3 "$py" "$@" || rc=$?
   rm -f "$py"
   return "$rc"
 }
 
 # --- Portainer container -----------------------------------------------------
-start_portainer(){
-  local sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
-  docker volume inspect portainer_data >/dev/null 2>&1 || docker volume create portainer_data >/dev/null
+has_db(){ [[ -f "$1/portainer.db" || -f "$1/portainer.edb" ]]; }
+volume_dir(){ docker volume inspect -f '{{.Mountpoint}}' "$OLD_VOLUME" 2>/dev/null || true; }
+in_volume(){ # data still in the old Docker volume, not yet in $DATA_DIR
+  local v; v="$(volume_dir)"
+  ! has_db "$DATA_DIR" && [[ -n "$v" ]] && has_db "$v"
+}
+data_mount(){ if in_volume; then printf '%s' "$OLD_VOLUME"; else printf '%s' "$DATA_DIR"; fi; }
+
+run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it does not answer
+  local src="$1" sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
+  if [[ "$src" == /* ]]; then mkdir -p "$src"; chmod 700 "$src"; fi
   docker rm -f "${NAME}" >/dev/null 2>&1 || true
   local -a bind=()
   [[ -n "${HOST_BIND}" ]] && bind=(-v "${HOST_BIND}:/mnt/sec/apps")
@@ -893,26 +692,68 @@ start_portainer(){
     --security-opt seccomp=unconfined \
     -p ${PORT_HTTPS}:${PORT_HTTPS} \
     -v /var/run/docker.sock:/var/run/docker.sock \
-    -v portainer_data:/data \
+    -v "${src}:/data" \
     "${bind[@]}" \
     --group-add "${sock_gid}" \
     "${IMAGE}" \
-    -H unix:///var/run/docker.sock >/dev/null
-  engine wait-up >/dev/null || fail "Container failed to start"
+    -H unix:///var/run/docker.sock >/dev/null || return 1
+  engine wait-up >/dev/null
+}
+
+start_portainer(){
+  run_portainer "$(data_mount)" || fail "Container failed to start"
   local ip; ip=$(hostname -I | awk '{print $1}')
   ok "Portainer is up at https://${ip}:${PORT_HTTPS}"
 }
 
-# --- Credentials -----------------------------------------------------------------
+tree_sum(){ # tree_sum <dir> -> "<entries> <bytes>"
+  printf '%s %s' "$(cd "$1" && find . | wc -l)" "$(find "$1" -type f -printf '%s\n' | awk '{s+=$1} END {print s+0}')"
+}
+
+move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the volume is kept
+  local src parent tmp need free bad ts
+  src="$(volume_dir)"; parent="$(dirname "$DATA_DIR")"; tmp="$parent/.portainer-moving"
+  [[ -n "$src" ]] && has_db "$src" || fail "No Portainer data in the Docker volume $OLD_VOLUME"
+  [[ -d "$parent" ]] || fail "$parent not found on this VM"
+  if [[ -e "$DATA_DIR" && -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]]; then
+    fail "$DATA_DIR is not empty; move it away first"
+  fi
+  [[ "$(findmnt -n -o TARGET -T "$parent" 2>/dev/null)" == / ]] && warn "$parent is on this VM's own disk"
+  need="$(du -sb "$src" | cut -f1)"; free="$(df -B1 --output=avail "$parent" | tail -n1 | tr -d ' ')"
+  (( free > need + need / 10 + 10485760 )) || fail "Not enough free space in $parent"
+  info "Moving Portainer's data to $DATA_DIR"
+  docker stop "$NAME" >/dev/null 2>&1 || true
+  rm -rf "${tmp:?}"; mkdir -m 700 "$tmp"
+  bad=""
+  cp -a "$src/." "$tmp/" || bad="Copy failed"
+  [[ -z "$bad" && "$(tree_sum "$src")" != "$(tree_sum "$tmp")" ]] && bad="Copy does not match"
+  if [[ -n "$bad" ]]; then
+    rm -rf "${tmp:?}"; run_portainer "$OLD_VOLUME" || true
+    fail "$bad; Portainer still uses its Docker volume"
+  fi
+  [[ -d "$DATA_DIR" ]] && rmdir "$DATA_DIR"
+  mv "$tmp" "$DATA_DIR"
+  if ! run_portainer "$DATA_DIR" || { [[ -n "${PORTAINER_TOKEN:-}" ]] && ! engine check-token 2>/dev/null; }; then
+    ts="$(date +%Y%m%d-%H%M)"
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    mv "$DATA_DIR" "$parent/.portainer-failed-$ts"
+    run_portainer "$OLD_VOLUME" || true
+    fail "Portainer failed on $DATA_DIR; back on its Docker volume"
+  fi
+  ok "Portainer's data moved to $DATA_DIR"
+  info "Old Docker volume kept; Settings > Delete old copy removes it"
+}
+
+# --- Credentials -------------------------------------------------------------
 need_pat(){ # ensure a working PAT is stored; re-ask if the stored one stopped working
   if [[ -n "${GH_PAT:-}" ]] && engine check-pat >/dev/null 2>&1; then return; fi
   [[ -n "${GH_PAT:-}" ]] && warn "Stored GitHub PAT no longer works"
   have_tty || fail "GitHub PAT missing or invalid; run setup-portainer in a terminal"
   while true; do
-    GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} + ${BK_REPO} (Contents: Read and write)")"; export GH_PAT
+    GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")"; export GH_PAT
     engine check-pat && break
   done
-  write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "BK_REPO=$BK_REPO" "GH_PAT=$GH_PAT"
+  write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "GH_PAT=$GH_PAT"
   if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then engine update-source || true; fi
 }
 
@@ -928,99 +769,44 @@ need_token(){ # ensure a working Portainer API token is stored
   write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"
 }
 
-need_mail(){ # alert email settings, shared with setup-backup.sh
-  [[ -n "${SMTP_HOST:-}" && -n "${SMTP_PASSWORD:-}" && -n "${ALERT_TO:-}" ]] && return
-  setup_mail
-}
-setup_mail(){
-  local pw
-  echo "Alert email (Enter = default):"
-  SMTP_HOST="$(askv '  SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
-  SMTP_PORT="$(askv '  SMTP_PORT' "${SMTP_PORT:-587}")"
-  SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
-  SMTP_USERNAME="$(askv '  SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
-  read -rsp "  SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
-  SMTP_PASSWORD="${pw:-${SMTP_PASSWORD:-}}"
-  ALERT_TO="$(askv '  ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
-  export SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USERNAME SMTP_PASSWORD ALERT_TO
-  write_env "$MAIL_CONF" "SMTP_HOST=$SMTP_HOST" "SMTP_PORT=$SMTP_PORT" "SMTP_SECURITY=$SMTP_SECURITY" \
-    "SMTP_USERNAME=$SMTP_USERNAME" "SMTP_PASSWORD=$SMTP_PASSWORD" "ALERT_TO=$ALERT_TO"
-  engine mail-test || warn "Fix with Settings → Change alert email"
-}
-
-save_backup_env(){ write_env "$CONF_DIR/backup.env" "BACKUP_PASSWORD=${BACKUP_PASSWORD:-}" "BACKUP_TIME=$BACKUP_TIME"; }
-
-need_backup_password(){
-  [[ -n "${BACKUP_PASSWORD:-}" ]] && return
-  BACKUP_PASSWORD="$(ask_new_secret 'Backup password')"; export BACKUP_PASSWORD
-  save_backup_env
-}
-
-# --- Nightly backup timer ------------------------------------------------------
-# The service runs the latest script from GitHub; a failed download fails the run.
-write_service(){
-  cat >"$UNIT_DIR/$TIMER.service" <<EOF
-[Unit]
-Description=Portainer backup to GitHub
-After=docker.service network-online.target
-Wants=network-online.target
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- "$SCRIPT_URL?\$\$(date +%%s)") && [ -n "\$\$src" ] || { echo "Failed   0.0 MB  could not download setup-portainer.sh from GitHub"; exit 1; }; exec bash -c "\$\$src" setup-portainer backup-run'
-EOF
-}
-# Older installs ran a local copy: remove it and point the service at GitHub.
-migrate_self(){
-  [[ -f "$OLD_SELF" ]] && rm -f "$OLD_SELF"
-  if [[ -f "$UNIT_DIR/$TIMER.service" ]] && grep -qF "$OLD_SELF" "$UNIT_DIR/$TIMER.service"; then
-    write_service; systemctl daemon-reload
+# --- Old nightly backup ------------------------------------------------------
+# Older installs backed up to GitHub every night; the data folder is now backed up like any app.
+drop_old_backup(){
+  local done=0
+  if [[ -f "${UNIT_DIR:?}/${TIMER:?}.timer" || -f "${UNIT_DIR:?}/${TIMER:?}.service" ]]; then
+    systemctl disable --now "$TIMER.timer" >/dev/null 2>&1 || true
+    rm -f "${UNIT_DIR:?}/${TIMER:?}.service" "${UNIT_DIR:?}/${TIMER:?}.timer"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    done=1
   fi
+  [[ -e "$OLD_SELF" || -e "$CONF_DIR/backup.env" || -d "$STATE_DIR" ]] && done=1
+  rm -rf "${OLD_SELF:?}" "${CONF_DIR:?}/backup.env" "${STATE_DIR:?}"
+  if [[ -f "$CONF_DIR/github.env" ]] && grep -q '^BK_REPO=' "$CONF_DIR/github.env"; then
+    sed -i '/^BK_REPO=/d' "$CONF_DIR/github.env"
+  fi
+  (( done )) && info "Nightly GitHub backup removed; the data folder is backed up instead"
   return 0
 }
-timer_enable(){
-  migrate_self
-  write_service
-  cat >$UNIT_DIR/$TIMER.timer <<EOF
-[Unit]
-Description=Nightly Portainer backup
-[Timer]
-OnCalendar=*-*-* ${BACKUP_TIME}:00
-Persistent=true
-RandomizedDelaySec=5m
-[Install]
-WantedBy=timers.target
-EOF
-  systemctl daemon-reload
-  systemctl enable --now "$TIMER.timer" >/dev/null 2>&1
-  ok "Nightly at ${BACKUP_TIME}, email on failure only"
-}
-timer_disable(){
-  systemctl disable --now "$TIMER.timer" >/dev/null 2>&1 || true
-  rm -f $UNIT_DIR/$TIMER.service $UNIT_DIR/$TIMER.timer
-  systemctl daemon-reload
-  ok "Nightly backup turned off"
-}
 
-turn_on_backup(){
-  need_token; need_pat; need_backup_password; need_mail
-  engine backup --force || fail "Test backup failed; nightly backup not turned on"
-  timer_enable
-}
-
-# --- Flows ----------------------------------------------------------------------
+# --- Flows -------------------------------------------------------------------
 # App data comes from setup-backup.sh (separate tool): "restore <app>" exits 0 when
 # restored, 3 when it has no backup for that app, anything else on failure.
 BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
+BACKUP_TOOL=""
+
+backup_restore(){ # backup_restore <app> -> setup-backup's exit code (2: tool not downloaded)
+  if [[ -z "$BACKUP_TOOL" ]]; then
+    BACKUP_TOOL="$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null)" || BACKUP_TOOL=""
+    [[ -n "$BACKUP_TOOL" ]] || return 2
+  fi
+  local rc=0; bash -c "$BACKUP_TOOL" setup-backup.sh restore "$1" || rc=$?
+  return "$rc"
+}
 
 restore_app_data(){ # restore_app_data <stack...>
-  local body app rc restored=0 skipped=()
-  body="$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null)" || body=""
-  if [[ -z "$body" ]]; then
-    warn "No app data backups yet (setup-backup.sh); apps start with empty data"
-    return 0
-  fi
+  local app rc restored=0 skipped=()
   for app in "$@"; do
-    rc=0; bash -c "$body" setup-backup.sh restore "$app" || rc=$?
+    rc=0; backup_restore "$app" || rc=$?
     case "$rc" in
       0) ok "App data restored: $app"; restored=$((restored + 1)) ;;
       3) skipped+=("$app") ;;
@@ -1031,42 +817,29 @@ restore_app_data(){ # restore_app_data <stack...>
   info "App data restored for $restored of $# app(s)"
 }
 
-flow_restore(){ # flow_restore settings|all; Portainer must be freshly started (no admin yet)
-  local mode="${1:-settings}"
-  need_pat
-  local f meta created ver cur pw tok
-  f="$(mktemp)"
-  meta="$(engine restore-fetch "$f")" || { rm -f "$f"; fail "Could not fetch backup"; }
-  created="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["created"])' "$meta")"
-  ver="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("version") or "?")' "$meta")"
-  cur="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["current"])' "$meta")"
-  info "Latest backup: ${created}"
-  if [[ "$ver" != "?" ]] && [[ "$(printf '%s\n%s\n' "$ver" "$cur" | sort -V | head -1)" != "$ver" ]]; then
-    warn "Backup is from Portainer ${ver}, newer than ${cur}: Update if it fails"
-  fi
-  while true; do
-    pw="$(ask_secret 'Backup password')"
-    engine wait-up >/dev/null; tok="$(engine setup-token)"
-    if BACKUP_PASSWORD="$pw" SETUP_TOKEN="$tok" engine restore-post "$f"; then break; fi
-    yesno "Try again?" y || { rm -f "$f"; fail "Restore cancelled"; }
-  done
-  rm -f "$f"
-  BACKUP_PASSWORD="$pw"; export BACKUP_PASSWORD
-  save_backup_env
+flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup-backup
+  local rc=0 names=()
+  backup_restore portainer || rc=$?
+  case "$rc" in
+    0) ok "Portainer's data restored to $DATA_DIR" ;;
+    3) warn "No Portainer backup found"; return 1 ;;
+    *) warn "Restore failed; restore portainer in setup-backup, then Install"; return 1 ;;
+  esac
+  start_portainer
   info "Log in with your Portainer account from the backup"
   PORTAINER_TOKEN=""; need_token
-  engine update-source >/dev/null || true      # stacks pull with the current PAT
-  if [[ "$mode" == all ]]; then
-    local names=(); mapfile -t names < <(engine stack-names)
-    (( ${#names[@]} )) && restore_app_data "${names[@]}"
+  need_pat; engine update-source >/dev/null || true      # stacks pull with the current PAT
+  mapfile -t names < <(engine stack-names)
+  if (( ${#names[@]} )) && yesno "Restore the app data of ${#names[@]} stack(s)?" y; then
+    restore_app_data "${names[@]}"
   fi
   engine redeploy-all || true
-  if yesno "Turn on nightly backup?" y; then need_mail; timer_enable; fi
   ok "Done. Log in with your account from the backup."
 }
 
 flow_fresh(){
   local u p tok
+  start_portainer
   u="$(ask 'Admin username' admin)"
   p="$(ask_new_secret 'Admin password (min 12 chars)' 12)"
   engine wait-up >/dev/null; tok="$(engine setup-token)"
@@ -1075,115 +848,67 @@ flow_fresh(){
   export PORTAINER_TOKEN; write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"
   need_pat
   engine add || true
-  yesno "Turn on nightly backup?" y && turn_on_backup
 }
 
 do_install(){
-  start_portainer
-  have_tty || { info "Finish setup by running setup-portainer in a terminal"; return; }
-  menu "Restore from backup" "Start fresh" "Finish in the browser"
-  case "$CHOICE" in
-    "Restore from backup")   pick_restore ;;
-    "Start fresh")           flow_fresh ;;
-    "Finish in the browser") info "Open https://<host-ip>:${PORT_HTTPS} to finish setup in the browser" ;;
-  esac
+  if has_db "$DATA_DIR"; then
+    info "Using Portainer's data in $DATA_DIR"
+    start_portainer
+    have_tty || return 0
+    need_token; need_pat; engine update-source >/dev/null || true
+    return 0
+  fi
+  if in_volume; then move_data; return 0; fi
+  if ! have_tty; then
+    start_portainer; info "Finish setup by running setup-portainer in a terminal"; return 0
+  fi
+  while true; do
+    menu "Restore from backup" "Start fresh" "Finish in the browser"
+    case "$CHOICE" in
+      "Restore from backup")   flow_restore && return 0 ;;
+      "Start fresh")           flow_fresh; return 0 ;;
+      "Finish in the browser") start_portainer
+                               info "Open https://<host-ip>:${PORT_HTTPS} to finish setup in the browser"
+                               return 0 ;;
+    esac
+  done
 }
 
 do_update(){
   info "Pulling ${IMAGE}…"
   docker pull "${IMAGE}" >/dev/null
-  start_portainer
-}
-
-menu_backup(){
-  local st state
-  while true; do
-    banner "Portainer > Backup"
-    st="$(engine backup-status 2>/dev/null || echo '?')"
-    if timer_on; then state=on; ok "Nightly backup at ${BACKUP_TIME}, ${st}"; else state=off; info "Nightly backup is off"; fi
-    menu "Back up now" "Nightly backup|[$state]" "View log" "Back"
-    case "$CHOICE" in
-      "Back up now")    need_token; need_pat; need_backup_password; engine backup ;;
-      "Nightly backup") if ! timer_on; then turn_on_backup
-                        elif yesno "Turn off nightly backup?" n; then timer_disable; fi ;;
-      "View log")       view_log ;;
-      "Back")           return 0 ;;
-    esac
-  done
-}
-
-view_log(){ # last 20 nightly results, newest last
-  local out
-  out="$(journalctl -u "$TIMER.service" -n 200 --no-pager -o short-iso 2>/dev/null \
-        | grep -E ': (Pushed|Skipped|Failed) |alert email' | tail -n 20)" || true
-  if [[ -z "$out" ]]; then info "No nightly runs logged yet"; return; fi
-  sed -E 's/^([0-9-]+)T([0-9:]{5})[^ ]* [^ ]+ [^:]+: /\1 \2  /' <<<"$out"
-}
-
-do_restore_installed(){
-  info "Settings only starts apps empty; app data restores where backed up"
-  menu "Settings only" "Settings and app data" "Back"
-  case "$CHOICE" in
-    "Settings only")         RESTORE_MODE=settings ;;
-    "Settings and app data") RESTORE_MODE=all ;;
-    "Back")                  return 0 ;;
-  esac
-  warn "This replaces Portainer's settings and stacks with the latest backup."
-  yesno "Continue?" n || { info "Cancelled."; return; }
-  if timer_on && [[ -n "${BACKUP_PASSWORD:-}" ]]; then
-    info "Saving current state first…"; engine backup || warn "Pre-restore backup failed"
-  fi
-  docker rm -f "${NAME}" >/dev/null 2>&1 || true
-  docker volume rm portainer_data >/dev/null 2>&1 || true
-  start_portainer
-  flow_restore "$RESTORE_MODE"
-}
-
-pick_restore(){ # restores into a fresh Portainer
-  info "Settings only starts apps empty; app data restores where backed up"
-  menu "Settings only" "Settings and app data"
-  case "$CHOICE" in
-    "Settings only")         flow_restore settings ;;
-    "Settings and app data") flow_restore all ;;
-  esac
+  if in_volume; then move_data; else start_portainer; fi
 }
 
 menu_settings(){
-  local old t tz
+  local old opts
   while true; do
     banner "Portainer > Settings"
     info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"
-    menu "Change GitHub PAT" "Change backup password" "Change backup time" \
-         "Reset Portainer admin password" "Change alert email" "Shortcut|[$(shortcut_state)]" "Back"
+    opts=("Change GitHub PAT" "Reset Portainer admin password")
+    if ! in_volume && [[ -n "$(volume_dir)" ]]; then opts+=("Delete old copy"); fi
+    menu "${opts[@]}" "Shortcut|[$(shortcut_state)]" "Back"
     case "$CHOICE" in
       "Change GitHub PAT") old="${GH_PAT:-}"
          while true; do
-           GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} + ${BK_REPO} (Contents: Read and write)")"; export GH_PAT
+           GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")"; export GH_PAT
            engine check-pat && break
          done
-         write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "BK_REPO=$BK_REPO" "GH_PAT=$GH_PAT"; ok "Saved for nightly backup"
+         write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "GH_PAT=$GH_PAT"; ok "Saved"
          need_token; engine update-source
          [[ -n "$old" && "$old" != "$GH_PAT" ]] && info "Delete the old PAT on GitHub" ;;
-      "Change backup password") BACKUP_PASSWORD="$(ask_new_secret 'New backup password')"; export BACKUP_PASSWORD
-         save_backup_env
-         need_token; need_pat; engine backup --force
-         info "Older backups still need the old password" ;;
-      "Change backup time") tz="$(date +%Z)"
-         while true; do
-           t="$(ask "Backup time, 24h server time ${tz}" "$BACKUP_TIME")"
-           [[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] && break
-           echo "Use HH:MM, e.g. 02:15" >/dev/tty
-         done
-         BACKUP_TIME="$t"; save_backup_env
-         if timer_on; then timer_enable; else ok "Saved. Turn on nightly backup under Backup."; fi ;;
       "Reset Portainer admin password")
          if yesno "Reset the original admin account's password?" n; then
            docker stop "$NAME" >/dev/null
-           docker run --rm -v portainer_data:/data portainer/helper-reset-password 2>&1 | sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p'
+           docker run --rm -v "$(data_mount):/data" portainer/helper-reset-password 2>&1 | sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p'
            docker start "$NAME" >/dev/null; engine wait-up >/dev/null
            ok "Log in with the password above, then change it in Portainer (My account)"
          fi ;;
-      "Change alert email") setup_mail ;;
+      "Delete old copy")
+         info "Portainer runs from $DATA_DIR; the old Docker volume is unused"
+         if yesno "Delete the old Docker volume $OLD_VOLUME?" n; then
+           docker volume rm "$OLD_VOLUME" >/dev/null && ok "Old copy deleted"
+         fi ;;
       "Shortcut") shortcut_toggle ;;
       "Back") return 0 ;;
     esac
@@ -1191,15 +916,14 @@ menu_settings(){
 }
 
 do_uninstall(){
-  if have_tty; then yesno "Remove Portainer, its settings volume and nightly backup? (stacks keep running; GitHub backups are kept)" n || { info "Cancelled."; return; }
+  if have_tty; then yesno "Remove Portainer? (stacks keep running; its data folder is kept)" n || { info "Cancelled."; return; }
   else [[ "${CONFIRM:-}" == yes ]] || fail "Run with CONFIRM=yes to uninstall without a terminal"; fi
-  timer_on && timer_disable
   docker rm -f "${NAME}" >/dev/null 2>&1 || true
-  docker volume rm portainer_data >/dev/null 2>&1 || true
+  docker volume rm "$OLD_VOLUME" >/dev/null 2>&1 || true
   docker images --format '{{.Repository}}:{{.Tag}}' | grep -i '^portainer/portainer-ce:' | xargs -r docker rmi -f >/dev/null 2>&1 || true
-  rm -rf "$CONF_DIR" "$STATE_DIR" "$OLD_SELF"
-  ok "Uninstalled Portainer (container, volume, images, saved secrets)"
-  info "Alert email settings kept: $MAIL_CONF"
+  rm -rf "${CONF_DIR:?}" "${STATE_DIR:?}" "${OLD_SELF:?}"
+  ok "Uninstalled Portainer (container, images, saved secrets)"
+  info "Data kept in $DATA_DIR; delete it by hand to start fresh"
 }
 
 usage(){
@@ -1208,10 +932,8 @@ Usage:
   setup-portainer.sh                   # interactive menu (CLI)
   setup-portainer.sh install           # install, then set up in the menu
   setup-portainer.sh update
-  setup-portainer.sh backup            # back up to GitHub now
   setup-portainer.sh add [app ...]     # deploy apps from the docker repo
   setup-portainer.sh uninstall         # CONFIRM=yes when no terminal
-  setup-portainer.sh backup-run        # nightly job (systemd timer)
 
 Piped from wget (Webmin custom command) — keep the '--' placeholder:
   bash -c "$(wget -qLO- .../setup-portainer.sh?$(date +%s))" -- update
@@ -1222,12 +944,11 @@ run_action(){
   case "$1" in
     install)    exists_container && { info "Portainer is already installed"; return; }; do_install ;;
     update)     exists_container || fail "Portainer is not installed (try: install)"; do_update ;;
-    backup)     need_token; need_pat; need_backup_password; engine backup ;;
-    backup-run) engine backup-run ;;
+    backup-run) ;;   # the old nightly timer; drop_old_backup has just removed it
     add)        shift; need_token; need_pat; engine add "$@" ;;
     uninstall)  do_uninstall ;;
     help|-h|--help) usage ;;
-    *) usage >&2; fail "Unknown action '$1' (try: install|update|backup|add|uninstall)" ;;
+    *) usage >&2; fail "Unknown action '$1' (try: install|update|add|uninstall)" ;;
   esac
 }
 
@@ -1237,10 +958,10 @@ run_action(){
 args=("$@")
 if [[ $# -eq 0 ]]; then
   case "$0" in
-    install|update|backup|backup-run|add|uninstall|help|-h|--help) args=("$0") ;;
+    install|update|backup-run|add|uninstall|help|-h|--help) args=("$0") ;;
   esac
 fi
-migrate_self
+drop_old_backup
 if (( ${#args[@]} )); then run_action "${args[@]}"; exit 0; fi
 
 if ! have_tty; then
@@ -1251,12 +972,11 @@ fi
 main_menu(){
   banner "Portainer"
   if exists_container; then
-    ok "Installed"
-    menu "Update" "Backup" "Restore" "Add stack(s)" "Settings" "Uninstall"
+    if in_volume; then warn "Data still in a Docker volume; Update moves it to $DATA_DIR"
+    else ok "Installed, data in $DATA_DIR"; fi
+    menu "Update" "Add stack(s)" "Settings" "Uninstall"
     case "$CHOICE" in
       "Update")       do_update ;;
-      "Backup")       menu_backup ;;
-      "Restore")      do_restore_installed ;;
       "Add stack(s)") need_token; need_pat; engine add ;;
       "Settings")     menu_settings ;;
       "Uninstall")    do_uninstall ;;
