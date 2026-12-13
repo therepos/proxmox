@@ -49,10 +49,13 @@ Hermes Agent
    history. Only `logs` and `cache` are skipped.
    This menu shows only the options that apply to your install. Move data to host and Delete old copy are
    one-time steps for older installs that still keep their data inside the container.
-6. **Install and Reinstall:** when Hermes data is already on the host, you choose Keep data or Start fresh.
-   Start fresh moves the old data aside and never deletes it.
-7. **Supporting scripts in `apps/`:** setup-hermes runs these for you: hermes-data (where the data is kept,
-   moving it, permissions), hermes-llm (local model) and hermes-sandbox (browser VM).
+6. **Install:** when Hermes data is already on the host, you choose Keep data or Start fresh. Start fresh
+   moves the old data aside and never deletes it.
+7. **Reinstall:** rebuilds the container and asks the same Keep data or Start fresh question as Install.
+8. **hermes-data (supporting script in `apps/`):** where the data is kept, moving it and permissions.
+   setup-hermes runs it for you.
+9. **hermes-llm (supporting script in `apps/`):** the local model. setup-hermes runs it for you.
+10. **hermes-sandbox (supporting script in `apps/`):** the browser VM. setup-hermes runs it for you.
 
 ## App
 
@@ -101,7 +104,8 @@ proxmox
     without your personal token.
 13. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
     these files by hand.
-14. **`secrets` (with `google_*.json`, `auth.json`):** saved sign-ins for Google, Outlook, the GitHub bot and the
-    AI model provider. Don't edit these files by hand.
+14. **`secrets`:** saved sign-ins for Google, Outlook, the GitHub bot and the AI model provider, such as
+    `google_*.json` and `auth.json`. Don't edit these files by hand.
 15. **`state.db`:** chat history and Hermes' current state. If it is lost, Hermes starts a new, empty one.
-16. **`logs`, `cache`:** temporary files that are safe to delete. They are not backed up.
+16. **`logs`:** Hermes' log files, safe to delete. They are not backed up.
+17. **`cache`:** temporary files, safe to delete. They are not backed up.
