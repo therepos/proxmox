@@ -817,7 +817,7 @@ action_install() {
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
             echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now and choose Backups > Save to file first."
+            echo "  To keep them, quit now and choose Backups > Move data to host first."
         fi
         echo ""
         local c
@@ -1078,8 +1078,9 @@ action_update() {
         recover_container_network "$EXISTING_CTID" \
             || fail "Update stopped before any change was made."
     fi
-    info "Taking a backup first..."
-    run_data save || fail "Backup failed, so the update was stopped. Your data was not touched."
+    pct exec "$EXISTING_CTID" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null \
+        || warn "Data on the container's disk, not backed up: Backups > Move data to host"
+    ghb_remove "$EXISTING_CTID"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     info "Downloading the latest version..."
@@ -1104,14 +1105,28 @@ action_logs() {
     pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes
 }
 
-# --- GitHub backup -----------------------------------------------------------
-# The nightly GitHub job is set up from Backups (hermes-data.sh); Status and Uninstall read it here.
+# --- Old GitHub backup -------------------------------------------------------
+# The nightly GitHub copy was replaced by setup-backup; Update removes its job, Uninstall names its key.
 GHB_CONF="/etc/hermes-backup.conf"
 GHB_CRON="/etc/cron.d/hermes-backup"
-GHB_LOG="/var/log/hermes-backup.log"
 
 ghb_conf_get() {  # ghb_conf_get <ctid> <VAR>
     pct exec "$1" -- sh -c ". $GHB_CONF 2>/dev/null; printf '%s' \"\$$2\"" 2>/dev/null || true
+}
+
+ghb_on() { pct exec "$1" -- sh -c "[ -f $GHB_CRON ] || [ -f $GHB_CONF ] || [ -f /etc/cron.d/backup-hermes ]" 2>/dev/null; }
+
+ghb_remove() {  # ghb_remove <ctid>: delete the old job, its settings and deploy key
+    local repo
+    ghb_on "$1" || return 0
+    repo=$(ghb_conf_get "$1" HERMES_BACKUP_REPO); repo="${repo#git@github.com:}"; repo="${repo%.git}"
+    pct exec "$1" -- rm -rf "$GHB_CRON" "$GHB_CONF" /root/hermes-backup-repo /root/.ssh/hermes_backup \
+        /root/.ssh/hermes_backup.pub /usr/local/bin/hermes-backup.sh /var/log/hermes-backup.log \
+        /etc/cron.d/backup-hermes /etc/backup-hermes.conf /root/backup-hermes-repo \
+        /root/.ssh/backup_hermes /root/.ssh/backup_hermes.pub /usr/local/bin/backup-hermes.sh \
+        || { warn "Could not remove the old GitHub backup."; return 0; }
+    ok "Old nightly GitHub backup removed; setup-backup covers Hermes."
+    [[ -z "$repo" ]] || info "Delete its 'hermes-backup' key: https://github.com/${repo}/settings/keys"
 }
 
 # --- Google (Gmail, Calendar) -------------------------------------------------
@@ -2009,14 +2024,7 @@ action_status() {
             st_ok "Data in ${HOST_DATA}"
         else st_warn "Data on the container's disk" "Data: Backups > Move data to host, so setup-backup has it."; fi
 
-        if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
-            line="$(pct exec "$id" -- tail -n 1 "$GHB_LOG" 2>/dev/null || true)"
-            if [[ "${line,,}" == *fail* || "${line,,}" == *error* ]]; then
-                st_warn "Nightly backup failing" "Backup: check it in Backups > Nightly to GitHub."
-            else st_ok "Nightly backup to GitHub${line:+ (last: ${line:0:40})}"; fi
-        else
-            st_warn "No backup" "Backup: turn one on in Backups > Nightly to GitHub."
-        fi
+        ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
         local dash="off" sb
         pct exec "$id" -- grep -q '^HERMES_DASHBOARD=1' "${DATA_DIR}/dashboard.env" 2>/dev/null \

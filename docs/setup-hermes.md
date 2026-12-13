@@ -29,8 +29,6 @@ Hermes Agent
 ├── Browser
 ├── Shared folder
 ├── Backups
-│   ├── Save to file
-│   ├── Nightly to GitHub
 │   ├── Move data to host
 │   ├── Fix permissions
 │   └── Delete old copy
@@ -40,21 +38,19 @@ Hermes Agent
 
 1. **Update:** pulls the latest Hermes image. Opening Google or GitHub reinstalls hermes-google or
    hermes-github (and their skills) from this repo. Sign-ins, memories and the owner's own skills stay as they are.
+   It also removes the old nightly GitHub backup of earlier installs.
 2. **Models:** the main model, a local llama.cpp model in the GPU VM, and a fallback used when the main one
    fails.
 3. **Browser:** a sandbox VM where Hermes browses, cut off from the LAN.
 4. **Shared folder:** a host folder Hermes and the owner both use to exchange files.
-5. **Backups:** Save to file packs all of `/opt/data` except `logs` and `cache` into
-   `/root/hermes-backup-<time>.tar.gz` on the host, `.env`, `secrets` and `state.db` included; Hermes stops while
-   it runs. Nightly to GitHub copies only `config.yaml`, `SOUL.md`, `memories`, `skills`, `scripts` and the `cron`
-   jobs at 03:30, never `.env`, `secrets`, `google_accounts`, `bin`, `plugins` or `state.db`, and pushes nothing
-   if it finds a secret. setup-backup.sh also backs up the whole `/mnt/sec/apps/hermes` folder, caches left out.
+5. **Backups:** setup-backup.sh on the host backs up the whole `/mnt/sec/apps/hermes` folder, which is all of
+   `/opt/data` below, `.env`, `secrets` and `state.db` included, `logs` and `cache` left out.
    Items show only when they apply. Move data to host and Delete old copy are one-time steps for installs whose
    data is still on the container's disk.
 6. **Install and Reinstall:** when Hermes data already exists on the host, choose Keep data or Start fresh
    (the old folder is set aside, never deleted).
-7. **Supporting scripts in `apps/`:** hermes-data (backups, move, permissions), hermes-llm (local model),
-   hermes-sandbox (browser VM), hermes-backup (nightly GitHub copy).
+7. **Supporting scripts in `apps/`:** hermes-data (host data folder, move, permissions), hermes-llm (local
+   model), hermes-sandbox (browser VM).
 
 ## App
 
@@ -90,13 +86,19 @@ proxmox
    after a restart. No keys here.
 3. **`SOUL.md`:** Hermes's standing instructions and personality, read at the start of every chat.
 4. **`.env`:** API keys and the Telegram bot token (mode 600).
-5. **`memories`:** facts Hermes keeps across chats. **`skills`:** step-by-step know-how it loads when a task
-   matches.
-6. **`cron`:** scheduled jobs. **`scripts`:** the owner's own scripts those jobs run. **`plugins`:** add-ons.
-7. **`bin`:** tools. hermes-google adds Gmail and Contacts for extra Google accounts, sorts mail by saved
-   rules and installs the gmail-accounts and google-contacts skills. hermes-github lets Hermes work as a GitHub App,
-   opening pull requests without holding the owner's token.
-8. **`google_accounts`, `secrets` (with `google_*.json`, `auth.json`):** sign-ins for Google, Outlook, the GitHub
-   App and the model provider. Never edit by hand.
-9. **`state.db`:** chat history and runtime state, rebuilt empty if lost. **`logs`, `cache`:** disposable;
-   caches are left out of backups.
+5. **`memories`:** facts Hermes keeps across chats.
+6. **`skills`:** step-by-step know-how it loads when a task matches.
+7. **`cron`:** scheduled jobs.
+8. **`scripts`:** the owner's own scripts those jobs run.
+9. **`plugins`:** add-ons.
+10. **`bin`:** tools Hermes runs.
+11. **`hermes-google`:** adds Gmail and Contacts for extra Google accounts, sorts mail by saved rules and
+    installs the gmail-accounts and google-contacts skills.
+12. **`hermes-github`:** lets Hermes work as a GitHub App, opening pull requests without holding the owner's
+    token.
+13. **`google_accounts`:** a Gmail sign-in and the saved mail rules for each Google account hermes-google uses.
+    Never edit by hand.
+14. **`secrets` (with `google_*.json`, `auth.json`):** sign-ins for Google, Outlook, the GitHub App and the model
+    provider. Never edit by hand.
+15. **`state.db`:** chat history and runtime state, rebuilt empty if lost.
+16. **`logs`, `cache`:** disposable; left out of backups.
