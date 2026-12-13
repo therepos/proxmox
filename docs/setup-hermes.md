@@ -36,21 +36,26 @@ Hermes Agent
 └── Uninstall
 ```
 
-1. **Update:** pulls the latest Hermes image. Opening Google or GitHub reinstalls hermes-google or
-   hermes-github (and their skills) from this repo. Sign-ins, memories and the owner's own skills stay as they are.
-   It also removes the old nightly GitHub backup of earlier installs.
-2. **Models:** the main model, a local llama.cpp model in the GPU VM, and a fallback used when the main one
-   fails.
-3. **Browser:** a sandbox VM where Hermes browses, cut off from the LAN.
-4. **Shared folder:** a host folder Hermes and the owner both use to exchange files.
-5. **Backups:** setup-backup.sh on the host backs up the whole `/mnt/sec/apps/hermes` folder, which is all of
-   `/opt/data` below, `.env`, `secrets` and `state.db` included, `logs` and `cache` left out.
-   Items show only when they apply. Move data to host and Delete old copy are one-time steps for installs whose
-   data is still on the container's disk.
-6. **Install and Reinstall:** when Hermes data already exists on the host, choose Keep data or Start fresh
-   (the old folder is set aside, never deleted).
-7. **Supporting scripts in `apps/`:** hermes-data (host data folder, move, permissions), hermes-llm (local
-   model), hermes-sandbox (browser VM).
+1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. Opening Google
+   or GitHub in the menu also refreshes the hermes-google or hermes-github tool. Update also removes the old
+   nightly GitHub backup that earlier versions set up.
+2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
+   and a fallback model Hermes switches to when the main one fails.
+3. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
+   network.
+4. **Shared folder:** a folder on the host that you and Hermes both use to pass files to each other.
+5. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, and setup-backup.sh backs
+   up that whole folder. That is everything under `/opt/data` below, including keys, sign-ins and chat
+   history. Only `logs` and `cache` are skipped.
+   This menu shows only the options that apply to your install. Move data to host and Delete old copy are
+   one-time steps for older installs that still keep their data inside the container.
+6. **Install:** when Hermes data is already on the host, you choose Keep data or Start fresh. Start fresh
+   moves the old data aside and never deletes it.
+7. **Reinstall:** rebuilds the container and asks the same Keep data or Start fresh question as Install.
+8. **hermes-data (supporting script in `apps/`):** where the data is kept, moving it and permissions.
+   setup-hermes runs it for you.
+9. **hermes-llm (supporting script in `apps/`):** the local model. setup-hermes runs it for you.
+10. **hermes-sandbox (supporting script in `apps/`):** the browser VM. setup-hermes runs it for you.
 
 ## App
 
@@ -79,26 +84,28 @@ proxmox
                 └── cache
 ```
 
-1. **`/mnt/sec/apps/hermes`:** all Hermes data on the host, mounted into the container as `/opt/data`, so
-   the data survives a reinstall of the container.
-2. **`config.yaml`:** how Hermes runs. Main and fallback model and provider, which tools it may use on each
-   platform (Telegram, dashboard), Telegram settings, memory, skills and context options. A change applies
-   after a restart. No keys here.
-3. **`SOUL.md`:** Hermes's standing instructions and personality, read at the start of every chat.
-4. **`.env`:** API keys and the Telegram bot token (mode 600).
-5. **`memories`:** facts Hermes keeps across chats.
-6. **`skills`:** step-by-step know-how it loads when a task matches.
-7. **`cron`:** scheduled jobs.
-8. **`scripts`:** the owner's own scripts those jobs run.
-9. **`plugins`:** add-ons.
-10. **`bin`:** tools Hermes runs.
-11. **`hermes-google`:** adds Gmail and Contacts for extra Google accounts, sorts mail by saved rules and
-    installs the gmail-accounts and google-contacts skills.
-12. **`hermes-github`:** lets Hermes work as a GitHub App, opening pull requests without holding the owner's
-    token.
-13. **`google_accounts`:** a Gmail sign-in and the saved mail rules for each Google account hermes-google uses.
-    Never edit by hand.
-14. **`secrets` (with `google_*.json`, `auth.json`):** sign-ins for Google, Outlook, the GitHub App and the model
-    provider. Never edit by hand.
-15. **`state.db`:** chat history and runtime state, rebuilt empty if lost.
-16. **`logs`, `cache`:** disposable; left out of backups.
+1. **`/mnt/sec/apps/hermes`:** the folder on the host that holds all of Hermes' data. Inside the container
+   it shows up as `/opt/data`, so the data stays when the container is rebuilt.
+2. **`config.yaml`:** Hermes' main settings: which models it uses, which tools it may use in Telegram and the
+   dashboard, and its Telegram, memory and skill settings. Restart Hermes after you change it. No keys are kept
+   here.
+3. **`SOUL.md`:** Hermes' personality and standing instructions, which it reads at the start of every chat.
+4. **`.env`:** your API keys and the Telegram bot token, in a private file (mode 600).
+5. **`memories`:** what Hermes remembers about you from one chat to the next.
+6. **`skills`:** written instructions for particular tasks, which Hermes reads when a task needs one.
+7. **`cron`:** the jobs Hermes runs on a schedule, and when each one runs.
+8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
+   menu run them.
+9. **`plugins`:** extra features added to Hermes.
+10. **`bin`:** command-line tools Hermes can run, including the two below.
+11. **`hermes-google`:** connects Gmail and Google Contacts for extra Google accounts, such as a family
+    member's, sorts their mail by rules you approved, and adds the skills that tell Hermes how to use it.
+12. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
+    without your personal token.
+13. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
+    these files by hand.
+14. **`secrets`:** saved sign-ins for Google, Outlook, the GitHub bot and the AI model provider, such as
+    `google_*.json` and `auth.json`. Don't edit these files by hand.
+15. **`state.db`:** chat history and Hermes' current state. If it is lost, Hermes starts a new, empty one.
+16. **`logs`:** Hermes' log files, safe to delete. They are not backed up.
+17. **`cache`:** temporary files, safe to delete. They are not backed up.
