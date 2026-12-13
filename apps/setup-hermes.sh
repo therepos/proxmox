@@ -358,6 +358,8 @@ TIMEZONE="$(cat /etc/timezone 2>/dev/null || echo UTC)"
 
 IMAGE="nousresearch/hermes-agent:latest"
 DATA_DIR="/opt/hermes"
+# Hermes data: a host folder setup-backup backs up, mounted at the same path ($DATA_DIR/data links to it).
+HOST_DATA="${HERMES_HOST_DATA:-${APPS_DIR:-/mnt/sec/apps}/hermes}"
 DASH_PORT=9119
 GW_PORT=8642
 DASH_BIND="127.0.0.1"
@@ -367,6 +369,7 @@ DASH_PASS=""
 
 SANDBOX_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-sandbox.sh"
 LLM_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-llm.sh"
+DATA_TOOL_URL="${HERMES_DATA_URL:-https://github.com/therepos/proxmox/raw/main/apps/hermes-data.sh}"
 
 SHARE_HOST="/mnt/sec/media/shared"
 SHARE_CT="/mnt/shared"
@@ -587,8 +590,11 @@ confirm_plan() {
     echo ""
     echo "  Container   : LXC named '$HOSTNAME' on $STORAGE"
     echo "  Resources   : ${CORES} cores, $((MEMORY/1024))GB RAM, ${DISK}GB disk"
-    echo "  AI provider : ${PROVIDER_LABEL}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
-    if [[ -n "$TG_TOKEN" ]]; then
+    echo "  Data        : ${HOST_DATA}${KEEP_DATA:+ (kept)}"
+    echo "  AI provider : ${PROVIDER_LABEL:-kept}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
+    if [[ -n "$KEEP_DATA" ]]; then
+        echo "  Telegram    : kept"
+    elif [[ -n "$TG_TOKEN" ]]; then
         echo "  Telegram    : @${TG_BOTNAME}${TG_USERID:+  locked to ID ${TG_USERID}}"
     else
         echo "  Telegram    : not configured"
@@ -607,7 +613,7 @@ confirm_plan() {
     echo ""
     local c
     read -p "  Proceed? [Y/n]: " c </dev/tty
-    [[ "$c" =~ ^[Nn]$ ]] && fail "Cancelled."
+    if [[ "$c" =~ ^[Nn]$ ]]; then fail "Cancelled."; fi
 }
 
 # --- Container helpers -------------------------------------------------------
@@ -665,12 +671,21 @@ run_llm() {
     return 0
 }
 
+# Backups and the host data folder live in hermes-data.sh; returns its exit code (20 = Back).
+DATA_SRC=""
+run_data() {
+    [[ -n "$DATA_SRC" ]] || DATA_SRC=$(wget -qLO- "${DATA_TOOL_URL}?$(date +%s)") || DATA_SRC=""
+    [[ -n "$DATA_SRC" ]] || { warn "Could not download hermes-data.sh."; return 1; }
+    HERMES_CTID="$EXISTING_CTID" HERMES_HOST_DATA="$HOST_DATA" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" \
+        bash -c "$DATA_SRC" hermes-data.sh "$@"
+}
+
 # Files in the data dir belong to the Hermes user, not root. docker exec runs as
 # root by default, so commands that write there (config, tokens) must run as
 # the data dir's owner or Hermes can no longer update them.
 hermes_uid() {
     local uid
-    uid=$(pct exec "$1" -- stat -c %u "${DATA_DIR}/data" 2>/dev/null || true)
+    uid=$(pct exec "$1" -- stat -L -c %u "${DATA_DIR}/data" 2>/dev/null || true)
     [[ "$uid" =~ ^[1-9][0-9]*$ ]] || uid=10000
     echo "$uid"
 }
@@ -793,12 +808,17 @@ smoke_test() {
 }
 
 # --- Actions -----------------------------------------------------------------
+KEEP_DATA=""
 action_install() {
-    local keep_share=""
+    local keep_share="" rc=0
     if [[ -n "$EXISTING_CTID" ]]; then
         warn "Hermes is already installed at CTID $EXISTING_CTID."
-        echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-        echo "  To keep them, quit now and choose Backups > Save to file first."
+        run_data reinstall || rc=$?
+        (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
+        if (( rc == 3 )); then
+            echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
+            echo "  To keep them, quit now and choose Backups > Save to file first."
+        fi
         echo ""
         local c
         read -p "  Type 'reinstall' to continue: " c </dev/tty
@@ -809,8 +829,13 @@ action_install() {
     fi
 
     preflight
-    choose_provider
-    setup_telegram
+    rc=0; run_data detect || rc=$?
+    case "$rc" in
+        10) KEEP_DATA=1 ;;
+        11) KEEP_DATA="" ;;
+        *)  fail "Install stopped. Nothing was changed." ;;
+    esac
+    [[ -n "$KEEP_DATA" ]] || { choose_provider; setup_telegram; }
     setup_dashboard
     confirm_plan
 
@@ -833,6 +858,7 @@ action_install() {
         --password "$pw" >/dev/null || fail "Container creation failed. See $LOG_FILE"
 
     echo "$pw" > "/root/.hermes-lxc-${ctid}.pw"; chmod 600 "/root/.hermes-lxc-${ctid}.pw"
+    run_data attach "$ctid" || fail "Could not attach ${HOST_DATA} to CT ${ctid}."
 
     pct start "$ctid" || fail "Container would not start."
 
@@ -856,7 +882,7 @@ action_install() {
 
     step "Downloading Hermes Agent (large image)" pct exec "$ctid" -- bash -c "
         set -e
-        mkdir -p ${DATA_DIR}/data
+        mkdir -p ${DATA_DIR} && ln -sfn ${HOST_DATA} ${DATA_DIR}/data
         cat > ${DATA_DIR}/docker-compose.yml <<'YAML'
 services:
   hermes:
@@ -865,7 +891,7 @@ services:
     command: gateway run
     restart: unless-stopped
     volumes:
-      - ${DATA_DIR}/data:/opt/data
+      - ${HOST_DATA}:/opt/data
     ports:
       - \"${DASH_BIND}:${DASH_PORT}:${DASH_PORT}\"
       - \"${DASH_BIND}:${GW_PORT}:${GW_PORT}\"
@@ -884,11 +910,20 @@ YAML
         || fail "Hermes did not start. Run this again and choose Logs."
     ok "Hermes is running."
 
-    write_env "$ctid"
-    write_dashboard_env "$ctid"
-    enable_telegram_platform "$ctid"
-    set_model "$ctid"
-    chat_defaults "$ctid"
+    if [[ -n "$KEEP_DATA" ]]; then
+        # Its settings, model and sign-ins are in the kept data; only the dashboard is new.
+        write_dashboard_env "$ctid"
+        pct exec "$ctid" -- touch "$CHAT_DEFAULTS_MARK" 2>/dev/null || true
+        TG_BOTNAME="$(tg_bot_name "$ctid")"
+        TG_USERID=$(pct exec "$ctid" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
+    else
+        write_env "$ctid"
+        write_dashboard_env "$ctid"
+        enable_telegram_platform "$ctid"
+        set_model "$ctid"
+        chat_defaults "$ctid"
+    fi
+    run_data fix "$ctid" quiet || warn "Could not fix permissions: Backups > Fix permissions"
 
     info "Restarting to apply settings..."
     pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
@@ -915,6 +950,7 @@ YAML
     echo ""
     echo "  Container : CTID ${ctid} at ${ip:-unknown}"
     echo "  Password  : /root/.hermes-lxc-${ctid}.pw"
+    echo "  Data      : ${HOST_DATA}"
     if [[ -n "$DASH_ENABLE" ]]; then
         echo "  Dashboard : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
         echo "              Home network only. Do NOT expose this through Cloudflare."
@@ -1043,7 +1079,7 @@ action_update() {
             || fail "Update stopped before any change was made."
     fi
     info "Taking a backup first..."
-    action_backup || fail "Backup failed, so the update was stopped. Your data was not touched."
+    run_data save || fail "Backup failed, so the update was stopped. Your data was not touched."
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     info "Downloading the latest version..."
@@ -1068,232 +1104,14 @@ action_logs() {
     pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes
 }
 
-# Restarts Hermes after a backup, but only if the backup stopped it.
-hermes_restart_after_backup() {
-    [[ -z "${1:-}" ]] && return 0
-    pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose up -d" \
-        >/dev/null 2>&1 || warn "Hermes did not restart. Run this again and choose Status."
-}
-
-action_backup() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-
-    if [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" != "status: running" ]]; then
-        warn "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-        return 1
-    fi
-    if ! pct exec "$EXISTING_CTID" -- test -d "${DATA_DIR}/data" 2>/dev/null; then
-        warn "Nothing to back up: ${DATA_DIR}/data is missing in CTID $EXISTING_CTID"
-        return 1
-    fi
-
-    local stamp dest tmp err rc was_running=""
-    stamp="$(date +%Y%m%d-%H%M%S)"
-    dest="/root/hermes-backup-${stamp}.tar.gz"
-    tmp="/tmp/hermes-backup-${stamp}.tar.gz"
-
-    # Hermes keeps writing to its data dir, so stop it for a consistent copy.
-    if pct exec "$EXISTING_CTID" -- docker inspect -f '{{.State.Running}}' hermes 2>/dev/null \
-        | grep -q true; then
-        was_running=1
-        info "Pausing Hermes for a consistent copy..."
-        pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
-    fi
-
-    # pct exec streams stdout line by line, which corrupts a tar stream, so the
-    # archive is written inside the container and copied out with pct pull.
-    rc=0
-    err="$(pct exec "$EXISTING_CTID" -- \
-        tar --warning=no-file-changed -czf "$tmp" -C "${DATA_DIR}" data 2>&1)" || rc=$?
-    # tar exits 1 for warnings such as a file changing as it was read; the
-    # archive is still usable. Only 2 and above means it did not finish.
-    if (( rc >= 2 )); then
-        pct exec "$EXISTING_CTID" -- rm -f "$tmp" >/dev/null 2>&1 || true
-        hermes_restart_after_backup "$was_running"
-        [[ -n "$err" ]] && warn "$err"
-        return 1
-    fi
-    [[ $rc -eq 1 && -n "$err" ]] && warn "$err"
-
-    if ! err="$(pct pull "$EXISTING_CTID" "$tmp" "$dest" 2>&1)"; then
-        pct exec "$EXISTING_CTID" -- rm -f "$tmp" >/dev/null 2>&1 || true
-        rm -f "$dest"
-        hermes_restart_after_backup "$was_running"
-        [[ -n "$err" ]] && warn "$err"
-        return 1
-    fi
-    pct exec "$EXISTING_CTID" -- rm -f "$tmp" >/dev/null 2>&1 || true
-    hermes_restart_after_backup "$was_running"
-
-    # The archive contains data/.env, so it holds API keys in plain text.
-    chmod 600 "$dest"
-    ok "Backup saved to: $dest ($(du -h "$dest" | awk '{print $1}'))"
-}
-
 # --- GitHub backup -----------------------------------------------------------
-# A nightly job inside the container copies skills, scripts, scheduled jobs,
-# settings and memories to a private GitHub repo, using a deploy key that can
-# only reach that one repo. The job itself is apps/hermes-backup.sh.
-GHB_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-backup.sh"
-GHB_KEY="/root/.ssh/hermes_backup"
+# The nightly GitHub job is set up from Backups (hermes-data.sh); Status and Uninstall read it here.
 GHB_CONF="/etc/hermes-backup.conf"
-GHB_REPO_DEFAULT="therepos/backups"      # one repo for every app's backups (as setup-portainer)
-GHB_DIR_DEFAULT="hermes"
 GHB_CRON="/etc/cron.d/hermes-backup"
 GHB_LOG="/var/log/hermes-backup.log"
 
 ghb_conf_get() {  # ghb_conf_get <ctid> <VAR>
     pct exec "$1" -- sh -c ". $GHB_CONF 2>/dev/null; printf '%s' \"\$$2\"" 2>/dev/null || true
-}
-
-action_github_backup() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-    local id="$EXISTING_CTID" c
-
-    if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
-        echo "  GitHub backup is on, nightly at 03:30."
-        echo "    Repo   : $(ghb_conf_get "$id" HERMES_BACKUP_REPO)"
-        echo "    Folder : $(ghb_conf_get "$id" HERMES_BACKUP_DIR)/"
-        echo "  Last run:"
-        pct exec "$id" -- tail -n 3 "$GHB_LOG" 2>/dev/null | sed 's/^/    /' \
-            || echo "    (no runs yet)"
-        menu "Back up now" "Restore" "Change repo or folder" "Turn off" "Back"
-        case "$CHOICE" in
-            "Back up now")           pct exec "$id" -- /usr/local/bin/hermes-backup.sh || fail "Backup failed."; return ;;
-            Restore)                 ghb_restore "$id"; return ;;
-            "Change repo or folder") ;;
-            "Turn off")              ghb_off "$id"; return ;;
-            Back)                    return ;;
-        esac
-    fi
-    ghb_setup "$id"
-}
-
-# True when GitHub accepts the container's key for <repo>. Output in GHB_SSH_OUT.
-# Read access is enough to pass; a key added without write access fails at push.
-GHB_SSH_OUT=""
-ghb_key_works() {  # ghb_key_works <ctid> <owner/repo>
-    GHB_SSH_OUT=$(pct exec "$1" -- ssh -i "$GHB_KEY" -o IdentitiesOnly=yes \
-        -o StrictHostKeyChecking=accept-new -o BatchMode=yes -T git@github.com 2>&1 || true)
-    [[ "${GHB_SSH_OUT,,}" == *"hi ${2,,}!"* ]]
-}
-
-ghb_setup() {
-    local id="$1" repo dir c code pub
-
-    banner "Back up Hermes to GitHub"
-    echo ""
-    echo "  Every night Hermes copies its skills, scripts, scheduled jobs,"
-    echo "  settings and memories to a GitHub repo. API keys and the Google"
-    echo "  sign-in are never copied."
-    echo ""
-    echo "  Use a PRIVATE repo: memories and job prompts are personal."
-    echo "  No repo yet? Create one at https://github.com/new (tick Private)."
-    echo ""
-    read -p "  Repo (owner/name) [${GHB_REPO_DEFAULT}]: " repo </dev/tty
-    repo="${repo:-$GHB_REPO_DEFAULT}"
-    repo="${repo#https://github.com/}"; repo="${repo%.git}"; repo="${repo%/}"
-    [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "Enter it as owner/name, e.g. jane/backups."
-
-    read -p "  Folder inside the repo [${GHB_DIR_DEFAULT}]: " dir </dev/tty
-    dir="${dir:-$GHB_DIR_DEFAULT}"; dir="${dir#/}"; dir="${dir%/}"
-    [[ "$dir" =~ ^[A-Za-z0-9_./-]+$ && "$dir" != *..* ]] || fail "Use letters, digits, - _ . and / only."
-    if [[ "$dir" =~ ^(docs|static|public|src/pages)(/|$) ]]; then
-        warn "Website builders (Docusaurus, MkDocs...) publish '${dir%%/*}/'."
-        read -p "  Use '$dir' anyway? [y/N]: " c </dev/tty
-        [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
-    fi
-
-    ensure_host_deps
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://github.com/$repo" || echo 000)
-    if [[ "$code" == "200" ]]; then
-        warn "github.com/$repo is PUBLIC. Anyone could read your memories and prompts."
-        read -p "  Continue anyway? [y/N]: " c </dev/tty
-        [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled. Make the repo private and try again."; return; }
-    fi
-
-    info "Preparing the container..."
-    pct exec "$id" -- bash -c "apt-get install -y git rsync cron openssh-client >/dev/null 2>&1" \
-        || fail "Could not install git/rsync/cron in the container."
-    pct exec "$id" -- bash -c "mkdir -p /root/.ssh && chmod 700 /root/.ssh && \
-        { [ -f $GHB_KEY ] || ssh-keygen -t ed25519 -N '' -C hermes-backup -f $GHB_KEY >/dev/null; }" \
-        || fail "Could not create the backup key."
-    # Reuse an existing key: only ask the user to add it if GitHub refuses it.
-    if ghb_key_works "$id" "$repo"; then
-        ok "GitHub already accepts this container's key for $repo."
-    else
-        pub=$(pct exec "$id" -- cat "$GHB_KEY.pub")
-        echo ""
-        banner "Add this key to GitHub (it can only reach $repo):"
-        echo ""
-        echo "  1. Open https://github.com/$repo/settings/keys/new"
-        echo "  2. Title: hermes-backup"
-        echo "  3. Key:"
-        echo ""
-        echo "     $pub"
-        echo ""
-        echo "  4. Tick 'Allow write access', then click 'Add key'."
-        echo ""
-        read -p "  Press Enter once the key is added..." _ </dev/tty
-        echo ""
-        if ! ghb_key_works "$id" "$repo"; then
-            warn "GitHub did not accept the key for $repo:"
-            echo "$GHB_SSH_OUT" | sed 's/^/    /'
-            fail "Check the key is on $repo with write access, then retry this option"
-        fi
-        ok "GitHub accepted the key."
-    fi
-
-    pct exec "$id" -- bash -c "umask 077; printf '%s\n' \
-        'HERMES_BACKUP_REPO=git@github.com:${repo}.git' 'HERMES_BACKUP_DIR=${dir}' > $GHB_CONF" \
-        || fail "Could not save backup settings."
-
-    ghb_push_tool "$id"
-
-    pct exec "$id" -- /usr/local/bin/hermes-backup.sh --install || fail "First backup failed."
-    echo ""
-    ok "GitHub backup is on: github.com/$repo/tree/HEAD/$dir"
-}
-
-ghb_push_tool() {  # refresh the backup job in the container from main
-    local tmp; tmp=$(mktemp)
-    curl -fsSL --max-time 30 "${GHB_TOOL_URL}?$(date +%s)" -o "$tmp" || { rm -f "$tmp"; fail "Could not download the backup job."; }
-    pct push "$1" "$tmp" /usr/local/bin/hermes-backup.sh --perms 755 || { rm -f "$tmp"; fail "Could not copy the backup job."; }
-    rm -f "$tmp"
-}
-
-ghb_restore() {
-    local id="$1" c rc=0
-    warn "This replaces Hermes' skills, scripts, jobs, settings and memories"
-    warn "with the latest GitHub backup. API keys and Google sign-in stay."
-    read -p "  Restore now? [y/N]: " c </dev/tty
-    [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
-    ghb_push_tool "$id"
-    info "Stopping Hermes..."
-    pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose stop" >/dev/null 2>&1 || true
-    pct exec "$id" -- env HERMES_DATA="${DATA_DIR}/data" /usr/local/bin/hermes-backup.sh --restore || rc=$?
-    info "Starting Hermes..."
-    pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null || fail "Could not start Hermes."
-    (( rc == 0 )) || fail "Restore failed. Hermes was started with its previous files."
-    ok "Hermes restored and running."
-}
-
-ghb_off() {
-    local id="$1" c repo
-    repo=$(ghb_conf_get "$id" HERMES_BACKUP_REPO)
-    read -p "  Turn off the nightly GitHub backup? [y/N]: " c </dev/tty
-    [[ "$c" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
-    pct exec "$id" -- rm -rf "$GHB_CRON" "$GHB_CONF" /root/hermes-backup-repo \
-        "$GHB_KEY" "$GHB_KEY.pub" /usr/local/bin/hermes-backup.sh \
-        /etc/cron.d/backup-hermes /etc/backup-hermes.conf /root/backup-hermes-repo \
-        /root/.ssh/backup_hermes /root/.ssh/backup_hermes.pub /usr/local/bin/backup-hermes.sh
-    ok "Nightly backup off. Files already on GitHub stay."
-    repo="${repo#git@github.com:}"; repo="${repo%.git}"
-    if [[ -n "$repo" ]]; then
-        echo "  Also delete the 'hermes-backup' (or older 'backup-hermes') key at https://github.com/$repo/settings/keys"
-    fi
 }
 
 # --- Google (Gmail, Calendar) -------------------------------------------------
@@ -1751,6 +1569,10 @@ action_github_disconnect() {
 action_uninstall_silent() {
     if [[ -n "$EXISTING_CTID" ]]; then
         pct stop "$EXISTING_CTID" 2>/dev/null || true
+        # Take the data folder off first, so destroying the container can never reach it.
+        local n
+        n=$(pct config "$EXISTING_CTID" 2>/dev/null | sed -n "s|^\(mp[0-9]*\): ${HOST_DATA},.*|\1|p" | head -1 || true)
+        [[ -z "$n" ]] || pct set "$EXISTING_CTID" -delete "$n" >/dev/null 2>&1 || true
         pct destroy "$EXISTING_CTID" --purge 2>/dev/null || true
         rm -f "/root/.hermes-lxc-${EXISTING_CTID}.pw"
     fi
@@ -1782,8 +1604,13 @@ action_uninstall() {
         read -rp "  Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
-    echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
-    echo "  memory, skills, sessions, scheduled jobs and saved API keys."
+    if pct config "$EXISTING_CTID" 2>/dev/null | grep -q "^mp[0-9]*: ${HOST_DATA},"; then
+        echo "  This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
+        echo "  sessions, jobs and API keys stay in ${HOST_DATA}."
+    else
+        echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
+        echo "  memory, skills, sessions, scheduled jobs and saved API keys."
+    fi
     echo ""
     local c
     read -p "  Type 'yes' to confirm: " c </dev/tty
@@ -1828,6 +1655,7 @@ action_uninstall() {
     echo ""
     hr
     ok "Hermes fully removed."
+    [[ ! -d "$HOST_DATA" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
     hr
     echo ""
     echo "  One last step, on your phone:"
@@ -1914,7 +1742,7 @@ share_on() {
     info "Giving Hermes write access to ${path}..."
     share_acl "$id" "$path" on || warn "No write access for Hermes (does the drive support ACLs?); it can read"
     pct exec "$id" -- sh -c "grep -q ':${SHARE_CT}\$' ${DATA_DIR}/docker-compose.yml || \
-        sed -i 's|^\(\( *\)- ${DATA_DIR}/data:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
+        sed -i 's|^\(\( *\)- [^ ]*:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
         || { echo "$out" | tail -5 | sed 's/^/       /'; warn "Restart failed."; return 1; }
     sleep 10
@@ -2172,11 +2000,14 @@ action_status() {
         elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
 
         local size cfgbad
-        size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data" 2>/dev/null | awk '{print $1}' || true)"
+        size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data/" 2>/dev/null | awk '{print $1}' || true)"
         cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$doc" | cut -f3 | head -n 1 || true)"
         if [[ -n "$cfgbad" ]]; then
             st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Full health report; Update often repairs it."
         else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
+        if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
+            st_ok "Data in ${HOST_DATA}"
+        else st_warn "Data on the container's disk" "Data: Backups > Move data to host, so setup-backup has it."; fi
 
         if pct exec "$id" -- test -f "$GHB_CRON" 2>/dev/null; then
             line="$(pct exec "$id" -- tail -n 1 "$GHB_LOG" 2>/dev/null || true)"
@@ -2628,20 +2459,6 @@ github_menu() {
     done
 }
 
-backups_menu() {
-    while true; do
-        banner "Backups"
-        if pct exec "$EXISTING_CTID" -- test -f "$GHB_CRON" 2>/dev/null; then ok "Nightly GitHub backup is on"
-        else info "No nightly backup"; fi
-        menu "Save to file" "Nightly to GitHub" "Back"
-        case "$CHOICE" in
-            "Save to file")      action_backup || fail "Backup failed." ;;
-            "Nightly to GitHub") action_github_backup ;;
-            Back)                return ;;
-        esac
-    done
-}
-
 main_menu() {
     EXISTING_CTID="$(find_ctid || true)"
     banner "Hermes Agent"
@@ -2675,7 +2492,7 @@ main_menu() {
         Dashboard)          action_dashboard ;;
         Browser)            run_sandbox || { [[ $? == 20 ]] && menu_back; true; } ;;
         "Shared folder")    action_shared ;;
-        Backups)            backups_menu ;;
+        Backups)            run_data || { [[ $? == 20 ]] && menu_back; true; } ;;
         Reinstall)          action_install ;;
         Uninstall)          action_uninstall ;;
     esac

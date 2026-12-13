@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Purpose: Copy the shared blocks (admonition, menu, shortcut, steps) into every installer and tool
+# Purpose: Copy the shared blocks (admonition, menu, shortcut, steps, autofix) into every installer and tool
 # =============================================================================
 # Usage:
 #   scripts/sync-blocks.sh           copy each block into every script that has its markers
@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # --- Blocks ------------------------------------------------------------------
-BLOCK_NAMES=(admonition menu shortcut steps)
+BLOCK_NAMES=(admonition menu shortcut steps autofix)
 
 # admonition: ok/info/warn/fail output, banner titles and status rows (every script).
 # The 16 standard colours, so every terminal draws them: OK green, INFO gray, WARN yellow,
@@ -399,6 +399,51 @@ step() {
   fi
   return "$rc"
 }
+BLOCK
+)
+
+# autofix: one cron job that keeps folders' permissions right (pve-smb.sh, setup-hermes.sh via hermes-data.sh)
+#   printf '%s %s %s\n' /mnt/sec/apps/x 110000 110000 > "$AUTOFIX_DIR/x.rule"; autofix_sync; autofix_run
+# Rules are files in AUTOFIX_DIR, read at run time: <name>.group lines "<path> <group>" (group, g+w, setgid
+# on dirs: folders shared with VM users) and <name>.rule lines "<path> <uid> <gid>" (owner, and private:
+# go-rwx). Only entries that are wrong change, so a steady-state run changes nothing; a missing path is
+# skipped. autofix_sync [minutes] writes the cron file while any rule exists and removes it otherwise, so
+# neither script overwrites the other's rules.
+# shellcheck disable=SC2034  # read via ${!var} below
+BLOCK_autofix=$(cat <<'BLOCK'
+AUTOFIX_CRON="${AUTOFIX_CRON:-/etc/cron.d/smb-share-autofix}"
+AUTOFIX_DIR="${AUTOFIX_DIR:-/etc/smb-share-autofix.d}"
+_autofix_sh() {
+  printf '%s' "for f in ${AUTOFIX_DIR}/*.group ${AUTOFIX_DIR}/*.rule; do [ -f \"\$f\" ] || continue;" \
+    " while read -r p u g; do [ -d \"\$p\" ] || continue; case \"\$f\" in" \
+    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
+    " , \\( -type d ! -perm -g=s -exec chmod g+s {} + \\) ;;" \
+    " *) find \"\$p\" \\( ! -user \"\$u\" -o ! -group \"\$g\" \\) -exec chown -h \"\$u:\$g\" {} +" \
+    " , \\( ! -type l \\( -perm /077 -o ! -perm -u=rw -o -type d ! -perm -u=x \\) -exec chmod go-rwx,u+rwX {} + \\) ;;" \
+    " esac; done <\"\$f\"; done"
+}
+autofix_sync() {
+  local _m="${1:-}" _old _p
+  mkdir -p "$AUTOFIX_DIR"
+  # An older pve-smb.sh wrote its folders into the cron line itself: keep them as a rule.
+  if [[ -f "$AUTOFIX_CRON" && ! -f "$AUTOFIX_DIR/media.group" ]] && ! grep -qF "$AUTOFIX_DIR" "$AUTOFIX_CRON"; then
+    _old="$(sed -n 's/.* ionice -c3 find \(.*\) \\( ! -group \([^ ]*\) -exec .*/\2 \1/p' "$AUTOFIX_CRON" | head -n 1 || true)"
+    if [[ -n "$_old" ]]; then
+      for _p in ${_old#* }; do printf '%s %s\n' "$_p" "${_old%% *}"; done > "$AUTOFIX_DIR/media.group"
+    fi
+  fi
+  [[ -n "$_m" ]] || _m="$(sed -n 's|^\*/\([0-9]*\) .*|\1|p' "$AUTOFIX_CRON" 2>/dev/null | head -n 1 || true)"
+  if compgen -G "$AUTOFIX_DIR/*.group" >/dev/null || compgen -G "$AUTOFIX_DIR/*.rule" >/dev/null; then
+    { printf '# Managed by pve-smb.sh and setup-hermes.sh. Rules: %s/*.group (group, g+w, setgid)\n' "$AUTOFIX_DIR"
+      printf '# and *.rule (owner, private). Only entries that are wrong change.\n'
+      printf '*/%s * * * * root nice -n 19 ionice -c3 sh -c '\''%s'\'' >/dev/null 2>&1\n' "${_m:-5}" "$(_autofix_sh)"
+    } > "$AUTOFIX_CRON"
+    chmod 644 "$AUTOFIX_CRON"
+  else
+    rm -f "$AUTOFIX_CRON"
+  fi
+}
+autofix_run() { sh -c "$(_autofix_sh)" >/dev/null 2>&1 || true; }
 BLOCK
 )
 
