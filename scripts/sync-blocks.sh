@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Purpose: Copy the shared blocks (admonition, menu, shortcut, steps, autofix) into every installer and tool
+# Purpose: Copy the shared blocks (admonition, menu, shortcut, steps, autofix, root) into every installer and tool
 # =============================================================================
 # Usage:
 #   scripts/sync-blocks.sh           copy each block into every script that has its markers
@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # --- Blocks ------------------------------------------------------------------
-BLOCK_NAMES=(admonition menu shortcut steps autofix)
+BLOCK_NAMES=(admonition menu shortcut steps autofix root)
 
 # admonition: ok/info/warn/fail output, banner titles and status rows (every script).
 # The 16 standard colours, so every terminal draws them: OK green, INFO gray, WARN yellow,
@@ -455,6 +455,21 @@ autofix_sync() {
   fi
 }
 autofix_run() { sh -c "$(_autofix_sh)" >/dev/null 2>&1 || true; }
+BLOCK
+)
+
+# root: the root check of a main script (needs the admonition block and SCRIPT_URL above it). Not root, the
+# script runs its latest copy again as root through sudo, with the same arguments, so one command works for
+# root and for a sudo user; sudo asks for the password when it needs one. sudo bash <(...) cannot work,
+# because sudo closes the pipe before bash reads it. --help runs as it is.
+# shellcheck disable=SC2034  # read via ${!var} below
+BLOCK_root=$(cat <<'BLOCK'
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
 BLOCK
 )
 

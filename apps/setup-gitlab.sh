@@ -308,7 +308,14 @@ if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCU
 fi
 # <<< shortcut
 
-[[ $EUID -eq 0 ]] || fail "Run as root."
+# >>> root
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
+# <<< root
 if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
     fail "Run this on the Docker VM, not the Proxmox host."
 fi

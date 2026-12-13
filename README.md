@@ -36,7 +36,8 @@ sync-blocks.sh
 ├── menu
 ├── shortcut
 ├── steps
-└── autofix
+├── autofix
+└── root
 ```
 
 1. **Why:** each script must run on its own straight from GitHub, so it can't load code from another
@@ -50,6 +51,8 @@ sync-blocks.sh
 6. **`steps`:** long installs shown as named steps with one progress line.
 7. **`autofix`:** one cron job that keeps folder permissions right. pve-smb and setup-hermes each add
    their own rule to it.
+8. **`root`:** run by a user who is not root, the script asks for the sudo password and runs itself
+   again as root.
 
 ## References
 
