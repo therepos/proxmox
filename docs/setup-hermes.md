@@ -52,7 +52,7 @@ Hermes Agent
 ## App
 
 ```
-Proxmox host
+proxmox
 ├── /mnt/sec/apps/hermes
 └── LXC
     └── Docker
