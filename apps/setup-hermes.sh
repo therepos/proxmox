@@ -2423,30 +2423,76 @@ google_remove() {  # google_remove <names...>
     esac
 }
 
-# The /contacts and /task plugin files, as one checksum: a change needs a restart to load.
-google_cmd_sum() {
-    pct exec "$1" -- sh -c "cat ${DATA_DIR}/data/plugins/contacts/*.py ${DATA_DIR}/data/plugins/contacts/*.yaml \
-        ${DATA_DIR}/data/plugins/task/*.py ${DATA_DIR}/data/plugins/task/*.yaml 2>/dev/null | md5sum" 2>/dev/null || true
+# What Google adds to Hermes: the chat commands (plugins) and the skills.
+GO_CMDS="contacts task"
+GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"
+
+# One line per installed item with a checksum of its files: "cmd /contacts <sum>", "skill google-calendar <sum>".
+google_installed() {  # google_installed <ctid>
+    pct exec "$1" -- sh -c "d=${DATA_DIR}/data
+        for c in $GO_CMDS; do [ -f \$d/plugins/\$c/__init__.py ] \
+            && echo cmd /\$c \$(find \$d/plugins/\$c -maxdepth 1 -type f | sort | xargs cat | md5sum | cut -c1-32); done
+        for k in $GO_SKILLS; do [ -f \$d/skills/productivity/\$k/SKILL.md ] \
+            && echo skill \$k \$(find \$d/skills/productivity/\$k -type f | sort | xargs cat | md5sum | cut -c1-32); done
+        true" 2>/dev/null || true
 }
+
+plural() { if (( $1 == 1 )); then echo "1 $2"; else echo "$1 ${2}s"; fi; }  # plural <n> <word>
 
 # Keep the helper, its skills and the /contacts and /task commands current once Google is set up.
 google_refresh() {  # google_refresh <ctid>
-    local id="$1" before
+    local id="$1" before after kind n
     if pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        before="$(google_cmd_sum "$id")"
+        before="$(google_installed "$id")"
         steps 0 "$LOG_FILE.steps"
-        # Only the live line shows; the result is the line below.
-        if step "Installing /contacts, /task and Google skills" google_helper_ready "$id" >/dev/null; then
-            if [[ "$(google_cmd_sum "$id")" != "$before" ]]; then
-                ok "Installed: /contacts, /task, Google skills  $(steps_time)"
-                info "Choose Restart Hermes to load the new commands"
-            else
-                ok "Up to date: /contacts, /task, Google skills  $(steps_time)"
-            fi
+        # Only the live line shows; the result is the lines below.
+        if step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null; then
+            after="$(google_installed "$id")"
+            for kind in cmd skill; do
+                n="$(grep -c "^$kind " <<<"$after" || true)"
+                if [[ "$kind" == cmd ]]; then n="$(plural "$n" command)"; else n="$(plural "$n" "Google skill")"; fi
+                if [[ "$(grep "^$kind " <<<"$after" || true)" != "$(grep "^$kind " <<<"$before" || true)" ]]; then
+                    ok "Installed: $n"
+                else
+                    ok "Up to date: $n"
+                fi
+            done
+            [[ "$(grep '^cmd ' <<<"$after" || true)" == "$(grep '^cmd ' <<<"$before" || true)" ]] \
+                || info "Restart Hermes to load new commands"
         fi
     fi
     # A recreated container loses the pip-installed Google libraries; put them back before checking.
     [[ "$(google_status "$id")" == *AUTHENTICATED* ]] || google_deps "$id" >/dev/null 2>&1 || true
+}
+
+# Each account's address or state, into a file: "<name> <email>" or "<name> EXPIRED".
+google_accounts_read() {  # google_accounts_read <ctid> <file> <name>...
+    local id="$1" out="$2" name line; shift 2
+    : >"$out"
+    for name in "$@"; do
+        line="$(hgo "$id" status --account "$name" 2>/dev/null | head -n 1 || true)"
+        echo "$name ${line#CONNECTED }" >>"$out"
+    done
+}
+
+# Status: what Google added to Hermes and which accounts are signed in.
+google_status_screen() {  # google_status_screen <name>...
+    local id="$EXISTING_CTID" tmp items line
+    tmp="$(mktemp)"
+    steps 0 "$LOG_FILE.steps"
+    step "Reading Google accounts" google_accounts_read "$id" "$tmp" "$@" >/dev/null || true
+    items="$(google_installed "$id")"
+    echo "Commands"
+    grep '^cmd ' <<<"$items" | awk '{print "  " $2}' || echo "  none"
+    echo "Skills"
+    grep '^skill ' <<<"$items" | awk '{print "  " $2}' || echo "  none"
+    echo "Accounts"
+    if [[ -s "$tmp" ]]; then
+        while read -r line; do printf '  %-10s %s\n' "${line%% *}" "${line#* }"; done <"$tmp"
+    else
+        echo "  none"
+    fi
+    rm -f "$tmp"
 }
 
 hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
@@ -2468,15 +2514,16 @@ google_menu() {
                 && grep -q ' APP_DEAD' <<<"$(google_app_check "$EXISTING_CTID")"; then
             warn "Google app was deleted or its secret changed: choose Connect account"
         elif (( ${#who[@]} )); then
-            local list="${who[*]}"; ok "Connected: ${list// /, }"
+            ok "Connected: $(plural "${#who[@]}" account)"
         elif [[ "$st" == NOT_AUTHENTICATED* || -z "$st" ]]; then
             info "Not connected. Gives Hermes your Gmail and Calendar, plus others' Gmail"
         else
             info "Google: ${st}"
         fi
-        if (( ${#others[@]} )); then menu "Connect account" "Remove account" "Consent pages" "Restart Hermes" "Back"
-        else menu "Connect account" "Consent pages" "Restart Hermes" "Back"; fi
+        if (( ${#others[@]} )); then menu "Status" "Connect account" "Remove account" "Consent pages" "Restart Hermes" "Back"
+        else menu "Status" "Connect account" "Consent pages" "Restart Hermes" "Back"; fi
         case "$CHOICE" in
+            Status)            google_status_screen "${who[@]}" ;;
             "Connect account") google_connect ;;
             "Remove account")  google_remove "${others[@]}" ;;
             "Consent pages")   action_consent_pages ;;
