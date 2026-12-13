@@ -1316,7 +1316,7 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
   ls "$USB_MNT" >/dev/null 2>&1 || true
   mountpoint -q "$USB_MNT" || fail "Could not mount $dev at $USB_MNT"
   USB_UUID="$uuid"
-  ok "USB drive: $model, $(human "$size") ($fs), $(df -h --output=avail "$USB_MNT" | tail -1 | tr -d ' ') free"
+  ok "USB drive ready: $(df -h --output=avail "$USB_MNT" | tail -1 | tr -d ' ') free"
 }
 plug_enable(){ # plugging the drive in starts a backup to it when one is due; quiet when already in place
   [[ -n "${USB_UUID:-}" ]] && command -v systemctl >/dev/null && command -v udevadm >/dev/null || return 0
@@ -1918,16 +1918,18 @@ dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it w
     it="nothing chosen"; if (( n )); then it="$(nof "$n" item)"; fi
     if (( b )); then it+=", $(human "$b")"; fi
     case "$how" in
-      new)  ok "Connected. Source: $it. Schedule: off" ;;
-      last) ok "Connected with last time's settings: $it" ;;
-      copy)
-        ok "Connected. Source copied from $(the_label "$(other "$d")"): $it"
-        if [[ "$d" == onedrive ]]; then room "$d"; fi
-        if [[ "$d" == onedrive && -n "$FREE" ]] && (( b > FREE + HAVE )); then
-          warn "Chosen: $(human "$b"); OneDrive has $(human "$FREE") free. It may not fit."
-        fi ;;
-      *)    info "Source: $it. Schedule: $(sched_text "$(sched_of "$d")")" ;;
+      new)  ok "Connected" ;;
+      last) ok "Connected with last time's settings" ;;
+      copy) ok "Connected. Source copied from $(the_label "$(other "$d")")" ;;
     esac
+    info "Source: $it"
+    info "Schedule: $(sched_text "$(sched_of "$d")")"
+    if [[ "$how" == copy ]]; then
+      if [[ "$d" == onedrive ]]; then room "$d"; fi
+      if [[ "$d" == onedrive && -n "$FREE" ]] && (( b > FREE + HAVE )); then
+        warn "Chosen: $(human "$b"); OneDrive has $(human "$FREE") free. It may not fit."
+      fi
+    fi
     how=""
     opts=("Browse" "Source" "Schedule" "Retention" "Backup"); [[ "$d" == onedrive ]] && opts+=("Reconnect")
     menu "${opts[@]}" "Remove destination" "Back"

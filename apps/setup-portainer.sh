@@ -926,17 +926,18 @@ backup_restore(){ # backup_restore <app> -> setup-backup's exit code (2: tool no
 }
 
 restore_app_data(){ # restore_app_data <stack...>
-  local app rc restored=0 skipped=()
+  local app rc restored=0 fresh=0
   for app in "$@"; do
     rc=0; backup_restore "$app" || rc=$?
     case "$rc" in
-      0) ok "App data restored: $app"; restored=$((restored + 1)) ;;
-      3) skipped+=("$app") ;;
+      0) restored=$((restored + 1)) ;;
+      3) fresh=$((fresh + 1)) ;;
       *) warn "App data restore failed: $app" ;;
     esac
   done
-  (( ${#skipped[@]} )) && info "No app data backup for: ${skipped[*]} (they start fresh)"
-  info "App data restored for $restored of $# app(s)"
+  ok "App data restored: $restored of $#"
+  (( fresh )) && info "No backup: $fresh start fresh"
+  return 0
 }
 
 flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup-backup
