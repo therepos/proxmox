@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh?$(date +%s))
 # Name: Local LLM
 # Purpose: Installs Local LLM server (llama.cpp).
 # =============================================================================
@@ -446,7 +446,7 @@ is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/n
 is_container()    { systemd-detect-virt -c &>/dev/null; }
 has_cmd()         { command -v "$1" &>/dev/null; }
 
-require_root() { local u="${GITHUB_BASE}/setup-llama.sh"; [[ $EUID -eq 0 ]] || fail "Run with sudo: sudo bash -c \"\$(wget -qLO- $u)\""; }
+require_root() { [[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."; }
 
 require_gpu_vm() {
     if is_proxmox_host; then
@@ -500,7 +500,7 @@ run_remote() {
     local body
     body="$(wget -qLO- "${GITHUB_BASE}/${script}?$(date +%s)")" || fail "Could not download ${script}. Is the VM online?"
     [[ -n "$body" ]] || fail "Downloaded ${script} but it was empty."
-    bash -c "$body" "$script" "$@"
+    bash <(printf '%s' "$body") "$@"
 }
 
 load_env() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh?$(date +%s))
 # Name: Claude Ubuntu
 # Purpose: Installs Claude Code (Remote Control) and Claude Desktop in Ubuntu VM.
 # =============================================================================
@@ -398,7 +398,7 @@ choose_long(){
 }
 # <<< menu
 
-[[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
+[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
 [[ -d /etc/pve ]] && fail "This is the Proxmox host. Run this inside the Ubuntu VM instead."
 [[ -r /dev/tty ]] || fail "No terminal available. Run from the VM console or SSH."
 

@@ -29,10 +29,10 @@
 # is available from the base archive.
 #
 # Non-interactive (for Webmin custom commands):
-#   bash -c "$(wget -qLO- ...)" -- bind 200 -y
-#   bash -c "$(wget -qLO- ...)" -- bind free -y
-#   bash -c "$(wget -qLO- ...)" -- driver
-#   bash -c "$(wget -qLO- ...)" -- driver --uninstall
+#   bash <(wget -qLO- ...) bind 200 -y
+#   bash <(wget -qLO- ...) bind free -y
+#   bash <(wget -qLO- ...) driver
+#   bash <(wget -qLO- ...) driver --uninstall
 # =============================================================================
 
 set -euo pipefail

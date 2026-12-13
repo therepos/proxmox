@@ -64,6 +64,8 @@ Hermes Agent
    setup-hermes runs it for you.
 10. **hermes-llm (supporting script in `apps/`):** the local model. setup-hermes runs it for you.
 11. **hermes-sandbox (supporting script in `apps/`):** the browser VM. setup-hermes runs it for you.
+12. **hermes-accounts (supporting script in `apps/`):** the Google, Outlook and GitHub screens. setup-hermes runs
+    it for you.
 
 ## App
 

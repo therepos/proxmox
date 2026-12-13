@@ -55,10 +55,13 @@ if [[ -z "$BASE" ]] || (( full )); then
 fi
 
 REPO_RAW="https://github.com/therepos/proxmox/raw/main"
-oneliner() { printf '# bash -c "$(wget -qLO- %s/%s?$(date +%%s))"' "$REPO_RAW" "$1"; }
+oneliner() { printf '# bash <(wget -qLO- %s/%s?$(date +%%s))' "$REPO_RAW" "$1"; }
+# line 2 holds a bootstrap, current or the older bash -c "$(wget ...)" form
+is_bootstrap() { [[ "$1" == '# bash <(wget'* || "$1" == '# bash -c "$(wget'* ]]; }
 
 errors=0
 bad() { printf '[FAIL] %s: %s\n' "$1" "$2"; errors=$((errors + 1)); }
+note() { printf '[WARN] %s: %s\n' "$1" "$2"; }
 
 # --- Safe fixes --------------------------------------------------------------
 if (( FIX )); then
@@ -67,8 +70,8 @@ if (( FIX )); then
         l2="$(sed -n 2p "$f")"
         want="$(oneliner "$f")"
         # main scripts always carry the bootstrap; supporting scripts only if they already had one
-        if [[ "$l2" != "$want" ]] && { [[ "$f" == apps/setup-* || "$f" == apps/report-* ]] || [[ "$l2" == '# bash -c "$(wget'* ]]; }; then
-            if [[ "$l2" == '# bash -c "$(wget'* ]]; then
+        if [[ "$l2" != "$want" ]] && { [[ "$f" == apps/setup-* || "$f" == apps/report-* ]] || is_bootstrap "$l2"; }; then
+            if is_bootstrap "$l2"; then
                 awk -v w="$want" 'NR==2{print w; next} {print}' "$f" > "$f.tmp"
             else
                 awk -v w="$want" 'NR==2{print w} {print}' "$f" > "$f.tmp"
@@ -111,7 +114,7 @@ for f in "${APPS[@]}"; do
     [[ -f "$f" ]] || continue
     # main scripts: setup-<app>.sh, report-<subject>.sh; supporting scripts: <app>-<whatitdoes>.sh
     if [[ "$f" =~ ^apps/(setup|report)-[a-z0-9]+\.sh$ ]]; then
-        [[ "$(sed -n 2p "$f")" == '# bash -c "$(wget'* ]] || bad "$f" "line 2 must be the bootstrap (scripts/lint.sh --fix)"
+        [[ "$(sed -n 2p "$f")" == '# bash <(wget'* ]] || bad "$f" "line 2 must be the bootstrap (scripts/lint.sh --fix)"
     elif [[ "$f" =~ ^apps/([a-z0-9]+)-[a-z0-9]+\.sh$ ]]; then
         app="${BASH_REMATCH[1]}"
         [[ -f "apps/setup-$app.sh" ]] || bad "$f" "supporting script must be named <app>-<whatitdoes>.sh for an existing setup-<app>.sh"
@@ -120,9 +123,11 @@ for f in "${APPS[@]}"; do
     else
         bad "$f" "name must be setup-<app>.sh, report-<subject>.sh or <app>-<whatitdoes>.sh"
     fi
-    # bash -c "$(wget ...)" passes the whole script as one argument, which Linux caps at 131072 bytes.
-    (( $(wc -c < "$f") <= 126000 )) \
-        || bad "$f" "over 126000 bytes; bash -c \"\$(wget ...)\" fails at 131072. Move a feature to a supporting script."
+    # A soft limit: past it, move a feature to a supporting script.
+    (( $(wc -c < "$f") <= 100000 )) || note "$f" "over 100000 bytes; move a feature to a supporting script"
+    # bash -c "<script>" passes the whole script as one argument, which Linux caps at 131072 bytes.
+    grep -qE '^[^#]*bash -c "\$\(wget' "$f" \
+        && bad "$f" "runs a downloaded script as bash -c \"\$(wget ...)\": use src=\$(wget ...); bash <(printf '%s' \"\$src\")"
     grep -q 'set -euo pipefail' "$f"   || bad "$f" "missing 'set -euo pipefail'"
     grep -qx '# >>> admonition' "$f" || bad "$f" "missing admonition block"
     [[ "$(sed -n 3p "$f")" =~ ^#\ Name:\ [^\ ] ]] || bad "$f" "line 3 must be '# Name: <display name>'"
@@ -134,7 +139,7 @@ for f in "${APPS[@]}"; do
             || bad "$f" "shortcut block needs SCRIPT_URL=\"https://github.com/therepos/proxmox/raw/main/$f\""
     fi
     l2="$(sed -n 2p "$f")"
-    if [[ "$l2" == '# bash -c "$(wget'* && "$l2" != "$(oneliner "$f")" ]]; then
+    if is_bootstrap "$l2" && [[ "$l2" != "$(oneliner "$f")" ]]; then
         bad "$f" "bootstrap (line 2) is wrong (scripts/lint.sh --fix)"
     fi
 done

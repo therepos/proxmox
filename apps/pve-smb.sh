@@ -303,6 +303,7 @@ _autofix_sh() {
     " , \\( ! -type l \\( -perm /077 -o ! -perm -u=rw -o -type d ! -perm -u=x \\) -exec chmod go-rwx,u+rwX {} + \\) ;;" \
     " esac; done <\"\$f\"; done"
 }
+# shellcheck disable=SC2120  # [minutes] is optional
 autofix_sync() {
   local _m="${1:-}" _old _p
   mkdir -p "$AUTOFIX_DIR"

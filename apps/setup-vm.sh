@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-vm.sh?$(date +%s))"
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-vm.sh?$(date +%s))
 # Name: VM Setup
 # Purpose: Installs Ubuntu VM (with Nvidia GPU Passthrough).
 # =============================================================================
@@ -307,7 +307,7 @@ asknum() { # asknum "prompt" min max default
     done
 }
 
-[[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
+[[ $EUID -eq 0 ]] || fail "Run as root: sudo -i, then run the command again."
 
 is_proxmox_host() {
     [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null
@@ -327,7 +327,7 @@ run_remote() {
     local body
     body="$(wget -qLO- "$url")" || fail "Failed to download ${script} from ${GITHUB_BASE}."
     [[ -n "$body" ]] || fail "Downloaded ${script} but it was empty (bad URL / missing script?)."
-    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash -c "$body" "$script" "$@"
+    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$body") "$@"
 }
 
 # Runs a supporting script from a menu choice: its Back (exit 20) returns to this menu as a Back choice
@@ -501,7 +501,7 @@ BASE_STEPS=(webmin disk docker nvidia virtiofs)
 
 # App phase: order-free, opt-in via VM_APPS (none by default). Kasm is no longer
 # installed here — install it manually with setup-kasm.sh if wanted. To opt an
-# app back in: VM_APPS="kasm" bash -c "$(wget ... setup-vm.sh ...)".
+# app back in: VM_APPS="kasm" bash <(wget ... setup-vm.sh ...).
 VM_APPS="${VM_APPS:-}"
 
 # --- Resume hook (re-runs this orchestrator after a reboot) ------------------
