@@ -140,6 +140,7 @@ _menu_echo_off() {
 _menu_echo_on() {
   (( _MENU_RAW )) || return 0
   _MENU_RAW=0
+  if _menu_tty; then printf '\033[?25h' >/dev/tty; fi
   if [[ -n "$_MENU_STTY" ]]; then stty "$_MENU_STTY" </dev/tty 2>/dev/null || true; fi
   if [[ -n "$_MENU_INT" ]]; then eval "$_MENU_INT"; else trap - INT; fi
   if (( _MENU_SIG )); then printf '\n'; exit 130; fi
@@ -230,7 +231,10 @@ _menu_draw() {
     lead="  "; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc")" "$nc"
-    if [[ -n "$desc" ]]; then printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; else printf '%s' "$name"; fi
+    if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
+      if [[ "$desc" == "[on]"* ]]; then printf '%-*s%s  %s[on]%s%s' "$w" "$name" "$_C0" "$_CK" "$_CD" "${desc:4}"
+      else printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; fi
+    else printf '%s' "$name"; fi
     printf '%s%s\n' "$_C0" "$eol"
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
@@ -283,7 +287,9 @@ menu() {
         # In place on the terminal (not into a log); otherwise the rows again below
         _menu_enter "$cur" "$dflt" "$@"
         if _menu_tty; then
-          { printf '\r\033[%dA' $(( _MENU_LINES + 2 )); _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; } >/dev/tty
+          # Cursor hidden while it moves up, or some terminals leave a block where it passed
+          { printf '\033[?25l\r\033[%dA' $(( _MENU_LINES + 2 ))
+            _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; printf '\033[?25h'; } >/dev/tty
         else echo ""; _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"; fi ;;
       *)
         k="${k,,}"; o="${keys%%"$k"*}"

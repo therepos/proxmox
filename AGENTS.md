@@ -64,8 +64,8 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
   column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
-  turns something on or off shows its state beside its name (`"Shortcut|[on]"`); choosing it flips it, and turning
-  off something the user set up asks `[y/N]` first.
+  turns something on or off shows its state beside its name (`"Shortcut|[on]"`, the helper draws `[on]` green and
+  `[off]` dimmed); choosing it flips it, and turning off something the user set up asks `[y/N]` first.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
@@ -83,7 +83,8 @@ Each script is standalone: it runs via `bash -c "$(wget ...)"` and sources nothi
   no last choice, so Space works at once. `MENU_MULTI=1` on the line before `menu` lets Shift+Up/Down extend the
   highlight to a range (every row in it highlighted, `>` on each without colours); Space on a range sets
   `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
-  a plain arrow or a key ends it. Without `MENU_MULTI`, or where the terminal sends plain arrows for Shift, Shift+arrow
+  a plain arrow or a key ends it. The cursor is hidden while the rows are redrawn in place (some terminals leave a
+  block where it passed). Without `MENU_MULTI`, or where the terminal sends plain arrows for Shift, Shift+arrow
   moves like an arrow. In submenus put `Back` last.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
   a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
