@@ -6,23 +6,50 @@ Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for scri
 
 ```
 proxmox
-├── AGENTS.md               # rules for AI agents
-├── CLAUDE.md               # @AGENTS.md
+├── AGENTS.md
+├── CLAUDE.md
 ├── .github
-│   └── workflows        
-├── apps                    # setup-* installers, report-* reports, <app>-* supporting scripts
-├── docs                    # one readme per setup script
+│   └── workflows
+├── apps
+├── docs
 └── scripts
-    ├── sync-blocks.sh      # standardise scripts (admonition, menu)
-    ├── lint.sh             # diagnose and repair bash scripts
-    └── docgen-pages.py     # build github pages
+    ├── sync-blocks.sh
+    ├── lint.sh
+    └── docgen-pages.py
 ```
 
-## Notes
+1. **`AGENTS.md`:** the rules every script follows, for people and AI agents. `CLAUDE.md` only points to it.
+2. **`workflows`:** on every change, GitHub checks the scripts, rebuilds the script page and deletes merged
+   branches.
+3. **`apps`:** the scripts. `setup-*` installs an app and `report-*` prints a report; you run these. The
+   others (`pve-*`, `vm-*`, `hermes-*`) are supporting scripts that a setup script runs for you.
+4. **`docs`:** one readme per setup script.
+5. **`sync-blocks.sh`:** keeps the code that several scripts share identical. See Shared blocks below.
+6. **`lint.sh`:** checks every script against `AGENTS.md` and fixes what is safe to fix.
+7. **`docgen-pages.py`:** builds the script page from the top lines of each script.
 
-- db-travel-food
-- db-audit
-- [Phr00t/Qwen-Image-Edit-Rapid-AIO](https://huggingface.co/Phr00t/Qwen-Image-Edit-Rapid-AIO/blob/main/v23/Qwen-Rapid-AIO-NSFW-v23.safetensors)
+## Shared blocks
+
+```
+sync-blocks.sh
+├── admonition
+├── menu
+├── shortcut
+├── steps
+└── autofix
+```
+
+1. **Why:** each script must run on its own straight from GitHub, so it can't load code from another
+   file. Code that several scripts need is pasted into each one, between `# >>> name` and `# <<< name`.
+2. **How:** the master copy of each block lives in `sync-blocks.sh`. Edit it there and run the script,
+   and every script with that block gets the same code. `--check` only reports scripts that differ.
+   `lint.sh --fix` runs it too.
+3. **`admonition`:** the `[ OK ]` `[WARN]` messages and screen titles. Every script has it.
+4. **`menu`:** the one-key menu.
+5. **`shortcut`:** Settings > Shortcut, a command that runs the latest version from GitHub.
+6. **`steps`:** long installs shown as named steps with one progress line.
+7. **`autofix`:** one cron job that keeps folder permissions right. pve-smb and setup-hermes each add
+   their own rule to it.
 
 ## References
 
