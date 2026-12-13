@@ -46,7 +46,7 @@ Hermes Agent
 5. Install and Reinstall: when Hermes data already exists on the host, choose Keep data or Start fresh
    (the old folder is set aside, never deleted).
 
-## Structure
+## App
 
 ```
 Proxmox host
