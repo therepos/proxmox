@@ -15,7 +15,7 @@ Portainer
 │   ├── Start fresh
 │   └── Finish in the browser
 ├── Update
-├── Add stack(s)
+├── Manage stacks
 ├── Settings
 │   ├── Change GitHub PAT
 │   ├── Reset Portainer admin password
@@ -41,11 +41,12 @@ Portainer
    then starts Portainer on the folder. If the copy does not match or Portainer does not start, Portainer goes
    back to the volume and the folder is kept as `/mnt/sec/apps/.portainer-failed-<time>`. The volume is
    always kept.
-6. **Add stack(s):** lists the apps in `therepos/docker` that are not deployed yet, each with `[on]` or `[off]`.
-   A key or Space turns an app on or off, All and None change every app, and Enter or Done deploys the apps that
-   are on; Back leaves without deploying. It asks each app's settings, Enter keeps the default. Values marked
-   random get a generated password, shown once at the end and kept in Portainer under the stack's Environment
-   variables.
+6. **Manage stacks:** lists every app in `therepos/docker`, `[on]` when it has a stack in Portainer. A key or
+   Space turns an app on or off, All and None change every app, and Enter or Done applies the changes; Back
+   leaves without changing anything. Apps turned on are deployed: it asks each app's settings, Enter keeps the
+   default. Values marked random get a generated password, shown once at the end and kept in Portainer under
+   the stack's Environment variables. Apps turned off have their stack removed after a `[y/N]`; their data in
+   `/mnt/sec/apps` stays.
 7. **Change GitHub PAT:** also updates the copy Portainer uses to pull the stacks. Delete the old token on
    GitHub afterwards.
 8. **Reset Portainer admin password:** stops Portainer briefly and shows a new password for the original admin
@@ -89,5 +90,5 @@ GitHub
    The next run removes the nightly backup (`portainer-backup.timer` and its service, `backup.env`,
    `/var/lib/portainer-setup`, a local copy in `/usr/local/sbin/portainer-setup`); Update moves the data.
    Earlier backups stay in the backups repository.
-8. **`<app>-compose.yml`:** one compose file per app, which Add stack(s) deploys. Variables with a `# hint:`
+8. **`<app>-compose.yml`:** one compose file per app, which Manage stacks deploys. Variables with a `# hint:`
    comment show that hint when asked.

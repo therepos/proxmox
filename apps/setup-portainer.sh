@@ -573,10 +573,18 @@ def free_apps():
     deployed = {s["Name"].lower() for s in stacks()}
     avail = sorted(f[:-len("-compose.yml")] for f in gh_tree() if f.endswith("-compose.yml") and "/" not in f)
     return avail, deployed
-def a_free_apps():
+def a_stack_apps():
     avail, deployed = free_apps()
-    for a in avail:
-        if a not in deployed: print(a)
+    for a in sorted(set(avail) | deployed): print(a, "on" if a in deployed else "off")
+def a_remove(names):
+    by = {s["Name"].lower(): s for s in stacks()}
+    failed = []
+    for n in [n.strip().lower() for n in names]:
+        s = by.get(n)
+        if not s: info(f"{n} has no stack, skipped"); continue
+        try: api("DELETE", f"/stacks/{s['Id']}?endpointId={s['EndpointId']}"); ok(f"{n} removed")
+        except urllib.error.HTTPError as e: failed.append(n); warn(f"{n} FAILED {e.code}: {errtext(e)}")
+    if failed: fail(f"{len(failed)} stack(s) not removed: {', '.join(failed)}")
 
 def a_add(names):
     eid = endpoint_id()
@@ -643,7 +651,8 @@ try:
     {"wait-up": a_wait_up, "setup-token": a_setup_token, "init-admin": a_init_admin, "make-token": a_make_token,
      "check-token": a_check_token, "check-pat": a_check_pat, "update-source": a_update_source,
      "add": lambda: a_add(args), "redeploy-all": a_redeploy_all, "stack-names": a_stack_names,
-     "free-apps": a_free_apps}[act]()
+     "stack-apps": a_stack_apps,
+     "remove": lambda: a_remove(args)}[act]()
 except KeyboardInterrupt:
     print(file=sys.stderr); sys.exit(130)
 except Fail as e:
@@ -806,13 +815,16 @@ menu_buttons(){
   done
 }
 
-# --- Add stack(s) ------------------------------------------------------------
+# --- Manage stacks -----------------------------------------------------------
+CHECK_ON=(); CHECK_DONE=0; PICKED=()
 # check_list <title> <status> <name|detail>...: a checklist a page at a time (key or Space turns a row on or off,
-# Enter is Done); PICKED gets the names turned on, empty after Back
+# Enter is Done); PICKED gets the names turned on, CHECK_DONE is 0 after Back. CHECK_ON=(names) on the line
+# before starts those rows on and lets Done leave every row off.
 check_list(){
-  local title="$1" hint="$2" per page=0 pages o a d v note=""; shift 2
+  local title="$1" hint="$2" per page=0 pages o a d v note="" preset=${#CHECK_ON[@]}; shift 2
   local rows=("$@") opts=() on=(); local -A sel=()
-  PICKED=()
+  for a in "${CHECK_ON[@]}"; do sel[$a]=1; done
+  CHECK_ON=(); PICKED=(); CHECK_DONE=0
   per=$(menu_per 5); pages=$(( (${#rows[@]} + per - 1) / per ))
   while true; do
     on=(); for o in "${rows[@]}"; do a="${o%%|*}"; (( ${sel[$a]:-0} )) && on+=("$a"); done
@@ -838,7 +850,7 @@ check_list(){
       "More") page=$((page + 1)) ;;
       "All")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
       "None") sel=() ;;
-      "Done") if (( ${#on[@]} )); then PICKED=("${on[@]}"); return 0; fi
+      "Done") if (( ${#on[@]} || preset )); then PICKED=("${on[@]}"); CHECK_DONE=1; return 0; fi
               note="Nothing is on. Turn one on, or choose Back"; unset '_MENU_LAST[$title]' ;;
       "__RANGE__")                            # Shift+arrows: all on, or all off when all were on
         v=0
@@ -848,16 +860,29 @@ check_list(){
     esac
   done
 }
-# The apps not deployed yet as a checklist; Done deploys the ones turned on
-add_stacks(){
-  local o free=()
+# Every app as a checklist, deployed ones on; Done deploys the apps turned on and, after a [y/N],
+# removes the stacks turned off (their data stays)
+manage_stacks(){
+  local o n st free=() was=() add=() del=() v
+  local -A run=() pick=()
   have_tty || fail "No terminal; pass app names, e.g. add jellyfin vaultwarden"
-  o="$(engine free-apps)" || return 0
-  [[ -n "$o" ]] || { ok "Every app in the repo is already deployed"; return 0; }
-  mapfile -t free <<<"$o"
-  check_list "Portainer > Add stack(s)" "Space or a key turns an app on or off. Enter is Done" "${free[@]}"
-  (( ${#PICKED[@]} )) || return 0
-  engine add "${PICKED[@]}"
+  o="$(engine stack-apps)" || return 0
+  [[ -n "$o" ]] || { info "No apps in $GH_REPO"; return 0; }
+  while read -r n st; do free+=("$n"); [[ "$st" == on ]] && { was+=("$n"); run[$n]=1; }; done <<<"$o"
+  CHECK_ON=("${was[@]}")
+  check_list "Portainer > Manage stacks" "Space or a key turns an app on or off. Enter is Done" "${free[@]}"
+  (( CHECK_DONE )) || return 0
+  for n in "${PICKED[@]}"; do pick[$n]=1; (( ${run[$n]:-0} )) || add+=("$n"); done
+  for n in "${was[@]}"; do (( ${pick[$n]:-0} )) || del+=("$n"); done
+  (( ${#add[@]} + ${#del[@]} )) || { info "No changes"; return 0; }
+  if (( ${#del[@]} )); then
+    v="Turned off: ${del[*]}"; (( ${#v} <= 60 )) || v="Turned off: ${#del[@]} stacks"
+    warn "$v"
+    if yesno "Remove these stacks? Their app data stays" n; then engine remove "${del[@]}"
+    else info "No stack removed"; fi
+  fi
+  (( ${#add[@]} )) || return 0
+  engine add "${add[@]}"
 }
 
 # --- Old nightly backup ------------------------------------------------------
@@ -938,7 +963,7 @@ flow_fresh(){
   PORTAINER_TOKEN="$(P_USER="$u" P_PASS="$p" engine make-token)" || fail "Could not create API token"
   export PORTAINER_TOKEN; write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"
   need_pat
-  add_stacks || true
+  manage_stacks || true
 }
 
 do_install(){
@@ -1039,7 +1064,7 @@ run_action(){
     install)    exists_container && { info "Portainer is already installed"; return; }; do_install ;;
     update)     exists_container || fail "Portainer is not installed (try: install)"; do_update ;;
     backup-run) ;;   # the old nightly timer; drop_old_backup has just removed it
-    add)        shift; need_token; need_pat; if (( $# )); then engine add "$@"; else add_stacks; fi ;;
+    add)        shift; need_token; need_pat; if (( $# )); then engine add "$@"; else manage_stacks; fi ;;
     uninstall)  do_uninstall ;;
     help|-h|--help) usage ;;
     *) usage >&2; fail "Unknown action '$1' (try: install|update|add|uninstall)" ;;
@@ -1068,10 +1093,10 @@ main_menu(){
   if exists_container; then
     if in_volume; then warn "Data still in a Docker volume; Update moves it to $DATA_DIR"
     else ok "Installed, data in $DATA_DIR"; fi
-    menu "Update" "Add stack(s)" "Settings" "Uninstall"
+    menu "Update" "Manage stacks" "Settings" "Uninstall"
     case "$CHOICE" in
       "Update")       do_update ;;
-      "Add stack(s)") need_token; need_pat; add_stacks ;;
+      "Manage stacks") need_token; need_pat; manage_stacks ;;
       "Settings")     menu_settings ;;
       "Uninstall")    do_uninstall ;;
     esac
