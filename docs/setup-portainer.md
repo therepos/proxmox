@@ -20,6 +20,7 @@ Portainer
 │   ├── Change GitHub PAT
 │   ├── Reset Portainer admin password
 │   ├── Delete old copy
+│   ├── Webmin buttons
 │   └── Shortcut
 └── Uninstall
 ```
@@ -48,9 +49,12 @@ Portainer
    account. Log in with it, then change it in Portainer (My account).
 9. **Delete old copy:** shown once the data runs from the folder and the old volume still exists. Deletes the
    volume after a `[y/N]`.
-10. **Shortcut:** shows `[on]` or `[off]`. On adds the command `setup-portainer` to root's `.bashrc`, which runs
+10. **Webmin buttons:** adds two buttons under Webmin > Tools > Custom Commands, when Webmin runs on this VM:
+    Portainer: update (the same as Update) and Portainer: containers (every container and its state). Update
+    keeps them current; Uninstall removes them.
+11. **Shortcut:** shows `[on]` or `[off]`. On adds the command `setup-portainer` to root's `.bashrc`, which runs
     the latest version from GitHub in a new shell; actions work there too (`setup-portainer update`).
-11. **Uninstall:** removes Portainer, its image, the old volume and saved secrets, after a `[y/N]`. Stacks keep
+12. **Uninstall:** removes Portainer, its image, the old volume and saved secrets, after a `[y/N]`. Stacks keep
     running. The data folder is kept; delete it by hand to start fresh.
 
 ## App
@@ -61,9 +65,12 @@ Docker VM
 │   └── portainer
 │       ├── /mnt/sec/apps/portainer
 │       └── /mnt/sec/apps
-└── /etc/portainer-setup
-    ├── github.env
-    └── portainer.env
+├── /etc/portainer-setup
+│   ├── github.env
+│   └── portainer.env
+└── /etc/webmin/custom
+    ├── 1790300001.cmd
+    └── 1790300002.cmd
 GitHub
 └── therepos/docker
     └── <app>-compose.yml
@@ -75,9 +82,10 @@ GitHub
 3. **`/mnt/sec/apps`:** the apps' data folder on the VM, also visible inside Portainer at the same path.
 4. **`github.env`:** the GitHub token and the repository name, in a private file (mode 600).
 5. **`portainer.env`:** the Portainer API token the menu uses, in a private file (mode 600).
-6. **Older installs:** kept the data in the Docker volume `portainer_data` and backed it up to GitHub each night.
+6. **`/etc/webmin/custom`:** the two Webmin buttons, with fixed numbers so a re-run updates the same buttons.
+7. **Older installs:** kept the data in the Docker volume `portainer_data` and backed it up to GitHub each night.
    The next run removes the nightly backup (`portainer-backup.timer` and its service, `backup.env`,
    `/var/lib/portainer-setup`, a local copy in `/usr/local/sbin/portainer-setup`); Update moves the data.
    Earlier backups stay in the backups repository.
-7. **`<app>-compose.yml`:** one compose file per app, which Add stack(s) deploys. Variables with a `# hint:`
+8. **`<app>-compose.yml`:** one compose file per app, which Add stack(s) deploys. Variables with a `# hint:`
    comment show that hint when asked.
