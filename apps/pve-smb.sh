@@ -819,6 +819,48 @@ server_repair() {
     server_autofix_on
 }
 
+# check_list <title> <status> <name|detail>...: a checklist a page at a time (key or Space turns a row on or off,
+# Enter is Done); PICKED gets the names turned on, empty after Back
+check_list(){
+  local title="$1" hint="$2" per page=0 pages o a d v note=""; shift 2
+  local rows=("$@") opts=() on=(); local -A sel=()
+  PICKED=()
+  per=$(menu_per 5); pages=$(( (${#rows[@]} + per - 1) / per ))
+  while true; do
+    on=(); for o in "${rows[@]}"; do a="${o%%|*}"; (( ${sel[$a]:-0} )) && on+=("$a"); done
+    opts=()
+    for o in "${rows[@]:page*per:per}"; do
+      a="${o%%|*}"; d=""; [[ "$o" == *"|"* ]] && d="  ${o#*|}"
+      if (( ${sel[$a]:-0} )); then opts+=("$a|[on]$d"); else opts+=("$a|[off]$d"); fi
+    done
+    (( page + 1 < pages )) && opts+=("More")
+    opts+=("All" "None" "Done" "Back")
+    menu_back; banner "$title"
+    if [[ -n "$note" ]]; then warn "$note"; note=""
+    else
+      if (( ${#on[@]} )); then v="${#on[@]} of ${#rows[@]} on: ${on[*]}"; (( ${#v} <= 56 )) || v="${#on[@]} of ${#rows[@]} on"
+      else v="$hint"; fi
+      (( pages > 1 )) && v+=". Page $((page + 1)) of $pages"
+      info "$v"
+    fi
+    MENU_DEFAULT=Done; MENU_MULTI=1
+    menu "${opts[@]}"
+    case "$CHOICE" in
+      "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
+      "More") page=$((page + 1)) ;;
+      "All")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
+      "None") sel=() ;;
+      "Done") if (( ${#on[@]} )); then PICKED=("${on[@]}"); return 0; fi
+              note="Nothing is on. Turn one on, or choose Back"; unset '_MENU_LAST[$title]' ;;
+      "__RANGE__")                            # Shift+arrows: all on, or all off when all were on
+        v=0
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|All|None|Done|Back) ;; *) (( ${sel[$a]:-0} )) || v=1 ;; esac; done
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|All|None|Done|Back) ;; *) sel[$a]=$v ;; esac; done ;;
+      *)      if (( ${sel[$CHOICE]:-0} )); then sel[$CHOICE]=0; else sel[$CHOICE]=1; fi ;;
+    esac
+  done
+}
+
 server_uninstall() {
     local filter_names=("$@")
     info "Uninstalling Samba server..."
@@ -869,31 +911,13 @@ server_uninstall() {
         done
     else
         # Interactive mode
-        echo "Found Samba shares:"
-        for i in "${!entries[@]}"; do
-            echo "  $((i + 1))) [${entries[$i]}] -> ${paths[$i]}"
+        local rows=() pick
+        for i in "${!entries[@]}"; do rows+=("${entries[$i]}|${paths[$i]}"); done
+        check_list "$_MENU_TITLE" "Space or a key marks a share to remove. Enter is Done" "${rows[@]}"
+        (( ${#PICKED[@]} )) || return 0
+        for pick in "${PICKED[@]}"; do
+            for i in "${!entries[@]}"; do [[ "${entries[$i]}" == "$pick" ]] && selected+=("$i"); done
         done
-        echo "  a) All"
-        echo "  0) Back"
-        echo ""
-
-        read -rp "Select shares to remove (e.g. 1, 1 3, or a; Enter or 0 goes back): " selection </dev/tty
-        [[ -z "${selection// /}" || "$selection" == 0 ]] && return 0
-
-        if [[ "$selection" == "a" || "$selection" == "A" ]]; then
-            for i in "${!entries[@]}"; do
-                selected+=("$i")
-            done
-        else
-            for num in $selection; do
-                local idx=$((num - 1))
-                if [[ $idx -ge 0 && $idx -lt ${#entries[@]} ]]; then
-                    selected+=("$idx")
-                else
-                    warn "Invalid selection: $num"
-                fi
-            done
-        fi
     fi
 
     if [[ ${#selected[@]} -eq 0 ]]; then
@@ -1149,29 +1173,11 @@ client_uninstall() {
         selected=("${entries[@]}")
     else
         # Interactive mode
-        echo "Found SMB entries for $HOST_IP:"
-        for i in "${!entries[@]}"; do
-            echo "  $((i + 1))) ${entries[$i]} (${statuses[$i]})"
-        done
-        echo "  a) All"
-        echo "  0) Back"
-        echo ""
-
-        read -rp "Select entries to uninstall (e.g. 1, 1 3, or a; Enter or 0 goes back): " selection </dev/tty
-        [[ -z "${selection// /}" || "$selection" == 0 ]] && return 0
-
-        if [[ "$selection" == "a" || "$selection" == "A" ]]; then
-            selected=("${entries[@]}")
-        else
-            for num in $selection; do
-                local idx=$((num - 1))
-                if [[ $idx -ge 0 && $idx -lt ${#entries[@]} ]]; then
-                    selected+=("${entries[$idx]}")
-                else
-                    warn "Invalid selection: $num"
-                fi
-            done
-        fi
+        local rows=()
+        for i in "${!entries[@]}"; do rows+=("${entries[$i]}|${statuses[$i]}"); done
+        check_list "$_MENU_TITLE" "Space or a key marks an entry to remove. Enter is Done" "${rows[@]}"
+        (( ${#PICKED[@]} )) || return 0
+        selected=("${PICKED[@]}")
     fi
 
     if [[ ${#selected[@]} -eq 0 ]]; then
