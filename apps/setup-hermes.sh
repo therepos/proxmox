@@ -1724,7 +1724,7 @@ share_skill() {
         "mkdir -p $SHARE_SKILL && umask 022 && cat > $SHARE_SKILL/SKILL.md" <<EOF
 ---
 name: shared-folder
-description: Exchange files with the owner through ${SHARE_CT}, a folder the owner opens from their own computer. Use when the owner sends, mentions or asks for a file, or when a result is better handed over as a file.
+description: Use when the owner sends, wants or should get a file.
 ---
 
 # Shared folder

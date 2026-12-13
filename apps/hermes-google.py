@@ -27,15 +27,11 @@
                                                   --replace-all
   hermes-google organize --account N [--max 300] [--yes [CODE]] [--explain]   sort inbox mail by the saved rules
   hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
-  hermes-google contacts-sync --from A --to B --query Q [--pick N] [--into N|--as-new] [--yes CODE]
-                    (sync, load and delete take several people: --query "A, B and C" -> one preview, one ok)
-                                                  copy/merge one contact into B (tag to Company, notes added); A unchanged
-  hermes-google contacts-sync-all --from A --to B [--yes CODE]      the same for every contact in A
-  hermes-google contacts-load --from B --to A --query Q [--pick N] [--into N|--as-new] [--tag N|--no-tag] [--yes CODE]
-                                                  copy one contact back into A, company as the [tag]; no notes; B unchanged
-  hermes-google contacts-delete [--pair A,B] [--account A] --query Q [--check-in B] [--pick N] [--yes CODE]
-                                                  delete one contact; --check-in (or --pair, for A) refuses unless B
-                                                  holds everything; --pair without --account asks which account
+  hermes-google contacts-sync --from A --to B --query Q          preview: copy/merge contacts into B; A unchanged
+  hermes-google contacts-sync-all --from A --to B                 preview: the same for every contact in A
+  hermes-google contacts-load --from B --to A --query Q           preview: copy contacts back into A; B unchanged
+  hermes-google contacts-delete --account A --query Q [--check-in B]   preview: delete contacts from A
+                    (--query takes several people: "A, B and C" -> one preview, one question)
   hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
   hermes-google contacts-reply --text "<owner's answer>"              answer the last contacts question
 Contact commands only preview and end with a question for the owner; pass the owner's answer, word for word, to
@@ -1817,7 +1813,7 @@ owner wants the new rule to win, run rules-add again with `--before <that number
 CONTACTS_SKILL = os.path.join(DATA, "skills", "productivity", "google-contacts")
 CONTACTS_SKILL_TEXT = r"""---
 name: google-contacts
-description: Use when the owner manages Google Contacts. Daily vs full list.
+description: Use for Google Contacts. Find, sync, load, delete.
 ---
 
 # Google Contacts (daily account and full list)
