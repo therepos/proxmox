@@ -1157,7 +1157,7 @@ hgo() {  # hgo <ctid> <hermes-google args...>
 }
 google_others() { hgo "$1" accounts 2>/dev/null | awk '{print $1}' || true; }  # first word = name
 
-# Installs the latest Google tools and the skills (and /task plugin) that tell Hermes how to use them.
+# Installs the latest Google tools, their skills and the /task and /contacts commands.
 google_helper_ready() {
     local id="$1" src t
     for t in $GO_TOOLS; do
