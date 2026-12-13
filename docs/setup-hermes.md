@@ -73,8 +73,8 @@ Proxmox host
                 └── cache
 ```
 
-1. `/mnt/sec/apps/hermes` holds all Hermes data, mounted into the container as `/opt/data`, so setup-backup
-   backs it up like any other app. A rule in the permission auto-fix keeps it owned by Hermes.
+1. `/mnt/sec/apps/hermes` holds all Hermes data on the host, mounted into the container as `/opt/data`, so
+   the data survives a reinstall of the container.
 2. `config.yaml`: how Hermes runs. Main and fallback model and provider, which tools it may use on each
    platform (Telegram, dashboard), Telegram settings, memory, skills and context options. A change applies
    after a restart. No keys here.
