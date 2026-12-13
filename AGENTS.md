@@ -234,6 +234,13 @@ Google Drive is not offered: rclone's shared Google client is being retired and 
 not tool steps) and `tools.tool_search.enabled false` (local models write the deferred-tool call as text instead of
 making it, so every tool is offered directly).
 
+`setup-hermes.sh` > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
+`hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119), not the retired `hermes dashboard` s6 service.
+`dashboard.env` (the compose `env_file`) holds only the `HERMES_DASHBOARD_BASIC_AUTH_*` login, which the Webapp's
+sign-in reads too; it never sets `HERMES_DASHBOARD=1`, which would start the old service on the same port. Update moves
+older installs once (`dash_migrate`: Webapp settings, then the `HERMES_DASHBOARD=` line removed); Status reads the
+login line.
+
 `setup-hermes.sh` keeps Hermes data in the host folder `/mnt/sec/apps/hermes` (`HERMES_HOST_DATA`, or `APPS_DIR`/hermes),
 so `setup-backup.sh` backs it up like any app: an `mpN` mount at the same path in the LXC (setup-backup links a container
 to an app by the `/apps/<name>/` part of its bind source), the compose volume `- /mnt/sec/apps/hermes:/opt/data`, and
