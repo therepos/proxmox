@@ -35,6 +35,7 @@ Never prints secrets.
   hermes-google contacts-delete --account A --query Q [--check-in B]   preview: delete contacts from A
                     (--query takes several people: "A, B and C" -> one preview, one question)
   hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
+  hermes-google contacts-show --account A [--account B] --query Q   full details (address, phones ...); --notes adds notes
   hermes-google contacts-reply --text "<owner's answer>"              answer the last contacts question
   hermes-google calendar list   --account you [--when "<day>"] [--days N] [--calendar NAME|ID|all] [--query Q]
   hermes-google calendar add    --account you --title T --when "<start>" [--for 1h | --until "<end>"] [--all-day]
@@ -1677,19 +1678,82 @@ def _batch(a, fn):
          {"ok": cmd + " --codes " + shlex.quote(",".join(f"{i}={c}" for i, c in ready.items()))})
 
 
+def _hits(name, query):
+    """Contacts in account name whose name, email or phone (last 4+ digits) matches query, sorted by name."""
+    q = query.strip().lower()
+    digits = re.sub(r"\D", "", q)
+    return sorted((p for p in _all(name) if q in _name(p).lower() or
+                   q in (p.get("names") or [{}])[0].get("displayName", "").lower() or
+                   any(q in _email(x.get("value", "")) for x in p.get("emailAddresses", [])) or
+                   (len(digits) >= 4 and any(re.sub(r"\D", "", x.get("value", "")).endswith(digits)
+                                             for x in p.get("phoneNumbers", [])))),
+                  key=lambda p: _name(p).lower())
+
+
 def cmd_contacts_find(a):
     for name in a.account:
-        q = a.query.strip().lower()
-        digits = re.sub(r"\D", "", q)
-        hits = sorted((p for p in _all(name) if q in _name(p).lower() or
-                       q in (p.get("names") or [{}])[0].get("displayName", "").lower() or
-                       any(q in _email(x.get("value", "")) for x in p.get("emailAddresses", [])) or
-                       (len(digits) >= 4 and any(re.sub(r"\D", "", x.get("value", "")).endswith(digits)
-                                                 for x in p.get("phoneNumbers", [])))),
-                      key=lambda p: _name(p).lower())
+        hits = _hits(name, a.query)
         print(f"{name}: " + ("no match" if not hits else f"{len(hits)} match"))
         for p in hits[:30]:
             print(f"  {_brief(p)}")
+
+
+SHOW_MAX = 5
+
+
+def _full(p, notes=False):
+    """Every detail of one contact, unmasked, one labelled line per value; notes as a line count, or in full."""
+    def typed(x, v):
+        t = x.get("formattedType") or x.get("type") or ""
+        return f"{v} ({t})" if t else v
+    out = [(p.get("names") or [{}])[0].get("displayName", "") or _name(p) or "(no name)"]
+    for o in p.get("organizations", []):
+        out += ["  company: " + " - ".join(x for x in (o.get("name", ""), o.get("title", "")) if x)]
+    out += ["  phone: " + typed(x, x.get("value", "")) for x in p.get("phoneNumbers", [])]
+    out += ["  email: " + typed(x, x.get("value", "")) for x in p.get("emailAddresses", [])]
+    for x in p.get("addresses", []):
+        v = x.get("formattedValue") or " ".join(x.get(k, "") for k in ("streetAddress", "extendedAddress", "city",
+                                                                        "postalCode", "country"))
+        out += ["  address: " + typed(x, ", ".join(ln.strip() for ln in v.splitlines() if ln.strip()))]
+    for b in p.get("birthdays", []):
+        d = b.get("date")
+        if d:
+            out += ["  birthday: " + "/".join(str(d[k]) for k in ("day", "month", "year") if d.get(k))]
+        elif b.get("text"):
+            out += ["  birthday: " + b["text"]]
+    for x in p.get("events", []):
+        d = x.get("date") or {}
+        out += [f"  {x.get('formattedType') or x.get('type') or 'date'}: "
+                + "/".join(str(d[k]) for k in ("day", "month", "year") if d.get(k))]
+    out += ["  nickname: " + x.get("value", "") for x in p.get("nicknames", []) if x.get("value")]
+    out += ["  job: " + x.get("value", "") for x in p.get("occupations", []) if x.get("value")]
+    out += ["  relation: " + typed(x, x.get("person", "")) for x in p.get("relations", []) if x.get("person")]
+    out += ["  website: " + x.get("value", "") for x in p.get("urls", []) if x.get("value")]
+    out += [f"  {x.get('key', 'field')}: {x.get('value', '')}" for x in p.get("userDefined", [])]
+    n = (p.get("biographies") or [{}])[0].get("value", "").strip()
+    if n and notes:
+        out += ["  notes:"] + ["    " + ln for ln in n.splitlines()]
+    elif n:
+        out += [f"  notes: {len(n.splitlines())} lines (ask for the notes to see them)"]
+    elif notes:
+        out += ["  notes: none"]
+    return "\n".join(out)
+
+
+def cmd_contacts_show(a):
+    """Full, unmasked details of the matching contacts in each account (read only)."""
+    for name in a.account:
+        hits = _hits(name, a.query)
+        if not hits:
+            print(f"{name}: no match for {a.query}")
+            continue
+        if len(hits) > SHOW_MAX:
+            print(f"{name}: {len(hits)} match {a.query}; showing the first {SHOW_MAX}. "
+                  "Ask again with a fuller name, a phone or an email to narrow it.")
+        else:
+            print(f"{name}: {len(hits)} match")
+        for p in hits[:SHOW_MAX]:
+            print(_full(p, a.notes))
 
 
 def cmd_contacts_sync_all(a):
@@ -2167,7 +2231,8 @@ description: Use for Google Contacts. Find, sync, load, delete.
 - **primary** = the owner's daily account (synced to the phone, kept short).
 - **secondary** = everyone the owner has ever met, with notes. Not synced to the phone.
 - Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect account, answer y to contacts).
-- Four commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find**.
+- Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
+  list), **show** (one person's full details: address, phones, emails, birthday; notes on request).
   To retire someone the owner says "sync X", then "delete X from primary".
 
 The tool does everything, including understanding the owner's answers. You only run commands and pass text along.
@@ -2209,14 +2274,22 @@ You reply with exactly that line.
 | "delete <name> from secondary" | `python /opt/data/bin/hermes-google contacts-delete --pair primary,secondary --account secondary --query "<name>"` |
 | "delete <name>" (no account named) | `python /opt/data/bin/hermes-google contacts-delete --pair primary,secondary --query "<name>"` |
 | "find <name>" | `python /opt/data/bin/hermes-google contacts-find --account primary --account secondary --query "<name>"` |
+| "<name>'s address / phone / email / birthday / details" | `python /opt/data/bin/hermes-google contacts-show --account primary --account secondary --query "<name>"` |
+| "<name>'s notes" | `python /opt/data/bin/hermes-google contacts-show --account primary --account secondary --query "<name>" --notes` |
+| either of those, with "in primary" or "in secondary" | the same command with only that one `--account` |
 
 Use the owner's words for `<name>` exactly as typed. If they name several people ("sync ann and ben",
 "delete ann, ben and cat from primary"), still run ONE command with all of them in the one `--query`, exactly as
 typed (`--query "ann and ben"`). The tool shows one preview for all and asks for one ok.
 
+When the owner asks for one detail (e.g. only the address), still reply with everything `contacts-show` printed.
+
+If no row fits the request, say the contacts tool can't do that yet and stop.
+
 ## Never
 
-- Never add `--yes`, `--pick`, `--into`, `--tag` or any other option yourself; only the commands above.
+- Never add `--yes`, `--pick`, `--into`, `--tag` or any other option yourself; only the commands in the table.
+- Never read sign-in or client files, and never write code against Google, even when a command can't answer.
 - Never use account `you` for contacts, and never remove any Google account.
 
 Tool internals, data shapes, access and how to change the tool: `references/maintaining.md`.
@@ -2444,9 +2517,12 @@ def main(argv):
             g.add_argument("--no-tag", action="store_true")
         s.add_argument("--yes", metavar="CODE")
     sub.add_parser("contacts-reply").add_argument("--text", required=True)
-    s = sub.add_parser("contacts-find")
-    s.add_argument("--account", action="append", required=True)
-    s.add_argument("--query", required=True)
+    for n in ("contacts-find", "contacts-show"):
+        s = sub.add_parser(n)
+        s.add_argument("--account", action="append", required=True)
+        s.add_argument("--query", required=True)
+        if n == "contacts-show":
+            s.add_argument("--notes", action="store_true", help="print the notes in full")
     s = sub.add_parser("organize")
     s.add_argument("--account", required=True)
     s.add_argument("--max", type=int, default=300)
@@ -2490,7 +2566,7 @@ def main(argv):
              "rules-find": cmd_rules_find, "organize": cmd_organize,
              "contacts": cmd_contacts, "contacts-sync": cmd_contacts_sync, "contacts-load": cmd_contacts_load,
              "contacts-sync-all": cmd_contacts_sync_all, "contacts-delete": cmd_contacts_delete,
-             "contacts-find": cmd_contacts_find, "contacts-reply": cmd_contacts_reply, "calendar": cmd_calendar,
+             "contacts-find": cmd_contacts_find, "contacts-show": cmd_contacts_show, "contacts-reply": cmd_contacts_reply, "calendar": cmd_calendar,
              "mail": cmd_mail}
     try:
         if a.cmd in ("contacts-sync", "contacts-load", "contacts-delete"):
