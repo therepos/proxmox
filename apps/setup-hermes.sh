@@ -1320,7 +1320,7 @@ hgo() {  # hgo <ctid> <hermes-google args...>
     local id="$1"; shift
     pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python "$GO_HELPER" "$@"
 }
-google_others() { hgo "$1" accounts 2>/dev/null || true; }
+google_others() { hgo "$1" accounts 2>/dev/null | awk '{print $1}' || true; }  # first word = name
 
 # Installs the latest helper and the gmail-accounts skill that tells Hermes how to use it.
 google_helper_ready() {
@@ -1442,8 +1442,7 @@ action_google_other() {  # action_google_other <name>
     pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" \
         || google_app_upload "$id" first || return 0
     google_helper_ready "$id"
-    st="$(hgo "$id" status --account "$name" || true)"
-    if [[ "$st" == CONNECTED* ]]; then
+    if st="$(hgo "$id" status --account "$name")"; then  # exit 0 only when connected
         read -rp "  ${name} is connected (${st#CONNECTED }). Sign in again? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || return 0
     fi
@@ -2543,7 +2542,7 @@ google_remove() {  # google_remove <names...>
         Back) return 0 ;;
         *)  read -rp "  Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
             [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
-            hgo "$EXISTING_CTID" remove --account "$CHOICE" >/dev/null && ok "Removed ${CHOICE}. Their mail is untouched."
+            hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes >/dev/null && ok "Removed ${CHOICE}. Their mail is untouched."
             echo "       ${CHOICE} can also remove Hermes at myaccount.google.com/permissions." ;;
     esac
 }

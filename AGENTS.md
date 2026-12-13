@@ -244,20 +244,24 @@ waits for the sign-in (device-code flow, so nothing has to reach the container).
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
-Gmail. Keep its interface or change both together: `accounts`, `status --account <n>` (`CONNECTED <email>`,
-`NOT_CONNECTED`, `EXPIRED`, `NO_CLIENT`, `ERROR ...`), `auth-url` (`--contacts` when the menu's contacts question gets
-y: adds Contacts read/write, Gmail then optional), `exchange` (address on stdin), `remove`, `contacts`, `contacts-sync`, `contacts-sync-all`, `contacts-load`, `contacts-delete`, `contacts-find`, `contacts-reply` (previews end with a question;
+Gmail. Keep its interface or change both together: `accounts` (first word of each line = the name, then the address
+and "same mailbox as you" when it is), `status --account <n>` (`CONNECTED <email>` and exit 0; `NOT_CONNECTED`,
+`EXPIRED`, `NO_CLIENT`, `ERROR ...` and exit 2; judge it by the exit code), `auth-url` (`--contacts` when the menu's contacts question gets
+y: adds Contacts read/write, Gmail then optional), `exchange` (address on stdin), `remove --yes` (keeps a backup of the rules), `contacts`, `contacts-sync`, `contacts-sync-all`, `contacts-load`, `contacts-delete`, `contacts-find`, `contacts-reply` (previews end with a question;
 `contacts-reply --text` maps the owner's answer to the saved next step),
-`install-skill`, `rules`, `rules-set` (JSON on stdin), `organize` (`--explain` lists each decision). Account `you` is
+`install-skill`, `rules` (numbered; `--json` raw), `rules-find`, `rules-add`, `rules-remove`, `rules-set` (JSON on
+stdin; backs up, refuses to drop more than 3 rules without `--replace-all`), `organize` (`--explain` lists each
+decision). Exit codes: 0 ok, 1 failed, 2 not connected/expired, 3 Google unreachable, 4 refused (nothing changed). Account `you` is
 the owner's Gmail through the skill's own sign-in (`google_token.json`, read only; needs its Gmail-modify scope), so
 the owner's sorting runs on the same engine as everyone else's (rules in `google_accounts/you.rules`). The owner's
 Outlook sorter (`outlook_auto_organize.py`, written by Hermes) loads this engine and `you.rules` too, so the skill
-tells Hermes one `rules-set` changes both; keep `decide` and `_validate` importable. Its Gmail commands change mail only with `--yes`,
-never delete permanently (Trash), and the skill tells Hermes to show the dry run and ask first. `organize` sorts inbox
+tells Hermes one rule change affects both; keep `decide` and `_validate` importable. Its Gmail commands (and rules-add/remove) change
+something only with `--yes CODE` from their preview, and only while the preview still holds; never delete permanently
+(Trash). `organize` sorts inbox
 mail by the person's saved rules (`<name>.rules`; first match wins, or `"match": "all"` to add up labels with
 `stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
 mail stays in the inbox);
-approved rules are the one standing yes, for a daily `organize --yes` job. The Google menu refreshes the helper and
+approved rules are the one standing yes: `organize --yes` without a code, for the scheduled job. The Google menu refreshes the helper and
 skill when it opens, so existing installs get new commands.
 
 `setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`

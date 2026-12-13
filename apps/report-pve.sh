@@ -1241,7 +1241,8 @@ import re
 def names(out):  # account names, or none when the command printed a status such as NO_APP or ERROR
     if out and out[0].split() and re.match(r"^[A-Z_]+:?$", out[0].split()[0]):
         return []
-    return [x for x in " ".join(out).replace(",", " ").split() if re.fullmatch(r"[a-z0-9_-]{1,32}", x)]
+    first = [x.replace(",", " ").split()[0] for x in out if x.split()]  # first word of each line is the name
+    return [x for x in first if re.fullmatch(r"[a-z0-9_-]{1,32}", x)]
 py, d = "/opt/hermes/.venv/bin/python", "/opt/data"
 py = py if os.path.exists(py) else "python3"
 hg, ol, gh = f"{d}/bin/hermes-google", f"{d}/scripts/outlook_auth.py", f"{d}/bin/hermes-github"
