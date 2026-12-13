@@ -384,9 +384,7 @@ TOOL = __TOOL__
 TIMEOUT_S = 25
 _TRAIL = ".,!?;:~ \\t"
 _PRIVATE = ("dm", "private", "direct")
-USAGE = ("📖 **Command /gtasks**\\n\\n**Usage**:\\n/gtasks <action> <item>\\n\\n"
-         "**List**:\\n/gtasks add\\n/gtasks list\\n/gtasks done\\n\\n"
-         "**Reference**:\\nRefer to [GitHub readme](https://github.com/therepos/proxmox/blob/main/docs/setup-hermes.md#commands) for details.")
+USAGE = __USAGE__
 LIST_HINT = ("That's several lines: paste the list as a normal message (without /gtasks) "
              "and I'll sort it into tasks.")
 GROUP_REPLY = "/gtasks works in a private chat with me."
@@ -575,9 +573,10 @@ def cmd_install(args):
     home = os.path.abspath(home)
     installed = os.path.join(home, "bin", "hermes-tasks")
     tool = installed if os.path.isfile(installed) else os.path.realpath(__file__)
+    plugin_py = PLUGIN_PY.replace("__TOOL__", repr(tool)).replace("__USAGE__", repr(_help_usage()), 1)
     plugin = os.path.join(home, "plugins", "gtasks")
     _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
-    _write(os.path.join(plugin, "__init__.py"), PLUGIN_PY.replace("__TOOL__", repr(tool)))
+    _write(os.path.join(plugin, "__init__.py"), plugin_py)
     _write(os.path.join(home, "skills", "productivity", "google-tasks-add", "SKILL.md"), SKILL_TEXT)
     hint = "To turn on /gtasks: hermes plugins enable gtasks, then restart the gateway."
     cli = _hermes_cli() if enable else None
@@ -601,6 +600,19 @@ def cmd_install(args):
         print(f"Couldn't enable the plugin. {hint}")
     return 0
 
+
+def _help_usage():
+    """/gtasks's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
+    import importlib.machinery
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "hermes-help"), os.path.join(here, "hermes-help.py"), "/opt/data/bin/hermes-help"):
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader("hermes_help", path)
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
+            loader.exec_module(mod)
+            return mod.usage("gtasks", "<action> <item>", ["add", "list", "done"])
+    raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.", 2)
 
 
 def _drop_old_plugin(cli, home, env):
