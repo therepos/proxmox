@@ -459,7 +459,7 @@ host_menu() {
         Share)          host_setup ;;
         Status)         host_status ;;
         "Stop sharing") host_remove ;;
-        Back)           return 0 ;;
+        Back)           exit 20 ;;  # caller shows its menu again
     esac
 }
 
@@ -544,7 +544,7 @@ vm_menu() {
         Mount)   vm_mount ;;
         Status)  vm_status ;;
         Unmount) vm_unmount ;;
-        Back)    return 0 ;;
+        Back)    exit 20 ;;
     esac
 }
 

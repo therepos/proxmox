@@ -1067,9 +1067,7 @@ while true; do
     id="$(find_vmid)"
     if [[ -n "$id" ]]; then ip="$(sb_addr "$id")"; ok "Installed: VM ${id}${ip:+ at $ip}"
     else info "Not installed. Gives Hermes a browsing computer, cut off from your LAN"; fi
-    menu "Install|create the sandbox, or repair it" "Status|run the self-test" "Guide|IPs, login, Telegram tests" \
-        "Reset|roll the sandbox back to fresh" "Disconnect|Hermes stops using the sandbox" \
-        "Uninstall|delete the sandbox" "Back"
+    menu "Install" "Status" "Guide" "Reset" "Disconnect" "Uninstall" "Back"
     case "$CHOICE" in
         Install)    action_install; exit 0 ;;
         Status)     action_status ;;

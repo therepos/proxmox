@@ -3,13 +3,14 @@
 Run `setup-claudeubuntu.sh` as root (or with sudo) inside the Ubuntu VM, not the Proxmox host, from the Proxmox
 console or SSH. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
-1. **Actions:** add `-- <action>` to the end of the command to skip the menu: `install`, `status`, `update`,
-   `settings [performance|balanced|quality|ip]`, `connectors [github|github-off]`, `logs` or `uninstall`.
+1. **Actions:** add an action to the end of the command to skip the menu: `install`, `status`, `update`,
+   `settings [performance|balanced|quality|ip]`, `connectors [github|github-off]`, `logs` or `uninstall`
+   (for example `... date +%s))" install`). `-- install` works too.
 
 ## Setup
 
 ```
-Claude Code + Claude Desktop on Ubuntu VM
+Claude Ubuntu
 ├── Install
 ├── Status
 ├── Update

@@ -895,7 +895,7 @@ prompt_vmid_menu() {
   fi
 
   info "$q"
-  menu "Free GPU|unbind it from any VM" "${opts[@]}"
+  menu "Free GPU" "${opts[@]}"
   case "$CHOICE" in
     "Free GPU") TARGET="__FREE__" ;;
     *)          TARGET="${CHOICE#VM }" ;;
@@ -1531,27 +1531,26 @@ interactive_menu() {
     while true; do
       banner "GPU setup v${SCRIPT_VERSION}"
       info "Proxmox host"
-      menu "Status|show current state" "Enable|prepare host for passthrough" "Bind|assign GPU to a VM" \
-        "Snapshot|save diagnostics" "Revert|undo all changes" "Back"
+      menu "Status" "Enable" "Bind" "Snapshot" "Revert" "Back"
       case "$CHOICE" in
         Status)   mode_status ;;
         Enable)   mode_enable ;;
         Bind)     mode_bind ;;
         Snapshot) mode_snapshot ;;
         Revert)   mode_revert ;;
-        Back)     return 0 ;;
+        Back)     exit 20 ;;  # caller shows its menu again
       esac
     done
   else
     while true; do
       banner "GPU setup v${SCRIPT_VERSION}"
       info "VM"
-      menu "Install|NVIDIA driver" "Update|NVIDIA driver" "Uninstall|NVIDIA driver" "Back"
+      menu "Install" "Update" "Uninstall" "Back"
       case "$CHOICE" in
         Install)   mode_driver_install; return ;;
         Update)    mode_driver_update; return ;;
         Uninstall) mode_driver_uninstall; return ;;
-        Back)      return 0 ;;
+        Back)      exit 20 ;;
       esac
     done
   fi

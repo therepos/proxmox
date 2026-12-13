@@ -4,13 +4,13 @@
 # Purpose: Installs Portainer.
 # =============================================================================
 # Usage:
-#   portainer-setup                      Interactive menu
-#   portainer-setup install              Install and start Portainer (setup continues in the menu)
-#   portainer-setup update               Pull latest image, recreate container, refresh this script
-#   portainer-setup backup               Back up Portainer to GitHub now
-#   portainer-setup add [app ...]        Deploy apps from the docker repo (no names: pick from a list)
-#   portainer-setup uninstall            Remove Portainer (needs CONFIRM=yes when run without a terminal)
-#   portainer-setup backup-run           Nightly job (called by the systemd timer)
+#   setup-portainer                      Interactive menu
+#   setup-portainer install              Install and start Portainer (setup continues in the menu)
+#   setup-portainer update               Pull latest image, recreate container
+#   setup-portainer backup               Back up Portainer to GitHub now
+#   setup-portainer add [app ...]        Deploy apps from the docker repo (no names: pick from a list)
+#   setup-portainer uninstall            Remove Portainer (needs CONFIRM=yes when run without a terminal)
+#   setup-portainer backup-run           Nightly job (called by the systemd timer)
 #
 # Non-interactive (for Webmin custom commands):
 #   bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s))" -- update
@@ -43,8 +43,8 @@ BACKUP_TIME="02:15"         # default; changeable in Settings (stored in backup.
 CONF_DIR="${CONF_DIR:-/etc/portainer-setup}"
 MAIL_CONF="${MAIL_CONF:-/etc/homelab/mail.env}"
 STATE_DIR="${STATE_DIR:-/var/lib/portainer-setup}"
-SELF_PATH="${SELF_PATH:-/usr/local/sbin/portainer-setup}"
-SELF_URL="${SELF_URL:-https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh}"
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh"
+OLD_SELF="${OLD_SELF:-/usr/local/sbin/portainer-setup}"   # local copy of older installs, removed on the next run
 TIMER="portainer-backup"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
 
@@ -311,6 +311,23 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> shortcut
+SHORTCUT_RC="${HOME:-/root}/.bashrc"
+shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
+shortcut_line() {
+  # shellcheck disable=SC2016  # expanded when the shortcut runs
+  printf '%s() { bash -c "$(wget -qLO- %s?$(date +%%s))" %s "$@"; }' "$(shortcut_name)" "$SCRIPT_URL" "$(shortcut_name)"
+}
+shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
+shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_toggle() {
+  local was=0; shortcut_on && was=1
+  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
+  if (( was )); then ok "Shortcut removed."; return 0; fi
+  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
+}
+# <<< shortcut
 # True only if a controlling terminal can actually be opened. Testing -r alone
 # is not enough: /dev/tty exists and looks readable even with no controlling
 # terminal, and the open then fails at runtime.
@@ -445,7 +462,7 @@ def phdr():
 def api(method, path, body=None, **kw):
     try: return http(method, P + "/api" + path, body, phdr(), **kw)
     except urllib.error.HTTPError as e:
-        if e.code == 401: fail("Portainer API token no longer valid; run portainer-setup to log in again")
+        if e.code == 401: fail("Portainer API token no longer valid; run setup-portainer.sh to log in again")
         raise
 def endpoint_id():
     eps = api("GET", "/endpoints")
@@ -773,8 +790,8 @@ def a_backup_run():
         save_state(last_run=time.time(), last_result="failed: " + msg)
         print(line("Failed", 0.0, msg), flush=True)
         hint = ""
-        if "PAT" in msg: hint = "\nFix: run portainer-setup → Settings → Change GitHub PAT"
-        elif "token" in msg.lower() or "401" in msg: hint = "\nFix: run portainer-setup (it will ask you to log in to Portainer once)"
+        if "PAT" in msg: hint = "\nFix: run setup-portainer.sh and choose Settings > Change GitHub PAT"
+        elif "token" in msg.lower() or "401" in msg: hint = "\nFix: run setup-portainer.sh (it asks you to log in to Portainer once)"
         try: send_mail(f"[{host}] Portainer backup FAILED", f"{msg}{hint}\n")
         except Exception as m: print(f"alert email failed too: {m}", file=sys.stderr)
         sys.exit(1)
@@ -886,18 +903,11 @@ start_portainer(){
   ok "Portainer is up at https://${ip}:${PORT_HTTPS}"
 }
 
-install_self(){ # keep a local copy so the nightly job never depends on a fresh download
-  local tmp; tmp="$(mktemp)"
-  if command -v curl >/dev/null; then curl -fsSL "$SELF_URL?$(date +%s)" -o "$tmp"; else wget -qO "$tmp" "$SELF_URL?$(date +%s)"; fi \
-    && bash -n "$tmp" && install -m 700 "$tmp" "$SELF_PATH" || warn "Could not refresh $SELF_PATH"
-  rm -f "$tmp"
-}
-
 # --- Credentials -----------------------------------------------------------------
 need_pat(){ # ensure a working PAT is stored; re-ask if the stored one stopped working
   if [[ -n "${GH_PAT:-}" ]] && engine check-pat >/dev/null 2>&1; then return; fi
   [[ -n "${GH_PAT:-}" ]] && warn "Stored GitHub PAT no longer works"
-  have_tty || fail "GitHub PAT missing or invalid; run portainer-setup interactively"
+  have_tty || fail "GitHub PAT missing or invalid; run setup-portainer in a terminal"
   while true; do
     GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} + ${BK_REPO} (Contents: Read and write)")"; export GH_PAT
     engine check-pat && break
@@ -947,17 +957,29 @@ need_backup_password(){
 }
 
 # --- Nightly backup timer ------------------------------------------------------
-timer_enable(){
-  install_self
-  cat >$UNIT_DIR/$TIMER.service <<EOF
+# The service runs the latest script from GitHub; a failed download fails the run.
+write_service(){
+  cat >"$UNIT_DIR/$TIMER.service" <<EOF
 [Unit]
 Description=Portainer backup to GitHub
 After=docker.service network-online.target
 Wants=network-online.target
 [Service]
 Type=oneshot
-ExecStart=$SELF_PATH backup-run
+ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- "$SCRIPT_URL?\$\$(date +%%s)") && [ -n "\$\$src" ] || { echo "Failed   0.0 MB  could not download setup-portainer.sh from GitHub"; exit 1; }; exec bash -c "\$\$src" setup-portainer backup-run'
 EOF
+}
+# Older installs ran a local copy: remove it and point the service at GitHub.
+migrate_self(){
+  [[ -f "$OLD_SELF" ]] && rm -f "$OLD_SELF"
+  if [[ -f "$UNIT_DIR/$TIMER.service" ]] && grep -qF "$OLD_SELF" "$UNIT_DIR/$TIMER.service"; then
+    write_service; systemctl daemon-reload
+  fi
+  return 0
+}
+timer_enable(){
+  migrate_self
+  write_service
   cat >$UNIT_DIR/$TIMER.timer <<EOF
 [Unit]
 Description=Nightly Portainer backup
@@ -1058,8 +1080,7 @@ flow_fresh(){
 
 do_install(){
   start_portainer
-  have_tty || { info "Finish setup by running portainer-setup in a terminal"; return; }
-  echo "Setup options:"
+  have_tty || { info "Finish setup by running setup-portainer in a terminal"; return; }
   menu "Restore from backup" "Start fresh" "Finish in the browser"
   case "$CHOICE" in
     "Restore from backup")   pick_restore ;;
@@ -1072,21 +1093,23 @@ do_update(){
   info "Pulling ${IMAGE}…"
   docker pull "${IMAGE}" >/dev/null
   start_portainer
-  [[ -f "$SELF_PATH" ]] && install_self && ok "Script refreshed"
-  return 0
 }
 
 menu_backup(){
-  local st; st="$(engine backup-status 2>/dev/null || echo '?')"
-  if timer_on; then echo "Nightly backup: ON at ${BACKUP_TIME} (${st})"; else echo "Nightly backup: OFF"; fi
-  local toggle; if timer_on; then toggle="Turn off nightly backup"; else toggle="Turn on nightly backup"; fi
-  menu "Back up now" "$toggle" "View log" "Back"
-  case "$CHOICE" in
-    "Back up now") need_token; need_pat; need_backup_password; engine backup ;;
-    "$toggle")     if timer_on; then timer_disable; else turn_on_backup; fi ;;
-    "View log")    view_log ;;
-    "Back")        main_menu ;;
-  esac
+  local st state
+  while true; do
+    banner "Portainer > Backup"
+    st="$(engine backup-status 2>/dev/null || echo '?')"
+    if timer_on; then state=on; ok "Nightly backup at ${BACKUP_TIME}, ${st}"; else state=off; info "Nightly backup is off"; fi
+    menu "Back up now" "Nightly backup|[$state]" "View log" "Back"
+    case "$CHOICE" in
+      "Back up now")    need_token; need_pat; need_backup_password; engine backup ;;
+      "Nightly backup") if ! timer_on; then turn_on_backup
+                        elif yesno "Turn off nightly backup?" n; then timer_disable; fi ;;
+      "View log")       view_log ;;
+      "Back")           return 0 ;;
+    esac
+  done
 }
 
 view_log(){ # last 20 nightly results, newest last
@@ -1098,11 +1121,12 @@ view_log(){ # last 20 nightly results, newest last
 }
 
 do_restore_installed(){
-  menu "Settings only|stacks redeploy, apps start with empty data" "Settings and app data|also restores each app's data where a backup exists" "Back"
+  info "Settings only starts apps empty; app data restores where backed up"
+  menu "Settings only" "Settings and app data" "Back"
   case "$CHOICE" in
     "Settings only")         RESTORE_MODE=settings ;;
     "Settings and app data") RESTORE_MODE=all ;;
-    "Back")                  main_menu; return ;;
+    "Back")                  return 0 ;;
   esac
   warn "This replaces Portainer's settings and stacks with the latest backup."
   yesno "Continue?" n || { info "Cancelled."; return; }
@@ -1116,7 +1140,8 @@ do_restore_installed(){
 }
 
 pick_restore(){ # restores into a fresh Portainer
-  menu "Settings only|stacks redeploy, apps start with empty data" "Settings and app data|also restores each app's data where a backup exists"
+  info "Settings only starts apps empty; app data restores where backed up"
+  menu "Settings only" "Settings and app data"
   case "$CHOICE" in
     "Settings only")         flow_restore settings ;;
     "Settings and app data") flow_restore all ;;
@@ -1124,39 +1149,45 @@ pick_restore(){ # restores into a fresh Portainer
 }
 
 menu_settings(){
-  echo "Settings:"
-  menu "Change GitHub PAT" "Change backup password" "Change backup time" \
-       "Reset Portainer admin password" "Change alert email" "Back"
-  case "$CHOICE" in
-    "Change GitHub PAT") local old="${GH_PAT:-}"
-       while true; do
-         GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} + ${BK_REPO} (Contents: Read and write)")"; export GH_PAT
-         engine check-pat && break
-       done
-       write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "BK_REPO=$BK_REPO" "GH_PAT=$GH_PAT"; ok "Saved for nightly backup"
-       need_token; engine update-source
-       [[ -n "$old" && "$old" != "$GH_PAT" ]] && info "Delete the old PAT on GitHub"
-       return 0 ;;
-    "Change backup password") BACKUP_PASSWORD="$(ask_new_secret 'New backup password')"; export BACKUP_PASSWORD
-       save_backup_env
-       need_token; need_pat; engine backup --force
-       info "Older backups still need the old password" ;;
-    "Change backup time") local t tz; tz="$(date +%Z)"
-       while true; do
-         t="$(ask "Backup time, 24h server time ${tz}" "$BACKUP_TIME")"
-         [[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] && break
-         echo "Use HH:MM, e.g. 02:15" >/dev/tty
-       done
-       BACKUP_TIME="$t"; save_backup_env
-       if timer_on; then timer_enable; else ok "Saved. Turn on nightly backup under Backup."; fi ;;
-    "Reset Portainer admin password") yesno "Reset the original admin account's password?" n || return 0
-       docker stop "$NAME" >/dev/null
-       docker run --rm -v portainer_data:/data portainer/helper-reset-password 2>&1 | sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p'
-       docker start "$NAME" >/dev/null; engine wait-up >/dev/null
-       ok "Log in with the password above, then change it in Portainer (My account)" ;;
-    "Change alert email") setup_mail ;;
-    "Back") main_menu ;;
-  esac
+  local old t tz
+  while true; do
+    banner "Portainer > Settings"
+    info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"
+    menu "Change GitHub PAT" "Change backup password" "Change backup time" \
+         "Reset Portainer admin password" "Change alert email" "Shortcut|[$(shortcut_state)]" "Back"
+    case "$CHOICE" in
+      "Change GitHub PAT") old="${GH_PAT:-}"
+         while true; do
+           GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} + ${BK_REPO} (Contents: Read and write)")"; export GH_PAT
+           engine check-pat && break
+         done
+         write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "BK_REPO=$BK_REPO" "GH_PAT=$GH_PAT"; ok "Saved for nightly backup"
+         need_token; engine update-source
+         [[ -n "$old" && "$old" != "$GH_PAT" ]] && info "Delete the old PAT on GitHub" ;;
+      "Change backup password") BACKUP_PASSWORD="$(ask_new_secret 'New backup password')"; export BACKUP_PASSWORD
+         save_backup_env
+         need_token; need_pat; engine backup --force
+         info "Older backups still need the old password" ;;
+      "Change backup time") tz="$(date +%Z)"
+         while true; do
+           t="$(ask "Backup time, 24h server time ${tz}" "$BACKUP_TIME")"
+           [[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] && break
+           echo "Use HH:MM, e.g. 02:15" >/dev/tty
+         done
+         BACKUP_TIME="$t"; save_backup_env
+         if timer_on; then timer_enable; else ok "Saved. Turn on nightly backup under Backup."; fi ;;
+      "Reset Portainer admin password")
+         if yesno "Reset the original admin account's password?" n; then
+           docker stop "$NAME" >/dev/null
+           docker run --rm -v portainer_data:/data portainer/helper-reset-password 2>&1 | sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p'
+           docker start "$NAME" >/dev/null; engine wait-up >/dev/null
+           ok "Log in with the password above, then change it in Portainer (My account)"
+         fi ;;
+      "Change alert email") setup_mail ;;
+      "Shortcut") shortcut_toggle ;;
+      "Back") return 0 ;;
+    esac
+  done
 }
 
 do_uninstall(){
@@ -1166,7 +1197,7 @@ do_uninstall(){
   docker rm -f "${NAME}" >/dev/null 2>&1 || true
   docker volume rm portainer_data >/dev/null 2>&1 || true
   docker images --format '{{.Repository}}:{{.Tag}}' | grep -i '^portainer/portainer-ce:' | xargs -r docker rmi -f >/dev/null 2>&1 || true
-  rm -rf "$CONF_DIR" "$STATE_DIR" "$SELF_PATH"
+  rm -rf "$CONF_DIR" "$STATE_DIR" "$OLD_SELF"
   ok "Uninstalled Portainer (container, volume, images, saved secrets)"
   info "Alert email settings kept: $MAIL_CONF"
 }
@@ -1209,6 +1240,7 @@ if [[ $# -eq 0 ]]; then
     install|update|backup|backup-run|add|uninstall|help|-h|--help) args=("$0") ;;
   esac
 fi
+migrate_self
 if (( ${#args[@]} )); then run_action "${args[@]}"; exit 0; fi
 
 if ! have_tty; then
@@ -1217,26 +1249,25 @@ if ! have_tty; then
 fi
 
 main_menu(){
-if exists_container; then
   banner "Portainer"
-  ok "Installed"
-  menu "Update" "Backup" "Restore" "Add stack(s)" "Settings" "Uninstall"
-  case "$CHOICE" in
-    "Update")       do_update ;;
-    "Backup")       menu_backup ;;
-    "Restore")      do_restore_installed ;;
-    "Add stack(s)") need_token; need_pat; engine add ;;
-    "Settings")     menu_settings ;;
-    "Uninstall")    do_uninstall ;;
-  esac
-else
-  banner "Portainer"
-  info "Not installed"
-  menu "Install"
-  case "$CHOICE" in
-    "Install") do_install ;;
-  esac
-fi
+  if exists_container; then
+    ok "Installed"
+    menu "Update" "Backup" "Restore" "Add stack(s)" "Settings" "Uninstall"
+    case "$CHOICE" in
+      "Update")       do_update ;;
+      "Backup")       menu_backup ;;
+      "Restore")      do_restore_installed ;;
+      "Add stack(s)") need_token; need_pat; engine add ;;
+      "Settings")     menu_settings ;;
+      "Uninstall")    do_uninstall ;;
+    esac
+  else
+    info "Not installed"
+    menu "Install"
+    case "$CHOICE" in
+      "Install") do_install ;;
+    esac
+  fi
 }
 
-main_menu
+while true; do main_menu; done

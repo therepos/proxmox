@@ -447,7 +447,7 @@ host_menu() {
     case "$CHOICE" in
         Status) host_status ;;
         Expand) host_expand ;;
-        Back)   return 0 ;;
+        Back)   exit 20 ;;  # caller shows its menu again
     esac
 }
 
@@ -560,7 +560,7 @@ vm_menu() {
     case "$CHOICE" in
         Status) vm_status ;;
         Expand) vm_expand ;;
-        Back)   return 0 ;;
+        Back)   exit 20 ;;
     esac
 }
 

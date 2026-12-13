@@ -361,7 +361,7 @@ nosudo_state() {
 nosudo_checklist() {
     local users=("$@") u n opts
     while true; do
-        banner "Ubuntu VM Setup > Tweaks > No sudo"
+        banner "VM Setup > Tweaks > No sudo"
         n=0; opts=()
         for u in "${users[@]}"; do
             if nosudo_is_on "$u"; then opts+=("$u|[on]"); n=$((n + 1)); else opts+=("$u|[off]"); fi
@@ -426,7 +426,7 @@ action_status() {
 main_menu() {
     local t id opts users
     while true; do
-        banner "Ubuntu VM Setup > Tweaks"
+        banner "VM Setup > Tweaks"
         users=$(nosudo_users | paste -sd ' ' -)
         info "$(os_name)  ·  accounts: ${users:-root only}"
         opts=()

@@ -44,8 +44,8 @@ Hermes Agent
 3. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
    network.
 4. **Shared folder:** a folder on the host that you and Hermes both use to pass files to each other.
-5. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, and setup-backup.sh backs
-   up that whole folder. That is everything under `/opt/data` below, including keys, sign-ins and chat
+5. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, so a backup of the host's
+   app folders covers it. That is everything under `/opt/data` below, including keys, sign-ins and chat
    history. Only `logs` and `cache` are skipped.
    This menu shows only the options that apply to your install. Move data to host and Delete old copy are
    one-time steps for older installs that still keep their data inside the container.

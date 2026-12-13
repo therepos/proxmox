@@ -320,7 +320,7 @@ menu "Mount a drive" "Unmount a drive" "Back"
 case "$CHOICE" in
     "Mount a drive")   action=1 ;;
     "Unmount a drive") action=2 ;;
-    Back)              exit 0 ;;
+    Back)              exit 20 ;;  # setup-pve.sh shows its menu again
 esac
 echo ""
 

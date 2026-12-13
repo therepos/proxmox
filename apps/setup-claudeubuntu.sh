@@ -4,33 +4,17 @@
 # Purpose: Installs Claude Code (Remote Control) and Claude Desktop in Ubuntu VM.
 # =============================================================================
 # Usage:
-#   Run inside the Ubuntu VM (not the PVE host), as root or via sudo, from a
-#   console where you can type (Proxmox console or SSH). Menu:
-#     1) Install     Claude Code (login, Remote Control boot service) and
-#                    Claude Desktop on XFCE, streamed to any browser by KasmVNC,
-#                    so the app's Chat can use folders on this VM from anywhere
-#     2) Status      services, versions, working folder, streaming mode
-#     3) Update      update Claude Code and Claude Desktop
-#     4) Settings    1) Improve stream performance  2) Improve stream quality
-#                    3) Balance stream (work networks: sharper scrolling)
-#                    (browser desktop: 30 fps / panel ignored, or KasmVNC defaults)
-#                    4) Fix VM IP (netplan static address, auto-reverts if broken)
-#     5) Connectors  1) Connect GitHub (so Claude Code here can read and push your
-#                    repos, like claude.ai)  2) Disconnect GitHub
-#     6) Logs        latest Remote Control, desktop and browser connection lines
-#     7) Uninstall   remove the desktop and the service (optionally Claude Code)
-#   Args skip the menu: install | status | update | settings [performance|balanced|quality|ip]
-#                       | connectors [github|github-off] | logs | uninstall
+#   setup-claudeubuntu.sh                                             Menu
+#   setup-claudeubuntu.sh install                                     Install Claude Code and Claude Desktop
+#   setup-claudeubuntu.sh status                                      Show services, versions and settings
+#   setup-claudeubuntu.sh update                                      Update Claude Code and Claude Desktop
+#   setup-claudeubuntu.sh settings [performance|balanced|quality|ip]  Stream mode or fixed VM IP
+#   setup-claudeubuntu.sh connectors [github|github-off]              Connect or disconnect GitHub
+#   setup-claudeubuntu.sh logs                                        Show recent log lines
+#   setup-claudeubuntu.sh uninstall                                   Remove the desktop and the service
 #
-#   After install: Claude app -> Code tab -> tap this VM under Devices.
-#   Watch the live session:   tmux attach -t claude   (detach: Ctrl+B then D)
-#   Desktop: open https://<host-ip>:8444, sign in to the app, then
-#   project -> Add folder -> the working folder. claude-rc keeps running alongside.
-#
-# Bookmark URL (JPEG/WebP, for a weak laptop):
-#   https://<host-ip>:8444/?kasmvnc_mode_preference=image
-#
-# Config (env): CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
+# Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
+# Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
 # =============================================================================
 
 set -euo pipefail
@@ -631,7 +615,7 @@ EOF
 # Unattended steps first (packages take minutes), then the two steps that need
 # a human (Claude login, browser password), then the services.
 do_install() {
-    banner "Claude Code + Claude Desktop - Install"
+    banner "Install"
     pick_settings
     install_packages
     install_claude
@@ -661,7 +645,7 @@ print_done() {
     echo "  Remote        Cloudflare tunnel -> https://<host-ip>:${DESKTOP_PORT} with No TLS Verify,"
     echo "                behind Cloudflare Access"
     echo "  Keyring       if asked for a new keyring password, leave it BLANK"
-    echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under 4) Settings"
+    echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under Settings"
     echo "  Restart       sudo systemctl restart ${DESKTOP_SERVICE}"
     echo ""
     echo "  Both start automatically on every boot."
@@ -1101,7 +1085,7 @@ do_settings() {
         banner "Settings"
         info "Streaming: $( [[ -f "$DESKTOP_SERVICE_FILE" ]] && stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}" || echo 'desktop not installed' )"
         menu "Improve stream performance" "Improve stream quality" \
-             "Balance stream|work networks: sharper scrolling" "Fix VM IP" "Back"
+             "Balance stream" "Fix VM IP" "Back"
         case "$CHOICE" in
             "Improve stream performance") pick=performance ;;
             "Improve stream quality")     pick=quality ;;
@@ -1274,6 +1258,10 @@ rc_summary() {
 }
 
 # --- Dispatch ----------------------------------------------------------------
+# Under `bash -c "$(wget ...)" install` the first word lands in $0: take it when it names an action.
+case "$0" in
+    install|status|update|settings|connectors|logs|uninstall) set -- "$0" "$@" ;;
+esac
 case "${1:-}" in
     install)   do_install;    exit 0 ;;
     status)    do_status;     exit 0 ;;
@@ -1289,10 +1277,9 @@ case "${1:-}" in
 esac
 
 while true; do
-    banner "Claude Code + Claude Desktop on Ubuntu VM"
+    banner "Claude Ubuntu"
     rc_summary
-    menu "Install|Claude Code (Remote Control) + Claude Desktop" "Status" "Update" "Settings" \
-         "Connectors|GitHub login for Claude Code on this VM" "Logs|why Remote Control or the desktop stopped" "Uninstall"
+    menu "Install" "Status" "Update" "Settings" "Connectors" "Logs" "Uninstall"
     case "$CHOICE" in
         Install)    do_install ;;
         Status)     do_status ;;

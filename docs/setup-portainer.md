@@ -19,7 +19,7 @@ Portainer
 ├── Update
 ├── Backup
 │   ├── Back up now
-│   ├── Turn on nightly backup
+│   ├── Nightly backup
 │   └── View log
 ├── Restore
 │   ├── Settings only
@@ -30,7 +30,8 @@ Portainer
 │   ├── Change backup password
 │   ├── Change backup time
 │   ├── Reset Portainer admin password
-│   └── Change alert email
+│   ├── Change alert email
+│   └── Shortcut
 └── Uninstall
 ```
 
@@ -42,10 +43,10 @@ Portainer
 3. **Update:** pulls the newest Portainer image and recreates the container. Settings and stacks are kept.
 4. **Backup:** Back up now saves Portainer's settings, users and stacks to GitHub, encrypted with your backup
    password. App data is not in this backup.
-5. **Nightly backup:** reads Turn off nightly backup while it is on. Turning it on asks for what is still
-   missing (backup password, alert email) and runs a test backup first. It runs at 02:15 by default, skips a
-   night when nothing changed, emails when it fails and once a week when it works. View log shows the last 20
-   nightly results.
+5. **Nightly backup:** shows `[on]` or `[off]`; choosing it flips it, and turning it off asks `[y/N]` first.
+   Turning it on asks for what is still missing (backup password, alert email) and runs a test backup first.
+   It runs at 02:15 by default, skips a night when nothing changed, emails when it fails and once a week when
+   it works. View log shows the last 20 nightly results.
 6. **Restore:** replaces Portainer's settings and stacks with the latest backup, after a `[y/N]`. With the
    nightly backup on, it saves the current state first. It asks for the backup password, redeploys every stack
    and offers the nightly backup. Then log in with the Portainer account from the backup.
@@ -62,7 +63,9 @@ Portainer
 13. **Reset Portainer admin password:** stops Portainer briefly and shows a new password for the original admin
     account. Log in with it, then change it in Portainer (My account).
 14. **Change alert email:** the email account that sends backup alerts, and where they go. Sends a test email.
-15. **Uninstall:** removes Portainer, its settings volume, image, nightly backup and saved secrets, after a
+15. **Shortcut:** shows `[on]` or `[off]`. On adds the command `setup-portainer` to root's `.bashrc`, which runs
+    the latest version from GitHub in a new shell; actions work there too (`setup-portainer update`).
+16. **Uninstall:** removes Portainer, its settings volume, image, nightly backup and saved secrets, after a
     `[y/N]`. Stacks keep running. Backups on GitHub and the alert email settings are kept.
 
 ## App
@@ -79,7 +82,6 @@ Docker VM
 │   └── backup.env
 ├── /etc/homelab/mail.env
 ├── /var/lib/portainer-setup
-├── /usr/local/sbin/portainer-setup
 └── /etc/systemd/system
     ├── portainer-backup.service
     └── portainer-backup.timer
@@ -103,10 +105,11 @@ GitHub
 7. **`mail.env`:** the alert email settings, including the email password, in a private file (mode 600).
    Uninstall keeps it.
 8. **`/var/lib/portainer-setup`:** when the last backup ran and how it went. Safe to delete.
-9. **`portainer-setup`:** a copy of this script that the nightly backup runs, so it never depends on a
-   download. Added when the nightly backup is turned on and refreshed by Update.
-10. **`portainer-backup.timer`:** starts `portainer-backup.service` each night at the backup time, which runs
-    the backup. Turning the nightly backup off removes both.
+9. **`portainer-backup.timer`:** starts `portainer-backup.service` each night at the backup time, which
+   downloads the latest version of this script from GitHub and runs the backup. A failed download fails that
+   night's run. Turning the nightly backup off removes both.
+10. **Older installs:** kept a local copy of the script in `/usr/local/sbin/portainer-setup` for the nightly
+    backup. The next run removes it and points the service at GitHub.
 11. **`<app>-compose.yml`:** one compose file per app, which Add stack(s) deploys. Variables with a `# hint:`
     comment show that hint when asked.
 12. **`portainer-backup.tar.gz`:** the latest backup, encrypted with your backup password. Each backup

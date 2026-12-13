@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash -c "$(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-vm.sh?$(date +%s))"
-# Name: VM
+# Name: VM Setup
 # Purpose: Installs Ubuntu VM (with Nvidia GPU Passthrough).
 # =============================================================================
 # Usage (auto-detects side; run on host first, then inside the VM):
@@ -324,6 +324,20 @@ run_remote() {
     MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash -c "$body" "$script" "$@"
 }
 
+# Runs a supporting script from a menu choice: its Back (exit 20) returns to this menu as a Back choice
+# would, 10 means a reboot is needed, any other failure is reported and the menu comes back.
+run_sub() {
+    local rc=0
+    run_remote "$@" || rc=$?
+    case "$rc" in
+        0)  ;;
+        20) menu_back ;;
+        10) warn "Restart the VM to finish." ;;
+        *)  warn "${1%.sh} stopped (exit ${rc})." ;;
+    esac
+    return 0
+}
+
 # ============================================================================
 # HOST SIDE — thin router. Real work lives in the standalones (vm-create.sh
 # creates the VM + GPU passthrough; vm-share.sh maps + attaches the share).
@@ -444,22 +458,26 @@ if is_proxmox_host; then
         echo ""
     }
 
-    banner "VM Setup"
-    info "Create a VM here, then run this again inside the VM."
-    menu "Create VM" "VM status" "Change VM memory" "Expand VM disk" "Share a folder" "Remove VM"
-    case "$CHOICE" in
-        "Create VM")        run_remote vm-create.sh; exit $? ;;
-        "VM status")        banner "VM status"; pick_vm || exit 0
-                            VMID="$PICKED" run_remote vm-create.sh status; exit $? ;;
-        "Change VM memory") adjust_memory; exit 0 ;;
-        "Expand VM disk")   banner "Expand VM disk"; pick_vm || exit 0
-                            VMID="$PICKED" run_remote vm-disk.sh; exit $? ;;
-        "Share a folder")   banner "Share a folder"; pick_vm || exit 0
-                            VMID="$PICKED" run_remote vm-share.sh; exit $? ;;
-        "Remove VM")        banner "Remove VM"; pick_vm || exit 0
-                            VMID="$PICKED" run_remote vm-create.sh remove; exit $? ;;
-    esac
-    exit 0
+    host_menu() {
+        banner "VM Setup"
+        info "Create a VM here, then run this again inside the VM."
+        menu "Create VM" "VM status" "Change VM memory" "Expand VM disk" "Share a folder" "Remove VM"
+        case "$CHOICE" in
+            "Create VM")        run_sub vm-create.sh ;;
+            "VM status")        banner "VM status"; pick_vm || return 0
+                                VMID="$PICKED" run_sub vm-create.sh status ;;
+            "Change VM memory") adjust_memory ;;
+            "Expand VM disk")   banner "Expand VM disk"; pick_vm || return 0
+                                VMID="$PICKED" run_sub vm-disk.sh ;;
+            "Share a folder")   banner "Share a folder"; pick_vm || return 0
+                                VMID="$PICKED" run_sub vm-share.sh ;;
+            "Remove VM")        banner "Remove VM"; pick_vm || return 0
+                                VMID="$PICKED" run_sub vm-create.sh remove ;;
+        esac
+        return 0
+    }
+
+    while true; do host_menu; done
 fi
 
 # ============================================================================
@@ -696,82 +714,81 @@ print_access_block() {
 [[ -t 1 ]] && export FORCE_COLOR=1
 exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
 
-banner "Ubuntu VM Setup"
-echo ""
+# Runs the plan: after a reboot (headless, from the resume hook) or from the menu. Completed steps
+# are skipped, so this is safe to re-enter after the reboot.
+full_setup() {
+    # Post-reboot NVIDIA verification (runs once, only after an NVIDIA reboot).
+    # This is also the loop-breaker: nvidia is already marked completed, so it won't
+    # re-run; here we just confirm the kernel module actually loaded.
+    if [[ -f "$VERIFY_NVIDIA_FLAG" ]]; then
+        info "Verifying NVIDIA driver after reboot..."
+        if nvidia-smi &>/dev/null; then
+            ok "NVIDIA driver is loaded!"
+            nvidia-smi
+            rm -f "$VERIFY_NVIDIA_FLAG"
+        else
+            remove_resume_hook
+            rm -rf "$STATE_DIR"
+            fail "NVIDIA driver failed to load after reboot. Check dmesg for errors."
+        fi
+    fi
+
+    # Base phase (fixed order) then app phase (order-free).
+    run_plan "${BASE_STEPS[@]}" $VM_APPS
+
+    remove_resume_hook
+    banner "VM Setup Complete!"
+    echo ""
+    print_access_block
+    echo ""
+    echo "  A self-signed certificate warning is expected for the web UIs."
+    echo ""
+
+    # Cleanup state (the log at $LOG_FILE is kept — it lives outside STATE_DIR).
+    rm -rf "$STATE_DIR"
+    ok "Setup state cleaned up. All done!"
+    echo ""
+}
+
+vm_menu() {
+    banner "VM Setup"
+    info "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu VM}")  |  $(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    menu "Full setup" "Mount VirtIO-FS share" "Disk space" "NVIDIA driver" "Tweaks" "Status"
+    case "$CHOICE" in
+        "Full setup")
+            echo ""
+            info "This installs $(full_summary), in that order."
+            echo "       Steps that are already done are skipped. A new NVIDIA driver restarts"
+            echo "       the VM once; setup then continues on its own."
+            local c
+            read -rp "  Start? [Y/n]: " c </dev/tty || c=n
+            [[ "$c" =~ ^[Nn] ]] && { info "Cancelled."; return 0; }
+            echo ""
+            # Start a new record, dropping one left by an older failed run.
+            remove_resume_hook
+            mkdir -p "$STATE_DIR"
+            echo "$VM_APPS" > "$APPS_FILE"
+            : > "$COMPLETED_FILE"
+            full_setup ;;
+        "Mount VirtIO-FS share") run_sub vm-share.sh mount ;;
+        "Disk space")           run_sub vm-disk.sh ;;
+        "NVIDIA driver")        run_sub pve-gpu.sh ;;
+        "Tweaks")               run_sub vm-tweaks.sh ;;
+        "Status")               vm_status ;;
+    esac
+    return 0
+}
 
 # The step record exists only to carry a run across the NVIDIA reboot: a resume
 # is headless and must not prompt. A run from the menu always starts at step
 # one; steps that are already done skip themselves.
-RESUMING=0
 if [[ -f "$COMPLETED_FILE" ]] && systemctl is-enabled setup-vm-resume.service &>/dev/null; then
-    RESUMING=1
-fi
-
-if [[ $RESUMING -eq 0 ]]; then
-    # Fresh run: interactive menu loop (skipped entirely on resume so the
-    # headless post-reboot service never blocks on input). Only Full setup
-    # and Exit end the loop.
-    while true; do
-        info "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu VM}")  |  $(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-        menu "Full setup" "Mount VirtIO-FS share" "Disk space" "NVIDIA driver" "Tweaks" "Status"
-        case "$CHOICE" in
-            "Full setup")
-                echo ""
-                info "This installs $(full_summary), in that order."
-                echo "       Steps that are already done are skipped. A new NVIDIA driver restarts"
-                echo "       the VM once; setup then continues on its own."
-                read -rp "  Start? [Y/n]: " c </dev/tty || c=n
-                [[ "$c" =~ ^[Nn] ]] && { info "Cancelled."; continue; }
-                echo ""; break ;;
-            "Mount VirtIO-FS share") run_remote vm-share.sh mount; echo "" ;;
-            "Disk space")           run_remote vm-disk.sh; echo "" ;;
-            "NVIDIA driver")        run_remote pve-gpu.sh || warn "NVIDIA driver step did not finish."; echo "" ;;
-            "Tweaks")               run_remote vm-tweaks.sh || { [[ $? == 20 ]] && menu_back; true; } ;;
-            "Status")               vm_status ;;
-        esac
-    done
-
-    # Start a new record, dropping one left by an older failed run.
-    remove_resume_hook
-    echo "$VM_APPS" > "$APPS_FILE"
-    : > "$COMPLETED_FILE"
-else
+    banner "VM Setup"
     info "Resuming setup after reboot..."
     # Use the app list chosen at the start of this run, not the current env.
     [[ -f "$APPS_FILE" ]] && VM_APPS="$(cat "$APPS_FILE")"
+    full_setup
+    exit 0
 fi
 
-# Post-reboot NVIDIA verification (runs once, only after an NVIDIA reboot).
-# This is also the loop-breaker: nvidia is already marked completed, so it won't
-# re-run; here we just confirm the kernel module actually loaded.
-if [[ -f "$VERIFY_NVIDIA_FLAG" ]]; then
-    info "Verifying NVIDIA driver after reboot..."
-    if nvidia-smi &>/dev/null; then
-        ok "NVIDIA driver is loaded!"
-        nvidia-smi
-        rm -f "$VERIFY_NVIDIA_FLAG"
-    else
-        remove_resume_hook
-        rm -rf "$STATE_DIR"
-        fail "NVIDIA driver failed to load after reboot. Check dmesg for errors."
-    fi
-fi
-
-# Run base phase (fixed order) then app phase (order-free). Completed steps are
-# skipped, so this is safe to re-enter after the reboot.
-run_plan "${BASE_STEPS[@]}" $VM_APPS
-
-# --- Done --------------------------------------------------------------------
-remove_resume_hook
-
-banner "VM Setup Complete!"
-echo ""
-print_access_block
-echo ""
-echo "  A self-signed certificate warning is expected for the web UIs."
-echo ""
-
-# Cleanup state (the log at $LOG_FILE is kept — it lives outside STATE_DIR).
-rm -rf "$STATE_DIR"
-ok "Setup state cleaned up. All done!"
-echo ""
+while true; do vm_menu; done

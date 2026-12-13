@@ -390,13 +390,12 @@ main_menu() {
         banner "CPU Power"
         if [[ "$(governor)" == powersave ]]; then ok "Powersave is on (mode: powersave)."
         else info "Powersave is off (mode: $(governor))."; fi
-        menu "On|powersave: cooler at idle, full speed under load" "Off|back to the default mode" \
-            "Status|mode, driver, CPU temperature" "Back"
+        menu "On" "Off" "Status" "Back"
         case "$CHOICE" in
             On)       do_on ;;
             Off)      do_off ;;
             Status)   do_status ;;
-            Back)     return 0 ;;
+            Back)     exit 20 ;;  # setup-pve.sh shows its menu again
         esac
     done
 }

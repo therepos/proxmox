@@ -341,21 +341,24 @@ find_ctid() {
     done
 }
 
-EXISTING_CTID=$(find_ctid)
+EXISTING_CTID=""
 
 # --- Actions -----------------------------------------------------------------
 
-action_install() {
-    if [[ -n "$EXISTING_CTID" ]]; then
-        echo "Existing LXC found at CTID $EXISTING_CTID. Will be removed first."
-        read -p "Continue? [y/N]: " confirm </dev/tty
-        if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-            status_message "info" "Cancelled."
-            exit 0
-        fi
-        action_uninstall_silent
+action_reinstall() {
+    local confirm=""
+    warn "Reinstall deletes LXC $EXISTING_CTID and builds a new one."
+    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        info "Cancelled."
+        return 0
     fi
+    action_uninstall_silent
+    EXISTING_CTID=""
+    action_install
+}
 
+action_install() {
     # Pick free CTID
     # nextid checks VMs and containers cluster-wide (pct status only sees containers)
     local ctid
@@ -469,19 +472,19 @@ action_uninstall() {
     if [[ -z "$EXISTING_CTID" ]]; then
         status_message "error" "No Tailscale LXC installed."
     fi
-    echo "This will permanently destroy LXC $EXISTING_CTID and remove it from Tailscale."
-    read -p "Type 'yes' to confirm: " confirm </dev/tty
-    if [[ "$confirm" != "yes" ]]; then
-        status_message "info" "Cancelled."
-        exit 0
+    local confirm=""
+    warn "Uninstall deletes LXC $EXISTING_CTID and signs it out of Tailscale."
+    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        info "Cancelled."
+        return 0
     fi
     status_message "info" "Logging out of Tailscale..."
     pct exec "$EXISTING_CTID" -- tailscale logout 2>/dev/null || true
     status_message "info" "Destroying LXC $EXISTING_CTID..."
     action_uninstall_silent
     status_message "success" "Tailscale LXC removed."
-    echo ""
-    echo "  Also remove the device from https://login.tailscale.com/admin/machines"
+    info "Also remove the device at login.tailscale.com/admin/machines"
 }
 
 action_status() {
@@ -557,19 +560,36 @@ action_status() {
 
 # --- Menu --------------------------------------------------------------------
 
-banner "Tailscale LXC Manager"
-echo ""
-if [[ -n "$EXISTING_CTID" ]]; then
-    ok "Installed (CTID $EXISTING_CTID)"
-else
-    info "Not installed"
-fi
+menu_status() {
+    if [[ -z "$EXISTING_CTID" ]]; then
+        info "Not installed"
+    elif [[ "$(pct status "$EXISTING_CTID" 2>/dev/null || true)" != *running* ]]; then
+        warn "Installed, container stopped (CTID $EXISTING_CTID)"
+    elif pct exec "$EXISTING_CTID" -- systemctl is-active --quiet tailscaled 2>/dev/null; then
+        ok "Tailscale running (CTID $EXISTING_CTID)"
+    else
+        warn "Installed, Tailscale not running (CTID $EXISTING_CTID)"
+    fi
+}
 
-menu "Install / Reinstall" "Update Tailscale" "Uninstall" "Show status"
+main_menu() {
+    while true; do
+        EXISTING_CTID=$(find_ctid)
+        banner "Tailscale"
+        menu_status
+        if [[ -z "$EXISTING_CTID" ]]; then
+            menu "Install"
+        else
+            menu "Reinstall" "Update" "Status" "Uninstall"
+        fi
+        case "$CHOICE" in
+            Install)   action_install ;;
+            Reinstall) action_reinstall ;;
+            Update)    action_update ;;
+            Status)    action_status ;;
+            Uninstall) action_uninstall ;;
+        esac
+    done
+}
 
-case "$CHOICE" in
-    "Install / Reinstall") action_install ;;
-    "Update Tailscale")    action_update ;;
-    "Uninstall")           action_uninstall ;;
-    "Show status")         action_status ;;
-esac
+main_menu
