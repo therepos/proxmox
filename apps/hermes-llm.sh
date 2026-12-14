@@ -679,16 +679,34 @@ local_model_menu() {
     if (( rc )) || ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         action_local_llm; return
     fi
-    banner "Models > Local model"
-    label="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${MODEL_LABEL:-$MODEL_ALIAS}"' || true)"
-    if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} in VM ${id}"
-    else warn "Stopped: ${label} in VM ${id}. Repair starts it."; fi
-    menu "Switch model" "Repair" "Back"
-    case "$CHOICE" in
-        "Switch model") llm_switch "$id" ;;
-        Repair)         llm_repair "$id" ;;
-        Back)           exit 20 ;;  # setup-hermes.sh shows Models again
-    esac
+    local think
+    while true; do
+        banner "Models > Local model"
+        label="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${MODEL_LABEL:-$MODEL_ALIAS}"' || true)"
+        think="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${THINKING:-off}"' || true)"
+        [[ "$think" == on ]] || think=off
+        if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} in VM ${id}"
+        else warn "Stopped: ${label} in VM ${id}. Repair starts it."; fi
+        menu "Switch model" "Thinking|[${think}]" "Repair" "Back"
+        case "$CHOICE" in
+            "Switch model") llm_switch "$id" ;;
+            Thinking)       llm_thinking "$id" "$think" ;;
+            Repair)         llm_repair "$id" ;;
+            Back)           exit 20 ;;  # setup-hermes.sh shows Models again
+        esac
+    done
+}
+
+# Thinking: the model reasons before it answers (smarter, slower replies); setup-llama.sh restarts the server.
+llm_thinking() {
+    local id="$1" c
+    if [[ "$2" == on ]]; then
+        read -rp "  Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy] ]] || return 0
+        llm_vm_cmd "$id" thinking off || warn "Could not turn thinking off in VM ${id}."
+    else
+        llm_vm_cmd "$id" thinking on || warn "Could not turn thinking on in VM ${id}."
+    fi
 }
 
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
