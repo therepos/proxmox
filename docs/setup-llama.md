@@ -50,7 +50,7 @@ Local LLM
    marked recommended.
 8. **Delete a model:** deletes a downloaded model other than the running one.
 9. **Turn thinking on:** the model thinks before it answers: smarter, but slower. Off is the default. When on,
-   the option reads Turn thinking off.
+   the option reads Turn thinking off. Repair and Switch model keep the setting.
 10. **New API key:** replaces the key, and the old one stops working at once. It prints the commands that give
     Hermes the new key on the Proxmox host; Hermes is offline until you run them.
 11. **Webmin buttons:** adds Local LLM: pause, resume and status buttons under Tools > Custom Commands, when
