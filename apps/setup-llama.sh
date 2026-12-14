@@ -1157,6 +1157,8 @@ action_install() {
     banner "Install / Repair"
     info "Step 1/7  NVIDIA driver";        step_driver
     info "Step 2/7  Model storage";        step_storage
+    # A repair or model switch keeps the saved thinking setting unless LLM_THINKING is given.
+    [[ -n "${LLM_THINKING:-}" ]] || THINKING="$(get_env THINKING)"; THINKING="${THINKING:-off}"
     info "Step 3/7  llama.cpp";            step_llama
     info "Step 4/7  Model download";       step_model; step_mmproj
     info "Step 5/7  GPU/RAM split";        step_tune; step_vision
