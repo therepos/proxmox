@@ -61,6 +61,7 @@ sync-blocks.sh
 - [setup-cloudflared](docs/setup-cloudflared.md)
 - [setup-docker](docs/setup-docker.md)
 - [setup-filebrowser](docs/setup-filebrowser.md)
+- [setup-firefly](docs/setup-firefly.md)
 - [setup-gitlab](docs/setup-gitlab.md)
 - [setup-hermes](docs/setup-hermes.md)
 - [setup-kasm](docs/setup-kasm.md)

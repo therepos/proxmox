@@ -1,0 +1,882 @@
+#!/usr/bin/env bash
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-firefly.sh?$(date +%s))
+# Name: Firefly
+# Purpose: Firefly III with automatic bank statement import, on the Docker VM
+# =============================================================================
+# Usage:
+#   setup-firefly.sh            menu
+#   setup-firefly.sh install    install, or start an existing install again
+#   setup-firefly.sh status     run the checks
+#   setup-firefly.sh update     newest Firefly and import, data and settings kept
+#   setup-firefly.sh import     import the statements folder now
+#
+# Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-firefly.sh"
+
+# >>> admonition
+if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
+  _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+else
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+fi
+ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
+info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+_RULE='================================================='
+_banner() { printf '\n%s%s%s\n%s  %s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$_C0" "$_CB" "$_RULE" "$_C0"; }
+# With the menu block, a banner after a result first waits for Menu/Exit, then starts a clean screen.
+banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# Status line: value red when missing/failed, yellow while starting, green when OK.
+row() {
+  local c=''
+  case "${2,,}" in
+    not|*"not "*|*not-*|*missing*|*fail*|*error*|*inactive*|*disconnected*) c="$_CE" ;;
+    *activating*|*reconnecting*|*starting*) c="$_CW" ;;
+    *installed*|*active*|*connected*|*"logged in"*|*running*|*enabled*|*mounted*|*loaded*) c="$_CK" ;;
+  esac
+  printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
+}
+# <<< admonition
+
+# >>> menu
+declare -gA _MENU_LAST=() _MENU_ANCHOR=()
+_MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
+# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
+# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
+unset MENU_ROW MENU_FROM
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
+if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
+_menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
+# On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
+# lets tee catch up before the screen is cleared or the cursor is read.
+_menu_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_menu_clear() { _menu_tty || return 0; [[ -t 1 ]] || sleep 0.2; printf '\033[H\033[2J' >/dev/tty; }
+# Cursor row into _ROW (empty when the terminal does not answer)
+_menu_row() {
+  local _a _b; _ROW=""
+  _menu_tty || return 0
+  [[ -t 1 ]] || sleep 0.2
+  printf '\033[6n' >/dev/tty
+  # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
+  IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
+}
+# Echo stays off while a menu waits, so keys pressed during a redraw do not print (^[[B).
+# Ctrl+C only sets a flag: read restores its own terminal state first, then _menu_echo_on exits.
+_menu_echo_off() {
+  (( _MENU_RAW )) && return 0
+  _MENU_RAW=1; _MENU_SIG=0; _MENU_INT="$(trap -p INT)"; _MENU_STTY="$(stty -g </dev/tty 2>/dev/null || true)"
+  if [[ -n "$_MENU_STTY" ]]; then stty -echo </dev/tty 2>/dev/null || true; fi
+  trap '_MENU_SIG=1' INT
+}
+_menu_echo_on() {
+  (( _MENU_RAW )) || return 0
+  _MENU_RAW=0
+  if _menu_tty; then printf '\033[?25h' >/dev/tty; fi
+  if [[ -n "$_MENU_STTY" ]]; then stty "$_MENU_STTY" </dev/tty 2>/dev/null || true; fi
+  if [[ -n "$_MENU_INT" ]]; then eval "$_MENU_INT"; else trap - INT; fi
+  if (( _MENU_SIG )); then printf '\n'; exit 130; fi
+  return 0
+}
+# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, SUP/SDOWN with Shift,
+# ESC for other escape keys
+_menu_read() {
+  local -n _k="$1"; local _r _s
+  local _rc
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  while true; do
+    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    _rc=$?
+    (( ! _MENU_SIG )) || _menu_echo_on
+    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+  done
+  [[ "$_k" == $'\033' ]] || return 0
+  _k=ESC
+  IFS= read -rsn1 -t 0.05 _s </dev/tty || return 0
+  [[ "$_s" == "[" || "$_s" == O ]] || return 0
+  # Read to the sequence's final byte only, so a held arrow key moves once per repeat
+  while IFS= read -rsn1 -t 0.05 _r </dev/tty; do _s+="$_r"; [[ "$_s" == O? || "$_r" == [@-~] ]] && break; done
+  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
+}
+# Drop an Enter typed out of habit so it does not reach the next prompt
+_menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
+_menu_footer() {
+  local k
+  _menu_echo_off
+  # Keys pressed while the result was coming would skip it
+  while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
+  printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
+  printf '  %s %sMenu%s   %s %sExit%s\n\n' "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
+  while true; do
+    _menu_read k
+    case "$k" in
+      0) echo 0; _menu_echo_on; exit 0 ;;
+      1|"") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
+    esac
+  done
+}
+# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
+# came after it, so a screen never shows two titles; later banners in an action are headings.
+_menu_banner() {
+  local printed=1 first="$_MENU_FIRST"
+  _MENU_FIRST=0
+  if (( _MENU_PENDING )); then
+    _menu_row
+    [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
+    if [[ "$1" == "$_MENU_FROM" ]]; then
+      (( printed )) && _menu_footer
+      _MENU_PENDING=0; _menu_clear
+    elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
+      printed=0; _menu_clear
+    fi
+  elif (( _MENU_BACK )); then
+    _MENU_BACK=0; _menu_clear
+  fi
+  _banner "$1"
+  _MENU_TITLE="$1"
+  if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
+  return 0
+}
+# The row Enter picks into _MENU_ENT: the highlighted row, or MENU_DEFAULT's when that is set and the
+# highlight is on a checklist item ("name|[on]…") or nowhere. _menu_enter <highlighted> <default> <option>...
+_menu_enter() {
+  local c="$1" d="$2" o; shift 2
+  _MENU_ENT=$c
+  (( d )) || return 0
+  if (( c )); then o="${!c}"; [[ "$o" == *"|[on]"* || "$o" == *"|[off]"* ]] || return 0; fi
+  _MENU_ENT=$d
+}
+# Option rows down to the prompt: _menu_draw <highlighted row> <range anchor> <row Enter picks> <name width>
+# <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
+# _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
+_menu_draw() {
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  shift 6
+  lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
+  (( p )) && pk=" [${_MENU_KEYS:p-1:1}]"
+  cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
+  _MENU_LINES=0
+  for o in "$@"; do
+    i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    lead="  "; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
+    printf '%s%s %s' "$lead" "$(_menu_key "${_MENU_KEYS:i-1:1}" "$kc")" "$nc"
+    if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
+      if [[ "$desc" == "[on]"* ]]; then printf '%-*s%s  %s[on]%s%s' "$w" "$name" "$_C0" "$_CK" "$_CD" "${desc:4}"
+      else printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; fi
+    else printf '%s' "$name"; fi
+    printf '%s%s\n' "$_C0" "$eol"
+    v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
+    _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
+  done
+  printf '  %s %sExit%s%s\n%s\n' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0" "$eol" "$eol"
+  printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
+}
+# MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
+# while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
+# _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
+menu() {
+  local o i=0 w=0 n=$# k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
+  local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
+  last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  _MENU_PENDING=0; _MENU_BACK=0
+  for o in "$@"; do
+    i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
+    [[ -n "$last" && "$o" == "$last" ]] && cur=$i
+    [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
+    [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
+  done
+  MENU_DEFAULT=""; MENU_MULTI=""
+  # A range picked last time stays highlighted when the caller shows the menu again
+  [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
+  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=1
+  if (( n <= 9 )); then range="0-$n"
+  elif (( n == 10 )); then range="0-9, a"
+  else range="0-9, a-${keys:n-1:1}"; fi
+  _menu_echo_off
+  echo ""
+  _menu_enter "$cur" "$dflt" "$@"
+  _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"
+  while (( ! pick )); do
+    _menu_read k
+    # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
+    [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
+    case "$k" in
+      "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
+      " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
+      0)   echo 0; _menu_echo_on; exit 0 ;;
+      UP|DOWN|SUP|SDOWN)
+        if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
+        o=$anc
+        if [[ "$k" == S* ]]; then (( anc || i == cur )) || anc=$cur; else anc=0; fi
+        (( i != cur || anc != o )) || continue
+        cur=$i; (( anc != cur )) || anc=0
+        # In place on the terminal (not into a log); otherwise the rows again below
+        _menu_enter "$cur" "$dflt" "$@"
+        if _menu_tty; then
+          # Cursor hidden while it moves up, or some terminals leave a block where it passed
+          { printf '\033[?25l\r\033[%dA' $(( _MENU_LINES + 2 ))
+            _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; printf '\033[?25h'; } >/dev/tty
+        else echo ""; _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"; fi ;;
+      *)
+        k="${k,,}"; o="${keys%%"$k"*}"
+        if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then pick=$(( ${#o} + 1 )); _MENU_VIA=key; fi ;;
+    esac
+  done
+  if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
+    echo ""; _menu_drain; _menu_echo_on
+    MENU_RANGE=()
+    for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
+    o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
+    CHOICE="__RANGE__"; _MENU_BACK=1; return 0
+  fi
+  unset '_MENU_ANCHOR[$key]'
+  echo "${keys:pick-1:1}"
+  _menu_drain; _menu_echo_on
+  CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
+  if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
+  _MENU_LAST[$key]="$CHOICE"
+  _MENU_FROM="$title"; _MENU_PENDING=1; _MENU_FIRST=1
+  _menu_clear
+  _MENU_TITLE="${title:+$title > }$CHOICE"
+  _banner "$_MENU_TITLE"
+  _menu_row; _MENU_ROW="$_ROW"
+  return 0
+}
+# menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
+# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+menu_per(){
+  local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  s=$(( s - 10 - ${1:-0} ))
+  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  echo "$s"
+}
+# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
+# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+choose_long(){
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
+  _cn=$(menu_per 2)
+  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  while true; do
+    _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
+    menu_back; banner "$_ct"
+    if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
+    menu "${_co[@]}" "Back"
+    case "$CHOICE" in
+      "More") _cp=$((_cp + 1)) ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      *)      return 0 ;;
+    esac
+  done
+}
+# <<< menu
+
+# >>> shortcut
+SHORTCUT_RC="${HOME:-/root}/.bashrc"
+shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
+shortcut_line() {
+  # shellcheck disable=SC2016  # expanded when the shortcut runs
+  printf '%s() { bash <(wget -qLO- %s?$(date +%%s)) "$@"; }' "$(shortcut_name)" "$SCRIPT_URL"
+}
+shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
+shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_toggle() {
+  local was=0; shortcut_on && was=1
+  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
+  if (( was )); then ok "Shortcut removed."; return 0; fi
+  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
+}
+# A shortcut of the older bash -c form moves to the current one.
+if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+fi
+# <<< shortcut
+
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_step_line() {
+  local f=$'|/-\\' bar='' left='' fill=0 width=30
+  if (( STEP_TOTAL > 0 )); then
+    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
+    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
+    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
+    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
+      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  else
+    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  fi
+}
+step() {
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  _step_tty && live=1
+  if (( live )); then
+    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
+    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    info "$label"
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    fr=$(( fr + 1 )); sleep 0.25
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  if (( rc == 0 )); then
+    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
+
+# >>> root
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
+# <<< root
+if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
+    fail "Run this on the Docker VM, not the Proxmox host."
+fi
+
+# --- Settings ----------------------------------------------------------------
+STACK_URL="https://github.com/therepos/firefly/raw/main/docker-compose.yml"
+DOCKER_SETUP_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh"
+BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
+DEF_DATA="${FIREFLY_DATA_DIR:-/mnt/sec/apps/firefly}"
+DEF_STATEMENTS="/mnt/sec/media/shared/@apphub/firefly/statements"
+DEF_PORT=3033
+LOG="/var/log/setup-firefly.log"
+CONTAINERS=(firefly firefly-db firefly-cron firefly-init firefly-token firefly-import-bankstatement)
+IMPORT=firefly-import-bankstatement
+IMPORT_SVC=import-bankstatement   # its service name in the compose file
+
+have_tty() { { true </dev/tty; } 2>/dev/null; }
+has_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+
+# The install's folders. A running install is found from its own containers, so a
+# data folder chosen at install time is found again without FIREFLY_DATA_DIR.
+locate() {
+    local f=""
+    has_docker && f=$(docker inspect firefly \
+        --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' 2>/dev/null || true)
+    if [[ "$f" == */compose/docker-compose.yml && -f "$f" ]]; then
+        DATA_DIR="${f%/compose/docker-compose.yml}"
+    else
+        DATA_DIR="$DEF_DATA"
+    fi
+    set_paths
+}
+set_paths() {
+    COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
+    ENV_FILE="${DATA_DIR}/compose/.env"
+    TOKEN_FILE="${DATA_DIR}/import-bankstatement/firefly-token"
+}
+installed() { [[ -f "$COMPOSE_FILE" && -f "$ENV_FILE" ]]; }
+dc() { docker compose -p firefly --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
+
+# Settings live in the compose .env (mode 600), one KEY='value' per line.
+env_get() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$ENV_FILE" 2>/dev/null | tail -n 1 || true; }
+env_set() {  # env_set KEY VALUE; an empty value removes the key
+    local tmp
+    mkdir -p "$(dirname "$ENV_FILE")"
+    touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+    tmp=$(mktemp)
+    grep -v "^$1=" "$ENV_FILE" >"$tmp" || true
+    [[ -n "$2" ]] && printf "%s='%s'\n" "$1" "$2" >>"$tmp"
+    cat "$tmp" >"$ENV_FILE"; rm -f "$tmp"
+}
+
+lan_ip() { local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true); printf '%s' "${ip:-localhost}"; }
+port()   { local p; p=$(env_get FIREFLY_PORT); printf '%s' "${p:-$DEF_PORT}"; }
+web_url() { printf 'http://%s:%s' "$(lan_ip)" "$(port)"; }
+host_tz() {
+    local tz
+    tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)
+    printf '%s' "${tz:-Asia/Singapore}"
+}
+
+ctr_running() { [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]; }
+web_up() {
+    local code
+    code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$(port)/" 2>/dev/null || true)
+    [[ "$code" =~ ^(200|302)$ ]]
+}
+connected() { [[ -s "$TOKEN_FILE" && ! -e "${TOKEN_FILE}.rejected" ]]; }
+
+# Firefly III's version from its image label; the import's from its package.
+ff_version() {
+    docker inspect firefly --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true
+}
+imp_version() {
+    docker exec -w /app "$IMPORT" python -c 'import import_bankstatement as m; print(m.__version__)' 2>/dev/null || true
+}
+versions() {
+    local v iv
+    v=$(ff_version); iv=$(imp_version)
+    printf 'Firefly III %s, import-bankstatement %s' "${v:-unknown}" "${iv:-unknown}"
+}
+
+# Newest statement the import has done: "<date time>|<file name>|<lines added>", or empty.
+last_import() {
+    docker exec "$IMPORT" python -c '
+import json
+try:
+    files = json.load(open("/data/state.json")).get("files", {})
+except Exception:
+    files = {}
+if files:
+    f = max(files.values(), key=lambda x: x.get("at", ""))
+    print("%s|%s|%s" % (f.get("at", "")[:16].replace("T", " "), f.get("name", ""), f.get("added", 0)))
+' 2>/dev/null || true
+}
+last_line() {
+    local li at name added
+    li=$(last_import)
+    if [[ -z "$li" ]]; then info "Last import: none yet"; return 0; fi
+    IFS='|' read -r at name added <<<"$li"
+    (( ${#name} > 28 )) && name="${name:0:25}..."
+    ok "Last import: ${at}, ${name}, ${added} added"
+}
+
+short_path() { local p="${1%/}"; printf '%s' "${p#/mnt/sec/media/shared/}"; }
+
+# --- Prechecks ---------------------------------------------------------------
+ensure_docker() {
+    if ! command -v docker >/dev/null 2>&1; then
+        have_tty || fail "Docker is not installed. Run setup-docker.sh first."
+        local c src
+        read -rp "  Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Nn] ]] && fail "Firefly needs Docker."
+        src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
+        bash <(printf '%s' "$src") || fail "Docker install failed."
+        command -v docker >/dev/null 2>&1 || fail "Docker is still not found."
+    fi
+    docker compose version >/dev/null 2>&1 || fail "Docker Compose is missing. Run setup-docker.sh to repair Docker."
+    docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start it: systemctl start docker"
+}
+
+precheck_install() {  # precheck_install <port>
+    local c ctr proj share
+    for ctr in "${CONTAINERS[@]}"; do
+        proj=$(docker inspect "$ctr" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || true)
+        docker inspect "$ctr" >/dev/null 2>&1 || continue
+        [[ "$proj" == "firefly" ]] && continue
+        fail "Another app already has a container named ${ctr}. Remove it first."
+    done
+    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${1}\$"; then
+        fail "Another app already uses port ${1} on this VM. Choose another port."
+    fi
+    share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
+    if [[ -n "$share" ]] && ! mountpoint -q "$share" 2>/dev/null; then
+        warn "${share} is not mounted; Firefly's data would go on this VM's own disk"
+        echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
+        have_tty || fail "${share} is not mounted."
+        read -rp "  Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
+    fi
+}
+
+# A full path, made if missing. Prints nothing; returns 1 with a warning when unusable.
+check_folder() {  # check_folder <path>
+    [[ "$1" == /* ]] || { warn "Use a full path, like ${DEF_STATEMENTS}."; return 1; }
+    [[ "$1" != *"'"* ]] || { warn "The folder name can't contain a ' character."; return 1; }
+    [[ -d "$1" ]] && return 0
+    mkdir -p "$1" 2>/dev/null || { warn "Could not make ${1}."; return 1; }
+    info "Made ${1}"
+}
+
+# --- Telegram ----------------------------------------------------------------
+tg_send() {  # tg_send <bot token> <chat id> <text>
+    curl -fsS --max-time 20 -o /dev/null "https://api.telegram.org/bot${1}/sendMessage" \
+        --data-urlencode "chat_id=${2}" --data-urlencode "text=${3}" 2>/dev/null
+}
+tg_state() { if [[ -n "$(env_get TELEGRAM_BOT_TOKEN)" ]]; then printf on; else printf off; fi; }
+
+# Asks for the bot token and chat ID and sends a test message. Sets TG_TOKEN and TG_CHAT.
+tg_ask() {
+    local tries=0
+    TG_TOKEN=""; TG_CHAT=""
+    while (( tries < 3 )); do
+        tries=$((tries + 1))
+        read -rsp "  Bot token: " TG_TOKEN </dev/tty || TG_TOKEN=""
+        [[ -n "$TG_TOKEN" ]] && echo "********" || echo ""
+        [[ -n "$TG_TOKEN" ]] || { info "No Telegram messages."; return 1; }
+        read -rp "  Chat ID: " TG_CHAT </dev/tty || TG_CHAT=""
+        [[ -n "$TG_CHAT" ]] || { info "No Telegram messages."; TG_TOKEN=""; return 1; }
+        if [[ "$TG_TOKEN$TG_CHAT" == *"'"* ]]; then
+            warn "That doesn't look like a bot token and chat ID. Try again."
+            continue
+        fi
+        if tg_send "$TG_TOKEN" "$TG_CHAT" "Firefly on $(hostname) will send import messages here."; then
+            ok "Telegram: test message sent"
+            return 0
+        fi
+        warn "Telegram refused the test message. Check the token and chat ID."
+    done
+    TG_TOKEN=""; TG_CHAT=""
+    info "No Telegram messages. Settings > Telegram adds them later."
+    return 1
+}
+
+# --- Stack -------------------------------------------------------------------
+fetch_compose() {
+    local tmp
+    tmp=$(mktemp)
+    wget -qO "$tmp" "${STACK_URL}?$(date +%s)" && grep -q 'container_name: firefly$' "$tmp" \
+        || { rm -f "$tmp"; echo "Could not download ${STACK_URL}"; return 1; }
+    mkdir -p "$(dirname "$COMPOSE_FILE")"
+    install -m 644 "$tmp" "$COMPOSE_FILE"; rm -f "$tmp"
+}
+
+wait_web() {
+    local waited=0
+    while ! web_up; do
+        (( waited >= 300 )) && { warn "Firefly did not answer after 5 minutes. Check: docker logs firefly"; return 1; }
+        (( waited == 0 )) && info "Waiting for Firefly to start..."
+        sleep 5; waited=$((waited + 5))
+    done
+    ok "Firefly started at $(web_url)"
+}
+
+# After the first sign-up, the firefly-token container gives the import its token within a minute.
+wait_account() {
+    local i k
+    connected && { ok "Import connected to Firefly"; return 0; }
+    info "Open that address and register. The first account is the owner."
+    have_tty || return 0
+    info "Waiting for your account (Enter to skip)..."
+    for (( i = 0; i < 360; i++ )); do
+        connected && { ok "Import connected to Firefly"; return 0; }
+        if read -rsn1 -t 5 k </dev/tty; then
+            info "Skipped. The import connects by itself once you register."
+            return 0
+        fi
+    done
+    info "No account yet. The import connects by itself once you register."
+}
+
+# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, else failed.
+backup_restore() {
+    local src rc=0
+    src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
+    bash <(printf '%s' "$src") restore firefly || rc=$?
+    return "$rc"
+}
+
+# --- Actions -----------------------------------------------------------------
+action_install() {
+    local st port c rc
+    ensure_docker
+    locate
+    if installed; then
+        banner "Start Firefly"
+        info "Firefly is already installed. Starting it..."
+        dc up -d >>"$LOG" 2>&1 || fail "Could not start Firefly. Check: ${LOG}"
+        wait_web || return 1
+        wait_account
+        return 0
+    fi
+
+    banner "Install Firefly"
+    st="$DEF_STATEMENTS"; port="$DEF_PORT"
+    echo ""
+    echo "  Statements folder  ${st}"
+    echo "  Data folder        ${DATA_DIR}"
+    echo "  Port               ${port}"
+    if have_tty; then
+        read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+        if [[ "$c" =~ ^[Nn] ]]; then
+            while true; do
+                read -rp "  Statements folder [${st}]: " c </dev/tty || c=""
+                c="${c%/}"; [[ -n "$c" ]] && st="$c"
+                check_folder "$st" && break
+                st="$DEF_STATEMENTS"
+            done
+            read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+            if [[ -n "$c" ]]; then
+                [[ "$c" == /* && "$c" != *"'"* ]] || fail "The data folder must be a full path, like /mnt/sec/apps/firefly."
+                DATA_DIR="${c%/}"; set_paths
+            fi
+            read -rp "  Port [${port}]: " c </dev/tty || c=""
+            [[ -z "$c" ]] || { [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )) || fail "The port must be a number."; port="$c"; }
+        fi
+    fi
+    check_folder "$st" || fail "Choose another statements folder."
+    precheck_install "$port"
+
+    TG_TOKEN=""; TG_CHAT=""
+    if have_tty; then
+        read -rp "  Telegram messages after each import? [y/N]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Yy] ]] && { tg_ask || true; }
+    fi
+
+    if [[ -s "${DATA_DIR}/secrets/app_key" ]]; then
+        info "Using Firefly's data in ${DATA_DIR}"
+    elif have_tty && [[ ! -d "${DATA_DIR}/db" ]]; then
+        info "No Firefly data in ${DATA_DIR} yet"
+        menu "Start fresh" "Restore from backup"
+        case "$CHOICE" in
+            "Start fresh") ;;
+            "Restore from backup")
+                rc=0; backup_restore || rc=$?
+                case "$rc" in
+                    0) ok "Firefly's data restored to ${DATA_DIR}" ;;
+                    3) info "No Firefly backup found. Starting fresh." ;;
+                    *) fail "Restore failed. Restore firefly in setup-backup, then Install." ;;
+                esac ;;
+        esac
+    fi
+
+    mkdir -p "${DATA_DIR}/compose"
+    : >"$ENV_FILE"; chmod 600 "$ENV_FILE"
+    env_set FIREFLY_DATA "$DATA_DIR"
+    env_set STATEMENTS_DIR "$st"
+    env_set FIREFLY_PORT "$port"
+    env_set TZ "$(host_tz)"
+    env_set TELEGRAM_BOT_TOKEN "$TG_TOKEN"
+    env_set TELEGRAM_CHAT_ID "$TG_CHAT"
+
+    steps 3 "$LOG"
+    step "Download Firefly stack" fetch_compose || { rm -f "$ENV_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    step "Download Firefly" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    step "Start Firefly" dc up -d || fail "Could not start Firefly. Check: ${LOG}"
+    wait_web || return 1
+    wait_account
+    ok "Watching $(short_path "$st") for new statements"
+    [[ -n "${FROM_MENU:-}" ]] && menu_pause
+    return 0
+}
+
+action_status() {
+    local pass=0 warns=0 fails=0 fixes=() i st tg
+    banner "Status"
+    good() { ok "$1"; pass=$((pass + 1)); }
+    soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
+    bad()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; fails=$((fails + 1)); fixes+=("$2"); }
+
+    if ! installed; then info "Firefly is not installed. Choose Install."; return 0; fi
+    if has_docker; then good "Docker is running"
+    else bad "Docker is not running" "Start Docker: systemctl start docker"; fi
+    if web_up; then good "Firefly answers at $(web_url)"
+    else bad "Firefly does not answer at $(web_url)" "Choose Update to start it again."; fi
+    if ctr_running firefly-db; then good "Database is running"
+    else bad "Database is not running" "Choose Update to start it again."; fi
+    if ctr_running firefly-cron; then good "Daily jobs are running"
+    else soso "Daily jobs are not running: bills and recurring entries wait" "Choose Update to start them again."; fi
+    if ctr_running "$IMPORT"; then good "Import is running"
+    else bad "Import is not running" "Choose Update to start it again."; fi
+    if connected; then good "Import is connected to Firefly"
+    elif ctr_running firefly-token; then soso "Import is not connected to Firefly yet" "Open $(web_url) and register; it connects within a minute."
+    else bad "Import is not connected to Firefly" "Choose Update to start it again."; fi
+    st=$(env_get STATEMENTS_DIR)
+    if [[ -d "$st" ]]; then good "Statements folder is there: $(short_path "$st")"
+    else bad "Statements folder is missing: ${st}" "Make the folder, or choose Settings > Statements folder."; fi
+    tg=$(tg_state)
+    info "Telegram ${tg} · $(versions)"
+    echo ""
+    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    if (( ${#fixes[@]} )); then
+        echo ""
+        echo "  To fix:"
+        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
+    fi
+    echo ""
+}
+
+action_import() {
+    local out rc=0 first line
+    installed || { info "Firefly is not installed. Choose Install."; return 0; }
+    banner "Import now"
+    ctr_running "$IMPORT" || { warn "The import is not running. Choose Update to start it."; return 1; }
+    connected || { warn "Not connected to Firefly yet. Register at $(web_url) first."; return 1; }
+    info "Reading $(short_path "$(env_get STATEMENTS_DIR)")..."
+    out=$(docker exec "$IMPORT" import-bankstatement run 2>&1) || rc=$?
+    first=$(head -n 1 <<<"$out")
+    if (( rc == 0 )); then ok "$first"; else warn "$first"; fi
+    tail -n +2 <<<"$out" | while IFS= read -r line; do [[ -n "$line" ]] && echo "       $line"; done
+    return 0
+}
+
+action_update() {
+    local before after
+    installed || fail "Firefly is not installed. Choose Install."
+    banner "Update Firefly"
+    before=$(versions)
+    steps 3 "$LOG"
+    step "Download Firefly stack" fetch_compose || warn "Could not download the newest stack; keeping this one."
+    step "Download Firefly" dc pull -q || fail "Download failed. Check this VM's internet, then Update again."
+    step "Restart Firefly" dc up -d --remove-orphans || fail "Could not start Firefly. Check: ${LOG}"
+    docker image prune -f >/dev/null 2>&1 || true
+    wait_web || return 1
+    after=$(versions)
+    if [[ "$before" == "$after" ]]; then ok "Already the newest: ${after}"
+    else ok "Updated: ${after}"; fi
+}
+
+action_guide() {
+    local st
+    installed || { info "Firefly is not installed. Choose Install."; return 0; }
+    st=$(env_get STATEMENTS_DIR)
+    banner "Guide"
+    echo ""
+    echo "  Open        $(web_url)"
+    echo "  Account     The first account you register is the owner."
+    echo "  Statements  Drop bank statements into ${st}"
+    echo "              They go into Firefly within the hour, or at once with Import now."
+    echo "  Review      Lines it can't place get the tag needs-review in Firefly."
+    echo "  Telegram    A message after each import: Settings > Telegram."
+    echo ""
+    echo "  Data        ${DATA_DIR} (included in setup-backup.sh's backup"
+    echo "              when it sits under /mnt/sec/apps). Its secrets folder holds the"
+    echo "              keys to the database: without it the data can't be opened."
+    echo "  Undo        Run this again and choose Uninstall."
+    echo ""
+}
+
+action_uninstall() {
+    local c
+    installed || { info "Firefly is not installed. Nothing to do."; return 0; }
+    banner "Uninstall Firefly"
+    warn "This stops Firefly and removes its containers."
+    read -rp "  Uninstall Firefly? [y/N]: " c </dev/tty || c=n
+    [[ "$c" =~ ^[Yy] ]] || { info "Cancelled."; return 0; }
+    dc down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
+    rm -f "$COMPOSE_FILE" "$ENV_FILE"
+    ok "Firefly removed. Its data is still in ${DATA_DIR}."
+    echo ""
+    warn "Deleting the data removes every account, transaction and setting."
+    read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    if [[ "$c" == "DELETE" ]]; then
+        rm -rf "${DATA_DIR:?}"
+        ok "Data deleted."
+    else
+        info "Data kept. Install with the same data folder brings Firefly back."
+    fi
+}
+
+# --- Settings ----------------------------------------------------------------
+set_statements() {
+    local c st
+    st=$(env_get STATEMENTS_DIR)
+    read -rp "  Statements folder [${st}]: " c </dev/tty || c=""
+    c="${c%/}"
+    [[ -n "$c" && "$c" != "$st" ]] || { info "Statements folder unchanged."; return 0; }
+    check_folder "$c" || return 0
+    env_set STATEMENTS_DIR "$c"
+    dc up -d "$IMPORT_SVC" >>"$LOG" 2>&1 || { warn "Could not restart the import. Check: ${LOG}"; return 0; }
+    ok "Watching $(short_path "$c") for new statements"
+}
+
+toggle_telegram() {
+    local c
+    if [[ "$(tg_state)" == "on" ]]; then
+        read -rp "  Stop Telegram messages? [y/N]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Yy] ]] || return 0
+        env_set TELEGRAM_BOT_TOKEN ""; env_set TELEGRAM_CHAT_ID ""
+        dc up -d "$IMPORT_SVC" >>"$LOG" 2>&1 || true
+        ok "Telegram messages off"
+        return 0
+    fi
+    tg_ask || return 0
+    env_set TELEGRAM_BOT_TOKEN "$TG_TOKEN"; env_set TELEGRAM_CHAT_ID "$TG_CHAT"
+    dc up -d "$IMPORT_SVC" >>"$LOG" 2>&1 || { warn "Could not restart the import. Check: ${LOG}"; return 0; }
+    ok "Telegram messages on"
+}
+
+settings_menu() {
+    while true; do
+        banner "Settings"
+        info "Statements: $(short_path "$(env_get STATEMENTS_DIR)")"
+        menu "Statements folder" "Telegram|[$(tg_state)]" "Shortcut|[$(shortcut_state)]" "Back"
+        case "$CHOICE" in
+            "Statements folder") set_statements ;;
+            Telegram)            toggle_telegram ;;
+            Shortcut)            shortcut_toggle ;;
+            Back)                return 0 ;;
+        esac
+    done
+}
+
+# --- Main --------------------------------------------------------------------
+locate
+case "${1:-}" in
+    install) action_install; exit 0 ;;
+    status)  ensure_docker; action_status; exit 0 ;;
+    update)  ensure_docker; action_update; exit 0 ;;
+    import)  ensure_docker; action_import; exit 0 ;;
+    "")      ;;
+    *)       fail "Unknown option '$1'. Use: install, status, update or import" ;;
+esac
+
+FROM_MENU=1
+while true; do
+    banner "Firefly"
+    locate
+    if ! installed; then
+        info "Not installed"
+        menu "Install" "Guide"
+    else
+        if web_up; then ok "Running at $(web_url)"
+        else warn "Installed but not running. Choose Update to start it."; fi
+        info "$(versions)"
+        if connected; then last_line
+        else warn "Not connected yet: register at $(web_url)"; fi
+        menu "Status" "Import now" "Update" "Settings" "Guide" "Uninstall"
+    fi
+    case "$CHOICE" in
+        Install)      action_install || true ;;
+        Status)       action_status ;;
+        "Import now") action_import || true ;;
+        Update)       action_update || true ;;
+        Settings)     settings_menu ;;
+        Guide)        action_guide ;;
+        Uninstall)    action_uninstall ;;
+    esac
+done
