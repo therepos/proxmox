@@ -17,7 +17,8 @@
 #   switch <model>   switch without questions: a preset name, or <repo> <file>
 #   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
 #   resume           load the model again
-#   retune           redo the GPU/RAM split search
+#   retune           redo the GPU/RAM split search for this model (drops its saved or pinned split)
+#   split <n>|auto   pin this model's split at n MoE layers on the CPU, or let the tuner choose
 #   remote on|off    Hermes can list and switch models from chat (/llm), on port 8081 with the same key
 #   uninstall        remove server + settings; asks separately about the model file
 #
@@ -438,6 +439,10 @@ PRESETS=(
 )
 IFS='|' read -r _ HF_REPO MODEL_FILE_NAME MODEL_LABEL <<< "${PRESETS[0]}"
 DEFAULT_REPO="$HF_REPO"; PRESETS_DEFAULT_FILE="$MODEL_FILE_NAME"
+# Splits found by hand that the tuner misses, used (pinned) until a model has a saved one: "file|n_cpu_moe".
+SPLIT_SEEDS=(
+    "${QUANT}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf|11"
+)
 # Name the server answers to and Hermes tells the model it is; set from the loaded file (model_slug).
 MODEL_ALIAS="local"
 # Folder of the official model, kept so existing downloads are reused.
@@ -452,6 +457,7 @@ APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/c
 CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
 KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
+TUNING_FILE="$CONF_DIR/tuning"          # per model: "file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for"
 REMOTE_PY="$APP_DIR/llama-remote.py"    # chat switching for Hermes (remote on)
 REMOTE_SERVICE="llama-remote"
 REMOTE_UNIT="/etc/systemd/system/${REMOTE_SERVICE}.service"
@@ -516,7 +522,8 @@ usage() {
     switch <model>    switch without questions: a preset name, or <repo> <file>
     pause             stop the model to free the GPU
     resume            load the model again
-    retune            redo the GPU/RAM split search
+    retune            redo the GPU/RAM split search for this model
+    split <n>|auto    pin this model's GPU/RAM split, or let the tuner choose
     remote on|off     Hermes can list and switch models from chat
     uninstall         remove server and settings (asks about the model file)
 EOF
@@ -560,9 +567,11 @@ backup_env() {
     mountpoint -q "$MOUNT_POINT" 2>/dev/null || return 0
     mkdir -p "$STATE_DIR" && cp -f "$ENV_FILE" "$STATE_DIR/env" && chmod 600 "$STATE_DIR/env" || true
     [[ -f "$KNOWN_FILE" ]] && cp -f "$KNOWN_FILE" "$STATE_DIR/models" || true
+    [[ -f "$TUNING_FILE" ]] && cp -f "$TUNING_FILE" "$STATE_DIR/tuning" || true
 }
 restore_env() {
     [[ -f "$KNOWN_FILE" || ! -f "$STATE_DIR/models" ]] || { mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/models" "$KNOWN_FILE"; }
+    [[ -f "$TUNING_FILE" || ! -f "$STATE_DIR/tuning" ]] || { mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/tuning" "$TUNING_FILE"; }
     [[ -f "$ENV_FILE" ]] && return 0
     [[ -f "$STATE_DIR/env" ]] || return 0
     mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/env" "$ENV_FILE"; chmod 600 "$ENV_FILE"
@@ -869,9 +878,9 @@ step_llama() {
 }
 
 # --- Step 4: model download --------------------------------------------------
-hf_tree() { # every file in a repo as "path|bytes", empty if offline
+hf_tree() { # every file in a repo as "path|bytes|sha256", empty if offline (sha256 empty when not an LFS file)
     curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
-        | jq -r '.[] | select(.type=="file") | "\(.path)|\(.lfs.size // .size)"' 2>/dev/null || true
+        | jq -r '.[] | select(.type=="file") | "\(.path)|\(.lfs.size // .size)|\(.lfs.oid // "")"' 2>/dev/null || true
 }
 hf_model_size() { # hf_model_size repo file -> bytes of all its parts, empty if unknown
     local tree p sz total=0
@@ -924,7 +933,7 @@ step_mmproj() {
 }
 
 step_model() {
-    local tree part dest want have total=0 missing=0 unsure=0 free parts=()
+    local tree part dest want have sha total=0 missing=0 unsure=0 free parts=()
     tree="$(hf_tree "$HF_REPO")"
     mapfile -t parts < <(model_parts "$MODEL_FILE_NAME")
     [[ -n "$tree" ]] || warn "Could not confirm the file size with Hugging Face (offline or API busy)."
@@ -961,6 +970,12 @@ step_model() {
             || fail "Download failed. Re-run this step; it continues where it stopped."
         have=$(stat -c %s "$dest")
         [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Download size does not match Hugging Face; removed. Run again."; }
+        sha="$(awk -F'|' -v p="$part" '$1 == p { print $3; exit }' <<< "$tree")"
+        if [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+            info "Checking ${part##*/} against Hugging Face's checksum"
+            [[ "$(sha256sum "$dest" | cut -d' ' -f1)" == "$sha" ]] \
+                || { rm -f "$dest"; fail "Download is damaged (checksum differs); removed. Run again."; }
+        fi
         chmod 644 "$dest"
     done
     ok "Model downloaded and verified."
@@ -1002,6 +1017,13 @@ measure_tps() { # measure_tps port [api-key] -> integer tokens/sec (0 if unknown
     echo "${t:-0}"
 }
 
+# Middle of three readings, so one slow or fast reply does not decide the split.
+measure_tps3() { # measure_tps3 port [api-key]
+    local a b c
+    a="$(measure_tps "$@")"; b="$(measure_tps "$@")"; c="$(measure_tps "$@")"
+    printf '%s\n' "$a" "$b" "$c" | sort -n | sed -n 2p
+}
+
 # Start a trial server with split $1, wait for it, measure, stop it. Prints tokens/sec or "" if it did not fit.
 # The vision file runs on the CPU here, so it takes no GPU memory away from the model.
 try_split() {
@@ -1012,7 +1034,7 @@ try_split() {
         $(server_args "$n" 127.0.0.1 "$TEST_PORT" cpu) $(thinking_args) >>"$TUNE_LOG" 2>&1 &
     pid=$!
     if wait_health "$TEST_PORT" "$pid" 400; then
-        tps="$(measure_tps "$TEST_PORT")"
+        tps="$(measure_tps3 "$TEST_PORT")"
         # A server that loaded but died on the first reply ran out of GPU memory: it does not fit.
         kill -0 "$pid" 2>/dev/null || tps=""
         kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
@@ -1023,13 +1045,55 @@ try_split() {
     fi
 }
 
+# Saved tuning of one model ("file:ctx"): its line in TUNING_FILE, empty when none.
+tune_get() { awk -F'|' -v k="$1" '$1 == k { print; exit }' "$TUNING_FILE" 2>/dev/null || true; }
+# Saves the env's split, speed and image setting as the current model's line; $1 pinned (1/0), else kept.
+tune_save() {
+    local key="${MODEL_FILE_NAME}:${CTX}" pin="${1:-}" old
+    old="$(tune_get "$key")"; [[ -n "$pin" ]] || pin="$(cut -d'|' -f4 <<< "$old")"
+    mkdir -p "$CONF_DIR"
+    { awk -F'|' -v k="$key" '$1 != k' "$TUNING_FILE" 2>/dev/null || true
+      echo "${key}|$(get_env N_CPU_MOE)|$(get_env TOKENS_PER_SEC)|${pin:-0}|$(get_env VISION)|$(get_env VISION_FOR)"; } > "$TUNING_FILE.tmp"
+    mv -f "$TUNING_FILE.tmp" "$TUNING_FILE"; chmod 600 "$TUNING_FILE"
+    backup_env
+}
+tune_drop() { { awk -F'|' -v k="$1" '$1 != k' "$TUNING_FILE" 2>/dev/null || true; } > "$TUNING_FILE.tmp"; mv -f "$TUNING_FILE.tmp" "$TUNING_FILE"; }
+
+# Uses a split that is pinned or seeded: checks it fits once and measures it. 1 when it does not fit.
+use_split() { # use_split n pinned_label
+    local tps
+    systemctl stop "$SERVICE" 2>/dev/null || true
+    : > "$TUNE_LOG"
+    printf '  trying --n-cpu-moe %-3s ... ' "$1"
+    tps="$(try_split "$1")"
+    if [[ -z "$tps" ]]; then echo "does not fit"; warn "Pinned split $1 does not fit now; tuning instead"; return 1; fi
+    echo "fits, ~${tps} tokens/sec"
+    set_env N_CPU_MOE "$1"; set_env TOKENS_PER_SEC "$tps"; set_env TUNED_FOR "${MODEL_FILE_NAME}:${CTX}"
+    tune_save 1
+    ok "GPU/RAM split ${2}: --n-cpu-moe $1 (~${tps} tokens/sec)"
+}
+
+# When nothing fits, the log tells whether llama.cpp knows the model at all.
+unknown_arch() { grep -qiE "unknown model architecture|unknown \(magic|not supported" "$TUNE_LOG" 2>/dev/null; }
+
 step_tune() {
-    local prev_n prev_for prev_tps
+    local prev_n prev_for prev_tps key saved s_n s_tps s_pin seed p
+    key="${MODEL_FILE_NAME}:${CTX}"
     prev_n="$(get_env N_CPU_MOE)"; prev_for="$(get_env TUNED_FOR)"; prev_tps="$(get_env TOKENS_PER_SEC)"
-    if [[ -n "$prev_n" && "$prev_for" == "${MODEL_FILE_NAME}:${CTX}" ]]; then
+    saved="$(tune_get "$key")"
+    IFS='|' read -r _ s_n s_tps s_pin _ _ <<< "$saved"
+    if [[ -n "$prev_n" && "$prev_for" == "$key" && ( -z "$s_n" || "$s_n" == "$prev_n" ) ]]; then
+        [[ -n "$saved" ]] || tune_save 0
         ok "GPU/RAM split tuned: --n-cpu-moe ${prev_n} (~${prev_tps:-?} tokens/sec)"
         return 0
     fi
+    if [[ -n "$s_n" ]]; then
+        set_env N_CPU_MOE "$s_n"; set_env TOKENS_PER_SEC "$s_tps"; set_env TUNED_FOR "$key"
+        ok "GPU/RAM split $([[ "$s_pin" == 1 ]] && echo pinned || echo saved): --n-cpu-moe ${s_n} (~${s_tps:-?} tokens/sec)"
+        return 0
+    fi
+    for p in "${SPLIT_SEEDS[@]}"; do [[ "${p%|*}" == "$MODEL_FILE_NAME" ]] && seed="${p##*|}"; done
+    [[ -n "${seed:-}" && "${NO_SEED:-}" != 1 ]] && use_split "$seed" "pinned" && return 0
     systemctl stop "$SERVICE" 2>/dev/null || true
     info "Finding the fastest GPU/RAM split that fits (5-15 minutes)..."
     : > "$TUNE_LOG"
@@ -1039,7 +1103,7 @@ step_tune() {
     for n in 0 4 8 12 16 20 24 28 32 40 48; do
         printf '  trying --n-cpu-moe %-3s ... ' "$n"
         tps="$(try_split "$n")"
-        if [[ -z "$tps" ]]; then echo "does not fit"; no_fit="$n"; continue; fi
+        if [[ -z "$tps" ]]; then echo "does not fit"; no_fit="$n"; unknown_arch && break; continue; fi
         echo "fits, ~${tps} tokens/sec"
         if (( tps > best_tps )); then best_n="$n"; best_tps="$tps"; fi
         # The first fit after a miss: step back one at a time to the lowest value that fits.
@@ -1054,10 +1118,19 @@ step_tune() {
         fi
         extra=$((extra + 1)); (( extra >= 3 )) && break
     done
+    if [[ -z "$best_n" ]] && unknown_arch; then
+        local tag; tag="$(latest_tag)"
+        if [[ -n "$tag" && "${LLAMA_RETRIED:-}" != 1 ]] && ! readlink -f "$APP_DIR/current" | grep -q "/releases/${tag}/"; then
+            info "llama.cpp does not know this model; updating to ${tag} and trying again"
+            step_llama "$tag"; LLAMA_RETRIED=1; step_tune; return
+        fi
+        fail "llama.cpp ${tag:-} cannot run this model yet (unknown model type)"
+    fi
     [[ -n "$best_n" ]] || fail "Fits no split; try LLM_QUANT=UD-Q3_K_XL (smaller). Log: ${TUNE_LOG}"
     set_env N_CPU_MOE "$best_n"
     set_env TOKENS_PER_SEC "$best_tps"
     set_env TUNED_FOR "${MODEL_FILE_NAME}:${CTX}"
+    tune_save 0
     if (( best_tps > 0 && best_tps < 15 )); then
         warn "About ${best_tps} tokens/sec is on the slow side for an agent."
         echo "  Options: 'thinking off' (big speed-up) or the smaller model LLM_QUANT=UD-Q3_K_XL (slightly less accurate)."
@@ -1124,6 +1197,11 @@ step_vision() {
         return 0
     fi
     want_for="${MMPROJ_PATH##*/}:${MODEL_FILE_NAME}:${CTX}:${n}:${IMAGE_MAX_TOKENS}"
+    local s_vis s_for
+    IFS='|' read -r _ _ _ _ s_vis s_for <<< "$(tune_get "${MODEL_FILE_NAME}:${CTX}")"
+    if [[ "$s_vis" =~ ^(gpu|cpu)$ && "$s_for" == "$want_for" ]]; then
+        set_env VISION "$s_vis"; set_env VISION_FOR "$s_for"
+    fi
     VISION="$(get_env VISION)"
     if [[ "$VISION" =~ ^(gpu|cpu)$ && "$(get_env VISION_FOR)" == "$want_for" ]]; then
         ok "Image reading already checked: runs on the ${VISION^^}."
@@ -1139,6 +1217,7 @@ step_vision() {
     fi
     set_env VISION "$VISION"
     set_env VISION_FOR "$want_for"
+    tune_save
 }
 
 # --- Step 6: service ---------------------------------------------------------
@@ -1541,6 +1620,34 @@ model_menu() {
     done
 }
 
+# Pins this model's split (n MoE layers on the CPU) or hands it back to the tuner, then restarts the server.
+action_split() {
+    require_root; load_env || fail "Not installed yet."
+    load_model_choice; MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
+    local key="${MODEL_FILE_NAME}:${CTX}"
+    case "${1:-}" in
+        auto) tune_drop "$key"; set_env TUNED_FOR ""; set_env VISION_FOR ""; NO_SEED=1 step_tune ;;
+        *)    [[ "${1:-}" =~ ^[0-9]{1,3}$ ]] || fail "Use: split <number of layers>   or   split auto"
+              use_split "$1" "pinned" || { tune_drop "$key"; step_tune; } ;;
+    esac
+    step_vision; write_service; run_test
+}
+
+split_menu() {
+    local n pin c
+    load_model_choice
+    IFS='|' read -r _ n _ pin _ _ <<< "$(tune_get "$(get_env MODEL_FILE):${CTX}")"
+    n="${n:-$(get_env N_CPU_MOE)}"
+    info "${MODEL_LABEL}: --n-cpu-moe ${n:-?} ($([[ "$pin" == 1 ]] && echo pinned || echo tuned))"
+    echo "       More layers on the CPU use less GPU memory but run slower."
+    read -rp "  Layers on the CPU (a number, a for auto, Enter keeps it): " c </dev/tty || c=""
+    case "$c" in
+        "") info "Nothing changed." ;;
+        a|A|auto) action_split auto ;;
+        *) action_split "$c" ;;
+    esac
+}
+
 # --- Chat switching ----------------------------------------------------------
 # llama-remote.py lets Hermes list the models and switch them from chat (/llm). It listens on PORT + 1,
 # takes the same API key and runs the same switch as setup-hermes.sh > Models > Local model.
@@ -1678,12 +1785,13 @@ settings_menu() {
         banner "Local LLM > Settings"
         if [[ "${THINKING:-off}" == on ]]; then
             info "Thinking: on (smarter, slower replies)"
-            menu "Turn thinking off" "New API key" "Webmin buttons" "Back"
+            menu "Turn thinking off" "GPU/RAM split" "New API key" "Webmin buttons" "Back"
         else
             info "Thinking: off (faster replies)"
-            menu "Turn thinking on" "New API key" "Webmin buttons" "Back"
+            menu "Turn thinking on" "GPU/RAM split" "New API key" "Webmin buttons" "Back"
         fi
         case "$CHOICE" in
+            "GPU/RAM split")     split_menu ;;
             "Turn thinking on")  action_thinking on ;;
             "Turn thinking off") action_thinking off ;;
             "New API key")       action_new_key ;;
@@ -1758,7 +1866,9 @@ case "${1:-}" in
     new-key)    action_new_key ;;
     retune)     load_env || fail "Not installed yet."
                 load_model_choice; MODEL_OT="$(model_ot)"
-                set_env TUNED_FOR ""; set_env VISION_FOR ""; step_tune; step_vision; write_service; run_test ;;
+                tune_drop "${MODEL_FILE_NAME}:${CTX}"
+                set_env TUNED_FOR ""; set_env VISION_FOR ""; NO_SEED=1 step_tune; step_vision; write_service; run_test ;;
+    split)      action_split "${2:-}" ;;
     uninstall)  action_uninstall ;;
     -h|--help)  usage ;;
     *)          echo ""; usage; fail "Unknown command '${1}'." ;;

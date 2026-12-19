@@ -7,7 +7,9 @@
 #   GET  /health           ok (no key)
 #   GET  /models           [{name, label, state}]: setup-llama.sh presets, state running, downloaded or ""
 #   GET  /status           the switch in progress (busy, step, progress, rc, last) and the loaded model
+#   GET  /fits?repo=o/n    GGUF files of a Hugging Face repo that fit this VM (setup-llama.sh fits)
 #   POST /switch           {"model": "<name from /models>"}: runs setup-llama.sh switch <name> in the background
+#   POST /switch           {"repo": "o/n", "file": "<file from /fits>"}: adds that model (download, tune), then switches
 # Note:
 #   Every call but /health needs "Authorization: Bearer <LLAMA_API_KEY>" from /etc/llama/env.
 # =============================================================================
@@ -18,6 +20,7 @@ import os
 import re
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,6 +38,8 @@ src=$(wget -qLO- "$1?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not 
 echo "$rc" > /var/lib/hermes-llama/rc
 """
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}/[A-Za-z0-9._-]{1,96}$")
+FILE_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.gguf$")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
@@ -55,11 +60,30 @@ def busy():
     return subprocess.run(["systemctl", "is-active", "-q", UNIT]).returncode == 0
 
 
-def models():
-    """setup-llama.sh presets, from the latest script: [{name, label, state}]."""
+def llama(*args, timeout=60):
+    """Runs the latest setup-llama.sh with args: (exit code, output)."""
     with urllib.request.urlopen(f"{LLAMA_URL}?{int(time.time())}", timeout=30) as r:
         src = r.read()
-    out = subprocess.run(["bash", "-s", "--", "presets"], input=src, capture_output=True, timeout=60).stdout
+    p = subprocess.run(["bash", "-s", "--", *args], input=src, capture_output=True, timeout=timeout)
+    return p.returncode, p.stdout
+
+
+def fits(repo):
+    """Files of a repo that fit: {"gpu", "ram", "files": [{file, gb, rec}]}; None for a bad or empty repo."""
+    rc, out = llama("fits", repo, timeout=120)
+    lines = out.decode("utf-8", "replace").splitlines()
+    head = lines[0].split() if lines and lines[0].startswith("@@fit") else []
+    res = {"gpu": head[1] if len(head) > 2 else "", "ram": head[2] if len(head) > 2 else "", "files": []}
+    for line in lines[1:]:
+        parts = line.split("|")
+        if len(parts) >= 2 and FILE_RE.match(parts[0]):
+            res["files"].append({"file": parts[0], "gb": parts[1], "rec": len(parts) > 2 and parts[2] == "rec"})
+    return None if rc == 2 else res
+
+
+def models():
+    """setup-llama.sh presets, from the latest script: [{name, label, state}]."""
+    _rc, out = llama("presets")
     rows = []
     for line in out.decode("utf-8", "replace").splitlines():
         parts = line.split("|")
@@ -68,7 +92,7 @@ def models():
     return rows
 
 
-def start_switch(name):
+def start_switch(args):
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "run.sh"), "w", encoding="utf-8") as f:
         f.write(RUNNER)
@@ -78,7 +102,7 @@ def start_switch(name):
         pass
     open(LOG, "w").close()
     cmd = ["systemd-run", f"--unit={UNIT}", "--collect", "--quiet", "-E", "HOME=/root", "-E", "LLM_CALLER=hermes",
-           "-E", f"LLM_ARGS=switch {name}"]
+           "-E", f"LLM_ARGS=switch {args}"]
     user = subprocess.run(["id", "-nu", "1000"], capture_output=True, text=True).stdout.strip()
     if user:
         cmd += ["-E", f"SUDO_USER={user}"]  # the model service runs as the share's owner, as from the menu
@@ -144,6 +168,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"models": models(), "busy": busy()})
             if self.path == "/status":
                 return self._send(200, status())
+            url = urllib.parse.urlsplit(self.path)
+            if url.path == "/fits":
+                repo = (urllib.parse.parse_qs(url.query).get("repo") or [""])[0]
+                if not REPO_RE.match(repo):
+                    return self._send(400, {"error": "bad repo"})
+                res = fits(repo)
+                return self._send(200, res) if res is not None else self._send(404, {"error": "no gguf"})
         except Exception as exc:  # report, never crash the service
             return self._send(502, {"error": type(exc).__name__})
         return self._send(404, {"error": "not found"})
@@ -155,11 +186,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            name = str(json.loads(self.rfile.read(min(size, 4096)) or b"{}").get("model", ""))
+            body = json.loads(self.rfile.read(min(size, 4096)) or b"{}")
+            name, repo, file = (str(body.get(k, "")) for k in ("model", "repo", "file"))
         except (ValueError, AttributeError):
             return self._send(400, {"error": "bad request"})
         if busy():
             return self._send(409, {"error": "busy"})
+        if repo or file:
+            if not REPO_RE.match(repo) or not FILE_RE.match(file):
+                return self._send(400, {"error": "bad repo or file"})
+            try:
+                res = fits(repo)
+            except Exception as exc:
+                return self._send(502, {"error": type(exc).__name__})
+            if not res or not any(f["file"] == file for f in res["files"]):
+                return self._send(404, {"error": "file does not fit or is not in the repo"})
+            if not start_switch(f"{repo} {file}"):
+                return self._send(500, {"error": "could not start"})
+            return self._send(202, {"started": True, "downloaded": False})
         try:
             found = next((m for m in models() if m["name"] == name), None)
         except Exception as exc:

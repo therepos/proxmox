@@ -129,7 +129,7 @@ proxmox
     a preview first.
 14. **`hermes-help`:** builds the help that `/gtasks` and `/gcontacts` show when sent on their own, so every
     command lists its actions in the same layout, and adds `/menu`.
-15. **`hermes-models`:** answers `/llm`: lists the local models, asks the GPU VM to switch, and once the
+15. **`hermes-models`:** answers `/llm`: lists the local models, asks the GPU VM to add or switch, and once the
     switch ends points Hermes at the new model, with a reasoning effort it takes. Only with Telegram switching on.
 16. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
@@ -149,6 +149,7 @@ Telegram
 ├── /llm
 │   ├── list
 │   ├── use <model>
+│   ├── add <repo>
 │   └── status
 ├── /gtasks
 │   ├── add <item>
@@ -176,8 +177,9 @@ Telegram
    own commands and skills are in `/help`.
 3. **`/llm`:** the local model on your GPU VM, only with Models > Local model > Telegram switching on. `list`
    shows the models and which one runs. `use` alone shows them as buttons; `use 2` or `use qwen4` switches. Your
-   fallback model answers while it switches, and Hermes messages you when the new model is ready. `status` shows
-   how far a switch has got.
+   fallback model answers while it switches, and Hermes messages you when the new model is ready. `add` takes a
+   Hugging Face name (`/llm add unsloth/gpt-oss-20b-GGUF`), shows the files that fit as buttons, then downloads,
+   tunes and switches, with a message at each slow step. `status` shows how far a switch has got.
 4. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
 5. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.
