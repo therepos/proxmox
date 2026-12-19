@@ -76,7 +76,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   a highlight (the row's key a White block, `>` without colours; the same in therepos/windows) that starts on the last
   choice and is redrawn in place; Space picks the highlighted row and
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
-  does nothing. `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
+  does nothing. Left arrow or Esc picks `Back` and Right arrow `More` (nothing on a menu without them; the same in
+  therepos/windows). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
   `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-backup.sh`); there the highlight starts on row 1 when there is

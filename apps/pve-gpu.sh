@@ -196,8 +196,8 @@ _menu_echo_on() {
   if (( _MENU_SIG )); then printf '\n'; exit 130; fi
   return 0
 }
-# One keypress into the named variable: "" for Enter, UP/DOWN for the arrows, SUP/SDOWN with Shift,
-# ESC for other escape keys
+# One keypress into the named variable: "" for Enter, UP/DOWN/LEFT/RIGHT for the arrows, SUP/SDOWN with
+# Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
 _menu_read() {
   local -n _k="$1"; local _r _s
   local _rc
@@ -212,9 +212,11 @@ _menu_read() {
   _k=ESC
   IFS= read -rsn1 -t 0.05 _s </dev/tty || return 0
   [[ "$_s" == "[" || "$_s" == O ]] || return 0
+  _k=KEY
   # Read to the sequence's final byte only, so a held arrow key moves once per repeat
   while IFS= read -rsn1 -t 0.05 _r </dev/tty; do _s+="$_r"; [[ "$_s" == O? || "$_r" == [@-~] ]] && break; done
-  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
+  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
+    "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
@@ -328,6 +330,10 @@ menu() {
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; exit 0 ;;
+      LEFT|ESC|RIGHT)                       # Left or Esc picks Back, Right picks More; nothing without them
+        o=Back; [[ "$k" == RIGHT ]] && o=More
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
+      KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
         o=$anc
