@@ -1,0 +1,614 @@
+#!/usr/bin/env python3
+# Run by setup-hermes.sh, menu option "Telegram switching" (Models > Local model). Not run directly.
+# Name: Hermes Models
+# Purpose: Switch the GPU VM's local model from chat: the /llm command, through llama-remote in the VM.
+# =============================================================================
+# Usage:
+#   hermes-models list                               local models, numbered, with which one runs
+#   hermes-models choices                            the same as JSON, for the command's buttons
+#   hermes-models status                             the loaded model, or how far a switch has got
+#   hermes-models use <name|number> [--to TARGET]    start a switch; with --to, message TARGET when it ends
+#   hermes-models point                              point Hermes at the model the VM runs (name, effort, images)
+#   hermes-models install [--home DIR] [--no-enable] write the /llm plugin and enable it
+#   hermes-models uninstall                          turn off and delete the /llm plugin
+# Exit codes:
+#   0  done   1  failed   2  usage error   3  not reachable   4  refused (wrong key, busy, unknown model)
+# =============================================================================
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HOME = os.environ.get("HERMES_HOME") or "/opt/data"
+VENV_PY = "/opt/hermes/.venv/bin/python"
+WATCH_LIMIT_S = 90 * 60
+FIX = "on the Proxmox host run setup-hermes.sh > Models > Local model"
+MSG_OFF = f"Can't reach the model switcher in the GPU VM. Is the VM on? If it is, {FIX} > Telegram switching."
+
+
+class Fail(Exception):
+    def __init__(self, msg, code):
+        super().__init__(msg)
+        self.msg = msg
+        self.code = code
+
+
+# --- Hermes ------------------------------------------------------------------
+def _config():
+    try:
+        from hermes_cli.config import load_config
+        return load_config() or {}
+    except Exception:
+        import yaml
+        with open(os.path.join(HOME, "config.yaml"), encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+
+
+def _dig(cfg, *keys):
+    for k in keys:
+        cfg = cfg.get(k) if isinstance(cfg, dict) else None
+    return cfg
+
+
+def _hermes_cli():
+    for c in (shutil.which("hermes"), "/opt/hermes/.venv/bin/hermes"):
+        if c and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def _set(cfg, key, value):
+    """hermes config set, only when the value differs; True when it changed."""
+    if str(_dig(cfg, *key.split(".")) or "") == str(value):
+        return False
+    cli = _hermes_cli()
+    if not cli:
+        raise Fail("Can't find the hermes command to update its settings.", 1)
+    r = subprocess.run([cli, "config", "set", key, str(value)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    if r.returncode:
+        raise Fail(f"Couldn't update Hermes' setting {key}.", 1)
+    return True
+
+
+def _key():
+    key = os.environ.get("LLAMA_API_KEY", "")
+    if key:
+        return key
+    try:
+        with open(os.path.join(HOME, ".env"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("LLAMA_API_KEY="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    raise Fail(f"Hermes has no key for the local model: {FIX}.", 1)
+
+
+def _base(cfg):
+    """The local model's /v1 address (providers.local), from config.yaml."""
+    base = _dig(cfg, "providers", "local", "base_url") or ""
+    if not base:
+        raise Fail(f"Hermes has no local model set up: {FIX}.", 1)
+    return base.rstrip("/")
+
+
+def _remote(cfg):
+    """llama-remote runs next to the model server, one port up."""
+    u = urllib.parse.urlsplit(_base(cfg))
+    return f"{u.scheme}://{u.hostname}:{(u.port or 80) + 1}"
+
+
+# --- llama-remote --------------------------------------------------------------
+def _api(cfg, method, path, body=None, timeout=60):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(_remote(cfg) + path, data=data, method=method,
+                                 headers={"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            out = json.loads(e.read() or b"{}")
+        except ValueError:
+            out = {}
+        if e.code == 401:
+            raise Fail(f"The GPU VM refused Hermes' key: {FIX} > Repair.", 4)
+        return e.code, out
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+        raise Fail(MSG_OFF, 3)
+
+
+def _models(cfg):
+    code, out = _api(cfg, "GET", "/models")
+    if code != 200:
+        raise Fail("The GPU VM couldn't list its models just now; try again in a minute.", 1)
+    return out.get("models") or [], bool(out.get("busy"))
+
+
+def _pick(models, want):
+    """The model a name, a number from the list or a few words of its label point to."""
+    want = want.strip().strip("\"'").lower()
+    if want.isdigit() and 1 <= int(want) <= len(models):
+        return models[int(want) - 1]
+    for m in models:
+        if want in (m["name"].lower(), m["label"].lower()):
+            return m
+    hits = [m for m in models if want and want in f'{m["name"]} {m["label"]}'.lower()]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _state(m):
+    return {"running": "running", "downloaded": "downloaded"}.get(m.get("state"), "needs a download")
+
+
+def cmd_list(_args):
+    models, busy = _models(_config())
+    lines = ["Local models:"] + [f'{i}. {m["label"]}: {_state(m)}' for i, m in enumerate(models, 1)]
+    lines.append("A switch is running: /llm status" if busy else "Switch: /llm use <number>")
+    print("\n".join(lines))
+    return 0
+
+
+def cmd_choices(_args):
+    models, _busy = _models(_config())
+    print(json.dumps([{"value": m["name"], "label": m["label"] if m.get("state") == "downloaded"
+                       else f'{m["label"]} ({_state(m)})'} for m in models if m.get("state") != "running"]))
+    return 0
+
+
+def _has_fallback(cfg):
+    return bool(cfg.get("fallback_providers") or cfg.get("fallback_model"))
+
+
+def cmd_use(args):
+    rest, target = list(args), ""
+    if "--to" in rest:
+        i = rest.index("--to")
+        target = rest[i + 1] if i + 1 < len(rest) else ""
+        del rest[i:i + 2]
+    if not rest:
+        raise Fail('Say which model, e.g. "/llm use 2". Send "/llm list" to see them.', 2)
+    cfg = _config()
+    models, busy = _models(cfg)
+    if busy:
+        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+    m = _pick(models, " ".join(rest))
+    if not m:
+        raise Fail(f'No local model called "{" ".join(rest)}". Send "/llm list" to see them.', 4)
+    code, out = _api(cfg, "POST", "/switch", {"model": m["name"]})
+    if code == 200 and out.get("running"):
+        print(f'{m["label"]} is already running.')
+        return 0
+    if code == 409:
+        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+    if code != 202:
+        raise Fail(f'The GPU VM didn\'t start the switch ({out.get("error") or code}).', 1)
+    how = "It's downloaded, so this takes a few minutes." if out.get("downloaded") else \
+        "It needs a download first, so this can take 20 to 40 minutes."
+    who = "Your fallback model answers until then." if _has_fallback(cfg) else \
+        "I can't reply until then (no fallback model)."
+    tell = " I'll message you when it's ready." if target else ""
+    print(f'Switching to {m["label"]}. {how} {who}{tell}')
+    if target:
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "watch", "--to", target],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+    return 0
+
+
+def cmd_status(_args):
+    cfg = _config()
+    code, st = _api(cfg, "GET", "/status")
+    if code != 200:
+        raise Fail("The GPU VM couldn't say how it is just now; try again in a minute.", 1)
+    label = st["model"].get("model_label") or st["model"].get("model_alias") or "?"
+    if st.get("busy"):
+        how = st.get("step") or "starting"
+        print(f'Switching: {how}{" " + st["progress"] if st.get("progress") else ""}. Now loaded: {label}.')
+        return 0
+    if st.get("server") != "running":
+        print(f"Stopped: {label}. {FIX} > Repair.")
+        return 0
+    line = f"Running: {label}."
+    if st.get("rc") not in (None, 0) and st.get("last"):
+        line += f' The last switch failed: {st["last"]}'
+    print(line)
+    if _dig(cfg, "providers", "local", "default_model") != st["model"].get("model_alias"):
+        try:
+            _point(cfg, st)  # catches up when a switch ended while Hermes was restarting
+        except Fail:
+            pass
+    return 0
+
+
+def _effort_ok(base, key, model, effort):
+    body = json.dumps({"model": model, "max_tokens": 1, "reasoning_effort": effort,
+                       "messages": [{"role": "user", "content": "Hi"}]}).encode()
+    req = urllib.request.Request(base + "/chat/completions", data=body, method="POST",
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return 200 <= r.status < 300
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+        return False
+
+
+def _effort(cfg, model, think):
+    """The reasoning effort the model takes, for this model only (as hermes-llm.sh llm_effort); a short note."""
+    try:
+        from hermes_constants import parse_reasoning_effort
+        glob = parse_reasoning_effort(_dig(cfg, "agent", "reasoning_effort") or "")
+        try:
+            from hermes_constants import resolve_reasoning_config
+            cur, per = resolve_reasoning_config(cfg, model), True
+        except ImportError:
+            cur, per = glob, False
+    except Exception:
+        return ""
+    name = lambda v: "" if v is None else "none" if v.get("enabled") is False else (v.get("effort") or "")
+    cur, glob = name(cur), name(glob)
+    tries = (["none"] if think == "off" and per else []) + [glob if cur == "none" and think != "off" else cur]
+    pick = ""
+    for e in tries + ["low", "high"]:
+        if not e:
+            if cur == "":
+                return ""
+            continue
+        if _effort_ok(_base(cfg), _key(), model, e):
+            pick = e
+            break
+    if pick == cur:
+        return f"reasoning {cur.replace('none', 'off')}" if cur else ""
+    if not pick:
+        return f"it refuses reasoning {cur}, so replies may fail"
+    key = f'agent.reasoning_overrides.{model.replace(".", "-")}' if per else "agent.reasoning_effort"
+    _set(cfg, key, pick)
+    return f"reasoning {pick.replace('none', 'off')}"
+
+
+def _point(cfg, st):
+    """Hermes' local provider follows the model the VM runs (as hermes-llm.sh llm_point_hermes); a note."""
+    m = st.get("model") or {}
+    alias, label, ctx = m.get("model_alias") or "", m.get("model_label") or "", m.get("ctx") or "65536"
+    if not alias:
+        raise Fail("The GPU VM didn't say which model it runs.", 1)
+    on_local = _dig(cfg, "model", "provider") == "local"
+    _set(cfg, "providers.local.name", label or alias)
+    _set(cfg, "providers.local.default_model", alias)
+    _set(cfg, "providers.local.context_length", ctx)
+    _set(cfg, "model_aliases.local.provider", "local")
+    _set(cfg, "model_aliases.local.model", alias)
+    if on_local:
+        _set(cfg, "model.default", alias)
+        _set(cfg, "model.context_length", ctx)
+        if m.get("vision") in ("gpu", "cpu"):
+            _set(cfg, "agent.image_input_mode", "native")
+        elif m.get("vision") == "off":
+            _set(cfg, "agent.image_input_mode", "auto")
+    return _effort(_config(), alias, m.get("thinking") or "off")
+
+
+def cmd_point(_args):
+    cfg = _config()
+    code, st = _api(cfg, "GET", "/status")
+    if code != 200 or st.get("busy"):
+        raise Fail("The GPU VM is busy or not answering; try again when the switch has ended.", 4)
+    note = _point(cfg, st)
+    print(f'Hermes uses {st["model"].get("model_label") or st["model"].get("model_alias")}'
+          f'{" (" + note + ")" if note else ""}.')
+    return 0
+
+
+def _send(target, text):
+    cli = _hermes_cli()
+    if cli and target:
+        subprocess.run([cli, "send", "--to", target, text], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+
+
+def cmd_watch(args):
+    """Waits for the switch to end, points Hermes at the result and messages the chat that asked."""
+    target = args[args.index("--to") + 1] if "--to" in args and args.index("--to") + 1 < len(args) else ""
+    end, misses = time.time() + WATCH_LIMIT_S, 0
+    time.sleep(5)
+    while time.time() < end:
+        try:
+            cfg = _config()
+            code, st = _api(cfg, "GET", "/status", timeout=30)
+            misses = 0
+        except Fail:
+            misses += 1
+            if misses > 30:
+                _send(target, MSG_OFF)
+                return 3
+            time.sleep(10)
+            continue
+        if code == 200 and not st.get("busy"):
+            label = st["model"].get("model_label") or st["model"].get("model_alias") or "the model"
+            if st.get("rc") == 0 and st.get("server") == "running":
+                try:
+                    note = _point(cfg, st)
+                except Fail as f:
+                    _send(target, f"Switched to {label}, but {f.msg}")
+                    return 1
+                _send(target, f'Now running {label}{" (" + note + ")" if note else ""}.')
+                return 0
+            why = st.get("last") or "see setup-llama.sh > Status in the VM"
+            _send(target, f"Couldn't switch: {why} Now running {label}.")
+            return 1
+        time.sleep(10)
+    _send(target, "The switch is taking unusually long: /llm status shows how far it is.")
+    return 1
+
+
+# --- install -----------------------------------------------------------------
+PLUGIN_YAML = """name: llm
+version: 1.0.0
+description: "/llm command: list and switch the GPU VM's local model through hermes-models (no model)."
+author: therepos/proxmox (hermes-models install)
+"""
+
+PLUGIN_PY = '''"""llm: the /llm command, listing and switching the local model in the GPU VM, answered by hermes-models.
+
+Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
+    /llm list            -> hermes-models list
+    /llm status          -> hermes-models status
+    /llm use             -> buttons with the models (numbered list where the chat has no buttons)
+    /llm use <model>     -> hermes-models use <model> --to <this chat>: switches, then messages the chat
+    /llm, or an unknown action -> the usage reply (nothing changes)
+The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+
+logger = logging.getLogger(__name__)
+
+TOOL = __TOOL__
+USAGE = __USAGE__
+TIMEOUT_S = 90
+_TRAIL = ".,!?;:~ \\t"
+_PRIVATE = ("dm", "private", "direct")
+GROUP_REPLY = "/llm works in a private chat with me."
+CTX = None
+
+
+def _tool():
+    home = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "bin", "hermes-models")
+    return TOOL if os.path.isfile(TOOL) else home
+
+
+def _run(*args):
+    try:
+        r = subprocess.run([sys.executable, _tool(), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return 1, "The GPU VM is slow to answer; try again."
+    except Exception:
+        logger.warning("/llm failed", exc_info=True)
+        return 1, "Couldn't run the model switcher just now; try again."
+    return r.returncode, (r.stdout or r.stderr).strip() or "Done."
+
+
+def _get(source, key, default=""):
+    if isinstance(source, dict):
+        return source.get(key, default)
+    return getattr(source, key, default)
+
+
+def _private(source) -> bool:
+    if source is None:
+        return True  # CLI / desktop: the owner's own session
+    return str(_get(source, "chat_type", "dm") or "dm").lower() in _PRIVATE
+
+
+def _target(source, platform) -> str:
+    """platform:chat_id[:thread_id] of the chat that asked, for the message when the switch ends."""
+    if source is None:
+        return ""  # CLI / desktop: no chat to message
+    plat = platform or _get(source, "platform", "")
+    plat = str(getattr(plat, "value", plat) or "").lower()
+    chat, thread = str(_get(source, "chat_id", "") or ""), str(_get(source, "thread_id", "") or "")
+    return f"{plat}:{chat}{':' + thread if thread else ''}" if plat and chat else ""
+
+
+def _choose():
+    """A model picked on buttons, or None where the chat has none (older Hermes, no answer)."""
+    ask = getattr(CTX, "ask_choice", None)
+    if not callable(ask):
+        return None
+    rc, out = _run("choices")
+    try:
+        choices = json.loads(out) if rc == 0 else []
+    except ValueError:
+        choices = []
+    if not choices:
+        return None
+    try:
+        return ask("Which local model?", choices)
+    except Exception:
+        logger.warning("/llm buttons failed", exc_info=True)
+        return None
+
+
+def _llm(raw_args: str = "", source=None, platform: str = "", **_kw):
+    if not _private(source):
+        return GROUP_REPLY
+    rest = (raw_args or "").strip()
+    if not rest:
+        return USAGE
+    action, _, item = rest.partition(" ")
+    action, item = action.rstrip(_TRAIL).lower(), item.strip().rstrip(_TRAIL).strip()
+    if action in ("list", "status") and not item:
+        return _run(action)[1]
+    if action == "use":
+        if not item:
+            item = _choose() or ""
+            if not item:
+                return _run("list")[1]
+        target = _target(source, platform)
+        return _run("use", item, *(["--to", target] if target else []))[1]
+    return f'Not sure what to do with "{rest}". Start with list, use or status:\\n' + USAGE
+
+
+def register(ctx):
+    global CTX
+    CTX = ctx
+    ctx.register_command("llm", _llm, description="Local model: list, use, status",
+                         args_hint="list | use <model> | status")
+'''
+
+
+def _write(path, text):
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                print(f"UNCHANGED {path}")
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    print(f"WROTE {path}")
+
+
+def _help_usage():
+    """/llm's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
+    import importlib.machinery
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "hermes-help"), os.path.join(here, "hermes-help.py"), "/opt/data/bin/hermes-help"):
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader("hermes_help", path)
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
+            loader.exec_module(mod)
+            return mod.usage("llm", "<action> <model>", ["list", "use", "status"])
+    raise Fail("hermes-help is missing; turn Telegram switching off and on again in setup-hermes.", 2)
+
+
+def _plugins(cli, home, *args):
+    r = subprocess.run([cli, "plugins", *args], env=dict(os.environ, HERMES_HOME=home), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    return r.returncode, r.stdout
+
+
+def cmd_install(args):
+    home, enable = HOME, True
+    rest = list(args)
+    while rest:
+        a = rest.pop(0)
+        if a == "--home" and rest:
+            home = rest.pop(0)
+        elif a.startswith("--home="):
+            home = a.split("=", 1)[1]
+        elif a == "--no-enable":
+            enable = False
+        else:
+            raise Fail(f"hermes-models install: unknown option {a}.", 2)
+    home = os.path.abspath(home)
+    installed = os.path.join(home, "bin", "hermes-models")
+    tool = installed if os.path.isfile(installed) else os.path.realpath(__file__)
+    plugin = os.path.join(home, "plugins", "llm")
+    _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
+    _write(os.path.join(plugin, "__init__.py"),
+           PLUGIN_PY.replace("__TOOL__", repr(tool)).replace("__USAGE__", repr(_help_usage()), 1))
+    hint = "To turn on /llm: hermes plugins enable llm, then restart the gateway."
+    cli = _hermes_cli() if enable else None
+    if not cli:
+        print(hint)
+        return 0
+    try:
+        rc, out = _plugins(cli, home, "enable", "--no-allow-tool-override", "llm")
+    except (OSError, subprocess.TimeoutExpired):
+        print(hint)
+        return 0
+    if rc == 0 and "already enabled" in out:
+        print("Plugin llm already enabled.")
+    elif rc == 0:
+        print("Plugin llm enabled; restart the gateway to load /llm.")
+    else:
+        print(f"Couldn't enable the plugin. {hint}")
+    return 0
+
+
+def cmd_uninstall(_args):
+    plugin = os.path.join(HOME, "plugins", "llm")
+    try:
+        with open(os.path.join(plugin, "plugin.yaml"), encoding="utf-8") as f:
+            if "therepos/proxmox" not in f.read():
+                raise Fail("The llm plugin here isn't ours; left as it is.", 4)
+    except OSError:
+        print("No /llm command to remove.")
+        return 0
+    cli = _hermes_cli()
+    if cli:
+        try:
+            _plugins(cli, HOME, "disable", "llm")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    shutil.rmtree(plugin, ignore_errors=True)
+    print("Removed the /llm command.")
+    return 0
+
+
+# --- main --------------------------------------------------------------------
+def _help():
+    lines, inside = [], False
+    with open(os.path.realpath(__file__), encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("# Usage:"):
+                inside = True
+            elif inside and line.startswith("# ==="):
+                break
+            if inside:
+                lines.append(line[2:].rstrip())
+    return "\n".join(lines)
+
+
+COMMANDS = {"list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
+            "watch": cmd_watch, "install": cmd_install, "uninstall": cmd_uninstall}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(_help())
+        return 0 if argv else 2
+    func = COMMANDS.get(argv[0])
+    if not func:
+        raise Fail(f"hermes-models: say list, use, status or point (not {argv[0]}). "
+                   "Run 'hermes-models --help' for usage.", 2)
+    return func(argv[1:])
+
+
+if __name__ == "__main__":
+    # Settings and reasoning need Hermes' own Python; setup-hermes may start this with another one.
+    if os.path.exists(VENV_PY) and os.path.realpath(sys.executable) != os.path.realpath(VENV_PY):
+        try:
+            import hermes_cli  # noqa: F401
+        except ImportError:
+            os.execv(VENV_PY, [VENV_PY, os.path.realpath(__file__), *sys.argv[1:]])
+    try:
+        rc = main(sys.argv[1:])
+    except Fail as f:
+        print(f.msg)
+        rc = f.code
+    except KeyboardInterrupt:
+        rc = 130
+    except Exception as exc:  # never a traceback: the plugin relays output to the owner
+        print(f"Something went wrong switching the local model ({type(exc).__name__}).")
+        rc = 1
+    sys.exit(rc)

@@ -382,6 +382,19 @@ OpenRouter (which can take a new key).
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
 `openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
 adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
+Models > Local model > Telegram switching (on/off) adds `/llm`, which switches the local model from chat. Hermes cannot
+reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
+service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
+both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
+rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision` from the env), `POST /switch {"model": name}`
+(202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists). It starts the switch exactly
+like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.
+`apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/llm` and finds the service from `providers.local.base_url`
+(port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,
+model, context, image mode only while `local` is the main provider, and the reasoning effort the model takes, as
+`llm_effort`) through `hermes config set` with no restart (the gateway reads config.yaml each turn), then messages the
+chat with `hermes send`. `setup-llama.sh` remembers every non-preset model it switched to in `/etc/llama/models`
+(`model_slug|repo|file|label`), so `presets` lists it and `switch <slug>` takes it.
 
 `setup-gitlab.sh` keeps its settings in the compose file it writes (`<data>/compose/docker-compose.yml`); every change
 rewrites that file. The registry, SSH and the CI runner always use the VM's LAN address. Settings > Domain moves only

@@ -18,6 +18,7 @@
 #   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
 #   resume           load the model again
 #   retune           redo the GPU/RAM split search
+#   remote on|off    Hermes can list and switch models from chat (/llm), on port 8081 with the same key
 #   uninstall        remove server + settings; asks separately about the model file
 #
 # What install does (safe to re-run, finished steps are skipped):
@@ -450,6 +451,10 @@ VISION_HEADROOM_MB=512                  # GPU memory that must stay free after t
 APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/current -> active
 CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
+KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
+REMOTE_PY="$APP_DIR/llama-remote.py"    # chat switching for Hermes (remote on)
+REMOTE_SERVICE="llama-remote"
+REMOTE_UNIT="/etc/systemd/system/${REMOTE_SERVICE}.service"
 SERVICE="llama"
 UNIT_FILE="/etc/systemd/system/${SERVICE}.service"
 TUNE_LOG="/var/log/llama-setup-tune.log"
@@ -512,6 +517,7 @@ usage() {
     pause             stop the model to free the GPU
     resume            load the model again
     retune            redo the GPU/RAM split search
+    remote on|off     Hermes can list and switch models from chat
     uninstall         remove server and settings (asks about the model file)
 EOF
 }
@@ -553,8 +559,10 @@ STATE_DIR="${MOUNT_POINT}/apps/llama"
 backup_env() {
     mountpoint -q "$MOUNT_POINT" 2>/dev/null || return 0
     mkdir -p "$STATE_DIR" && cp -f "$ENV_FILE" "$STATE_DIR/env" && chmod 600 "$STATE_DIR/env" || true
+    [[ -f "$KNOWN_FILE" ]] && cp -f "$KNOWN_FILE" "$STATE_DIR/models" || true
 }
 restore_env() {
+    [[ -f "$KNOWN_FILE" || ! -f "$STATE_DIR/models" ]] || { mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/models" "$KNOWN_FILE"; }
     [[ -f "$ENV_FILE" ]] && return 0
     [[ -f "$STATE_DIR/env" ]] || return 0
     mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/env" "$ENV_FILE"; chmod 600 "$ENV_FILE"
@@ -589,6 +597,27 @@ list_presets() {
         elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then state="downloaded"; fi
         echo "${name}|${label}|${state}"
     done
+    [[ -f "$KNOWN_FILE" ]] || return 0
+    while IFS='|' read -r name repo file label; do
+        [[ -n "$name" ]] || continue; state=""
+        if [[ "$cur" == "${repo}|${file}" ]]; then state="running"
+        elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then state="downloaded"; fi
+        echo "${name}|${label}|${state}"
+    done < "$KNOWN_FILE"
+}
+
+# Remembers a model that is not a preset, so presets lists it and switch takes its name (model_slug).
+remember_model() {
+    local p name repo file label slug
+    for p in "${PRESETS[@]}"; do
+        IFS='|' read -r name repo file label <<< "$p"
+        [[ "${repo}|${file}" == "${HF_REPO}|${MODEL_FILE_NAME}" ]] && return 0
+    done
+    slug="$(model_slug "$MODEL_FILE_NAME")"
+    { awk -F'|' -v s="$slug" '$1 != s' "$KNOWN_FILE" 2>/dev/null || true
+      echo "${slug}|${HF_REPO}|${MODEL_FILE_NAME}|${MODEL_LABEL}"; } > "$KNOWN_FILE.tmp"
+    mv -f "$KNOWN_FILE.tmp" "$KNOWN_FILE"
+    backup_env
 }
 
 # Non-interactive switch for setup-hermes.sh: "switch <preset>" or "switch <repo> <file>". Returns 1 if it rolled back.
@@ -605,6 +634,11 @@ action_switch() {
         IFS='|' read -r name repo file label <<< "$p"
         [[ "${name,,}" == "${1,,}" ]] && { switch_model "$repo" "$file" "$label" || exit 1; return; }
     done
+    p="$(awk -F'|' -v s="${1,,}" 'tolower($1) == s { print; exit }' "$KNOWN_FILE" 2>/dev/null || true)"
+    if [[ -n "$p" ]]; then
+        IFS='|' read -r name repo file label <<< "$p"
+        switch_model "$repo" "$file" "$label" || exit 1; return
+    fi
     fail "Unknown model '${1:-}'."
 }
 
@@ -1242,6 +1276,8 @@ action_install() {
     info "Step 5/7  GPU/RAM split";        step_tune; step_vision
     info "Step 6/7  Service";              write_service
     info "Step 7/7  Test";                 run_test
+    remember_model
+    [[ -f "$REMOTE_UNIT" ]] && { remote_install >/dev/null || warn "Could not update chat switching; run: remote on"; }
     webmin_buttons || true
     echo ""
     banner "Done. The model runs as a service and starts with the VM."
@@ -1263,6 +1299,8 @@ action_status_brief() {
     esac
     echo "  GPU      : $(gpu_mem)"
     echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
+    [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/llm), port $(( ${PORT:-8080} + 1 ))"
+    return 0
 }
 
 action_status() {
@@ -1310,8 +1348,8 @@ action_uninstall() {
     echo ""
     echo "  This stops and removes the LLM server, its settings and API key."
     ask_yn "Remove the server?" n || { info "Cancelled."; return; }
-    systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
-    rm -f "$UNIT_FILE"; systemctl daemon-reload
+    systemctl disable --now "$SERVICE" "$REMOTE_SERVICE" >/dev/null 2>&1 || true
+    rm -f "$UNIT_FILE" "$REMOTE_UNIT" "$REMOTE_PY"; systemctl daemon-reload
     rm -rf "$CONF_DIR" "$APP_DIR/releases" "$APP_DIR/src" "$APP_DIR/current"
     local id; for id in "${WEBMIN_IDS[@]}"; do rm -f "${WEBMIN_CUSTOM}/${id}.cmd"; done
     ok "Server removed."
@@ -1503,6 +1541,57 @@ model_menu() {
     done
 }
 
+# --- Chat switching ----------------------------------------------------------
+# llama-remote.py lets Hermes list the models and switch them from chat (/llm). It listens on PORT + 1,
+# takes the same API key and runs the same switch as setup-hermes.sh > Models > Local model.
+remote_install() { # 0 when running; prints one status line
+    local src old port i
+    src="$(wget -qLO- "${GITHUB_BASE}/llama-remote.py?$(date +%s)")" || { warn "Could not download llama-remote.py."; return 1; }
+    [[ "$src" == '#!/usr/bin/env python3'* ]] || { warn "Downloaded llama-remote.py looks wrong."; return 1; }
+    has_cmd python3 || { warn "python3 is missing in this VM."; return 1; }
+    old="$(cat "$REMOTE_PY" 2>/dev/null || true)"
+    mkdir -p "$APP_DIR"
+    [[ "$old" == "$src" ]] || { printf '%s\n' "$src" > "$REMOTE_PY.tmp" && mv -f "$REMOTE_PY.tmp" "$REMOTE_PY"; }
+    chmod 755 "$REMOTE_PY"
+    cat > "$REMOTE_UNIT.tmp" <<UNIT
+[Unit]
+Description=Model switching from chat for Hermes (llama-remote)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 ${REMOTE_PY}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    if cmp -s "$REMOTE_UNIT.tmp" "$REMOTE_UNIT"; then rm -f "$REMOTE_UNIT.tmp"
+    else mv -f "$REMOTE_UNIT.tmp" "$REMOTE_UNIT"; systemctl daemon-reload; old=""; fi
+    systemctl enable "$REMOTE_SERVICE" >/dev/null 2>&1 || true
+    if [[ "$old" != "$src" ]] || ! systemctl is-active -q "$REMOTE_SERVICE"; then systemctl restart "$REMOTE_SERVICE"; fi
+    port="$(get_env PORT)"; port=$(( ${port:-$PORT} + 1 ))
+    for i in $(seq 1 10); do
+        curl -fs --max-time 2 "http://127.0.0.1:${port}/health" >/dev/null 2>&1 && { ok "Chat switching on, port ${port}"; return 0; }
+        sleep 1
+    done
+    warn "Chat switching did not start: journalctl -u ${REMOTE_SERVICE}"
+    return 1
+}
+
+action_remote() {
+    require_root; is_installed || fail "Not installed yet."
+    case "${1:-}" in
+        on)     remote_install || exit 1 ;;
+        off)    systemctl disable --now "$REMOTE_SERVICE" >/dev/null 2>&1 || true
+                rm -f "$REMOTE_UNIT" "$REMOTE_PY"; systemctl daemon-reload
+                ok "Chat switching off" ;;
+        status) if systemctl is-active -q "$REMOTE_SERVICE"; then echo on; else echo off; fi ;;
+        *)      fail "Use: remote on   or   remote off" ;;
+    esac
+}
+
 # --- Pause / Resume ----------------------------------------------------------
 gpu_mem() {
     local out
@@ -1658,6 +1747,7 @@ case "${1:-}" in
     presets)    list_presets ;;
     fits)       rc=0; fit_files "$(repo_from_input "${2:-}")" || rc=$?; exit "$rc" ;;
     switch)     action_switch "${2:-}" "${3:-}" ;;
+    remote)     action_remote "${2:-}" ;;
     install)    action_install ;;
     status)     action_status ;;
     pause)      action_pause ;;

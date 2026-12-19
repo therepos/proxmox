@@ -428,6 +428,14 @@ google_helper_ready() {
     hgo "$id" install-skill >/dev/null || fail "Could not add the Google skills to Hermes."
     "${py[@]}" /opt/data/bin/hermes-tasks install >/dev/null || fail "Could not add the /gtasks command to Hermes."
     "${py[@]}" /opt/data/bin/hermes-help install >/dev/null || fail "Could not add the /menu command to Hermes."
+    # Telegram switching (Models > Local model) is on: keep its /llm command current too.
+    if pct exec "$id" -- test -f "${DATA_DIR}/data/plugins/llm/plugin.yaml" 2>/dev/null; then
+        src="$(wget -qLO- "${GO_HELPER_URL%/*}/hermes-models.py?$(date +%s)")" && [[ -n "$src" ]] || fail "Could not download hermes-models.py."
+        printf '%s\n' "$src" | pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \
+            sh -c "umask 022 && cat > /opt/data/bin/hermes-models && chmod 755 /opt/data/bin/hermes-models" \
+            || fail "Could not install hermes-models in Hermes."
+        "${py[@]}" /opt/data/bin/hermes-models install >/dev/null || fail "Could not update the /llm command in Hermes."
+    fi
 }
 
 # The Google app (OAuth client JSON) every sign-in shares: first time, or after it was deleted / its secret changed.
@@ -1029,9 +1037,9 @@ GO_RESTART="/run/hermes-google-restart"  # there while Hermes still has to load 
 GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"
 
 # One line per installed item with a checksum of its files: "cmd /gcontacts <sum>", "skill google-calendar <sum>".
-google_installed() {  # google_installed <ctid>
+google_installed() {  # google_installed <ctid>; llm: Telegram switching's command, when it is on
     pct exec "$1" -- sh -c "d=${DATA_DIR}/data
-        for c in $GO_CMDS; do [ -f \$d/plugins/\$c/__init__.py ] \
+        for c in $GO_CMDS llm; do [ -f \$d/plugins/\$c/__init__.py ] \
             && echo cmd /\$c \$(find \$d/plugins/\$c -maxdepth 1 -type f | sort | xargs cat | md5sum | cut -c1-32); done
         for k in $GO_SKILLS; do [ -f \$d/skills/productivity/\$k/SKILL.md ] \
             && echo skill \$k \$(find \$d/skills/productivity/\$k -type f | sort | xargs cat | md5sum | cut -c1-32); done
