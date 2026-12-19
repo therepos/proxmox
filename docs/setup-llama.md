@@ -36,8 +36,9 @@ Local LLM
    GPU/RAM split, service and test. Takes 20-40 minutes and downloads about 22 GB. When the new driver needs a
    reboot, it offers to reboot; run it again afterwards and it carries on. When the host's drive is not shared
    into the VM, it asks before putting the model on the VM's own disk.
-2. **GPU/RAM split:** the install tries settings until the model fits the GPU with the full context, and keeps
-   the fastest. It also checks whether image reading fits on the GPU; if not, images are read on the CPU, a few
+2. **GPU/RAM split:** the install tries settings until the model fits the GPU with the full context, steps
+   back to the lowest setting that still fits, and keeps the fastest. Large lookup tables some models have
+   (Qwen4's per-layer embeddings) stay in RAM. It also checks whether image reading fits on the GPU; if not, images are read on the CPU, a few
    seconds slower.
 3. **Status:** also shows the address, model name and API key for other apps that use the model.
 4. **Pause:** unloads the model to free the GPU for other apps. The option then reads Resume, which loads it
@@ -47,7 +48,7 @@ Local LLM
    server; the address and API key stay the same. If anything fails, the previous model runs again. Downloaded
    models stay on disk, so switching back needs no new download.
 7. **Custom GGUF:** asks for a Hugging Face repository and lists only the files that fit this VM, with one
-   marked recommended.
+   marked recommended. A model split into parts is listed once, by its first part; every part is downloaded.
 8. **Delete a model:** deletes a downloaded model other than the running one.
 9. **Turn thinking on:** the model thinks before it answers: smarter, but slower. Off is the default. When on,
    the option reads Turn thinking off. Repair and Switch model keep the setting.
@@ -98,7 +99,8 @@ VM
 9. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
 10. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
     rebuild.
-11. **`models`:** one folder per downloaded model, with its image-reading file when it has one. Large, and can
+11. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
+    its own image-reading file when it has one. Large, and can
     be downloaded again; delete one with Model > Delete a model.
 12. **`apps/llama/env`:** a copy of `/etc/llama/env`, updated on every change. A rebuilt VM gets the same API key
     and settings back, so Hermes keeps working. Private file (mode 600), but anyone with access to the shared

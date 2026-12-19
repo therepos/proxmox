@@ -429,8 +429,10 @@ MOUNT_POINT="${MOUNT_POINT:-/mnt/sec}"
 
 # Model presets: "Name|repo|file|label". The Model menu saves the choice as MODEL_REPO,
 # MODEL_FILE and MODEL_LABEL in the env file; install uses it from then on.
+# A split model is named by its first part (-00001-of-0000N); install fetches every part.
 PRESETS=(
     "Official|unsloth/Qwen3.6-35B-A3B-GGUF|Qwen3.6-35B-A3B-${QUANT}.gguf|Qwen3.6-35B-A3B (official)"
+    "Qwen4|unsloth/Qwen4-35B-A3B-GGUF|${QUANT}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf|Qwen4-35B-A3B"
     "Uncensored|HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive|Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf|Qwen3.6-35B-A3B Uncensored (HauhauCS)"
 )
 IFS='|' read -r _ HF_REPO MODEL_FILE_NAME MODEL_LABEL <<< "${PRESETS[0]}"
@@ -595,7 +597,7 @@ action_switch() {
     require_root; require_gpu_vm; YES=1
     is_installed || fail "Not installed yet."
     if [[ -n "${2:-}" ]]; then
-        repo="$(repo_from_input "$1")"; file="$2"; label="${file##*/}"; label="${repo##*/} (${label%.gguf})"
+        repo="$(repo_from_input "$1")"; file="$2"; label="$(model_name "$file")"; label="${repo##*/} (${label%.gguf})"
         [[ "${LLM_CALLER:-}" == "hermes" ]] || untested_model_warning "$repo"
         switch_model "$repo" "$file" "$label" || exit 1; return
     fi
@@ -618,7 +620,17 @@ model_subdir() { # model_subdir repo
     if [[ "$1" == "$DEFAULT_REPO" ]]; then echo "$DEFAULT_SUBDIR"; return; fi
     local n="${1##*/}"; n="${n%-GGUF}"; n="${n%-gguf}"; echo "${n,,}"
 }
-model_file_path() { echo "$(model_root)/$(model_subdir "$1")/$2"; } # repo file
+model_file_path() { echo "$(model_root)/$(model_subdir "$1")/${2##*/}"; } # repo file
+# Repo paths of every part of a model file: one line, or N for a split model (-00001-of-0000N).
+model_parts() { # model_parts file
+    local f="$1" pre n of i
+    if [[ "$f" =~ ^(.*-)00001-of-([0-9]{5})\.gguf$ ]]; then
+        pre="${BASH_REMATCH[1]}"; of="${BASH_REMATCH[2]}"; n=$((10#$of))
+        for ((i = 1; i <= n; i++)); do printf '%s%05d-of-%s.gguf\n' "$pre" "$i" "$of"; done
+    else echo "$f"; fi
+}
+# File name for messages and labels: no folder, no part number.
+model_name() { local n="${1##*/}"; echo "${n/-00001-of-[0-9][0-9][0-9][0-9][0-9]/}"; }
 svc_state()    { [[ -f "$UNIT_FILE" ]] || { echo "not installed"; return; }; systemctl is-active "$SERVICE" 2>/dev/null || true; }
 lan_ip()       { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}' || true; }
 
@@ -626,8 +638,9 @@ lan_ip()       { ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) 
 # $4 = where the vision file runs: gpu, cpu or empty (no image reading).
 server_args() {
     local n="$1" host="$2" port="$3" vision="${4:-}"
-    printf '%s ' -m "$MODEL_PATH" --alias "$MODEL_ALIAS" -c "$CTX" --parallel 1 -ngl 999 --n-cpu-moe "$n" \
-         -fa on --cache-type-k q8_0 --cache-type-v q8_0 --jinja --reasoning-format auto \
+    printf '%s ' -m "$MODEL_PATH" --alias "$MODEL_ALIAS" -c "$CTX" --parallel 1 -ngl 999 --n-cpu-moe "$n"
+    [[ -n "${MODEL_OT:-}" ]] && printf '%s ' -ot "$MODEL_OT"
+    printf '%s ' -fa on --cache-type-k q8_0 --cache-type-v q8_0 --jinja --reasoning-format auto \
          --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.0 \
          --host "$host" --port "$port"
     if [[ "$vision" =~ ^(gpu|cpu)$ && -n "${MMPROJ_PATH:-}" ]]; then
@@ -707,10 +720,10 @@ step_storage() {
     mkdir -p "$MODEL_DIR"
     local free_gb
     free_gb=$(df -BG --output=avail "$MODEL_DIR" | tail -n1 | tr -dc '0-9')
-    if [[ ! -s "${MODEL_DIR}/${MODEL_FILE_NAME}" ]]; then
+    if [[ ! -s "${MODEL_DIR}/${MODEL_FILE_NAME##*/}" ]]; then
         (( free_gb >= MIN_FREE_GB )) || fail "${free_gb} GB free at ${MODEL_DIR}, the model needs ${MIN_FREE_GB} GB"
     fi
-    MODEL_PATH="${MODEL_DIR}/${MODEL_FILE_NAME}"
+    MODEL_PATH="${MODEL_DIR}/${MODEL_FILE_NAME##*/}"
 }
 
 # --- Step 3: llama.cpp -------------------------------------------------------
@@ -822,9 +835,19 @@ step_llama() {
 }
 
 # --- Step 4: model download --------------------------------------------------
-hf_file_size() { # size in bytes as published by Hugging Face, empty if unknown
-    curl -fsSL --max-time 30 "https://huggingface.co/api/models/${HF_REPO}/tree/main" \
-        | jq -r --arg f "$MODEL_FILE_NAME" '.[] | select(.path==$f) | (.lfs.size // .size) // empty' 2>/dev/null | head -1
+hf_tree() { # every file in a repo as "path|bytes", empty if offline
+    curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
+        | jq -r '.[] | select(.type=="file") | "\(.path)|\(.lfs.size // .size)"' 2>/dev/null || true
+}
+hf_model_size() { # hf_model_size repo file -> bytes of all its parts, empty if unknown
+    local tree p sz total=0
+    tree="$(hf_tree "$1")"; [[ -n "$tree" ]] || return 0
+    while IFS= read -r p; do
+        sz="$(awk -F'|' -v p="$p" '$1 == p { print $2; exit }' <<< "$tree")"
+        [[ -n "$sz" ]] || return 0
+        total=$(( total + sz ))
+    done < <(model_parts "$2")
+    echo "$total"
 }
 
 # Vision file of a repo as "path|size": BF16, else F16, else the smallest. Empty if none or offline.
@@ -867,29 +890,57 @@ step_mmproj() {
 }
 
 step_model() {
-    local url="https://huggingface.co/${HF_REPO}/resolve/main/${MODEL_FILE_NAME}" want have
-    want="$(hf_file_size || true)"
-    have=$(stat -c %s "$MODEL_PATH" 2>/dev/null || echo 0)
-    if [[ -n "$want" && "$have" == "$want" ]]; then
-        ok "Model present: ${MODEL_FILE_NAME} ($(( have / 1024 / 1024 / 1024 )) GB)"
+    local tree part dest want have total=0 missing=0 unsure=0 free parts=()
+    tree="$(hf_tree "$HF_REPO")"
+    mapfile -t parts < <(model_parts "$MODEL_FILE_NAME")
+    [[ -n "$tree" ]] || warn "Could not confirm the file size with Hugging Face (offline or API busy)."
+    for part in "${parts[@]}"; do
+        dest="$(dirname "$MODEL_PATH")/${part##*/}"
+        want="$(awk -F'|' -v p="$part" '$1 == p { print $2; exit }' <<< "$tree")"
+        have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
+        if [[ -z "$want" ]]; then
+            (( have > 0 )) && { unsure=1; total=$(( total + have )); continue; }
+            [[ -n "$tree" ]] && fail "${part} is not in ${HF_REPO} on Hugging Face."
+            fail "Download needs Hugging Face; check the VM's internet and run again."
+        fi
+        total=$(( total + want ))
+        [[ "$have" == "$want" ]] || missing=$(( missing + want - have ))
+    done
+    (( unsure )) && warn "A model file already exists; assuming it is complete."
+    if (( missing == 0 )); then
+        local note=""; (( ${#parts[@]} > 1 )) && note=", ${#parts[@]} parts"
+        ok "Model present: $(model_name "$MODEL_FILE_NAME")${note} ($(( total / 1024 / 1024 / 1024 )) GB)"
         return 0
     fi
-    if [[ -z "$want" ]]; then
-        warn "Could not confirm the file size with Hugging Face (offline or API busy)."
-        if (( have > 0 )); then warn "A model file already exists; assuming it is complete."; return 0; fi
-    fi
-    local gbs=$(( ${want:-22000000000} / 1000000000 ))
-    info "Downloading ${MODEL_FILE_NAME} (about ${gbs} GB)"
-    # -C - resumes a partial file; --retry survives flaky connections. No token needed (public repo).
-    curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
-        -o "$MODEL_PATH" "$url" || fail "Download failed. Re-run this step; it continues where it stopped."
-    have=$(stat -c %s "$MODEL_PATH")
-    if [[ -n "$want" && "$have" != "$want" ]]; then
-        rm -f "$MODEL_PATH"
-        fail "Download size does not match Hugging Face; removed. Run again."
-    fi
-    chmod 644 "$MODEL_PATH"
+    free=$(df -B1 --output=avail "$(dirname "$MODEL_PATH")" | tail -n1 | tr -dc '0-9')
+    local need=$(( missing / 10**9 + 1 )) gb=$(( ${free:-0} / 10**9 ))
+    (( ${free:-0} > missing )) || fail "Needs ${need} GB, ${gb} GB free at ${MODEL_PATH%/*}"
+    for part in "${parts[@]}"; do
+        dest="$(dirname "$MODEL_PATH")/${part##*/}"
+        want="$(awk -F'|' -v p="$part" '$1 == p { print $2; exit }' <<< "$tree")"
+        have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
+        [[ -z "$want" || "$have" == "$want" ]] && continue
+        info "Downloading ${part##*/} (about $(( want / 1000000000 )) GB)"
+        # -C - resumes a partial file; --retry survives flaky connections. No token needed (public repo).
+        curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
+            -o "$dest" "https://huggingface.co/${HF_REPO}/resolve/main/${part}" \
+            || fail "Download failed. Re-run this step; it continues where it stopped."
+        have=$(stat -c %s "$dest")
+        [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Download size does not match Hugging Face; removed. Run again."; }
+        chmod 644 "$dest"
+    done
     ok "Model downloaded and verified."
+}
+
+# Tensors to keep in RAM, as an -ot value. Per-layer token embeddings (Qwen4) are large and only
+# looked up, so the GPU memory goes to the layers instead. Empty when the model has none.
+model_ot() {
+    local part
+    while IFS= read -r part; do
+        grep -aqF per_layer_token_embd < <(head -c 268435456 "$(dirname "$MODEL_PATH")/${part##*/}" 2>/dev/null) \
+            && { echo "per_layer_token_embd=CPU"; return 0; }
+    done < <(model_parts "$MODEL_FILE_NAME")
+    return 0
 }
 
 # --- Step 5: GPU/RAM split ---------------------------------------------------
@@ -928,6 +979,8 @@ try_split() {
     pid=$!
     if wait_health "$TEST_PORT" "$pid" 400; then
         tps="$(measure_tps "$TEST_PORT")"
+        # A server that loaded but died on the first reply ran out of GPU memory: it does not fit.
+        kill -0 "$pid" 2>/dev/null || tps=""
         kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
         echo "$tps"
     else
@@ -946,15 +999,25 @@ step_tune() {
     systemctl stop "$SERVICE" 2>/dev/null || true
     info "Finding the fastest GPU/RAM split that fits (5-15 minutes)..."
     : > "$TUNE_LOG"
-    local n tps best_n="" best_tps=0 extra=0
+    local n m tps best_n="" best_tps=0 extra=0 no_fit=-1
     # First value that fits is usually fastest; two more tries guard against a
     # "fits but slow" result when llama.cpp quietly moved layers off the GPU.
     for n in 0 4 8 12 16 20 24 28 32 40 48; do
         printf '  trying --n-cpu-moe %-3s ... ' "$n"
         tps="$(try_split "$n")"
-        if [[ -z "$tps" ]]; then echo "does not fit"; continue; fi
+        if [[ -z "$tps" ]]; then echo "does not fit"; no_fit="$n"; continue; fi
         echo "fits, ~${tps} tokens/sec"
         if (( tps > best_tps )); then best_n="$n"; best_tps="$tps"; fi
+        # The first fit after a miss: step back one at a time to the lowest value that fits.
+        if (( extra == 0 )); then
+            for (( m = n - 1; m > no_fit; m-- )); do
+                printf '  trying --n-cpu-moe %-3s ... ' "$m"
+                tps="$(try_split "$m")"
+                if [[ -z "$tps" ]]; then echo "does not fit"; break; fi
+                echo "fits, ~${tps} tokens/sec"
+                if (( tps >= best_tps )); then best_n="$m"; best_tps="$tps"; fi
+            done
+        fi
         extra=$((extra + 1)); (( extra >= 3 )) && break
     done
     [[ -n "$best_n" ]] || fail "Fits no split; try LLM_QUANT=UD-Q3_K_XL (smaller). Log: ${TUNE_LOG}"
@@ -1061,6 +1124,7 @@ write_service() {
     set_env THINKING "$THINKING"
     set_env LAN_IP "$(lan_ip)"
     set_env MMPROJ_PATH "${MMPROJ_PATH:-}"
+    set_env MODEL_OT "${MODEL_OT:-}"
     set_env VISION "${VISION:-off}"
     apply_thinking_env
     load_env
@@ -1174,7 +1238,7 @@ action_install() {
     # A repair or model switch keeps the saved thinking setting unless LLM_THINKING is given.
     [[ -n "${LLM_THINKING:-}" ]] || THINKING="$(get_env THINKING)"; THINKING="${THINKING:-off}"
     info "Step 3/7  llama.cpp";            step_llama
-    info "Step 4/7  Model download";       step_model; step_mmproj
+    info "Step 4/7  Model download";       step_model; step_mmproj; MODEL_OT="$(model_ot)"
     info "Step 5/7  GPU/RAM split";        step_tune; step_vision
     info "Step 6/7  Service";              write_service
     info "Step 7/7  Test";                 run_test
@@ -1293,11 +1357,11 @@ action_new_key() {
 # retune, restart. Address, key and model name stay the same, so Hermes needs no change.
 switch_model() { # switch_model repo file label
     local repo="$1" file="$2" label="$3" size path
-    size="$(HF_REPO="$repo"; MODEL_FILE_NAME="$file"; hf_file_size || true)"
+    size="$(hf_model_size "$repo" "$file")"
     path="$(model_file_path "$repo" "$file")"
     echo ""
     info "${label}"
-    echo "       ${repo}/${file}${size:+, $(( size / 1000000000 )) GB}"
+    echo "       ${repo}/$(model_name "$file")${size:+, $(( size / 1000000000 )) GB}"
     [[ -s "$path" ]] && echo "       Already downloaded."
     echo "       Hermes keeps the same address and key. While it switches, Hermes replies with its fallback model."
     ask_yn "Switch to this model?" y || { info "Cancelled."; return 0; }
@@ -1323,16 +1387,19 @@ switch_model() { # switch_model repo file label
     fi
 }
 
-# Pick a .gguf from any public Hugging Face repo. Split and vision (mmproj) files are not listed;
-# install fetches the repo's vision file by itself.
+# Pick a .gguf from any public Hugging Face repo. A split model is listed once, by its first part, with the
+# size of all parts; vision (mmproj) files are not listed: install fetches the repo's vision file by itself.
 # Prints the GGUF files in a repo that fit this VM: "@@fit <gpu GB> <ram GB>", then "file|GB|rec" (rec marks
 # the largest file within GPU + 4 GB). Returns 2 for a bad or empty repo, 3 when nothing fits.
 fit_files() {
     local repo="$1" files vram ram rec="" name sz n=0
     [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 2
     files="$(curl -fsSL --max-time 30 "https://huggingface.co/api/models/${repo}/tree/main?recursive=true" \
-        | jq -r '.[] | select(.type=="file") | select(.path|test("\\.gguf$")) | select(.path|test("mmproj|-of-[0-9]+\\.gguf$")|not)
-                 | "\(.path)|\(.lfs.size // .size)"' 2>/dev/null | sort -t'|' -k2 -n || true)"
+        | jq -r '[.[] | select(.type=="file") | select(.path|test("\\.gguf$")) | select(.path|test("mmproj";"i")|not)
+                  | {p: .path, s: (.lfs.size // .size), g: (.path|sub("-[0-9]{5}-of-[0-9]{5}\\.gguf$";""))}]
+                 | group_by(.g)[] | (sort_by(.p) | .[0].p) as $f
+                 | select(($f|test("-[0-9]{5}-of-[0-9]{5}\\.gguf$")|not) or ($f|test("-00001-of-[0-9]{5}\\.gguf$")))
+                 | "\($f)|\(map(.s) | add)"' 2>/dev/null | sort -t'|' -k2 -n || true)"
     [[ -n "$files" ]] || return 2
     vram=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)
     vram=$(( ${vram:-0} / 1024 )); ram=$(free -g | awk '/^Mem:/ {print $2}')
@@ -1349,7 +1416,7 @@ fit_files() {
 
 # Model name from a GGUF file name, without the quantisation suffix: lower case, letters, digits, . and -.
 model_slug() {
-    local n="${1##*/}"; n="${n%.gguf}"; n="${n,,}"
+    local n="${1##*/}"; n="${n%.gguf}"; n="${n,,}"; n="${n%-[0-9][0-9][0-9][0-9][0-9]-of-[0-9][0-9][0-9][0-9][0-9]}"
     n="$(sed -E 's/[-_.](ud-)?(i?q[0-9]+(_[a-z0-9]+)*|bf16|f16|f32|mxfp4)$//' <<< "$n")"
     n="$(tr -c 'a-z0-9.\n-' '-' <<< "$n")"
     echo "${n:-local}"
@@ -1364,7 +1431,7 @@ custom_model() {
     out="$(fit_files "$repo")" || rc=$?
     case "$rc" in
         0) ;;
-        2) warn "No single-file GGUF in ${repo:-that repo}; check owner/name"; return 0 ;;
+        2) warn "No GGUF in ${repo:-that repo}; check owner/name"; return 0 ;;
         *) read -r _ vram ram <<< "$(head -n 1 <<< "$out")"
            warn "Nothing in ${repo} fits this VM (${vram} GB GPU + ${ram} GB RAM)"; return 0 ;;
     esac
@@ -1379,7 +1446,7 @@ custom_model() {
         Back) return 0 ;;
         *)  while IFS='|' read -r name gb rec; do [[ "${name##*/}" == "$CHOICE" ]] && break; done < <(tail -n +2 <<< "$out")
             untested_model_warning "$repo"
-            switch_model "$repo" "$name" "${repo##*/} (${CHOICE%.gguf})" || true ;;
+            switch_model "$repo" "$name" "${repo##*/} ($(model_name "${CHOICE%.gguf}"))" || true ;;
     esac
 }
 
@@ -1600,6 +1667,7 @@ case "${1:-}" in
     thinking)   action_thinking "${2:-}" ;;
     new-key)    action_new_key ;;
     retune)     load_env || fail "Not installed yet."
+                load_model_choice; MODEL_OT="$(model_ot)"
                 set_env TUNED_FOR ""; set_env VISION_FOR ""; step_tune; step_vision; write_service; run_test ;;
     uninstall)  action_uninstall ;;
     -h|--help)  usage ;;
