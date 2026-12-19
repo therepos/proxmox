@@ -674,6 +674,73 @@ cfg_drop_entry() {
     printf '%s\n' "$out" | pct exec "$ctid" -- bash -c 'cat > "$1"' _ "$f"
 }
 
+# Reasoning effort Hermes sends to <model>, its global setting, and whether this Hermes has per-model
+# settings: "<effort>|<global>|<1|0>"; "none" is thinking off, empty is nothing sent. Fails when unreadable.
+hermes_effort() {
+    local out
+    # shellcheck disable=SC2016
+    out="$(pct exec "$1" -- docker exec -i -u "$(hermes_uid "$1")" hermes sh -c \
+        'p=/opt/hermes/.venv/bin/python; [ -x "$p" ] || p=python3; exec "$p" - "$0"' "$2" 2>/dev/null <<'PY'
+import sys
+from hermes_cli.config import load_config
+from hermes_constants import parse_reasoning_effort
+cfg = load_config()
+g = parse_reasoning_effort((cfg.get("agent") or {}).get("reasoning_effort", ""))
+try:
+    from hermes_constants import resolve_reasoning_config
+    r, per = resolve_reasoning_config(cfg, sys.argv[1]), 1
+except ImportError:
+    r, per = g, 0
+name = lambda v: "" if v is None else "none" if v.get("enabled") is False else (v.get("effort") or "")
+print("%s|%s|%d" % (name(r), name(g), per))
+PY
+)" || return 1
+    out="$(tail -n 1 <<<"$out")"
+    [[ "$out" == *\|*\|[01] ]] || return 1
+    printf '%s\n' "$out"
+}
+
+# True when the local server takes reasoning effort $4 (one-token request, sent the way Hermes sends it).
+effort_ok() {
+    jq -n --arg m "$3" --arg e "$4" \
+        '{model: $m, max_tokens: 1, reasoning_effort: $e, messages: [{role: "user", content: "Hi"}]}' \
+        | curl -fsS --max-time 120 -o /dev/null -H "Authorization: Bearer $2" \
+            -H "Content-Type: application/json" "$1/chat/completions" -d @- 2>/dev/null
+}
+
+# Hermes sends its reasoning effort to the local model. Some models refuse some levels (Qwen4 takes
+# low and high, not medium), and then every reply fails. Picks the first level the model takes, for
+# this model only: none when thinking is off, else Hermes's own level, then low, then high.
+llm_effort() {
+    local ctid="$1" base="$2" key="$3" model="$4" think="$5" cur glob per e out tries=()
+    if ! out="$(hermes_effort "$ctid" "$model")"; then
+        warn "Could not read Hermes's reasoning effort; the test shows if it works"
+        return 0
+    fi
+    IFS='|' read -r cur glob per <<<"$out"
+    [[ "$think" == off && "$per" == 1 ]] && tries+=(none)
+    if [[ "$cur" == none && "$think" != off ]]; then tries+=("$glob"); else tries+=("$cur"); fi
+    tries+=(low high)
+    for e in "${tries[@]}"; do
+        [[ -z "$e" ]] && { [[ "$cur" == "" ]] && return 0; continue; }
+        effort_ok "$base" "$key" "$model" "$e" && break
+        e=""
+    done
+    [[ "$e" == "$cur" ]] && return 0
+    if [[ -z "$e" ]]; then
+        warn "${model} refuses Hermes's reasoning effort (${cur}); replies may fail"
+    elif [[ "$per" == 1 ]]; then
+        # Hermes matches dots and dashes alike, and a dot in the key would split it.
+        hx "$ctid" config set "agent.reasoning_overrides.${model//./-}" "$e" >/dev/null 2>&1 \
+            && ok "Reasoning effort for ${model}: ${e/none/off (thinking off)}" \
+            || warn "Could not set the reasoning effort for ${model}."
+    else
+        hx "$ctid" config set agent.reasoning_effort "$e" >/dev/null 2>&1 \
+            && ok "Reasoning effort: ${e} (${model} refuses ${cur}); applies to every model" \
+            || warn "Could not set the reasoning effort."
+    fi
+}
+
 # Runs a quick setup-llama.sh command in the VM and prints its output; keeps its exit code.
 llm_vm_cmd() {
     local id="$1"; shift
@@ -711,16 +778,23 @@ local_model_menu() {
     done
 }
 
-# Thinking: the model reasons before it answers (smarter, slower replies); setup-llama.sh restarts the server.
+# Thinking: the model reasons before it answers (smarter, slower replies); setup-llama.sh restarts the server,
+# then Hermes's reasoning effort for the model follows (llm_effort).
 llm_thinking() {
-    local id="$1" c
+    local id="$1" c want=on base key i
     if [[ "$2" == on ]]; then
         read -rp "  Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy] ]] || return 0
-        llm_vm_cmd "$id" thinking off || warn "Could not turn thinking off in VM ${id}."
-    else
-        llm_vm_cmd "$id" thinking on || warn "Could not turn thinking on in VM ${id}."
+        want=off
     fi
+    llm_vm_cmd "$id" thinking "$want" || { warn "Could not turn thinking ${want} in VM ${id}."; return 0; }
+    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || return 0
+    key="$(llm_val LLAMA_API_KEY)"; base="http://$(llm_val LAN_IP):$(llm_val PORT)"
+    for (( i = 0; i < 90; i++ )); do
+        curl -fsS --max-time 3 "${base}/health" >/dev/null 2>&1 && break
+        sleep 2
+    done
+    llm_effort "$EXISTING_CTID" "${base}/v1" "$key" "$(llm_val MODEL_ALIAS)" "$want"
 }
 
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
@@ -755,7 +829,7 @@ llm_switch() {
             case "$rc" in
                 0) ;;
                 3) warn "Nothing in ${repo} fits VM ${id} (${vram} GB GPU + ${ram} GB RAM)"; return 0 ;;
-                *) warn "No single-file GGUF models in ${repo} (or private / misspelt)"; return 0 ;;
+                *) warn "No GGUF models in ${repo} (or private / misspelt)"; return 0 ;;
             esac
             opts=()
             while IFS='|' read -r file gb rec; do
@@ -772,7 +846,8 @@ llm_switch() {
                 warn "This is not a Qwen model, so the reply settings may not suit it."
                 echo "       Hermes needs working tool calls; the test at the end shows whether they work."
             fi
-            label="${repo##*/} (${CHOICE%.gguf})"; args="switch ${repo} ${file}" ;;
+            label="${CHOICE%.gguf}"; label="${repo##*/} (${label/-00001-of-[0-9][0-9][0-9][0-9][0-9]/})"
+            args="switch ${repo} ${file}" ;;
         *)
             while IFS='|' read -r name label state; do [[ "$name" == "$CHOICE" ]] && break; done <<<"$list"
             [[ "$state" == running ]] && { info "Already running ${label}."; return 0; }
@@ -865,6 +940,7 @@ llm_point_hermes() {
             || fail "Could not add the ${pname} provider to Hermes. See Logs, then retry."
     fi
     ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
+    llm_effort "$ctid" "$base" "$key" "$model" "$(llm_val THINKING)"
     # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
     case "$(llm_val VISION)" in
         gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \

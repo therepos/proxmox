@@ -49,7 +49,9 @@ Hermes Agent
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
    and a fallback model Hermes switches to when the main one fails. Local model > Thinking turns the local
-   model's thinking on (smarter, slower replies) or off (faster); Repair and Switch model keep it.
+   model's thinking on (smarter, slower replies) or off (faster); Repair and Switch model keep it. When the
+   local model refuses Hermes's reasoning effort (Qwen4 takes low and high, not medium), Local model sets one
+   it takes for that model only.
 3. **Dashboard:** a web page on your home network, `http://<host-ip>:9119`, with logs, skills, memory and
    settings, behind the username and password you choose. Update moves older installs to the new Hermes
    Webapp at the same address and login.
