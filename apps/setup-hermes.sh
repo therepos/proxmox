@@ -168,8 +168,10 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> named <name>: < for Back and > for More (picked by Left/Esc and Right), else its key
-_menu_glyph() { case "$2" in Back) printf '<' ;; More) printf '>' ;; *) printf '%s' "${_MENU_KEYS:$1-1:1}" ;; esac; }
+# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (picked by Left/Esc and Right); the
+# other rows are keyed 1, 2, 3 ... skipping them
+_MENU_GL=()
+_menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
@@ -227,14 +229,14 @@ _menu_draw() {
   local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
-  (( p )) && { o="${!p}"; pk=" [$(_menu_glyph "$p" "${o%%|*}")]"; }
+  (( p )) && pk=" [$(_menu_glyph "$p")]"
   cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
     lead="  "; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
-    printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i" "$name")" "$kc")" "$nc"
+    printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
       if [[ "$desc" == "[on]"* ]]; then printf '%-*s%s  %s[on]%s%s' "$w" "$name" "$_C0" "$_CK" "$_CD" "${desc:4}"
       else printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; fi
@@ -250,7 +252,8 @@ _menu_draw() {
 # while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
-  local o i=0 w=0 n=$# m=$# k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
+  local o i=0 w=0 n=$# m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
+  _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
@@ -258,7 +261,7 @@ menu() {
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
-    [[ "$o" == Back || "$o" == More ]] && m=$((m - 1))
+    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
@@ -268,8 +271,9 @@ menu() {
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
   # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
   (( cur || ! dflt )) || cur=1
-  # The range leaves out Back and More (last rows, shown as < and >)
-  if (( m <= 9 )); then range="0-$m"
+  # The range leaves out Back and More (shown as < and >)
+  if (( m == 0 )); then range="0"
+  elif (( m <= 9 )); then range="0-$m"
   elif (( m == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:m-1:1}"; fi
   _menu_echo_off
@@ -302,12 +306,8 @@ menu() {
             _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; printf '\033[?25h'; } >/dev/tty
         else echo ""; _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"; fi ;;
       *)
-        k="${k,,}"; o="${keys%%"$k"*}"
-        if [[ "$o" != "$keys" ]] && (( ${#o} < n )); then
-          pick=$(( ${#o} + 1 ))
-          # Back and More have no key on screen, so their hidden key does nothing
-          o="${!pick}"; o="${o%%|*}"; if [[ "$o" == Back || "$o" == More ]]; then pick=0; else _MENU_VIA=key; fi
-        fi ;;
+        k="${k,,}"
+        [[ "$k" == [0-9a-z] ]] && for (( i = 1; i <= n; i++ )); do [[ "${_MENU_GL[i]}" == "$k" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
     esac
   done
   if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
@@ -318,7 +318,7 @@ menu() {
     CHOICE="__RANGE__"; _MENU_BACK=1; return 0
   fi
   unset '_MENU_ANCHOR[$key]'
-  o="${!pick}"; _menu_glyph "$pick" "${o%%|*}"; echo
+  _menu_glyph "$pick"; echo
   _menu_drain; _menu_echo_on
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
