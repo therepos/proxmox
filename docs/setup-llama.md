@@ -7,9 +7,12 @@ the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/
 2. **`presets`:** prints the list of tested models, recommended first, and which one is running or downloaded.
 3. **`fits <repo>`:** lists the model files in a Hugging Face repository that fit this VM's GPU and memory.
 4. **`switch <name>`:** switches to a tested model by name, or `switch <repo> <file>` to any model file, with
-   no questions. If the switch fails, the previous model runs again.
-5. **Hermes:** the Hermes installer on the Proxmox host runs these four commands for you.
-6. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and
+   no questions. If the switch fails, the previous model runs again. Any other model switched to before is
+   remembered, so `presets` lists it and `switch` takes its name.
+5. **`remote on|off`:** lets Hermes list the models and switch them from chat (`/llm`), through a small service
+   on port 8081 that takes the same API key.
+6. **Hermes:** the Hermes installer on the Proxmox host runs these commands for you.
+7. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and
    `uninstall` do the same as the menu options. `retune` searches for the GPU/RAM split again.
 
 ## Setup
@@ -73,15 +76,22 @@ VM
 ├── /opt/llama
 │   ├── current
 │   ├── releases
-│   └── src
-├── /etc/llama/env
-├── /etc/systemd/system/llama.service
+│   ├── src
+│   └── llama-remote.py
+├── /etc/llama
+│   ├── env
+│   └── models
+├── /etc/systemd/system
+│   ├── llama.service
+│   └── llama-remote.service
 ├── /etc/webmin/custom
 ├── /var/log/llama-setup-tune.log
 ├── /var/log/setup-llama.log
 └── /mnt/sec
     ├── models
-    └── apps/llama/env
+    └── apps/llama
+        ├── env
+        └── models
 ```
 
 1. **`/opt/llama`:** the llama.cpp program. Without the host's drive, the model goes in `/opt/llama/models`
@@ -89,19 +99,25 @@ VM
 2. **`current`:** points to the llama.cpp version in use.
 3. **`releases`:** the two newest prebuilt llama.cpp versions. Older ones are deleted on each update.
 4. **`src`:** only when no prebuilt version suits the NVIDIA driver and llama.cpp was built from source.
-5. **`/etc/llama/env`:** all settings: the API key, port, model, context size, GPU/RAM split, speed, thinking
-   and image reading. Private file (mode 600).
-6. **`llama.service`:** the service `llama` that runs the model on port 8080. It starts with the VM and restarts
+5. **`llama-remote.py`:** only with `remote on`: lists the models and starts a switch when Hermes asks, after
+   checking the API key. It switches only to a model `presets` lists. Install and Repair keep it up to date.
+6. **`env`:** all settings: the API key, port, model, context size, GPU/RAM split, speed, thinking and image
+   reading. Private file (mode 600).
+7. **`models` (in `/etc/llama`):** the models other than the tested ones that this VM switched to, so they can
+   be picked again by name.
+8. **`llama.service`:** the service `llama` that runs the model on port 8080. It starts with the VM and restarts
    when it fails. It runs as the user who ran sudo, else root.
-7. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
-   in the VM.
-8. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
-9. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
-10. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
+9. **`llama-remote.service`:** only with `remote on`: runs `llama-remote.py` on port 8081 as root, so it can
+   start a switch.
+10. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
+    in the VM.
+11. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
+12. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
+13. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
     rebuild.
-11. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
+14. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
     its own image-reading file when it has one. Large, and can
     be downloaded again; delete one with Model > Delete a model.
-12. **`apps/llama/env`:** a copy of `/etc/llama/env`, updated on every change. A rebuilt VM gets the same API key
-    and settings back, so Hermes keeps working. Private file (mode 600), but anyone with access to the shared
+15. **`apps/llama`:** copies of `/etc/llama/env` and `/etc/llama/models`, updated on every change. A rebuilt VM
+    gets the same API key, settings and remembered models back, so Hermes keeps working. Private file (mode 600), but anyone with access to the shared
     drive can read it.

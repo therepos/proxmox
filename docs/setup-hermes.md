@@ -14,6 +14,7 @@ Hermes Agent
 │   ├── Local model
 │   │   ├── Switch model
 │   │   ├── Thinking
+│   │   ├── Telegram switching
 │   │   └── Repair
 │   └── Fallback model
 ├── Telegram
@@ -51,7 +52,8 @@ Hermes Agent
    and a fallback model Hermes switches to when the main one fails. Local model > Thinking turns the local
    model's thinking on (smarter, slower replies) or off (faster); Repair and Switch model keep it. When the
    local model refuses Hermes's reasoning effort (Qwen4 takes low and high, not medium), Local model sets one
-   it takes for that model only.
+   it takes for that model only. Local model > Telegram switching adds the `/llm` command, which switches the
+   local model from a chat (see Commands below); turning it off removes the command.
 3. **Dashboard:** a web page on your home network, `http://<host-ip>:9119`, with logs, skills, memory and
    settings, behind the username and password you choose. Update moves older installs to the new Hermes
    Webapp at the same address and login.
@@ -95,6 +97,7 @@ proxmox
                 │   ├── hermes-time
                 │   ├── hermes-tasks
                 │   ├── hermes-help
+                │   ├── hermes-models
                 │   └── hermes-github
                 ├── google_accounts
                 ├── secrets
@@ -116,7 +119,7 @@ proxmox
 8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
    menu run them.
 9. **`plugins`:** extra features added to Hermes, such as the `/gtasks`, `/gcontacts` and `/menu` commands.
-10. **`bin`:** command-line tools Hermes can run, including the five below.
+10. **`bin`:** command-line tools Hermes can run, including the six below.
 11. **`hermes-google`:** reads and sorts Gmail by rules you approved, manages your Google Calendar with a
     preview before every change, connects Gmail and Contacts for extra accounts such as a family member's,
     answers `/gcontacts`, and adds the skills that tell Hermes how to use it.
@@ -126,21 +129,27 @@ proxmox
     a preview first.
 14. **`hermes-help`:** builds the help that `/gtasks` and `/gcontacts` show when sent on their own, so every
     command lists its actions in the same layout, and adds `/menu`.
-15. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
+15. **`hermes-models`:** answers `/llm`: lists the local models, asks the GPU VM to switch, and once the
+    switch ends points Hermes at the new model, with a reasoning effort it takes. Only with Telegram switching on.
+16. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
-16. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
+17. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
     these files by hand.
-17. **`secrets`:** saved sign-ins for Google, Outlook, the GitHub bot and the AI model provider, such as
+18. **`secrets`:** saved sign-ins for Google, Outlook, the GitHub bot and the AI model provider, such as
     `google_*.json` and `auth.json`. Don't edit these files by hand.
-18. **`state.db`:** chat history and Hermes' current state. If it is lost, Hermes starts a new, empty one.
-19. **`logs`:** Hermes' log files, safe to delete. They are not backed up.
-20. **`cache`:** temporary files, safe to delete. They are not backed up.
+19. **`state.db`:** chat history and Hermes' current state. If it is lost, Hermes starts a new, empty one.
+20. **`logs`:** Hermes' log files, safe to delete. They are not backed up.
+21. **`cache`:** temporary files, safe to delete. They are not backed up.
 
 ## Commands
 
 ```
 Telegram
 ├── /menu
+├── /llm
+│   ├── list
+│   ├── use <model>
+│   └── status
 ├── /gtasks
 │   ├── add <item>
 │   ├── list
@@ -165,12 +174,16 @@ Telegram
    on its own (`/gtasks`, `/gcontacts`) to see how to use it.
 2. **`/menu`:** lists the commands and skills this setup adds, then the skills Hermes made for itself. Hermes'
    own commands and skills are in `/help`.
-3. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
-4. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
+3. **`/llm`:** the local model on your GPU VM, only with Models > Local model > Telegram switching on. `list`
+   shows the models and which one runs. `use` alone shows them as buttons; `use 2` or `use qwen4` switches. Your
+   fallback model answers while it switches, and Hermes messages you when the new model is ready. `status` shows
+   how far a switch has got.
+4. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
+5. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.
-5. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
+6. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
-6. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
+7. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
    `from primary` or `from secondary`.
-7. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
+8. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
    `/gcontacts ok`, `/gcontacts no`, or the number of the person you mean (`/gcontacts 2`).

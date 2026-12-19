@@ -22,7 +22,7 @@ proxmox
 2. **`workflows`:** on every change, GitHub checks the scripts, rebuilds the script page and deletes merged
    branches.
 3. **`apps`:** the scripts. `setup-*` installs an app and `report-*` prints a report; you run these. The
-   others (`pve-*`, `vm-*`, `hermes-*`) are supporting scripts that a setup script runs for you.
+   others (`pve-*`, `vm-*`, `hermes-*`, `llama-*`) are supporting scripts that a setup script runs for you.
 4. **`docs`:** one readme per setup script.
 5. **`sync-blocks.sh`:** keeps the code that several scripts share identical. See Shared blocks below.
 6. **`lint.sh`:** checks every script against `AGENTS.md` and fixes what is safe to fix.
