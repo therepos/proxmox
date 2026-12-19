@@ -387,14 +387,19 @@ reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
 rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision` from the env), `POST /switch {"model": name}`
-(202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists). It starts the switch exactly
+(202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists), `GET /fits?repo=` (`setup-llama.sh fits`
+as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). It starts the switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.
 `apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/llm` and finds the service from `providers.local.base_url`
 (port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,
 model, context, image mode only while `local` is the main provider, and the reasoning effort the model takes, as
 `llm_effort`) through `hermes config set` with no restart (the gateway reads config.yaml each turn), then messages the
 chat with `hermes send`. `setup-llama.sh` remembers every non-preset model it switched to in `/etc/llama/models`
-(`model_slug|repo|file|label`), so `presets` lists it and `switch <slug>` takes it.
+(`model_slug|repo|file|label`), so `presets` lists it and `switch <slug>` takes it. It saves each model's split, speed and
+image setting in `/etc/llama/tuning` (`file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for`), reused on a switch back; a
+pinned split (`split <n>`, Settings > GPU/RAM split, or `SPLIT_SEEDS`, Qwen4 at 11) is never retuned, only checked to fit.
+The tuner judges each split on the middle of three readings; when nothing loads because llama.cpp does not know the
+model type, it updates llama.cpp once and retries, then fails with that reason.
 
 `setup-gitlab.sh` keeps its settings in the compose file it writes (`<data>/compose/docker-compose.yml`); every change
 rewrites that file. The registry, SSH and the CI runner always use the VM's LAN address. Settings > Domain moves only
