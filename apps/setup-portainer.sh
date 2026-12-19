@@ -707,12 +707,13 @@ run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it 
   local src="$1" sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
   if [[ "$src" == /* ]]; then mkdir -p "$src"; chmod 700 "$src"; fi
   docker rm -f "${NAME}" >/dev/null 2>&1 || true
-  local -a bind=()
+  local -a bind=() sec=()
   [[ -n "${HOST_BIND}" ]] && bind=(-v "${HOST_BIND}:/mnt/sec/apps")
+  # Inside a Proxmox LXC, runc's Nov 2025 fix fails under AppArmor; a VM keeps the defaults.
+  [[ "$(systemd-detect-virt --container 2>/dev/null)" == lxc ]] && sec=(--security-opt apparmor=unconfined)
   docker run -d --name "${NAME}" \
     --pull=always --restart=always \
-    --security-opt apparmor=unconfined \
-    --security-opt seccomp=unconfined \
+    "${sec[@]}" \
     -p ${PORT_HTTPS}:${PORT_HTTPS} \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v "${src}:/data" \
