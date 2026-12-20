@@ -1,0 +1,1074 @@
+#!/usr/bin/env bash
+# bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-immich.sh?$(date +%s))
+# Name: Immich
+# Purpose: Immich photo library that shares the GPU with the local model, on the Docker VM
+# =============================================================================
+# Usage:
+#   setup-immich.sh            menu
+#   setup-immich.sh install    install, or start an existing install again
+#   setup-immich.sh status     run the checks
+#   setup-immich.sh update     newest Immich, data and settings kept
+#
+# Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-immich.sh"
+
+# >>> admonition
+if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
+  _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+else
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+fi
+ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
+info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+_RULE='================================================='
+_banner() { printf '\n%s%s%s\n%s  %s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$_C0" "$_CB" "$_RULE" "$_C0"; }
+# With the menu block, a banner after a result first waits for Menu/Exit, then starts a clean screen.
+banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# Status line: value red when missing/failed, yellow while starting, green when OK.
+row() {
+  local c=''
+  case "${2,,}" in
+    not|*"not "*|*not-*|*missing*|*fail*|*error*|*inactive*|*disconnected*) c="$_CE" ;;
+    *activating*|*reconnecting*|*starting*) c="$_CW" ;;
+    *installed*|*active*|*connected*|*"logged in"*|*running*|*enabled*|*mounted*|*loaded*) c="$_CK" ;;
+  esac
+  printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
+}
+# <<< admonition
+
+# >>> menu
+declare -gA _MENU_LAST=() _MENU_ANCHOR=()
+_MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
+_MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
+# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
+_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
+# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
+# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
+[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
+unset MENU_ROW MENU_FROM
+# 0: leave the script, and the caller too when it started this one from a menu
+_menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
+# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
+menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
+# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+menu_sub() {
+  case "$1" in
+    20) menu_back ;;
+    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
+    22) _menu_quit ;;
+    *)  return 1 ;;
+  esac
+}
+# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
+if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
+_menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
+# On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
+# lets tee catch up before the screen is cleared or the cursor is read.
+_menu_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_menu_clear() { _menu_tty || return 0; [[ -t 1 ]] || sleep 0.2; printf '\033[H\033[2J' >/dev/tty; }
+# Cursor row into _ROW (empty when the terminal does not answer)
+_menu_row() {
+  local _a _b; _ROW=""
+  _menu_tty || return 0
+  [[ -t 1 ]] || sleep 0.2
+  printf '\033[6n' >/dev/tty
+  # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
+  IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
+}
+# Echo stays off while a menu waits, so keys pressed during a redraw do not print (^[[B).
+# Ctrl+C only sets a flag: read restores its own terminal state first, then _menu_echo_on exits.
+_menu_echo_off() {
+  (( _MENU_RAW )) && return 0
+  _MENU_RAW=1; _MENU_SIG=0; _MENU_INT="$(trap -p INT)"; _MENU_STTY="$(stty -g </dev/tty 2>/dev/null || true)"
+  if [[ -n "$_MENU_STTY" ]]; then stty -echo </dev/tty 2>/dev/null || true; fi
+  trap '_MENU_SIG=1' INT
+}
+_menu_echo_on() {
+  (( _MENU_RAW )) || return 0
+  _MENU_RAW=0
+  if _menu_tty; then printf '\033[?25h' >/dev/tty; fi
+  if [[ -n "$_MENU_STTY" ]]; then stty "$_MENU_STTY" </dev/tty 2>/dev/null || true; fi
+  if [[ -n "$_MENU_INT" ]]; then eval "$_MENU_INT"; else trap - INT; fi
+  if (( _MENU_SIG )); then printf '\n'; exit 130; fi
+  return 0
+}
+# One keypress into the named variable: "" for Enter, UP/DOWN/LEFT/RIGHT for the arrows, SUP/SDOWN with
+# Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
+_menu_read() {
+  local -n _k="$1"; local _r _s
+  local _rc
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  while true; do
+    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    _rc=$?
+    (( ! _MENU_SIG )) || _menu_echo_on
+    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+  done
+  [[ "$_k" == $'\033' ]] || return 0
+  _k=ESC
+  IFS= read -rsn1 -t 0.05 _s </dev/tty || return 0
+  [[ "$_s" == "[" || "$_s" == O ]] || return 0
+  _k=KEY
+  # Read to the sequence's final byte only, so a held arrow key moves once per repeat
+  while IFS= read -rsn1 -t 0.05 _r </dev/tty; do _s+="$_r"; [[ "$_s" == O? || "$_r" == [@-~] ]] && break; done
+  case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
+    "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
+}
+# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
+# other rows are keyed 1, 2, 3 ... skipping them
+_MENU_GL=(); _MENU_HASBACK=0
+_menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
+# Drop an Enter typed out of habit so it does not reach the next prompt
+_menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
+_menu_footer() {
+  local k
+  (( ! _MENU_HOME )) || return 0
+  _menu_echo_off
+  # Keys pressed while the result was coming would skip it
+  while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
+  printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
+  printf '  %s %sMenu%s   %s %sExit%s\n\n' "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
+  while true; do
+    _menu_read k
+    case "$k" in
+      0) echo 0; _menu_echo_on; _menu_quit ;;
+      1|""|LEFT|"<") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
+      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
+    esac
+  done
+}
+# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
+# came after it, so a screen never shows two titles; later banners in an action are headings.
+_menu_banner() {
+  local printed=1 first="$_MENU_FIRST"
+  _MENU_FIRST=0
+  if (( _MENU_PENDING )); then
+    _menu_row
+    [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
+    if [[ "$1" == "$_MENU_FROM" ]]; then
+      (( printed )) && _menu_footer
+      _MENU_PENDING=0; _menu_clear
+    elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
+      printed=0; _menu_clear
+    fi
+  elif (( _MENU_BACK )); then
+    _MENU_BACK=0; _menu_clear
+  fi
+  _banner "$1"
+  _MENU_TITLE="$1"
+  if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
+  return 0
+}
+# The row Enter picks into _MENU_ENT: the highlighted row, or MENU_DEFAULT's when that is set and the
+# highlight is on a checklist item ("name|[on]…") or nowhere. _menu_enter <highlighted> <default> <option>...
+_menu_enter() {
+  local c="$1" d="$2" o; shift 2
+  _MENU_ENT=$c
+  (( d )) || return 0
+  if (( c )); then o="${!c}"; [[ "$o" == *"|[on]"* || "$o" == *"|[off]"* ]] || return 0; fi
+  _MENU_ENT=$d
+}
+# Option rows down to the prompt: _menu_draw <highlighted row> <range anchor> <row Enter picks> <name width>
+# <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
+# _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
+_menu_draw() {
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  shift 6
+  lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
+  (( p )) && pk=" [$(_menu_glyph "$p")]"
+  cols="$(stty size </dev/tty 2>/dev/null || true)"; cols="${cols#* }"; [[ "$cols" =~ ^[0-9]+$ ]] || cols=0
+  _MENU_LINES=0
+  for o in "$@"; do
+    i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    lead="  "; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
+    printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
+    if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
+      if [[ "$desc" == "[on]"* ]]; then printf '%-*s%s  %s[on]%s%s' "$w" "$name" "$_C0" "$_CK" "$_CD" "${desc:4}"
+      else printf '%-*s%s  %s%s' "$w" "$name" "$_C0" "$_CD" "$desc"; fi
+    else printf '%s' "$name"; fi
+    printf '%s%s\n' "$_C0" "$eol"
+    v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
+    _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
+  done
+  printf '  %s %sExit%s' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  if (( _MENU_HASBACK )); then printf '   %s %sMain menu%s' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"; fi
+  printf '%s\n%s\n' "$eol" "$eol"
+  printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
+}
+# MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
+# while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
+# _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
+menu() {
+  local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" _mr=() _mm=() _mb=()
+  # More and Back always come last, More above Back, whatever order the caller gives
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
+  n=$#; _MENU_HASBACK=${#_mb[@]}
+  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
+  if (( _MENU_HOME )); then
+    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
+      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
+    fi
+    _MENU_HOME=0; _MENU_HOPS=0
+  fi
+  _MENU_GL=()
+  local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
+  last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
+  { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
+  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  _MENU_PENDING=0; _MENU_BACK=0
+  for o in "$@"; do
+    i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
+    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
+    [[ -n "$last" && "$o" == "$last" ]] && cur=$i
+    [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
+    [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
+  done
+  MENU_DEFAULT=""; MENU_MULTI=""
+  # A range picked last time stays highlighted when the caller shows the menu again
+  [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
+  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=1
+  # The range leaves out Back and More (shown as < and >)
+  if (( m == 0 )); then range="0"
+  elif (( m <= 9 )); then range="0-$m"
+  elif (( m == 10 )); then range="0-9, a"
+  else range="0-9, a-${keys:m-1:1}"; fi
+  _menu_echo_off
+  echo ""
+  _menu_enter "$cur" "$dflt" "$@"
+  _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"
+  while (( ! pick )); do
+    _menu_read k
+    # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
+    [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
+    case "$k" in
+      "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
+      " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
+      0)   echo 0; _menu_echo_on; _menu_quit ;;
+      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+        o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
+        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
+      KEY) ;;
+      UP|DOWN|SUP|SDOWN)
+        if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
+        o=$anc
+        if [[ "$k" == S* ]]; then (( anc || i == cur )) || anc=$cur; else anc=0; fi
+        (( i != cur || anc != o )) || continue
+        cur=$i; (( anc != cur )) || anc=0
+        # In place on the terminal (not into a log); otherwise the rows again below
+        _menu_enter "$cur" "$dflt" "$@"
+        if _menu_tty; then
+          # Cursor hidden while it moves up, or some terminals leave a block where it passed
+          { printf '\033[?25l\r\033[%dA' $(( _MENU_LINES + 2 ))
+            _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; printf '\033[?25h'; } >/dev/tty
+        else echo ""; _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"; fi ;;
+      *)
+        k="${k,,}"
+        [[ "$k" == [0-9a-z] ]] && for (( i = 1; i <= n; i++ )); do [[ "${_MENU_GL[i]}" == "$k" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
+    esac
+  done
+  if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
+    echo ""; _menu_drain; _menu_echo_on
+    MENU_RANGE=()
+    for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
+    o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
+    CHOICE="__RANGE__"; _MENU_BACK=1; return 0
+  fi
+  unset '_MENU_ANCHOR[$key]'
+  _menu_glyph "$pick"; echo
+  _menu_drain; _menu_echo_on
+  CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
+  if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
+  _MENU_LAST[$key]="$CHOICE"
+  _MENU_FROM="$title"; _MENU_PENDING=1; _MENU_FIRST=1
+  _menu_clear
+  _MENU_TITLE="${title:+$title > }$CHOICE"
+  _banner "$_MENU_TITLE"
+  _menu_row; _MENU_ROW="$_ROW"
+  return 0
+}
+# menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
+# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+menu_per(){
+  local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  s=$(( s - 10 - ${1:-0} ))
+  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  echo "$s"
+}
+# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
+# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+choose_long(){
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
+  _cn=$(menu_per 2)
+  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  while true; do
+    _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
+    menu_back; banner "$_ct"
+    if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
+    menu "${_co[@]}" "Back"
+    case "$CHOICE" in
+      "More") _cp=$((_cp + 1)) ;;
+      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      *)      return 0 ;;
+    esac
+  done
+}
+# <<< menu
+
+# >>> shortcut
+SHORTCUT_RC="${HOME:-/root}/.bashrc"
+shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
+shortcut_line() {
+  # shellcheck disable=SC2016  # expanded when the shortcut runs
+  printf '%s() { bash <(wget -qLO- %s?$(date +%%s)) "$@"; }' "$(shortcut_name)" "$SCRIPT_URL"
+}
+shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
+shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_toggle() {
+  local was=0; shortcut_on && was=1
+  [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
+  if (( was )); then ok "Shortcut removed."; return 0; fi
+  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  ok "Shortcut added. In a new shell, type: $(shortcut_name)"
+}
+# A shortcut of the older bash -c form moves to the current one.
+if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+fi
+# <<< shortcut
+
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_step_line() {
+  local f=$'|/-\\' bar='' left='' fill=0 width=30
+  if (( STEP_TOTAL > 0 )); then
+    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
+    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
+    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
+    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
+      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  else
+    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  fi
+}
+step() {
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  _step_tty && live=1
+  if (( live )); then
+    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
+    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    info "$label"
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    fr=$(( fr + 1 )); sleep 0.25
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  if (( rc == 0 )); then
+    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
+
+# >>> root
+if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
+  [[ -n "${SCRIPT_URL:-}" ]] || fail "Run as root."
+  command -v sudo >/dev/null 2>&1 || fail "Run as root (sudo is not installed)."
+  # shellcheck disable=SC2016  # expanded by the root shell
+  exec sudo bash -c 'src=$(wget -qLO- "$0?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not download $0" >&2; exit 1; }; bash <(printf "%s" "$src") "$@"' "$SCRIPT_URL" "$@"
+fi
+# <<< root
+if [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; then
+    fail "Run this on the Docker VM, not the Proxmox host."
+fi
+
+# --- Settings ----------------------------------------------------------------
+STACK_URL="https://github.com/therepos/immich-mod/raw/main/docker-compose.yml"
+DOCKER_SETUP_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh"
+BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
+DEF_DATA="${IMMICH_DATA_DIR:-/mnt/sec/apps/immich}"
+DEF_PHOTOS="/mnt/sec/media/photos"
+DEF_PORT=3402
+DEF_STATUS_PORT=3403
+DEF_BATCH=50
+PAUSE_UNIT="llama.service"
+PW_FILE="/etc/immich/admin.pw"
+LOG="/var/log/setup-immich.log"
+CONTAINERS=(immich immich-mod immich-ml immich-ml-gpu immich-redis immich-db)
+TOKEN=""; USER_ID=""
+
+have_tty() { { true </dev/tty; } 2>/dev/null; }
+has_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+
+# The install's folders. A running install is found from its own containers, so a
+# data folder chosen at install time is found again without IMMICH_DATA_DIR.
+locate() {
+    local f=""
+    has_docker && f=$(docker inspect immich \
+        --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' 2>/dev/null || true)
+    if [[ "$f" == */compose/docker-compose.yml && -f "$f" ]]; then
+        DATA_DIR="${f%/compose/docker-compose.yml}"
+    else
+        DATA_DIR="$DEF_DATA"
+    fi
+    set_paths
+}
+set_paths() {
+    COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
+    ENV_FILE="${DATA_DIR}/compose/.env"
+    NO_PHOTOS="${DATA_DIR}/no-photos"   # empty folder mounted when no photo folder is chosen
+}
+installed() { [[ -f "$COMPOSE_FILE" && -f "$ENV_FILE" ]]; }
+dc() { docker compose -p immich --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
+
+# Settings live in the compose .env (mode 600), one KEY='value' per line.
+env_get() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$ENV_FILE" 2>/dev/null | tail -n 1 || true; }
+env_set() {  # env_set KEY VALUE; an empty value removes the key
+    local tmp
+    mkdir -p "$(dirname "$ENV_FILE")"
+    touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+    tmp=$(mktemp)
+    grep -v "^$1=" "$ENV_FILE" >"$tmp" || true
+    [[ -n "$2" ]] && printf "%s='%s'\n" "$1" "$2" >>"$tmp"
+    cat "$tmp" >"$ENV_FILE"; rm -f "$tmp"
+}
+
+lan_ip() { local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true); printf '%s' "${ip:-localhost}"; }
+port()   { local p; p=$(env_get IMMICH_PORT); printf '%s' "${p:-$DEF_PORT}"; }
+status_port() { local p; p=$(env_get STATUS_PORT); printf '%s' "${p:-$DEF_STATUS_PORT}"; }
+web_url() { printf 'http://%s:%s' "$(lan_ip)" "$(port)"; }
+status_url() { printf 'http://%s:%s' "$(lan_ip)" "$(status_port)"; }
+batch()  { local b; b=$(env_get BATCH_SIZE); printf '%s' "${b:-$DEF_BATCH}"; }
+host_tz() {
+    local tz
+    tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)
+    printf '%s' "${tz:-Asia/Singapore}"
+}
+photos() { local p; p=$(env_get PHOTOS_DIR); [[ "$p" == "$NO_PHOTOS" ]] && p=""; printf '%s' "$p"; }
+
+ctr_running() { [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]; }
+web_up() {
+    local out
+    out=$(curl -s --max-time 10 "http://127.0.0.1:$(port)/api/server/ping" 2>/dev/null || true)
+    [[ "$out" == *pong* ]]
+}
+
+# A GPU Docker can use, and the local model that holds it.
+has_gpu() {
+    command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1 || return 1
+    grep -q nvidia < <(docker info --format '{{json .Runtimes}}' 2>/dev/null)
+}
+has_model() { systemctl cat "$PAUSE_UNIT" >/dev/null 2>&1; }
+gpu_state() { if [[ "$(env_get GPU_ENABLED)" == "1" ]]; then printf on; else printf off; fi; }
+gpu_line() {
+    if [[ "$(gpu_state)" == "off" ]]; then printf 'GPU batches off: everything runs on the CPU'
+    elif has_model; then printf 'GPU batches on, from %s photos (pauses the local model)' "$(batch)"
+    else printf 'GPU batches on, from %s photos' "$(batch)"; fi
+}
+
+# --- JSON and Immich's API -----------------------------------------------------
+# jget <key>: one value of the JSON object on stdin (empty when missing).
+jget() {
+    python3 -c '
+import json, sys
+try:
+    v = json.load(sys.stdin).get(sys.argv[1], "")
+except Exception:
+    v = ""
+print("" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$1" 2>/dev/null || true
+}
+# api <METHOD> <path> [json body]: the token and the body never appear in a command line.
+api() {
+    local method="$1" path="$2" body="${3:-}" cfg="" args=()
+    [[ -n "$TOKEN" ]] && cfg="header = \"Authorization: Bearer ${TOKEN}\""
+    [[ -n "$body" ]] && args+=(--data-binary @-)
+    curl -s --max-time 60 -X "$method" -H 'Content-Type: application/json' -H 'Accept: application/json' \
+        -K /dev/fd/3 "${args[@]}" "http://127.0.0.1:$(port)/api${path}" 3<<<"$cfg" <<<"$body" 2>/dev/null || true
+}
+has_account() { [[ "$(api GET /server/config | jget isInitialized)" == "true" ]]; }
+immich_version() {
+    api GET /server/version | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin); print("%s.%s.%s" % (d["major"], d["minor"], d["patch"]))
+except Exception:
+    pass' 2>/dev/null || true
+}
+versions() { local v; v=$(immich_version); printf 'Immich %s' "${v:-unknown}"; }
+
+# What immich-mod is doing: its status page as JSON (empty when it does not answer).
+mod_status() { curl -s --max-time 5 "http://127.0.0.1:$(status_port)/status" 2>/dev/null || true; }
+mod_line() {
+    local s mode
+    s=$(mod_status); mode=$(jget mode <<<"$s")
+    case "$mode" in
+        gpu)       info "A batch is running on the GPU" ;;
+        pausing)   info "Freeing the GPU for a large batch" ;;
+        releasing) info "Giving the GPU back" ;;
+        cpu)       info "$(gpu_line)" ;;
+        *)         warn "GPU sharing does not answer. Choose Update to start it." ;;
+    esac
+}
+
+# --- Prechecks ---------------------------------------------------------------
+ensure_docker() {
+    if ! command -v docker >/dev/null 2>&1; then
+        have_tty || fail "Docker is not installed. Run setup-docker.sh first."
+        local c src
+        read -rp "  Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Nn] ]] && fail "Immich needs Docker."
+        src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
+        bash <(printf '%s' "$src") || fail "Docker install failed."
+        command -v docker >/dev/null 2>&1 || fail "Docker is still not found."
+    fi
+    docker compose version >/dev/null 2>&1 || fail "Docker Compose is missing. Run setup-docker.sh to repair Docker."
+    docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start it: systemctl start docker"
+    command -v python3 >/dev/null 2>&1 || fail "python3 is missing. Install it: apt install python3"
+    command -v curl >/dev/null 2>&1 || fail "curl is missing. Install it: apt install curl"
+}
+
+precheck_install() {  # precheck_install <port> <status port>
+    local c ctr proj share p
+    for ctr in "${CONTAINERS[@]}"; do
+        proj=$(docker inspect "$ctr" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || true)
+        docker inspect "$ctr" >/dev/null 2>&1 || continue
+        [[ "$proj" == "immich" ]] && continue
+        fail "Another app already has a container named ${ctr}. Remove it first."
+    done
+    for p in "$1" "$2"; do
+        if grep -q ":${p}\$" < <(ss -ltn 2>/dev/null | awk '{print $4}'); then
+            fail "Another app already uses port ${p} on this VM. Choose another port."
+        fi
+    done
+    share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
+    if [[ -n "$share" ]] && ! mountpoint -q "$share" 2>/dev/null; then
+        warn "${share} is not mounted; Immich's data would go on this VM's own disk"
+        echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
+        have_tty || fail "${share} is not mounted."
+        read -rp "  Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
+    fi
+}
+
+# An existing folder with a full path. Returns 1 with a warning when unusable.
+check_photos() {  # check_photos <path>
+    [[ "$1" == /* ]] || { warn "Use a full path, like ${DEF_PHOTOS}."; return 1; }
+    [[ "$1" != *"'"* ]] || { warn "The folder name can't contain a ' character."; return 1; }
+    [[ -d "$1" ]] || { warn "There is no folder ${1}."; return 1; }
+    [[ "${1%/}/" != "${DATA_DIR%/}/"* ]] || { warn "Choose a folder outside Immich's data folder."; return 1; }
+}
+
+# --- Stack -------------------------------------------------------------------
+fetch_compose() {
+    local tmp
+    tmp=$(mktemp)
+    wget -qO "$tmp" "${STACK_URL}?$(date +%s)" && grep -q 'container_name: immich-mod$' "$tmp" \
+        || { rm -f "$tmp"; echo "Could not download ${STACK_URL}"; return 1; }
+    mkdir -p "$(dirname "$COMPOSE_FILE")"
+    install -m 644 "$tmp" "$COMPOSE_FILE"; rm -f "$tmp"
+}
+
+wait_web() {
+    local waited=0
+    while ! web_up; do
+        (( waited >= 600 )) && { warn "Immich did not answer after 10 minutes. Check: docker logs immich"; return 1; }
+        (( waited == 0 )) && info "Waiting for Immich to start..."
+        sleep 5; waited=$((waited + 5))
+    done
+    ok "Immich started at $(web_url)"
+}
+
+# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, else failed.
+backup_restore() {
+    local src rc=0
+    src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
+    bash <(printf '%s' "$src") restore immich || rc=$?
+    return "$rc"
+}
+
+# Folders restic must skip (re-downloadable), and the empty stand-in for "no photo folder".
+prepare_folders() {
+    mkdir -p "${DATA_DIR}/model-cache" "$NO_PHOTOS" "${DATA_DIR}/mod"
+    [[ -f "${DATA_DIR}/model-cache/CACHEDIR.TAG" ]] \
+        || printf 'Signature: 8a477f597d28d172789f06886806bc55\n' >"${DATA_DIR}/model-cache/CACHEDIR.TAG"
+}
+
+# --- Account and photo folder --------------------------------------------------
+# sign_in <email> <password>: sets TOKEN and USER_ID. Returns 1 when Immich says no.
+sign_in() {
+    local body resp
+    body=$(EMAIL="$1" PASS="$2" python3 -c '
+import json, os; print(json.dumps({"email": os.environ["EMAIL"], "password": os.environ["PASS"]}))')
+    TOKEN=""
+    resp=$(api POST /auth/login "$body")
+    TOKEN=$(jget accessToken <<<"$resp"); USER_ID=$(jget userId <<<"$resp")
+    [[ -n "$TOKEN" && -n "$USER_ID" ]]
+}
+
+# make_account <email> <password>: the first account, which is the owner.
+make_account() {
+    local body resp
+    body=$(EMAIL="$1" PASS="$2" python3 -c '
+import json, os
+e = os.environ["EMAIL"]
+print(json.dumps({"email": e, "password": os.environ["PASS"], "name": e.split("@")[0]}))')
+    TOKEN=""
+    resp=$(api POST /auth/admin-sign-up "$body")
+    [[ -n "$(jget id <<<"$resp")" ]]
+}
+
+# Sign in as the owner: saved password first, else ask. Returns 1 when not signed in.
+owner_sign_in() {
+    local email pass=""
+    email=$(env_get ADMIN_EMAIL)
+    if [[ -n "$email" && -s "$PW_FILE" ]] && sign_in "$email" "$(cat "$PW_FILE")"; then return 0; fi
+    have_tty || return 1
+    if [[ -z "$email" ]]; then
+        read -rp "  Immich owner email: " email </dev/tty || email=""
+        [[ -n "$email" ]] || return 1
+    fi
+    read -rsp "  Immich password for ${email}: " pass </dev/tty || pass=""
+    echo ""
+    [[ -n "$pass" ]] || return 1
+    if sign_in "$email" "$pass"; then env_set ADMIN_EMAIL "$email"; return 0; fi
+    warn "Immich did not accept that email and password."
+    return 1
+}
+
+# The photo folder as a read-only library of the owner, then a scan. Needs TOKEN.
+add_library() {
+    local id body
+    id=$(api GET /libraries | python3 -c '
+import json, sys
+try:
+    for lib in json.load(sys.stdin):
+        if "/mnt/photos" in lib.get("importPaths", []):
+            print(lib["id"]); break
+except Exception:
+    pass' 2>/dev/null || true)
+    if [[ -z "$id" ]]; then
+        body=$(OWNER="$USER_ID" python3 -c '
+import json, os
+print(json.dumps({"ownerId": os.environ["OWNER"], "name": "Photos", "importPaths": ["/mnt/photos"]}))')
+        id=$(api POST /libraries "$body" | jget id)
+        [[ -n "$id" ]] || { warn "Could not add the photo folder to Immich."; return 1; }
+    fi
+    api POST "/libraries/${id}/scan" >/dev/null
+    ok "Photo folder added: Immich is reading it now"
+}
+
+# First account from the answers of Install, or a hint to register in the browser.
+setup_account() {  # setup_account <email> <password> <made: 1 when the password was generated>
+    if has_account; then
+        ok "Using the accounts already in Immich"
+        [[ -n "$(photos)" ]] || return 0
+        owner_sign_in && { add_library || true; }
+        return 0
+    fi
+    if [[ -z "$1" ]]; then
+        info "Open $(web_url) and register. The first account is the owner."
+        [[ -z "$(photos)" ]] || info "Then choose Settings > Photo folder to add your photos."
+        return 0
+    fi
+    make_account "$1" "$2" || { warn "Could not make the account. Register at $(web_url) instead."; return 0; }
+    env_set ADMIN_EMAIL "$1"
+    ok "Account made: ${1}"
+    if [[ "$3" == "1" ]]; then
+        mkdir -p "$(dirname "$PW_FILE")"
+        ( umask 077; printf '%s\n' "$2" >"$PW_FILE" )
+        info "Password: ${2}"
+        info "Saved in ${PW_FILE}"
+    fi
+    [[ -n "$(photos)" ]] || return 0
+    sign_in "$1" "$2" && { add_library || true; }
+    return 0
+}
+
+# --- Actions -----------------------------------------------------------------
+action_install() {
+    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=3
+    ensure_docker
+    locate
+    if installed; then
+        banner "Start Immich"
+        info "Immich is already installed. Starting it..."
+        dc up -d >>"$LOG" 2>&1 || fail "Could not start Immich. Check: ${LOG}"
+        wait_web || return 1
+        return 0
+    fi
+
+    banner "Install Immich"
+    ph=""; [[ -d "$DEF_PHOTOS" ]] && ph="$DEF_PHOTOS"
+    port="$DEF_PORT"; sport="$DEF_STATUS_PORT"
+    has_gpu && gpu=1
+    echo ""
+    echo "  Photo folder  ${ph:-none (photos come from the phone app)}"
+    echo "  Data folder   ${DATA_DIR}"
+    echo "  Port          ${port}"
+    if (( gpu )) && has_model; then echo "  GPU           large batches, pausing the local model meanwhile"
+    elif (( gpu )); then            echo "  GPU           large batches"
+    else                            echo "  GPU           none found: everything runs on the CPU"; fi
+    if have_tty; then
+        read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+        if [[ "$c" =~ ^[Nn] ]]; then
+            read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+            if [[ -n "$c" ]]; then
+                [[ "$c" == /* && "$c" != *"'"* ]] || fail "The data folder must be a full path, like /mnt/sec/apps/immich."
+                DATA_DIR="${c%/}"; set_paths
+            fi
+            while true; do
+                read -rp "  Photo folder, or none [${ph:-none}]: " c </dev/tty || c=""
+                c="${c%/}"
+                [[ -z "$c" ]] && break
+                [[ "$c" == "none" ]] && { ph=""; break; }
+                check_photos "$c" && { ph="$c"; break; }
+            done
+            read -rp "  Port [${port}]: " c </dev/tty || c=""
+            [[ -z "$c" ]] || { [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )) || fail "The port must be a number."; port="$c"; }
+            if (( gpu )); then
+                read -rp "  Run large batches on the GPU? [Y/n]: " c </dev/tty || c=y
+                [[ "$c" =~ ^[Nn] ]] && gpu=0
+            fi
+        fi
+    fi
+    [[ -z "$ph" ]] || check_photos "$ph" || fail "Choose another photo folder."
+    precheck_install "$port" "$sport"
+
+    if [[ -d "${DATA_DIR}/postgres" ]]; then
+        [[ -n "$(env_get DB_PASSWORD)" ]] \
+            || fail "The data folder has a database but no compose/.env file."
+        info "Using Immich's data in ${DATA_DIR}"
+    elif have_tty; then
+        info "No Immich data in ${DATA_DIR} yet"
+        menu "Start fresh" "Restore from backup" "Back"
+        case "$CHOICE" in
+            Back)          return 0 ;;
+            "Start fresh") ;;
+            "Restore from backup")
+                rc=0; backup_restore || rc=$?
+                case "$rc" in
+                    0) ok "Immich's data restored to ${DATA_DIR}" ;;
+                    3) info "No Immich backup found. Starting fresh." ;;
+                    *) fail "Restore failed. Restore immich in setup-backup, then Install." ;;
+                esac ;;
+        esac
+    fi
+
+    if [[ ! -d "${DATA_DIR}/postgres" ]] && have_tty; then
+        echo ""
+        info "The first account is the owner. Enter skips: register in the browser."
+        read -rp "  Your email: " email </dev/tty || email=""
+        if [[ -n "$email" ]]; then
+            [[ "$email" == *@*.* && "$email" != *" "* ]] || fail "That is not an email address."
+            read -rsp "  Password (Enter makes one): " pass </dev/tty || pass=""
+            echo ""
+            if [[ -z "$pass" ]]; then
+                pass="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)"
+                [[ ${#pass} -eq 16 ]] || fail "Could not generate the password."
+                made=1
+            fi
+        fi
+    fi
+
+    dbpw=$(env_get DB_PASSWORD)
+    if [[ -z "$dbpw" ]]; then
+        dbpw="$(head -c 128 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-32)"
+        [[ ${#dbpw} -eq 32 ]] || fail "Could not generate the database password."
+    fi
+    mkdir -p "${DATA_DIR}/compose"
+    : >"$ENV_FILE"; chmod 600 "$ENV_FILE"
+    env_set IMMICH_DATA "$DATA_DIR"
+    env_set PHOTOS_DIR "${ph:-$NO_PHOTOS}"
+    env_set IMMICH_PORT "$port"
+    env_set STATUS_PORT "$sport"
+    env_set TZ "$(host_tz)"
+    env_set DB_PASSWORD "$dbpw"
+    env_set BATCH_SIZE "$DEF_BATCH"
+    env_set GPU_ENABLED "$gpu"
+    (( gpu )) && env_set COMPOSE_PROFILES gpu
+    prepare_folders
+
+    steps "$total" "$LOG"
+    step "Download Immich stack" fetch_compose || { rm -f "$ENV_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    step "Download Immich" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    step "Start Immich" dc up -d || fail "Could not start Immich. Check: ${LOG}"
+    wait_web || return 1
+    setup_account "$email" "$pass" "$made"
+    info "$(gpu_line)"
+    [[ -n "${FROM_MENU:-}" ]] && menu_pause
+    return 0
+}
+
+action_status() {
+    local pass=0 warns=0 fails=0 fixes=() i ph s wait unit
+    banner "Status"
+    good() { ok "$1"; pass=$((pass + 1)); }
+    soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
+    bad()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; fails=$((fails + 1)); fixes+=("$2"); }
+
+    if ! installed; then info "Immich is not installed. Choose Install."; return 0; fi
+    if has_docker; then good "Docker is running"
+    else bad "Docker is not running" "Start Docker: systemctl start docker"; fi
+    if web_up; then good "Immich answers at $(web_url)"
+    else bad "Immich does not answer at $(web_url)" "Choose Update to start it again."; fi
+    if ctr_running immich-db; then good "Database is running"
+    else bad "Database is not running" "Choose Update to start it again."; fi
+    if ctr_running immich-redis; then good "Job queue is running"
+    else bad "Job queue is not running" "Choose Update to start it again."; fi
+    if ctr_running immich-ml; then good "Photo analysis (CPU) is running"
+    else bad "Photo analysis (CPU) is not running" "Choose Update to start it again."; fi
+    s=$(mod_status)
+    if [[ -n "$(jget mode <<<"$s")" ]]; then good "GPU sharing answers at $(status_url)"
+    else bad "GPU sharing does not answer" "Choose Update to start it again."; fi
+    if [[ "$(gpu_state)" == "on" ]]; then
+        if ctr_running immich-ml-gpu; then good "Photo analysis (GPU) is running"
+        else bad "Photo analysis (GPU) is not running" "Choose Update to start it again."; fi
+        wait=$(jget gpu_wait_seconds <<<"$s")
+        if [[ "${wait:-0}" =~ ^[0-9]+$ ]] && (( ${wait:-0} > 0 )); then
+            soso "The GPU had a problem: batches use the CPU for now" "Check: docker logs immich-ml-gpu"
+        fi
+        if has_model; then
+            unit=$(systemctl is-active "$PAUSE_UNIT" 2>/dev/null || true)
+            if [[ "$unit" == "active" ]]; then good "Local model is running"
+            elif [[ "$(jget mode <<<"$s")" =~ ^(gpu|pausing|releasing)$ ]]; then good "Local model is paused for a batch"
+            else soso "Local model is stopped, and not by Immich" "Start it: setup-llama.sh > Resume"; fi
+        fi
+    fi
+    if web_up; then
+        if has_account; then good "Immich has an owner account"
+        else soso "No account yet" "Open $(web_url) and register."; fi
+    fi
+    ph=$(photos)
+    if [[ -z "$ph" ]]; then :
+    elif [[ -d "$ph" ]]; then good "Photo folder is there: ${ph}"
+    else bad "Photo folder is missing: ${ph}" "Choose Settings > Photo folder."; fi
+    info "$(gpu_line) · $(versions)"
+    echo ""
+    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    if (( ${#fixes[@]} )); then
+        echo ""
+        echo "  To fix:"
+        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
+    fi
+    echo ""
+}
+
+action_update() {
+    local before after
+    installed || fail "Immich is not installed. Choose Install."
+    banner "Update Immich"
+    before=$(versions)
+    prepare_folders
+    steps 3 "$LOG"
+    step "Download Immich stack" fetch_compose || warn "Could not download the newest stack; keeping this one."
+    step "Download Immich" dc pull -q || fail "Download failed. Check this VM's internet, then Update again."
+    step "Restart Immich" dc up -d --remove-orphans || fail "Could not start Immich. Check: ${LOG}"
+    docker image prune -f >/dev/null 2>&1 || true
+    wait_web || return 1
+    after=$(versions)
+    if [[ "$before" == "$after" ]]; then ok "Already the newest: ${after}"
+    else ok "Updated: ${after}"; fi
+}
+
+action_guide() {
+    local ph
+    installed || { info "Immich is not installed. Choose Install."; return 0; }
+    ph=$(photos)
+    banner "Guide"
+    echo ""
+    echo "  Open        $(web_url)"
+    echo "  Account     The first account is the owner. Add family under"
+    echo "              Administration > Users: each person gets a private library."
+    echo "  Phone       Install the Immich app, enter $(web_url) as the server,"
+    echo "              sign in and turn on Backup."
+    if [[ -n "$ph" ]]; then
+        echo "  Photos      ${ph} is shown in Immich, read-only:"
+        echo "              Immich never changes or deletes a file there."
+    else
+        echo "  Photos      Come from the phone app. An existing folder: Settings > Photo folder."
+    fi
+    echo "  GPU         A day's new photos and every search run on the CPU. From"
+    echo "              $(batch) photos in a row, the batch runs on the GPU; the local model"
+    echo "              is paused meanwhile and started again when the batch is done."
+    echo "  Watch it    $(status_url)"
+    echo "  Test        Search for a word like beach once the first scan is done."
+    echo ""
+    echo "  Data        ${DATA_DIR} (included in setup-backup.sh's backup"
+    echo "              when it sits under /mnt/sec/apps)."
+    echo "  Undo        Run this again and choose Uninstall."
+    echo ""
+}
+
+action_uninstall() {
+    local c
+    installed || { info "Immich is not installed. Nothing to do."; return 0; }
+    banner "Uninstall Immich"
+    warn "This stops Immich and removes its containers."
+    read -rp "  Uninstall Immich? [y/N]: " c </dev/tty || c=n
+    [[ "$c" =~ ^[Yy] ]] || { info "Cancelled."; return 0; }
+    dc --profile gpu down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
+    cp -p "$ENV_FILE" "${ENV_FILE}.removed" 2>/dev/null || true
+    rm -f "$COMPOSE_FILE" "$ENV_FILE"
+    ok "Immich removed. Its data is still in ${DATA_DIR}."
+    echo ""
+    warn "Deleting the data removes every account, upload and album."
+    info "Your photo folder is never deleted."
+    read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    if [[ "$c" == "DELETE" ]]; then
+        rm -rf "${DATA_DIR:?}"
+        rm -f "$PW_FILE"
+        ok "Data deleted."
+    else
+        mv "${ENV_FILE}.removed" "$ENV_FILE" 2>/dev/null || true
+        info "Data kept. Install with the same data folder brings Immich back."
+    fi
+}
+
+# --- Settings ----------------------------------------------------------------
+toggle_gpu() {
+    local c
+    if [[ "$(gpu_state)" == "on" ]]; then
+        read -rp "  Run everything on the CPU? [y/N]: " c </dev/tty || c=n
+        [[ "$c" =~ ^[Yy] ]] || return 0
+        env_set GPU_ENABLED 0; env_set COMPOSE_PROFILES ""
+        dc up -d immich-mod >>"$LOG" 2>&1 || { warn "Could not restart GPU sharing. Check: ${LOG}"; return 0; }
+        docker rm -f immich-ml-gpu >/dev/null 2>&1 || true
+        ok "GPU batches off"
+        return 0
+    fi
+    if ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi >/dev/null 2>&1; then
+        warn "No NVIDIA GPU found on this VM."; return 0
+    fi
+    has_gpu || { warn "Docker can't use the GPU yet. Run setup-vm.sh > NVIDIA driver."; return 0; }
+    env_set GPU_ENABLED 1; env_set COMPOSE_PROFILES gpu
+    steps 2 "$LOG"
+    step "Download GPU photo analysis" dc pull -q immich-ml-gpu || { warn "Download failed. Try again later."; return 0; }
+    step "Start GPU photo analysis" dc up -d immich-ml-gpu immich-mod || { warn "Could not start it. Check: ${LOG}"; return 0; }
+    ok "GPU batches on, from $(batch) photos"
+}
+
+set_batch() {
+    local c
+    read -rp "  Photos in a row before a batch uses the GPU [$(batch)]: " c </dev/tty || c=""
+    [[ -n "$c" && "$c" != "$(batch)" ]] || { info "Batch size unchanged."; return 0; }
+    [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= 100000 )) || { warn "Use a number from 1 up."; return 0; }
+    env_set BATCH_SIZE "$c"
+    dc up -d immich-mod >>"$LOG" 2>&1 || { warn "Could not restart GPU sharing. Check: ${LOG}"; return 0; }
+    ok "Batch size ${c}"
+}
+
+set_photos() {
+    local c ph
+    ph=$(photos)
+    read -rp "  Photo folder [${ph:-none}]: " c </dev/tty || c=""
+    c="${c%/}"
+    [[ -n "$c" && "$c" != "$ph" ]] || { info "Photo folder unchanged."; return 0; }
+    check_photos "$c" || return 0
+    env_set PHOTOS_DIR "$c"
+    dc up -d immich >>"$LOG" 2>&1 || { warn "Could not restart Immich. Check: ${LOG}"; return 0; }
+    wait_web || return 0
+    if ! has_account; then info "Register at $(web_url), then choose Photo folder again."; return 0; fi
+    owner_sign_in || { warn "Not signed in. Choose Photo folder again to add it to Immich."; return 0; }
+    add_library || true
+}
+
+settings_menu() {
+    local ph
+    while true; do
+        banner "Settings"
+        ph=$(photos)
+        info "Photos: ${ph:-from the phone app only}"
+        menu "GPU batches|[$(gpu_state)]" "Batch size" "Photo folder" "Shortcut|[$(shortcut_state)]" "Back"
+        case "$CHOICE" in
+            "GPU batches")  toggle_gpu ;;
+            "Batch size")   set_batch ;;
+            "Photo folder") set_photos ;;
+            Shortcut)       shortcut_toggle ;;
+            Back)           return 0 ;;
+        esac
+    done
+}
+
+# --- Main --------------------------------------------------------------------
+locate
+case "${1:-}" in
+    install) action_install; exit 0 ;;
+    status)  ensure_docker; action_status; exit 0 ;;
+    update)  ensure_docker; action_update; exit 0 ;;
+    "")      ;;
+    *)       fail "Unknown option '$1'. Use: install, status or update" ;;
+esac
+
+FROM_MENU=1
+while true; do
+    banner "Immich"
+    locate
+    if ! installed; then
+        info "Not installed"
+        # Main menu
+        menu "Install" "Guide"
+    else
+        if web_up; then ok "Running at $(web_url) · $(versions)"
+        else warn "Installed but not running. Choose Update to start it."; fi
+        mod_line
+        # Main menu
+        menu "Status" "Update" "Settings" "Guide" "Uninstall"
+    fi
+    case "$CHOICE" in
+        Install)   action_install || true ;;
+        Status)    action_status ;;
+        Update)    action_update || true ;;
+        Settings)  settings_menu ;;
+        Guide)     action_guide ;;
+        Uninstall) action_uninstall ;;
+    esac
+done
