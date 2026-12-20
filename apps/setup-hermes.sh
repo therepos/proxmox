@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.7"
+SCRIPT_VERSION="2026.12.20.8"
 
 set -euo pipefail
 
@@ -461,13 +461,10 @@ SHARE_SKILL="/opt/data/skills/productivity/shared-folder"
 
 # Default cloud models (hermes-llm.sh keeps its own copy).
 LLM_SONNET="claude-sonnet-5-5"
-LLM_OPUS="claude-opus-5-5"
-OPENAI_STRONG="gpt-6-astra"
 GEMINI_MODEL="gemini-3.6-flash"
 OPENAI_MODEL="gpt-6.1-sol"
 # Fallback model: OpenRouter takes over a reply when the main model fails.
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
-BACKUP_STRONG="anthropic/claude-opus-5.5"
 
 PROVIDER_LABEL=""
 PROVIDER_ENVVAR=""
@@ -753,11 +750,11 @@ run_llm() {
     local rc=0
     [[ -n "$LLM_SRC" ]] || LLM_SRC=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") || LLM_SRC=""
     [[ -n "$LLM_SRC" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
-    if (( $# )); then
+    if (( $# )) && [[ "$1" != fallback ]]; then
         HERMES_CTID="$EXISTING_CTID" bash <(printf '%s' "$LLM_SRC") "$@" || true
         return 0
     fi
-    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$LLM_SRC") || rc=$?
+    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$LLM_SRC") "$@" || rc=$?
     menu_sub "$rc" || true
     return 0
 }
@@ -1890,153 +1887,6 @@ backup_model_get() {
         "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
 }
 
-# Removes fallback_providers and the legacy fallback_model block from config.yaml.
-backup_model_clear() {
-    pct exec "$1" -- sed -i -E \
-        '/^fallback_(providers|model):/,/^[^[:space:]-]/{/^fallback_(providers|model):/d;/^[[:space:]-]/d}' \
-        "${DATA_DIR}/data/config.yaml"
-}
-
-backup_model_set() {
-    local ctid="$1" provider="$2" model="$3"
-    backup_model_clear "$ctid" || return 1
-    pct exec "$ctid" -- bash -c "f='${DATA_DIR}/data/config.yaml'
-[ -n \"\$(tail -c1 \"\$f\")\" ] && echo >> \"\$f\"
-printf 'fallback_providers:\n  - provider: %s\n    model: %s\n' '${provider}' '${model}' >> \"\$f\""
-}
-
-# Fallback models offered per provider, best first; "Other model" takes any ID.
-fallback_models() {
-    case "$1" in
-        anthropic)  echo "$LLM_SONNET $LLM_OPUS" ;;
-        openai-api) echo "$OPENAI_MODEL $OPENAI_STRONG" ;;
-        gemini)     echo "$GEMINI_MODEL" ;;
-        openrouter) echo "$BACKUP_MODEL $BACKUP_STRONG" ;;
-    esac
-}
-
-# Sets FB_MODEL to the model picked for provider $1 (label $2); returns 1 on Back.
-pick_fallback_model() {
-    local p="$1" label="$2" cur="$3" m opts=()
-    FB_MODEL=""
-    for m in $(fallback_models "$p"); do opts+=("$m"); done
-    banner "Fallback model > ${label}"
-    if [[ "$cur" == *" (${p})" ]]; then ok "Fallback: ${cur%% (*}"; else info "Choose the model Hermes retries a failed reply on"; fi
-    menu "${opts[@]}" "Other model" "Back"
-    case "$CHOICE" in
-        Back) return 1 ;;
-        "Other model")
-            read -rp "  Model ID, as ${label} names it: " m </dev/tty || m=""
-            m="${m//[[:space:]]/}"
-            [[ "$m" =~ ^[A-Za-z0-9._:/@-]+$ ]] || { warn "Not a model ID. Nothing changed."; return 1; }
-            FB_MODEL="$m" ;;
-        *) FB_MODEL="$CHOICE" ;;
-    esac
-}
-
-# Saves provider $2 and model $3 as the fallback and restarts Hermes.
-fallback_apply() {
-    local ctid="$1" p="$2" m="$3"
-    pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
-    backup_model_set "$ctid" "$p" "$m" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
-    [[ "$(backup_model_get "$ctid")" == "${m} (${p})" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
-}
-
-# Returns 0 when key $1 gets a reply from model $2, 2 when OpenRouter is unreachable.
-openrouter_check() {
-    local out code msg
-    info "Testing the key with ${2} (one tiny paid request)..."
-    out=$(curl -s --max-time 60 -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
-        -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
-        -d "{\"model\":\"${2}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: ok\"}],\"max_tokens\":10}" \
-        2>/dev/null || true)
-    code="${out##*$'\n'}"
-    msg=$(jq -r '.error.message // empty' <<<"${out%$'\n'*}" 2>/dev/null || true)
-    case "$code" in
-        200)     ok "OpenRouter key works." ;;
-        401|403) warn "OpenRouter rejected that key. Copy it again from openrouter.ai > Keys."; return 1 ;;
-        402)     warn "No credits: add at openrouter.ai > Settings > Credits or raise key limit"; return 1 ;;
-        404)     warn "OpenRouter has no model ${2}. Check the ID at openrouter.ai/models."; return 1 ;;
-        000|"")  warn "Could not reach openrouter.ai from this host."; return 2 ;;
-        *)       warn "OpenRouter test failed (HTTP ${code})${msg:+: ${msg}}"; return 1 ;;
-    esac
-}
-
-action_backup_model() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-    ensure_host_deps
-    local ctid="$EXISTING_CTID" cur saved key="" c rc=0 p label m opts=()
-    local -A routes=()
-    while true; do
-        banner "Fallback model"
-        cur="$(backup_model_get "$ctid")"
-        if [[ -n "$cur" ]]; then ok "Fallback: ${cur}"; else info "No fallback model. If the main model fails, the reply fails."; fi
-        echo ""
-        echo "  When the main model fails during a reply, Hermes retries it on the"
-        echo "  fallback, which costs nothing until then. Choose a provider, then"
-        echo "  its model. Providers listed have a saved key; OpenRouter takes one."
-        routes=(); opts=()
-        while IFS='|' read -r p label m; do
-            [[ -z "$p" || "$p" == openrouter ]] && continue
-            routes["$label"]="$p"; opts+=("${label}|saved key")
-        done < <(saved_cloud_routes "$ctid")
-        menu "${opts[@]}" "OpenRouter" "Remove" "Back"
-        case "$CHOICE" in
-            Back) return ;;
-            Remove)
-                [[ -z "$cur" ]] && { info "No fallback model set. Nothing to do."; menu_pause; continue; }
-                read -rp "  Remove the fallback model? [y/N]: " c </dev/tty || c="n"
-                [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; menu_pause; continue; }
-                backup_model_clear "$ctid" || fail "Could not edit config.yaml."
-                pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-                ok "Fallback model removed. Its API key stays saved in Hermes."
-                menu_pause; continue ;;
-            OpenRouter) p=openrouter; label=OpenRouter ;;
-            *) p="${routes[$CHOICE]:-}"; label="$CHOICE"; [[ -n "$p" ]] || continue ;;
-        esac
-        pick_fallback_model "$p" "$label" "$cur" || continue
-        m="$FB_MODEL"
-        if [[ "$cur" == "${m} (${p})" && "$p" != openrouter ]]; then
-            ok "Fallback already ${m}. Nothing to change."; menu_pause; continue
-        fi
-        if [[ "$p" == openrouter ]]; then
-            saved=$(pct exec "$ctid" -- sed -n 's/^OPENROUTER_API_KEY=//p' "${DATA_DIR}/data/.env" 2>/dev/null | tail -n 1 || true)
-            key=""
-            if [[ -n "$saved" ]]; then
-                read -rp "  Use the saved OpenRouter key (ends ${saved: -4})? [Y/n]: " c </dev/tty || c="y"
-                [[ "$c" =~ ^[Nn] ]] || key="$saved"
-            fi
-            if [[ -z "$key" ]]; then
-                echo "  1. openrouter.ai > Settings > Credits: add credits (card or USDC)"
-                echo "  2. openrouter.ai > Keys > New key: set a credit limit, copy the key"
-                read -rsp "  Paste your OpenRouter API key (typing is hidden): " key </dev/tty; echo ""
-                key="${key//[[:space:]]/}"
-                [[ -n "$key" ]] || { warn "No API key entered. Nothing changed."; menu_pause; continue; }
-            fi
-            rc=0; openrouter_check "$key" "$m" || rc=$?
-            (( rc == 1 )) && { info "Nothing changed."; menu_pause; continue; }
-            (( rc == 2 )) && warn "Saving it anyway; Hermes tests it on its first fallback."
-            if [[ "$key" == "$saved" && "$cur" == "${m} (${p})" ]]; then
-                ok "Fallback already ${m}. Nothing to change."; menu_pause; continue
-            fi
-            if [[ "$key" != "$saved" ]]; then
-                printf '%s\n' "$key" | pct exec "$ctid" -- bash -c "umask 077; f='${DATA_DIR}/data/.env'; touch \"\$f\"
-sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_KEY=\$k\" >> \"\$f\"; chmod 600 \"\$f\"" \
-                    || fail "Could not save the key."
-                ok "Key saved."
-            fi
-        fi
-        [[ "$cur" == "${m} (${p})" ]] || fallback_apply "$ctid" "$p" "$m"
-        info "Restarting Hermes..."
-        pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-        pct exec "$ctid" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | grep -q '^Up' \
-            || fail "Hermes did not come back up. Choose Logs (old config: config.yaml.bak)"
-        ok "Fallback: ${m} via ${label} when the main model fails"
-        [[ "$p" == openrouter ]] && echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
-        menu_pause
-    done
-}
-
 # --- Menu --------------------------------------------------------------------
 # Prints the local server's display name (providers.local.name), or nothing.
 local_model_get() {
@@ -2066,7 +1916,7 @@ models_menu() {
         case "$CHOICE" in
             Main)     action_change_provider ;;
             Local)    run_llm ;;
-            Fallback) action_backup_model ;;
+            Fallback) run_llm fallback ;;
             Back)     return ;;
         esac
     done

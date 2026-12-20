@@ -445,8 +445,10 @@ alias pointing at the current server name, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
 The provider's display name is `MODEL_LABEL`, refreshed on every run.
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
-model that was main before, else another saved key. Models > Fallback lists every provider with a saved key, plus
-OpenRouter (which can take a new key); each opens its models (balanced, strongest, `Other model` for any ID).
+model that was main before, else another saved key. Models > Fallback (`hermes-llm.sh fallback`) lists Anthropic,
+OpenAI, Google and OpenRouter with `saved key` or `needs key`; one without a key asks for it (with where to get it) and
+saves it once the provider accepts it; then a paged list of that provider's models, read live from its API with the key
+(the recommended ones first), so no model ID is typed.
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
 `openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
 adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
