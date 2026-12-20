@@ -358,7 +358,9 @@ waits for the sign-in (device-code flow, so nothing has to reach the container).
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
-Gmail. Keep its interface or change both together: `accounts` (first word of each line = the name, then the address
+Gmail. Google > Remove account lists the others, then `you` last: removing the owner's sign-in warns what stops
+(Gmail sorting, Calendar, Tasks, Drive), needs a typed `yes`, revokes it through the skill's `setup.py --revoke` when
+that works and deletes `google_token.json`; the Google app and `you.rules` stay. Keep its interface or change both together: `accounts` (first word of each line = the name, then the address
 and "same mailbox as you" when it is), `status --account <n>` (`CONNECTED <email>` and exit 0; `NOT_CONNECTED`,
 `EXPIRED`, `NO_CLIENT`, `ERROR ...` and exit 2; judge it by the exit code), `auth-url` (`--contacts` when the menu's contacts question gets
 y: adds Contacts read/write, Gmail then optional), `exchange` (address on stdin), `remove --yes` (keeps a backup of the rules), `contacts`, `contacts-sync`, `contacts-sync-all`, `contacts-load`, `contacts-delete`, `contacts-find`, `contacts-show` (full unmasked details, read only; `--notes` adds the notes), `contacts-reply` (previews end with a question;

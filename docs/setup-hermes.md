@@ -47,6 +47,7 @@ Hermes Agent
    the Google tools, the `/gcontacts`, `/gtasks` and `/menu` commands and the Google skills, and restarts Hermes when they
    changed; Google > Update tools does the same on its own. Opening GitHub in the menu refreshes the
    hermes-github tool. Update also removes the old nightly GitHub backup that earlier versions set up.
+   Google > Remove account also lists your own sign-in, last; removing it asks you to type yes.
    Opening Google installs the Google tools only when they are missing. Its Status lists the commands, skills
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
