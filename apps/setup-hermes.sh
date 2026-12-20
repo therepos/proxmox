@@ -1545,14 +1545,14 @@ dash_toggle() {
 action_settings() {
     while true; do
         [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-        local id="$EXISTING_CTID" vm think chat aifix share=off dash=off opts=() on=0 o
+        local id="$EXISTING_CTID" vm think chat share=off dash=off opts=() on=0 o
         banner "Settings"
         busy "Checking switches..."
-        read -r vm think chat aifix <<<"$(run_llm state 2>/dev/null)"
+        read -r vm think chat <<<"$(run_llm state 2>/dev/null)"
         [[ -n "$(share_path "$id")" ]] && share=on
         [[ -n "$(dash_user "$id")" ]] && dash=on
         if [[ -n "$vm" && "$think" != unreachable ]]; then
-            opts+=("Thinking|[${think}]" "Telegram switching|[${chat/down/on}]" "AI fix|[${aifix}]")
+            opts+=("Thinking|[${think}]" "Telegram switching|[${chat/down/on}]")
         fi
         opts+=("Shared folder|[${share}]" "Dashboard|[${dash}]")
         for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
@@ -1564,7 +1564,6 @@ action_settings() {
         case "$CHOICE" in
             Thinking)             busy "Checking the GPU VM..."; run_llm toggle thinking ;;
             "Telegram switching") busy "Checking the GPU VM..."; run_llm toggle chat ;;
-            "AI fix")             busy "Checking the GPU VM..."; run_llm toggle aifix ;;
             "Shared folder")      share_toggle "$id" ;;
             Dashboard)            dash_toggle "$id" ;;
             "Dashboard login")    DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
@@ -1719,7 +1718,7 @@ action_status() {
 
         ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
-        status_switches "$id" "$ip" "$fb"
+        status_switches "$id" "$ip" "$fb" "$base"
         status_summary
 
         menu "Full health report" "Back"
@@ -1732,13 +1731,13 @@ action_status() {
 
 # One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
 status_switches() {
-    local id="$1" ip="${2:-<container-ip>}" fb="$3" vm think chat aifix path code url u prefs=()
+    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat path code url u prefs=()
     busy "Checking switches..."
-    read -r vm think chat aifix <<<"$(run_llm state 2>/dev/null)"
+    read -r vm think chat <<<"$(run_llm state 2>/dev/null)"
     busy_done
     if [[ "$think" == unreachable ]]; then
         st_note "Local model switches not checked: VM ${vm} not answering" \
-            "Local model: start VM ${vm} to check Thinking, Telegram switching and AI fix."
+            "Local model: start VM ${vm} to check Thinking and Telegram switching."
     elif [[ -n "$vm" ]]; then
         prefs+=("Thinking ${think}")
         case "$chat" in
@@ -1747,11 +1746,10 @@ status_switches() {
                       "Telegram switching: check VM ${vm}'s firewall, then turn it off and on in Settings." ;;
             *)    st_note "Telegram switching off" "Telegram switching: off. Turn on in Settings to switch models from chat." ;;
         esac
-        if [[ "$chat" != off && "$aifix" == on ]]; then
-            if [[ -n "$fb" ]]; then st_ok "AI fix on (uses the fallback model)"
-            else st_warn "AI fix on, but no fallback model" "AI fix: add a fallback model in Models > Fallback model."; fi
-        elif [[ "$chat" != off ]]; then
-            st_note "AI fix off" "AI fix: off. Turn on in Settings."
+        # Without a fallback model a failed /llm switch says only what to check (a local main model warns already).
+        if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
+            st_note "No fallback model to explain failed switches" \
+                "Fallback model: add one in Models > Fallback model, so a failed /llm switch is explained."
         fi
     fi
 

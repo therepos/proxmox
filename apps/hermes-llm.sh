@@ -5,8 +5,8 @@
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
-#   hermes-llm.sh state          "<vm> <thinking> <chat> <aifix>", "<vm> unreachable" or nothing
-#   hermes-llm.sh toggle <name>  flips thinking, chat (Telegram switching) or aifix
+#   hermes-llm.sh state          "<vm> <thinking> <chat>", "<vm> unreachable" or nothing
+#   hermes-llm.sh toggle <name>  flips thinking or chat (Telegram switching)
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
@@ -783,8 +783,8 @@ local_model_menu() {
     done
 }
 
-# Thinking, Telegram switching and AI fix of the VM's local model, read live; never asks.
-# Sets LLM_VM, L_THINK (on|off), L_CHAT (on|off|down: on, but Hermes cannot reach the VM) and L_AIFIX.
+# Thinking and Telegram switching of the VM's local model, read live; never asks.
+# Sets LLM_VM, L_THINK (on|off) and L_CHAT (on|off|down: on, but Hermes cannot reach the VM).
 # Returns 3 when there is no local model, 4 when its VM does not answer (LLM_VM set).
 llm_state() {
     local id ip port vms=() down=()
@@ -802,8 +802,6 @@ llm_state() {
             pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port}/health" \
                 >/dev/null 2>&1 || L_CHAT=down
         fi
-        L_AIFIX=off; [[ "$L_CHAT" != off ]] && L_AIFIX="$(hmodels aifix status 2>/dev/null || true)"
-        [[ "$L_AIFIX" == on ]] || L_AIFIX=off
         return 0
     done
     [[ -f "$LLM_ENV" && ${#down[@]} -gt 0 ]] || return 3
@@ -816,13 +814,13 @@ llm_state_line() {
     local rc=0
     llm_state || rc=$?
     case "$rc" in
-        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT} ${L_AIFIX}" ;;
+        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT}" ;;
         4) echo "${LLM_VM} unreachable" ;;
     esac
     return 0
 }
 
-# hermes-llm.sh toggle thinking|chat|aifix: flips one switch (setup-hermes.sh > Settings).
+# hermes-llm.sh toggle thinking|chat: flips one switch (setup-hermes.sh > Settings).
 llm_toggle() {
     local id rc=0
     llm_pick_vm || return 0
@@ -838,7 +836,6 @@ llm_toggle() {
     case "$1" in
         thinking) llm_thinking "$id" "$L_THINK" ;;
         chat)     llm_chat "$id" "${L_CHAT/down/on}" ;;
-        aifix)    llm_aifix "${L_CHAT/down/on}" "$L_AIFIX" ;;
     esac
 }
 
@@ -915,24 +912,6 @@ llm_chat() {
     llm_chat_tools || return 0
     pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
     ok "Telegram switching on: send /llm in a private chat with Hermes"
-}
-
-# AI fix: after a failed /llm switch, the fallback model reads the VM's logs and suggests llama-server flags;
-# /llm fix shows the suggestion and tries it only on the owner's yes.
-llm_aifix() {
-    local c
-    if [[ "$1" != on ]]; then warn "AI fix works with /llm: turn on Telegram switching first"; return 0; fi
-    if [[ "$2" == on ]]; then
-        read -rp "  Turn off AI fix? Failed switches get no suggestion [y/N]: " c </dev/tty || c=""
-        [[ "$c" =~ ^[Yy] ]] || return 0
-        hmodels aifix off >/dev/null && ok "AI fix off" || warn "Could not turn off AI fix."
-        return 0
-    fi
-    if hmodels aifix on >/dev/null; then
-        ok "AI fix on: a failed switch asks the fallback model what to change"
-    else
-        warn "AI fix needs a fallback model with an API key: Models > Fallback model"
-    fi
 }
 
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.

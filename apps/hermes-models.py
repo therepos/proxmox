@@ -11,7 +11,6 @@
 #   hermes-models fits <repo>                        GGUF files of a Hugging Face repo that fit the VM, as JSON
 #   hermes-models add <repo> [file|number] [--to T]  add a new model (download, tune, switch); no file: the list
 #   hermes-models point                              point Hermes at the model the VM runs (name, effort, images)
-#   hermes-models aifix on|off|status                after a failed switch, ask the fallback model for a fix
 #   hermes-models fix [yes|no] [--to TARGET]         the fix waiting for a yes; yes tries it, no drops it
 #   hermes-models install [--home DIR] [--no-enable] write the /llm plugin and enable it
 #   hermes-models uninstall                          turn off and delete the /llm plugin
@@ -34,7 +33,6 @@ VENV_PY = "/opt/hermes/.venv/bin/python"
 WATCH_LIMIT_S = 3 * 60 * 60  # a new model: download, llama.cpp update and tuning
 FIX = "on the Proxmox host run setup-hermes.sh > Models > Local model"
 STATE = os.path.join(HOME, "state")
-AIFIX_FLAG = os.path.join(STATE, "llm_aifix")
 FIX_FILE = os.path.join(STATE, "llm_fix.json")
 # The llama-server flags a fix may add; setup-llama.sh (EXTRA_FLAGS) checks the same list again.
 EXTRA_FLAGS = set("""-ot --override-tensor -ngl --n-gpu-layers -ctk --cache-type-k -ctv --cache-type-v -fa --flash-attn
@@ -475,9 +473,11 @@ def cmd_watch(args):
                 return 0
             why = st.get("last") or "see setup-llama.sh > Status in the VM"
             _send(target, f"Couldn't switch: {why} Now running {label}.")
-            if want and os.path.exists(AIFIX_FLAG):
+            if want:
                 try:
                     _send(target, _diagnose(cfg, want))
+                except NoFallback:
+                    _send(target, MSG_NO_FALLBACK)
                 except Fail as f:
                     _send(target, f"AI fix: {f.msg}")
             return 1
@@ -487,6 +487,17 @@ def cmd_watch(args):
 
 
 # --- AI fix --------------------------------------------------------------------
+# A failed switch goes to Hermes' fallback model when it has one with an API key; without one, the owner
+# gets what to check.
+MSG_NO_FALLBACK = ("To see why, run setup-llama.sh > Status in the GPU VM. With a fallback model that has an API "
+                   "key, I explain failed switches myself: on the Proxmox host run setup-hermes.sh > Models > "
+                   "Fallback model.")
+
+
+class NoFallback(Exception):
+    pass
+
+
 def _fallback(cfg):
     """(provider, model, url, key, style) of Hermes' first fallback model the fix can call, else Fail."""
     fb = cfg.get("fallback_providers") or cfg.get("fallback_model") or []
@@ -500,8 +511,7 @@ def _fallback(cfg):
             key = next((_env(n) for n in names if _env(n)), "")
             if key:
                 return prov, model, url, key, style
-    raise Fail("it needs a fallback model with an API key (Anthropic, OpenAI, OpenRouter or Google): "
-               "on the Proxmox host run setup-hermes.sh > Models > Fallback model.", 4)
+    raise NoFallback()
 
 
 def _ask_model(fb, system, user):
@@ -569,30 +579,6 @@ def _diagnose(cfg, want):
     return f"{who}: {cause}{' ' + advice if advice else ''}"
 
 
-def cmd_aifix(args):
-    os.makedirs(STATE, exist_ok=True)
-    what = (args or ["status"])[0]
-    if what == "on":
-        try:
-            fb = _fallback(_config())
-        except Fail as f:
-            raise Fail(f"Can't turn on AI fix: {f.msg}", f.code)
-        open(AIFIX_FLAG, "w").close()
-        print(f"AI fix on: a failed switch asks {fb[1]} ({fb[0]}) for a fix.")
-    elif what == "off":
-        for path in (AIFIX_FLAG, FIX_FILE):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        print("AI fix off.")
-    elif what == "status":
-        print("on" if os.path.exists(AIFIX_FLAG) else "off")
-    else:
-        raise Fail("hermes-models aifix: say on, off or status.", 2)
-    return 0
-
-
 def _pending():
     try:
         with open(FIX_FILE, encoding="utf-8") as f:
@@ -609,7 +595,7 @@ def cmd_fix(args):
     target = _target_of(rest)
     fix = _pending()
     if not fix:
-        raise Fail("No fix is waiting. One comes after a failed switch, with AI fix on.", 3)
+        raise Fail("No fix is waiting. One comes after a failed switch, when the fallback model suggests one.", 3)
     want = fix["want"] if isinstance(fix.get("want"), dict) else {}
     name = want.get("model") or (want.get("file") or "").rsplit("/", 1)[-1]
     what = (rest or [""])[0].lower()
@@ -835,6 +821,10 @@ def cmd_install(args):
         else:
             raise Fail(f"hermes-models install: unknown option {a}.", 2)
     home = os.path.abspath(home)
+    try:
+        os.remove(os.path.join(home, "state", "llm_aifix"))
+    except OSError:
+        pass
     installed = os.path.join(home, "bin", "hermes-models")
     tool = installed if os.path.isfile(installed) else os.path.realpath(__file__)
     plugin = os.path.join(home, "plugins", "llm")
@@ -895,7 +885,7 @@ def _help():
 
 
 COMMANDS = {"list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
-            "fits": cmd_fits, "add": cmd_add, "aifix": cmd_aifix, "fix": cmd_fix,
+            "fits": cmd_fits, "add": cmd_add, "fix": cmd_fix,
             "watch": cmd_watch, "install": cmd_install, "uninstall": cmd_uninstall}
 
 
