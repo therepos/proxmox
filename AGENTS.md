@@ -269,7 +269,7 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
-`setup-hermes.sh` > Settings lists every on/off switch of the install, each read live: Thinking and Telegram switching
+`setup-hermes.sh` > Settings lists every on/off switch of the install, each read live: Thinking
 (from `hermes-llm.sh state`, only when a GPU VM has a local model; `hermes-llm.sh toggle <name>` flips one),
 Shared folder and Dashboard (with Dashboard login while it is on). A new switch goes there, not in its feature's menu.
 Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
@@ -421,7 +421,13 @@ OpenRouter (which can take a new key).
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
 `openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
 adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
-Settings > Telegram switching (on/off) adds `/llm`, which switches the local model from chat. Hermes cannot
+`hermes-llm.sh tools` (run by Install, Update, Connect bot and Local model; no switch in Settings) installs two plugins
+through `hermes-models install`. `uncensored-guard` always: while a model named as uncensored answers (`UNCENSORED` in
+`hermes-models.py`, the same words as `UNCENSORED_RE` in `setup-llama.sh`, which keeps them in the server name), it blocks
+every tool but `web_search`, `web_extract` and file reads in `/mnt/shared/@apphub/hermes`; never tie it to Telegram or
+`/load`. It writes its checksum to `/opt/data/state/uncensored_guard` once Hermes has loaded it, and
+`hermes-models guard` (on, waiting, off) compares that for Status. `load` only with Telegram: `/load llm` loads another
+local model; a new kind of model is a handler in its `TYPES`. Both replaced the old `llm` plugin, which install removes. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
@@ -430,25 +436,26 @@ rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision`/`n_c
 (202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists), `GET /fits?repo=` (`setup-llama.sh fits`
 as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). It starts the switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.
-`apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/llm` and finds the service from `providers.local.base_url`
+`apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/load llm` and finds the service from `providers.local.base_url`
 (port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,
 model, context, image mode only while `local` is the main provider, and the reasoning effort the model takes, as
 `llm_effort`) through `hermes config set` with no restart (the gateway reads config.yaml each turn), then messages the
-chat with `hermes send`; that message and `/llm status` end with one line on the split, speed, context, thinking and
+chat with `hermes send`; that message and `/load llm status` end with one line on the split, speed, context, thinking, reasoning effort and
 images (`_detail`). `hermes-models install` also writes the `local-model` skill, so Hermes answers local-model questions
 from `hermes-models status` instead of its own GPU-less container. `setup-llama.sh` remembers every non-preset model it switched to in `/etc/llama/models`
-(`model_slug|repo|file|label`), so `presets` lists it and `switch <slug>` takes it. It saves each model's split, speed and
+(`model_slug|repo|file|label`), so `presets` lists it and `switch <slug>` takes it; a model folder it does not know
+(copied in by hand) is listed too, as repo `local/<folder>`, for which nothing is looked up or downloaded. It saves each model's split, speed and
 image setting in `/etc/llama/tuning` (`file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for`), reused on a switch back; a
 pinned split (`split <n>`, Settings > GPU/RAM split, or `SPLIT_SEEDS`, Qwen4 at 11) is never retuned, only checked to fit.
 The tuner judges each split on the middle of three readings; when nothing loads because llama.cpp does not know the
 model type, it updates llama.cpp once and retries, then fails with that reason.
-AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_aifix` flag): after a failed `/llm`
+AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_aifix` flag): after a failed `/load`
 switch, when Hermes has a fallback model with an API key, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
 first fallback model with an API key, called straight over HTTP with no tools (Anthropic, OpenAI, OpenRouter, Google),
 and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`); without one it tells the owner where to look
-(setup-llama.sh > Status) and how to add one, and Status notes it while Telegram switching is on. Flags it suggests are checked against `EXTRA_FLAGS`
+(setup-llama.sh > Status) and how to add one, and Status notes it while `/load` is there. Flags it suggests are checked against `EXTRA_FLAGS`
 (the same list in `setup-llama.sh` and `hermes-models.py`; no spaces, quotes, `$`, `%`, `*` or `?`), saved in
-`/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/llm fix` (`POST /switch` with
+`/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/load llm fix` (`POST /switch` with
 `extra`, which the runner passes as `LLM_EXTRA`). setup-llama saves a model's flags in `/etc/llama/extra` only when it
 then passes its test, and tunes it again with them; `$(server_args)` runs under `set -f`, as a tensor pattern may hold `[ ]`.
 

@@ -12,7 +12,7 @@
 #   thinking on|off  model thinks before answering (smarter) or not (faster)
 #   new-key          replace the API key; prints the one command Hermes needs
 #   model            switch model (official, uncensored or any GGUF); Hermes needs no change
-#   presets          list the built-in models, recommended first
+#   presets          list the built-in and downloaded models, recommended first
 #   fits <repo>      GGUF files in a Hugging Face repo that fit this VM
 #   switch <model>   switch without questions: a preset name, or <repo> <file>
 #   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
@@ -20,7 +20,7 @@
 #   retune           redo the GPU/RAM split search for this model (drops its saved or pinned split)
 #   split <n>|auto   pin this model's split at n MoE layers on the CPU, or let the tuner choose
 #   extra [<flags>]  show, or set for this model, extra llama-server flags (allowed ones only; "off" clears)
-#   remote on|off    Hermes can list and switch models from chat (/llm), on port 8081 with the same key
+#   remote on|off    Hermes can list and switch models from chat (/load), on port 8081 with the same key
 #   uninstall        remove server + settings; asks separately about the model file
 #
 # What install does (safe to re-run, finished steps are skipped):
@@ -40,7 +40,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -504,6 +504,8 @@ VISION_HEADROOM_MB=512                  # GPU memory that must stay free after t
 APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/current -> active
 CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
+# Words that mark a model with its refusals removed (the same list as hermes-models.py, whose guard reads the server name).
+UNCENSORED_RE='uncensored|abliterat|heretic|obliterat|unbound|dealign'
 KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
 TUNING_FILE="$CONF_DIR/tuning"          # per model: "file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for"
 EXTRA_FILE="$CONF_DIR/extra"            # per model: "file|extra llama-server flags" (LLM_EXTRA sets them on a switch)
@@ -568,7 +570,7 @@ usage() {
     thinking on|off   smarter (on) or faster (off) replies
     new-key           replace the API key (then update Hermes)
     model             switch model (Hermes needs no change)
-    presets           list the built-in models, recommended first
+    presets           list the built-in and downloaded models, recommended first
     fits <repo>       GGUF files in a Hugging Face repo that fit this VM
     switch <model>    switch without questions: a preset name, or <repo> <file>
     pause             stop the model to free the GPU
@@ -649,34 +651,52 @@ use_preset() {
     warn "Unknown model '${1}'; using ${MODEL_LABEL}."
 }
 
-# Prints the presets as "Name|label|state", recommended first; state is running, downloaded or empty.
+# Every known model as "name|repo|file|label": presets (recommended first), then models switched to before.
+known_models() { printf '%s\n' "${PRESETS[@]}"; cat "$KNOWN_FILE" 2>/dev/null || true; }
+
+# Models in the models folder that known_models does not cover (copied in by hand), in the same form. The repo
+# local/<folder> stands for that folder: nothing is looked up or downloaded for it.
+folder_models() {
+    local d f name repo file label part seen=$'\n'
+    while IFS='|' read -r name repo file label; do
+        [[ -n "$name" && -s "$(model_file_path "$repo" "$file")" ]] && seen+="$(model_subdir "$repo")"$'\n'
+    done < <(known_models)
+    for d in "$(model_root)"/*/; do
+        d="${d%/}"; repo="local/${d##*/}"
+        [[ "${d##*/}" =~ ^[A-Za-z0-9._-]+$ && "$seen" != *$'\n'"${d##*/}"$'\n'* ]] || continue
+        for f in "$d"/*.gguf; do
+            file="${f##*/}"
+            [[ -s "$f" && "${file,,}" != *mmproj* && "$file" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+            [[ ! "$file" =~ -[0-9]{5}-of-[0-9]{5}\.gguf$ || "$file" == *-00001-of-* ]] || continue
+            while IFS= read -r part; do [[ -s "$d/$part" ]] || continue 2; done < <(model_parts "$file")
+            label="$(sed -E 's/[-_.](ud-)?(i?q[0-9]+(_[a-z0-9]+)*|bf16|f16|f32|mxfp4)$//I' <<< "$(model_name "${file%.gguf}")")"
+            echo "$(model_alias "$repo" "$file")|${repo}|${file}|${label}"; break
+        done
+    done
+}
+
+# Prints every model as "Name|label|state", recommended first; state is running, downloaded or empty.
 list_presets() {
-    local p name repo file label state cur=""
+    local name repo file label state cur=""
     [[ -f "$ENV_FILE" ]] && cur="$(get_env MODEL_REPO)|$(get_env MODEL_FILE)"
     [[ "$cur" == "|" ]] && is_installed && cur="${DEFAULT_REPO}|${PRESETS_DEFAULT_FILE}"
-    for p in "${PRESETS[@]}"; do
-        IFS='|' read -r name repo file label <<< "$p"; state=""
-        if [[ "$cur" == "${repo}|${file}" ]]; then state="running"
-        elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then state="downloaded"; fi
-        echo "${name}|${label}|${state}"
-    done
-    [[ -f "$KNOWN_FILE" ]] || return 0
     while IFS='|' read -r name repo file label; do
         [[ -n "$name" ]] || continue; state=""
         if [[ "$cur" == "${repo}|${file}" ]]; then state="running"
         elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then state="downloaded"; fi
         echo "${name}|${label}|${state}"
-    done < "$KNOWN_FILE"
+    done < <(known_models; folder_models)
 }
 
 # Remembers a model that is not a preset, so presets lists it and switch takes its name (model_slug).
 remember_model() {
     local p name repo file label slug
+    [[ "$HF_REPO" != local/* ]] || return 0  # folder_models finds it
     for p in "${PRESETS[@]}"; do
         IFS='|' read -r name repo file label <<< "$p"
         [[ "${repo}|${file}" == "${HF_REPO}|${MODEL_FILE_NAME}" ]] && return 0
     done
-    slug="$(model_slug "$MODEL_FILE_NAME")"
+    slug="$(model_alias "$HF_REPO" "$MODEL_FILE_NAME")"
     { awk -F'|' -v s="$slug" '$1 != s' "$KNOWN_FILE" 2>/dev/null || true
       echo "${slug}|${HF_REPO}|${MODEL_FILE_NAME}|${MODEL_LABEL}"; } > "$KNOWN_FILE.tmp"
     mv -f "$KNOWN_FILE.tmp" "$KNOWN_FILE"
@@ -693,12 +713,8 @@ action_switch() {
         [[ "${LLM_CALLER:-}" == "hermes" ]] || untested_model_warning "$repo"
         switch_model "$repo" "$file" "$label" || exit 1; return
     fi
-    for p in "${PRESETS[@]}"; do
-        IFS='|' read -r name repo file label <<< "$p"
-        [[ "${name,,}" == "${1,,}" ]] && { switch_model "$repo" "$file" "$label" || exit 1; return; }
-    done
-    p="$(awk -F'|' -v s="${1,,}" 'tolower($1) == s { print; exit }' "$KNOWN_FILE" 2>/dev/null || true)"
-    if [[ -n "$p" ]]; then
+    p="$({ known_models; folder_models; } | awk -F'|' -v s="${1,,}" 'tolower($1) == s && !n++')"
+    if [[ -n "${1:-}" && -n "$p" ]]; then
         IFS='|' read -r name repo file label <<< "$p"
         switch_model "$repo" "$file" "$label" || exit 1; return
     fi
@@ -715,6 +731,7 @@ model_root() { if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then echo "${MOUNT_P
 # The official model keeps its original folder so existing downloads are reused.
 model_subdir() { # model_subdir repo
     if [[ "$1" == "$DEFAULT_REPO" ]]; then echo "$DEFAULT_SUBDIR"; return; fi
+    if [[ "$1" == local/* ]]; then echo "${1#local/}"; return; fi
     local n="${1##*/}"; n="${n%-GGUF}"; n="${n%-gguf}"; echo "${n,,}"
 }
 model_file_path() { echo "$(model_root)/$(model_subdir "$1")/${2##*/}"; } # repo file
@@ -829,8 +846,9 @@ step_storage() {
     restore_env; load_model_choice
     [[ -n "${LLM_PRESET:-}" ]] && use_preset "$LLM_PRESET"
     # A run by hand keeps the saved server name so Hermes keeps working; setup-hermes.sh moves it to the new one.
-    if [[ "${LLM_CALLER:-}" != "hermes" && -n "$(get_env MODEL_ALIAS)" ]]; then MODEL_ALIAS="$(get_env MODEL_ALIAS)"
-    else MODEL_ALIAS="$(model_slug "$MODEL_FILE_NAME")"; fi
+    # An uncensored model never keeps or leaves its name: Hermes limits such a model by it.
+    local old; old="$(get_env MODEL_ALIAS)"; MODEL_ALIAS="$(model_alias "$HF_REPO" "$MODEL_FILE_NAME")"
+    [[ "${LLM_CALLER:-}" == "hermes" || -z "$old" || "$MODEL_ALIAS $old" =~ $UNCENSORED_RE ]] || MODEL_ALIAS="$old"
     # setup-hermes.sh shows this label in Hermes's model list.
     [[ "$(get_env MODEL_LABEL)" == "$MODEL_LABEL" ]] || set_env MODEL_LABEL "$MODEL_LABEL"
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
@@ -961,6 +979,7 @@ step_llama() {
 
 # --- Step 4: model download --------------------------------------------------
 hf_tree() { # every file in a repo as "path|bytes|sha256", empty if offline (sha256 empty when not an LFS file)
+    [[ "$1" != local/* ]] || return 0
     curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
         | jq -r '.[] | select(.type=="file") | "\(.path)|\(.lfs.size // .size)|\(.lfs.oid // "")"' 2>/dev/null || true
 }
@@ -977,6 +996,7 @@ hf_model_size() { # hf_model_size repo file -> bytes of all its parts, empty if 
 
 # Vision files of a repo, one "path|size" per line, preferred first: BF16, F16, then by size. Empty if none or offline.
 hf_mmproj() {
+    [[ "$1" != local/* ]] || return 0
     curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
         | jq -r '[.[] | select(.type=="file") | select(.path|test("mmproj[^/]*\\.gguf$";"i"))
                   | {p: .path, s: (.lfs.size // .size)}]
@@ -1024,7 +1044,7 @@ step_model() {
     local tree part dest want have sha total=0 missing=0 unsure=0 free parts=()
     tree="$(hf_tree "$HF_REPO")"
     mapfile -t parts < <(model_parts "$MODEL_FILE_NAME")
-    [[ -n "$tree" ]] || warn "Could not confirm the file size with Hugging Face (offline or API busy)."
+    [[ -n "$tree" || "$HF_REPO" == local/* ]] || warn "Could not confirm the file size with Hugging Face (offline or API busy)."
     for part in "${parts[@]}"; do
         dest="$(dirname "$MODEL_PATH")/${part##*/}"
         want="$(awk -F'|' -v p="$part" '$1 == p { print $2; exit }' <<< "$tree")"
@@ -1037,7 +1057,7 @@ step_model() {
         total=$(( total + want ))
         [[ "$have" == "$want" ]] || missing=$(( missing + want - have ))
     done
-    (( unsure )) && warn "A model file already exists; assuming it is complete."
+    (( unsure )) && [[ "$HF_REPO" != local/* ]] && warn "A model file already exists; assuming it is complete."
     if (( missing == 0 )); then
         local note=""; (( ${#parts[@]} > 1 )) && note=", ${#parts[@]} parts"
         ok "Model present: $(model_name "$MODEL_FILE_NAME")${note} ($(( total / 1024 / 1024 / 1024 )) GB)"
@@ -1470,7 +1490,7 @@ action_status_brief() {
     esac
     echo "  GPU      : $(gpu_mem)"
     echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
-    [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/llm), port $(( ${PORT:-8080} + 1 ))"
+    [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/load), port $(( ${PORT:-8080} + 1 ))"
     return 0
 }
 
@@ -1630,6 +1650,13 @@ model_slug() {
     echo "${n:-local}"
 }
 
+# The server name for a repo's file: model_slug, marked when only the repo or folder name says it is uncensored.
+model_alias() { # model_alias repo file
+    local n; n="$(model_slug "$2")"
+    if [[ "${1,,}" =~ $UNCENSORED_RE && ! "$n" =~ $UNCENSORED_RE ]]; then n+="-uncensored"; fi
+    echo "$n"
+}
+
 repo_from_input() { local r="${1#https://huggingface.co/}"; r="${r%%/tree/*}"; r="${r%%/blob/*}"; echo "${r%/}"; }
 
 custom_model() {
@@ -1755,7 +1782,7 @@ split_menu() {
 }
 
 # --- Chat switching ----------------------------------------------------------
-# llama-remote.py lets Hermes list the models and switch them from chat (/llm). It listens on PORT + 1,
+# llama-remote.py lets Hermes list the models and switch them from chat (/load). It listens on PORT + 1,
 # takes the same API key and runs the same switch as setup-hermes.sh > Models > Local model.
 remote_install() { # 0 when running; prints one status line
     local src old port i
