@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run by setup-webmin.sh, menu option "Custom Commands" (GPU Status button). Not run directly.
+# Run by setup-webmin.sh, menu option "Custom Commands" (Report GPU button). Not run directly.
 # Name: Webmin GPU
-# Purpose: GPU health checks for the Webmin GPU Status button
+# Purpose: GPU health checks for the Webmin Report GPU button
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -99,7 +99,7 @@ if ! command -v nvidia-smi &>/dev/null; then
     if pt=$(passthrough_vm); then
         IFS='|' read -r vm name gpu <<<"$pt"
         info "${gpu} is passed through to VM ${vm} (${name})"
-        info "Click GPU Status in the Webmin of that VM."
+        info "Click Report GPU in the Webmin of that VM."
         exit 0
     fi
     if grep -qiE '(VGA|3D|Display).*nvidia' <<<"$(lspci 2>/dev/null || true)"; then
