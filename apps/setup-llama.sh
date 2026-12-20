@@ -964,13 +964,13 @@ hf_model_size() { # hf_model_size repo file -> bytes of all its parts, empty if 
     echo "$total"
 }
 
-# Vision file of a repo as "path|size": BF16, else F16, else the smallest. Empty if none or offline.
+# Vision files of a repo, one "path|size" per line, preferred first: BF16, F16, then by size. Empty if none or offline.
 hf_mmproj() {
     curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
         | jq -r '[.[] | select(.type=="file") | select(.path|test("mmproj[^/]*\\.gguf$";"i"))
                   | {p: .path, s: (.lfs.size // .size)}]
                  | (map(select(.p|test("bf16";"i"))) + map(select(.p|test("f16";"i"))) + sort_by(.s))
-                 | .[0] // empty | "\(.p)|\(.s)"' 2>/dev/null || true
+                 | .[] | "\(.p)|\(.s)"' 2>/dev/null || true
 }
 
 # The vision file lets the model read images. Sets MMPROJ_PATH, empty when the model has none.
@@ -987,6 +987,12 @@ step_mmproj() {
         fi
         return 0
     fi
+    # Any of the repo's vision files suits the model: one already on disk at the right size is kept.
+    local c
+    while IFS= read -r c; do
+        [[ "$(stat -c %s "$(dirname "$MODEL_PATH")/$(basename "${c%|*}")" 2>/dev/null)" == "${c##*|}" ]] && { found="$c"; break; }
+    done <<< "$found"
+    found="${found%%$'\n'*}"
     file="${found%|*}"; want="${found##*|}"
     dest="$(dirname "$MODEL_PATH")/${file##*/}"
     have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
