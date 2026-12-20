@@ -617,13 +617,17 @@ fetch_compose() {
     install -m 644 "$tmp" "$COMPOSE_FILE"; rm -f "$tmp"
 }
 
-wait_web() {
+web_wait() {
     local waited=0
     while ! web_up; do
-        (( waited >= 600 )) && { warn "Immich did not answer after 10 minutes. Check: docker logs immich"; return 1; }
-        (( waited == 0 )) && info "Waiting for Immich to start..."
+        (( waited >= 600 )) && return 1
         sleep 5; waited=$((waited + 5))
     done
+}
+
+# Callers count this step in their steps total.
+wait_web() {
+    step "Wait for Immich" web_wait || { warn "Immich did not answer after 10 minutes. Check: docker logs immich"; return 1; }
     ok "Immich started at $(web_url)"
 }
 
@@ -735,13 +739,13 @@ setup_account() {  # setup_account <email> <password> <made: 1 when the password
 
 # --- Actions -----------------------------------------------------------------
 action_install() {
-    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=3
+    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4
     ensure_docker
     locate
     if installed; then
         banner "Start Immich"
-        info "Immich is already installed. Starting it..."
-        dc up -d >>"$LOG" 2>&1 || fail "Could not start Immich. Check: ${LOG}"
+        steps 2 "$LOG"
+        step "Start Immich" dc up -d || fail "Could not start Immich. Check: ${LOG}"
         wait_web || return 1
         return 0
     fi
@@ -908,7 +912,7 @@ action_update() {
     banner "Update Immich"
     before=$(versions)
     prepare_folders
-    steps 3 "$LOG"
+    steps 4 "$LOG"
     step "Download Immich stack" fetch_compose || warn "Could not download the newest stack; keeping this one."
     step "Download Immich" dc pull -q || fail "Download failed. Check this VM's internet, then Update again."
     step "Restart Immich" dc up -d --remove-orphans || fail "Could not start Immich. Check: ${LOG}"
@@ -1014,7 +1018,8 @@ set_photos() {
     [[ -n "$c" && "$c" != "$ph" ]] || { info "Photo folder unchanged."; return 0; }
     check_photos "$c" || return 0
     env_set PHOTOS_DIR "$c"
-    dc up -d immich >>"$LOG" 2>&1 || { warn "Could not restart Immich. Check: ${LOG}"; return 0; }
+    steps 2 "$LOG"
+    step "Restart Immich" dc up -d immich || { warn "Could not restart Immich. Check: ${LOG}"; return 0; }
     wait_web || return 0
     if ! has_account; then info "Register at $(web_url), then choose Photo folder again."; return 0; fi
     owner_sign_in || { warn "Not signed in. Choose Photo folder again to add it to Immich."; return 0; }
