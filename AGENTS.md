@@ -167,10 +167,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.
 - Webmin buttons (Tools > Custom Commands) are `/etc/webmin/custom/<id>.cmd` files with fixed IDs, so re-runs update
   them. Only `setup-webmin.sh` adds buttons, never another script: 17902000xx, plus the IDs older scripts gave
-  (1790300001 Portainer Update, 17901000xx Local LLM), so those buttons stay the same ones. Its menu option and
+  (1790300001 Portainer Update, 17901000xx llama.cpp), so those buttons stay the same ones. Its menu option and
   screen are `Custom Commands`, as Webmin calls them. An app's buttons are listed only where that app is installed
   (or the button is already on, so it can be turned off). Titles are `<What> <Action>`
-  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`), except a button that reports, which is `Report <What>` (`Report System`, named for what it covers, the machine it runs on and on the host its guests, not for
+  in Title Case, with no colon or remark (`llama.cpp Pause`, `Portainer Update`), except a button that reports, which is `Report <What>` (`Report System`, named for what it covers, the machine it runs on and on the host its guests, not for
   `report-pve.sh`, whose file name stays; `Report GPU`, `Report Network`, `Report Storage`). Each command is one `sh` line;
   a button that needs a choice gets Webmin dropdowns (type 9, options from a shell command that holds no `:`), never a
   prompt (USB Attach: drive and VM, `webmin-usb.sh`); a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks

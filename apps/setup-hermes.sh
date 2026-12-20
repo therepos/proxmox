@@ -3,7 +3,11 @@
 # Name: Hermes
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.15"
+# Usage:
+#   setup-hermes              Interactive menu
+#   setup-hermes update       Update Hermes without the menu
+# =============================================================================
+SCRIPT_VERSION="2026.12.20.17"
 
 set -euo pipefail
 
@@ -1232,6 +1236,7 @@ report_offline_container() {
 # the network to come back. Returns 1 if the user declines or it stays down.
 recover_container_network() {
     local ctid="$1" c
+    { true </dev/tty; } 2>/dev/null || return 1
     read -p "  Reboot CTID $ctid now to renew its network lease? [Y/n]: " c </dev/tty
     [[ "${c:-Y}" =~ ^[Yy]$ ]] || return 1
     info "Rebooting CTID $ctid..."
@@ -2017,5 +2022,10 @@ main_menu() {
 # The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
 HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
 trap 'busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
+if [[ "${1:-}" == update ]]; then
+    [[ -n "$EXISTING_CTID" ]] || fail "Hermes is not installed yet."
+    action_update
+    exit 0
+fi
 llm_prefetch
 while true; do main_menu; done

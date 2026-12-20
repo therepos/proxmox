@@ -14,8 +14,9 @@ Webmin
 │   ├── Report Network
 │   ├── Report Storage
 │   ├── Portainer Update
-│   ├── Local LLM Pause
-│   ├── Local LLM Resume
+│   ├── Hermes Update
+│   ├── llama.cpp Pause
+│   ├── llama.cpp Resume
 │   ├── USB Attach
 │   ├── USB Detach
 │   ├── All on
@@ -31,8 +32,8 @@ Webmin
 2. **Custom Commands:** one-click commands in Webmin > Tools > Custom Commands. None are added until you choose
    them here. Each one is on or off: choosing it adds it, or removes it after asking. If you already made a
    command with the same name by hand, it asks whether to replace yours. Install keeps the commands that are on
-   up to date for this machine. Portainer and Local LLM commands are listed only where that app is installed,
-   USB commands only on the Proxmox host.
+   up to date for this machine. Portainer, Hermes and llama.cpp commands are listed only where that app is
+   installed, Hermes and USB commands only on the Proxmox host.
    The Report commands save their output in `/mnt/sec/media/shared`, or `/root` where that folder is missing.
 3. **Report System:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
    every guest; in a VM, only that VM. It saves `report-<machine name>.txt` in `/mnt/sec/media/shared`.
@@ -44,19 +45,21 @@ Webmin
 6. **Report Storage:** the size of each folder in `/mnt/sec/media`. It saves `report-storage-<machine name>.txt`.
 7. **Portainer Update:** pulls the latest Portainer image and recreates its container, keeping its data. Where
    Portainer has been removed since, it says so.
-8. **Local LLM Pause:** stops the local model server, which frees the GPU. Resume or a reboot loads it again.
-9. **Local LLM Resume:** starts the model server and waits until the model answers. Where the model server has
-   been removed since, the Local LLM commands say so.
-10. **USB Attach:** pick a USB drive plugged into the server and a VM; the drive moves to that VM (from another
+8. **Hermes Update:** runs the latest `setup-hermes.sh update`: pulls the latest Hermes image and refreshes its
+   tools, keeping its data. Where Hermes has been removed since, it says so.
+9. **llama.cpp Pause:** stops the local model server, which frees the GPU. Resume or a reboot loads it again.
+10. **llama.cpp Resume:** starts the model server and waits until the model answers. Where the model server has
+    been removed since, the llama.cpp commands say so.
+11. **USB Attach:** pick a USB drive plugged into the server and a VM; the drive moves to that VM (from another
     VM too), so only that VM sees it. Unplugged and plugged in again, it goes back to the same VM, which mounts it
     as a new disk. Runs the latest `webmin-usb.sh`.
-11. **USB Detach:** pick a drive; it goes back to the host.
-12. **All on:** adds every command listed that is off.
-13. **All off:** removes the commands added here, then asks separately about commands you made by hand in
+12. **USB Detach:** pick a drive; it goes back to the host.
+13. **All on:** adds every command listed that is off.
+14. **All off:** removes the commands added here, then asks separately about commands you made by hand in
     Webmin.
-14. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
+15. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
     remove Webmin (`apt-get purge webmin`).
-15. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
+16. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
     menu.
 
 ## App
@@ -85,9 +88,9 @@ proxmox
 3. **`miniserv.conf`:** Webmin's web server settings, including its port (10000 by default).
 4. **`custom`:** the commands from Custom Commands, one private file (mode 600) each, holding the command and
    its title: `1790200003.cmd` Report System, `1790200001.cmd` Report GPU, `1790200002.cmd` Report Network,
-   `1790200004.cmd` Report Storage, `1790300001.cmd` Portainer Update, `1790100001.cmd` Local LLM Pause and
-   `1790100002.cmd` Local LLM Resume, `1790200005.cmd` USB Attach and `1790200006.cmd` USB Detach (with their
-   drive and VM lists). Install rewrites them, so changes made by hand do not last.
+   `1790200004.cmd` Report Storage, `1790300001.cmd` Portainer Update, `1790200007.cmd` Hermes Update,
+   `1790100001.cmd` llama.cpp Pause and `1790100002.cmd` llama.cpp Resume, `1790200005.cmd` USB Attach and
+   `1790200006.cmd` USB Detach (with their drive and VM lists). Install rewrites them, so changes made by hand do not last.
    Commands you make yourself in Webmin are kept here too.
 5. **`/var/tmp/.webmin`:** Webmin's temporary files, used only when `/tmp` is kept in memory.
 6. **`.bashrc`:** the Shortcut line, `setup-webmin`.
