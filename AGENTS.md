@@ -82,7 +82,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
   column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
   turns something on or off shows its state beside its name (`"Shortcut|[on]"`, the helper draws `[on]` green and
-  `[off]` dimmed); choosing it flips it, and turning off something the user set up asks `[y/N]` first.
+  `[off]` dimmed); choosing it flips it, and turning off something the user set up asks `[y/N]` first. A list where one item is in use (models,
+  providers) marks it the same way: `[on]` for that item, `[off]` for the rest, never words such as `running`.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
@@ -420,8 +421,8 @@ settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALI
 Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
 GGUF is chosen later, once the GPU driver can check what fits.
-Once installed, Models > Local lists every downloaded model (`setup-llama.sh downloaded`: `Name|label|state|GB`; a key
-switches to it), then Download a model, Remove models and Server llama.cpp (build, port and speed; Repair re-runs `install -y` in the
+Once installed, Models > Local lists every downloaded model (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
+`[on]` for the running one and `[off]` for the rest; a key switches to it), then Download a model, Remove models and Server llama.cpp (build, port and speed; Repair re-runs `install -y` in the
 VM, then updates Hermes; Update runs `setup-llama.sh update`). The Models screen shows Main as `Local` while the local model is main, and Local as `<running model>  ·  N
 downloaded` (`hermes-llm.sh summary`). Remove models is a checklist of the models not running; `setup-llama.sh remove
 <name>` deletes the parts, the folder's vision file once no other model is left in it, and its `models`, `tuning` and
