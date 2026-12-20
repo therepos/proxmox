@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -28,11 +28,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -665,25 +684,28 @@ attach() {
 
 # --- Menu --------------------------------------------------------------------
 backups_menu() {
-    local id="$EXISTING_CTID" opts host old
+    local id="$EXISTING_CTID" opts host=0 old="" oldsz="" fresh=1
     while true; do
         banner "Backups"
-        host=0
-        on_host "$id" && host=1
+        if (( fresh )); then  # read once per visit; Move to host and Delete old read again
+            fresh=0; host=0; oldsz=""
+            busy "Checking the data folder..."
+            on_host "$id" && host=1
+            old="$(old_copies "$id")"
+            # shellcheck disable=SC2086
+            [[ -z "$old" ]] || oldsz="$(pct exec "$id" -- du -sch $old 2>/dev/null | awk 'END {print $1}')"
+            busy_done
+        fi
         if (( host )); then ok "Data in ${HOST_DATA}, backed up by setup-recovery"
         else warn "Data on the container's disk, out of setup-recovery's reach"; fi
         opts=()
         if (( host )); then opts+=("Permissions"); else opts+=("Move to host"); fi
-        old="$(old_copies "$id")"
-        if [[ -n "$old" ]]; then
-            # shellcheck disable=SC2086
-            opts+=("Delete old|$(pct exec "$id" -- du -sch $old 2>/dev/null | awk 'END {print $1}')B")
-        fi
+        [[ -z "$old" ]] || opts+=("Delete old|${oldsz}B")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            "Move to host") data_move || true ;;
+            "Move to host") fresh=1; data_move || true ;;
             Permissions)    fix_perms "$(host_uid "$id")" || true ;;
-            "Delete old")   drop_old || true ;;
+            "Delete old")   fresh=1; drop_old || true ;;
             Back)           menu_leave ;;
         esac
     done

@@ -5,7 +5,7 @@
 # =============================================================================
 # Usage (run inside the GPU VM, e.g. VM 200 — not on the Proxmox host or in an LXC):
 #   (no args)        menu
-#   install [-y]     install or repair everything, then test   (-y = no questions; exits 10 for a reboot)
+#   install [-y]     install or repair everything, then test (-y = no questions; exits 10 for a reboot)
 #   status           service, GPU memory, speed, address and key for Hermes
 #   test             one real tool-calling request + speed measurement
 #   update           newest llama.cpp release (model and settings untouched)
@@ -17,7 +17,7 @@
 #   remove <model>   delete a model that is not running
 #   fits <repo>      GGUF files in a Hugging Face repo that fit this VM
 #   switch <model>   switch without questions: a preset name, or <repo> <file>
-#   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
+#   pause            stop the model to free the GPU for other apps (reboot or resume loads it again)
 #   resume           load the model again
 #   retune           redo the GPU/RAM split search for this model (drops its saved or pinned split)
 #   split <n>|auto   pin this model's split at n MoE layers on the CPU, or let the tuner choose
@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.7"
+SCRIPT_VERSION="2026.12.20.8"
 
 set -euo pipefail
 
@@ -44,11 +44,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -480,11 +499,11 @@ PRESETS=(
 )
 IFS='|' read -r _ HF_REPO MODEL_FILE_NAME MODEL_LABEL <<< "${PRESETS[0]}"
 DEFAULT_REPO="$HF_REPO"; PRESETS_DEFAULT_FILE="$MODEL_FILE_NAME"
-# Splits found by hand that the tuner misses, used (pinned) until a model has a saved one: "file|n_cpu_moe".
+# Hand-found splits the tuner misses, pinned until a model has a saved one: "file|n_cpu_moe".
 SPLIT_SEEDS=(
     "${QUANT}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf|11"
 )
-# Name the server answers to and Hermes tells the model it is; set from the loaded file (model_slug).
+# Name the server answers to, set from the loaded file (model_slug).
 MODEL_ALIAS="local"
 # Folder of the official model, kept so existing downloads are reused.
 DEFAULT_SUBDIR="qwen3.6-35b-a3b"
@@ -497,7 +516,7 @@ VISION_HEADROOM_MB=512                  # GPU memory that must stay free after t
 APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/current -> active
 CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
-# Words that mark a model with its refusals removed (the same list as hermes-models.py, whose guard reads the server name).
+# Words marking a model with refusals removed (same list as hermes-models.py; its guard reads the server name).
 UNCENSORED_RE='uncensored|abliterat|heretic|obliterat|unbound|dealign'
 KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
 TUNING_FILE="$CONF_DIR/tuning"          # per model: "file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for"

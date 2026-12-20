@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -25,11 +25,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -425,8 +444,10 @@ PAGES_DIR="/opt/hermes-pages"
 LINK_CARDS_MARK="${DATA_DIR}/.chat-defaults-2"
 
 # --- Hermes helpers (same as setup-hermes.sh) --------------------------------
+HUID=""  # Hermes' uid in its container: read once per run (never inside a $( ), which cannot keep it)
 hermes_uid() {
     local uid
+    [[ -z "$HUID" ]] || { echo "$HUID"; return 0; }
     uid=$(pct exec "$1" -- stat -L -c %u "${DATA_DIR}/data" 2>/dev/null || true)
     [[ "$uid" =~ ^[1-9][0-9]*$ ]] || uid=10000
     echo "$uid"
@@ -1122,7 +1143,8 @@ google_open() {  # google_open <ctid>
         pct exec "$id" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$id"
     fi
     # A recreated container loses the pip-installed Google libraries; put them back before checking.
-    [[ "$(google_status "$id")" == *AUTHENTICATED* ]] || google_deps "$id" >/dev/null 2>&1 || true
+    busy "Checking Google..."; G_ST="$(google_status "$id")"; busy_done
+    [[ "$G_ST" == *AUTHENTICATED* ]] || { google_deps "$id" >/dev/null 2>&1 || true; G_ST=""; }
 }
 
 # Each account's address or state, into a file: "<name> <email>" or "<name> EXPIRED".
@@ -1160,22 +1182,29 @@ hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
         && pct exec "$1" -- docker ps --filter name=hermes --format '{{.Status}}' | grep -q '^Up'
 }
 
+# The screen reads Hermes and Google once per visit; only an action that changes them reads again.
+G_ST=""
 google_menu() {
-    local first=1
+    local first=1 fresh=1 items="" nc=0 ns=0 st="" dead=0
+    local -a who=() others=()
     while true; do
         banner "Google"
         if (( first )); then first=0; google_open "$EXISTING_CTID"; fi
-        local items nc ns
-        items="$(google_installed "$EXISTING_CTID")"
-        nc="$(grep -c '^cmd ' <<<"$items" || true)"; ns="$(grep -c '^skill ' <<<"$items" || true)"
+        if (( fresh )); then
+            fresh=0; who=(); others=(); dead=0
+            busy "Checking Google..."
+            items="$(google_installed "$EXISTING_CTID")"
+            nc="$(grep -c '^cmd ' <<<"$items" || true)"; ns="$(grep -c '^skill ' <<<"$items" || true)"
+            st="${G_ST:-$(google_status "$EXISTING_CTID")}"; G_ST=""
+            [[ "$st" == AUTHENTICATED* ]] && who+=("you")
+            mapfile -t others < <(google_others "$EXISTING_CTID")
+            who+=("${others[@]}")
+            if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null \
+                    && grep -q ' APP_DEAD' <<<"$(google_app_check "$EXISTING_CTID")"; then dead=1; fi
+            busy_done
+        fi
         if (( nc + ns )); then ok "Commands: ${nc}"; ok "Google skills: ${ns}"; fi
-        local st; st="$(google_status "$EXISTING_CTID")"
-        local -a who=() others=()
-        [[ "$st" == AUTHENTICATED* ]] && who+=("you")
-        mapfile -t others < <(google_others "$EXISTING_CTID")
-        who+=("${others[@]}")
-        if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null \
-                && grep -q ' APP_DEAD' <<<"$(google_app_check "$EXISTING_CTID")"; then
+        if (( dead )); then
             warn "Google app was deleted or its secret changed: choose Connect"
         elif (( ${#who[@]} )); then
             ok "Connected: $(plural "${#who[@]}" account)"
@@ -1188,21 +1217,27 @@ google_menu() {
         else menu "Status" "Connect" "Consent pages" "Update tools" "Back"; fi
         case "$CHOICE" in
             Status)            google_status_screen "${who[@]}" ;;
-            Connect)           google_connect ;;
-            "Remove account")  google_remove "${others[@]}" "${who[@]:0:${#who[@]}-${#others[@]}}" ;;
+            Connect)           fresh=1; google_connect ;;
+            "Remove account")  fresh=1; google_remove "${others[@]}" "${who[@]:0:${#who[@]}-${#others[@]}}" ;;
             "Consent pages")   action_consent_pages ;;
-            "Update tools")    google_update_tools "$EXISTING_CTID" || true ;;
+            "Update tools")    fresh=1; google_update_tools "$EXISTING_CTID" || true ;;
             Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
 }
 
 outlook_menu() {
+    local fresh=1 ready=0
+    local -a accts=()
     while true; do
         banner "Outlook"
-        local -a accts=() opts=()
-        if outlook_ready "$EXISTING_CTID"; then
-            mapfile -t accts < <(outlook_accounts "$EXISTING_CTID")
+        if (( fresh )); then
+            fresh=0; ready=0; accts=()
+            busy "Checking Outlook..."
+            if outlook_ready "$EXISTING_CTID"; then ready=1; mapfile -t accts < <(outlook_accounts "$EXISTING_CTID"); fi
+            busy_done
+        fi
+        if (( ready )); then
             case "${#accts[@]}" in
                 0) info "Not connected. Hermes can read and send Outlook mail for anyone you add" ;;
                 *) ok "Connected: $(plural "${#accts[@]}" account)" ;;
@@ -1212,19 +1247,24 @@ outlook_menu() {
         fi
         menu "Connect" "Back"
         case "$CHOICE" in
-            Connect)           action_outlook ;;
+            Connect)           fresh=1; action_outlook ;;
             Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
 }
 
 github_menu() {
+    local fresh=1 st=""
     while true; do
         banner "GitHub"
-        local st=""
-        [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-            && pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GH_HELPER" 2>/dev/null \
-            && st="$(github_status "$EXISTING_CTID")"
+        if (( fresh )); then
+            fresh=0; st=""
+            busy "Checking GitHub..."
+            [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
+                && pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GH_HELPER" 2>/dev/null \
+                && st="$(github_status "$EXISTING_CTID")"
+            busy_done
+        fi
         case "$st" in
             CONNECTED*) ok "${st#CONNECTED: }" ;;
             "")         info "Not connected" ;;
@@ -1232,8 +1272,8 @@ github_menu() {
         esac
         menu "Connect" "Disconnect" "Back"
         case "$CHOICE" in
-            Connect)    action_github_connect ;;
-            Disconnect) action_github_disconnect ;;
+            Connect)    fresh=1; action_github_connect ;;
+            Disconnect) fresh=1; action_github_disconnect ;;
             Back)       menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
@@ -1241,6 +1281,8 @@ github_menu() {
 
 # --- Main --------------------------------------------------------------------
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Google, Outlook or GitHub."
+HUID="$(pct exec "$EXISTING_CTID" -- stat -L -c %u "${DATA_DIR}/data" 2>/dev/null || true)"
+[[ "$HUID" =~ ^[1-9][0-9]*$ ]] || HUID=""
 case "${1:-}" in
     google)        google_menu ;;
     outlook)       outlook_menu ;;

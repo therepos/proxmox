@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -24,11 +24,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -451,17 +470,31 @@ detect_host() {
     NET_CIDR="$(int2ip $(( $(ip2int "$HOST_IP") & m )))/${PREFIX}"
 }
 
-find_ctid() {
-    local id
-    for id in $(pct list 2>/dev/null | awk 'NR>1 {print $1}'); do
-        pct config "$id" 2>/dev/null | grep -qx "hostname: ${HERMES_HOSTNAME}" && { echo "$id"; return 0; }
+find_ctid() {  # reads the config files: pct list and pct config take about a second per container
+    local f
+    for f in /etc/pve/lxc/*.conf; do
+        [[ -f "$f" ]] || continue
+        if awk -v h="$HERMES_HOSTNAME" '/^\[/ { exit } $1 == "hostname:" && $2 == h { found = 1; exit } END { exit !found }' "$f"; then
+            basename "$f" .conf; return 0
+        fi
     done
     return 1
 }
-find_vmid() { qm list 2>/dev/null | awk -v n="$VM_NAME" 'NR>1 && $2 == n {print $1; exit}' || true; }
+# The VM's settings come from its config file: qm list and qm config take about a second each.
+vm_conf() { awk '/^\[/ { exit } { print }' "/etc/pve/qemu-server/$1.conf" 2>/dev/null || true; }
+find_vmid() {
+    local f
+    for f in /etc/pve/qemu-server/*.conf; do
+        [[ -f "$f" ]] || continue
+        if awk -v n="$VM_NAME" '/^\[/ { exit } $1 == "name:" && $2 == n { found = 1; exit } END { exit !found }' "$f"; then
+            basename "$f" .conf; return 0
+        fi
+    done
+    return 0
+}
 ct_ip() { pct exec "$1" -- ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true; }
-vm_ip() { qm config "$1" 2>/dev/null | sed -n 's/^ipconfig0:.*ip=\([0-9.]*\)\/.*/\1/p'; }
-vm_user() { qm config "$1" 2>/dev/null | sed -n 's/^ciuser: //p'; }
+vm_ip() { vm_conf "$1" | sed -n 's/^ipconfig0:.*ip=\([0-9.]*\)\/.*/\1/p'; }
+vm_user() { vm_conf "$1" | sed -n 's/^ciuser: //p'; }
 
 hermes_uid() {
     local uid
@@ -1155,19 +1188,20 @@ case "${1:-}" in
 esac
 
 detect_hermes_soft
+fresh=1; id=""; ip=""
 while true; do
     banner "Hermes Sandbox"
-    id="$(find_vmid)"
-    if [[ -n "$id" ]]; then ip="$(sb_addr "$id")"; ok "Installed: VM ${id}${ip:+ at $ip}"
+    if (( fresh )); then fresh=0; ip=""; id="$(find_vmid)"; [[ -z "$id" ]] || ip="$(sb_addr "$id")"; fi
+    if [[ -n "$id" ]]; then ok "Installed: VM ${id}${ip:+ at $ip}"
     else info "Not installed. Gives Hermes a browsing computer, cut off from your LAN"; fi
     menu "Install" "Status" "Guide" "Reset" "Disconnect" "Uninstall" "Back"
     case "$CHOICE" in
-        Install)    action_install; (( SETTINGS_BACK )) || exit 0 ;;  # Back from its settings shows this menu
+        Install)    fresh=1; action_install; (( SETTINGS_BACK )) || exit 0 ;;  # Back from its settings shows this menu
         Status)     action_status ;;
         Guide)      action_guide ;;
         Reset)      action_reset ;;
         Disconnect) action_disconnect ;;
-        Uninstall)  action_uninstall ;;
+        Uninstall)  fresh=1; action_uninstall ;;
         Back)       menu_leave ;;  # setup-hermes.sh shows its menu again
     esac
 done

@@ -3,7 +3,7 @@
 # Name: Hermes
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.13"
+SCRIPT_VERSION="2026.12.20.14"
 
 set -euo pipefail
 
@@ -24,11 +24,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -425,26 +444,6 @@ fi
 CYAN="\e[36m"
 RESET="\e[0m"
 
-# A live line (spinner, label, elapsed time) while a quiet step runs; busy_done clears it (terminal only).
-BUSY_PID=""
-busy() {
-    busy_done
-    [[ -n "${FORCE_COLOR:-}" ]] || return 0
-    local msg="$1" parent=$$
-    ( f=$'|/-\\'; i=0; t0=$SECONDS
-      while kill -0 "$parent" 2>/dev/null; do
-          t=$(( SECONDS - t0 ))
-          printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-          i=$(( i + 1 )); sleep 0.25
-      done ) 2>/dev/null >/dev/tty &
-    BUSY_PID=$!
-}
-busy_done() {
-    [[ -n "$BUSY_PID" ]] || return 0
-    kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-    { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
-}
-
 hr() { echo "----------------------------------------------------------------"; }
 
 # --- Config ------------------------------------------------------------------
@@ -756,10 +755,11 @@ pin_ct_ip() {
 }
 
 sandbox_vmid() { qm list 2>/dev/null | awk 'NR>1 && $2 == "hermes-sb" {print $1; exit}'; }
+SB_SRC=""  # hermes-sandbox.sh, downloaded once per run
 run_sandbox() {
-    local src
-    src=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-sandbox.sh."; return 1; }
-    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") "$@"
+    [[ -n "$SB_SRC" ]] || SB_SRC=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") || SB_SRC=""
+    [[ -n "$SB_SRC" ]] || { warn "Could not download hermes-sandbox.sh."; return 1; }
+    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$SB_SRC") "$@"
 }
 
 # Models > Local and its switches (Settings, Status) live in hermes-llm.sh; downloaded once per run.
@@ -805,18 +805,19 @@ run_data() {
 }
 
 # Google, Outlook and GitHub live in hermes-accounts.sh (google|outlook|github menus, google-update).
+ACC_SRC=""; ACC_SKILL=0  # hermes-accounts.sh and the skill check below, once per run
 run_accounts() {  # run_accounts <command>
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    local src rc=0 f="$SHARE_SKILL/SKILL.md"
+    local rc=0 f="$SHARE_SKILL/SKILL.md"
     # Older shared-folder skills lack the repo mark /menu sorts by.
-    if [[ "$1" == google* ]] && pct exec "$EXISTING_CTID" -- docker exec hermes \
+    if [[ "$1" == google* ]] && (( ! ACC_SKILL )) && ACC_SKILL=1 && pct exec "$EXISTING_CTID" -- docker exec hermes \
             sh -c "test -f $f && ! grep -q therepos/proxmox $f" 2>/dev/null; then
         share_skill "$EXISTING_CTID" || true
     fi
-    src=$(wget -qLO- "${ACCOUNTS_TOOL_URL}?$(date +%s)") && [[ -n "$src" ]] \
-        || { warn "Could not download hermes-accounts.sh."; return 0; }
+    [[ -n "$ACC_SRC" ]] || ACC_SRC=$(wget -qLO- "${ACCOUNTS_TOOL_URL}?$(date +%s)") || ACC_SRC=""
+    [[ -n "$ACC_SRC" ]] || { warn "Could not download hermes-accounts.sh."; return 0; }
     HERMES_CTID="$EXISTING_CTID" HERMES_LOG="$LOG_FILE" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" \
-        bash <(printf '%s' "$src") "$@" || rc=$?
+        bash <(printf '%s' "$ACC_SRC") "$@" || rc=$?
     menu_sub "$rc" || true
     return 0
 }
@@ -1158,22 +1159,30 @@ tg_bot_name() {
     curl -fsS --max-time 10 "https://api.telegram.org/bot${tok}/getMe" 2>/dev/null | jq -r '.result.username // empty' 2>/dev/null || true
 }
 
+# Telegram is asked once per visit, and again after Connect.
 telegram_menu() {
+    local fresh=1 bot="" user="" tok=0
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
+    ensure_host_deps
     while true; do
-        [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-        ensure_host_deps
-        local id="$EXISTING_CTID" bot user
+        local id="$EXISTING_CTID"
         banner "Telegram"
-        bot="$(tg_bot_name "$id")"
-        user=$(pct exec "$id" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
+        if (( fresh )); then
+            fresh=0; tok=0
+            busy "Checking Telegram..."
+            bot="$(tg_bot_name "$id")"
+            user=$(pct exec "$id" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
+            [[ -n "$bot" ]] || ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null || tok=1
+            busy_done
+        fi
         if [[ -n "$bot" && -n "$user" ]]; then ok "Connected: @${bot}, only Telegram ID ${user} can use it"
         elif [[ -n "$bot" ]]; then warn "Connected: @${bot}, not paired: nobody can use it. Connect pairs it."
-        elif pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        elif (( tok )); then
             warn "Telegram rejects the saved bot token. Connect replaces it."
         else info "Not connected. Telegram is how you talk to Hermes from any device."; fi
         menu "Connect" "Back"
         case "$CHOICE" in
-            Connect)       action_add_telegram "$bot" ;;
+            Connect)       fresh=1; action_add_telegram "$bot" ;;
             Back)          return ;;
         esac
     done
@@ -1689,14 +1698,15 @@ provider_name() {
 }
 
 # Hermes doctor as "section<TAB>v|x<TAB>text" lines (v = passed, x = failed).
-doctor_lines() {
-    hx "$1" doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g; s/\r//g; s/[[:space:]]*$//' | awk '
+doctor_lines() {  # doctor_lines <doctor output>
+    sed 's/\x1b\[[0-9;]*m//g; s/\r//g; s/[[:space:]]*$//' <<<"$1" | awk '
         /◆/ { s = $0; sub(/^.*◆[[:space:]]*/, "", s); sec = s; next }
         /✗/ { t = $0; sub(/^.*✗[[:space:]]*/, "", t); print sec "\tx\t" t; next }
         /✓/ { t = $0; sub(/^.*✓[[:space:]]*/, "", t); print sec "\tv\t" t }' || true
 }
 
 action_status() {
+    local raw=""  # hermes doctor's output: run once per visit, Report shows the same text
     while true; do
         [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
         local id="$EXISTING_CTID" ip up doc line prov model base host pname fb fbname api mark text n f
@@ -1715,9 +1725,8 @@ action_status() {
         if [[ "$up" == Up* ]]; then st_ok "Hermes running (${up/Up /up })"
         else st_fail "Hermes not running" "Hermes: choose Logs to see why, then Update to restart it."; status_summary; return; fi
 
-        [[ -n "${FORCE_COLOR:-}" ]] && printf '  Checking (about 20 seconds)...\r'
-        doc="$(doctor_lines "$id")"
-        [[ -n "${FORCE_COLOR:-}" ]] && printf '\033[2K'
+        if [[ -z "$raw" ]]; then busy "Checking (about 20 seconds)..."; raw="$(hx "$id" doctor 2>&1 || true)"; busy_done; fi
+        doc="$(doctor_lines "$raw")"
         while IFS=$'\t' read -r _ mark text; do
             api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
         done < <(grep -P '^API Connectivity\t' <<<"$doc" | grep -v 'IPv6' || true)
@@ -1810,7 +1819,7 @@ action_status() {
 
         menu "Report" "Back"
         case "$CHOICE" in
-            Report) hx "$id" doctor 2>&1 | sed 's/^/  /' || true ;;
+            Report) sed 's/^/  /' <<<"$raw" ;;
             Back)                 return ;;
         esac
     done
