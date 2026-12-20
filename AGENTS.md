@@ -182,7 +182,8 @@ Backups go to the private repo `therepos/backups`, one folder per app, overwritt
 A restore confirms first, stops the app, restores, always starts it again, and says what is not restored (secrets).
 App data (`/mnt/sec/apps`) belongs to `setup-backup.sh` (restic, to a USB drive and/or OneDrive; too large for git):
 `setup-backup.sh restore <app>` exits 0 when restored, 3 when it has no backup for that app, anything else on failure
-(including "backups unreachable", so callers never start an app empty by mistake). Snapshots use the fixed host
+(including "backups unreachable", so callers never start an app empty by mistake); with `RESTORE_TO=<folder>` the
+copy goes into that folder, for an app installed somewhere else than it was backed up from. Snapshots use the fixed host
 `proxmox` so a rebuilt VM finds them; an empty folder is never backed up, so it can never become the latest copy.
 Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in place by a restore.
 `setup-backup.sh` runs on the machine that holds the data (the PVE host, or a VM) with the same menu. On a host it
@@ -460,7 +461,11 @@ line. A password Install generated is kept in `/etc/immich/admin.pw`; one the ow
 folder mounts the empty `<data>/no-photos`. `model-cache` carries a `CACHEDIR.TAG`, so backups skip it.
 The database image refuses a data folder that is not on a Linux filesystem (VirtIO-FS, NTFS, network shares), so
 `db_place` then sets `DB_DATA=/var/lib/immich/postgres` (on Install, and on Update while no database exists yet);
-Immich's nightly dump in `library/backups` keeps the database in the app backups.
+Immich's nightly dump in `library/backups` keeps the database in the app backups. Install > Restore from backup
+restores into the data folder chosen for this install (`RESTORE_TO` when it is not the default) and, when the copy
+brings no usable database folder, loads the newest dump into a new database before Immich starts (`db_load`: database
+`immich`, or `postgres` for an older dump of every database); a failed load removes the new database and the compose
+file, so Install can run again. With no dump it warns and installs fresh.
 
 `vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
 runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with

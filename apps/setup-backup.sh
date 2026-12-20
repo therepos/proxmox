@@ -1066,22 +1066,24 @@ def a_restore(target, dest="", sid=""):
         warn(" and ".join(snap["_down"]) + " not reachable; it may hold a newer copy")
         if not ask_tty(f"Restore {name} from {LABEL[d]} ({when}) anyway? [y/N]: "):
             raise Fail(f"Not restored: {name}")
-    tmp = os.path.join(os.path.dirname(path), f".restore-{name}")
-    stopped = containers_using(path)
+    out = (E.get("RESTORE_TO") or path).rstrip("/")   # an app installed in another folder than it was backed up from
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(out), f".restore-{name}")
+    stopped = containers_using(out)
     for c in stopped: docker(c, "stop", "-t", "60")
     try:
         shutil.rmtree(tmp, ignore_errors=True)
         unpack(d, snap["id"], tmp, name)
         src = tmp + path
         if not os.path.isdir(src): raise Fail("restore failed")
-        os.makedirs(path, exist_ok=True)
+        os.makedirs(out, exist_ok=True)
         rs = ["rsync", "-aH", "--numeric-ids", "--delete"]
         for x in EXCL:                       # keep re-downloadable data that was never backed up
             if "/" not in x: rs.append(f"--exclude={x}")
             elif x.startswith(path + "/"): rs.append(f"--exclude=/{x[len(path) + 1:]}")
-        for c in cache_dirs(path):           # caches are skipped by backup, so keep them too
-            if c != path: rs.append(f"--exclude=/{os.path.relpath(c, path)}")
-        r = subprocess.run(rs + [src + "/", path + "/"], capture_output=True, text=True)
+        for c in cache_dirs(out):            # caches are skipped by backup, so keep them too
+            if c != out: rs.append(f"--exclude=/{os.path.relpath(c, out)}")
+        r = subprocess.run(rs + [src + "/", out + "/"], capture_output=True, text=True)
         if r.returncode != 0: raise Fail(short(r.stderr) or "copy failed")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
