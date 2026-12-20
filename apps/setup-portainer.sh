@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -930,7 +930,7 @@ drop_old_backup(){
 
 # --- Flows -------------------------------------------------------------------
 # App data comes from setup-backup.sh (separate tool): "restore <app>" exits 0 when
-# restored, 3 when it has no backup for that app, anything else on failure.
+# restored, 3 when it has no backup for that app, 20-22 for Back, Esc and 0, anything else on failure.
 BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
 BACKUP_TOOL=""
 
@@ -939,14 +939,15 @@ backup_restore(){ # backup_restore <app> -> setup-backup's exit code (2: tool no
     BACKUP_TOOL="$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null)" || BACKUP_TOOL=""
     [[ -n "$BACKUP_TOOL" ]] || return 2
   fi
-  local rc=0; bash <(printf '%s' "$BACKUP_TOOL") restore "$1" || rc=$?
+  local rc=0; MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$BACKUP_TOOL") restore "$1" || rc=$?
   return "$rc"
 }
 
 restore_app_data(){ # restore_app_data <stack...>
-  local app rc restored=0 fresh=0
+  local app rc restored=0 fresh=0 from
+  from="$(cat /var/lib/setup-backup/restore-from 2>/dev/null || true)"   # where Portainer's own data came from
   for app in "$@"; do
-    rc=0; backup_restore "$app" || rc=$?
+    rc=0; RESTORE_FROM="$from" backup_restore "$app" || rc=$?
     case "$rc" in
       0) restored=$((restored + 1)) ;;
       3) fresh=$((fresh + 1)) ;;
@@ -960,9 +961,11 @@ restore_app_data(){ # restore_app_data <stack...>
 
 flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup-backup
   local rc=0 names=()
+  rm -f /var/lib/setup-backup/restore-from
   backup_restore portainer || rc=$?
   case "$rc" in
     0) ok "Portainer's data restored to $DATA_DIR" ;;
+    20|21|22) menu_sub "$rc"; return 1 ;;
     3) warn "No Portainer backup found"; return 1 ;;
     *) warn "Restore failed; restore portainer in setup-backup, then Install"; return 1 ;;
   esac

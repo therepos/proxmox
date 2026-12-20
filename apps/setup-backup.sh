@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -1908,27 +1908,53 @@ view_log(){ # History: the last 20 results, newest last; choosing one shows its 
 }
 
 # --- Flows ---------------------------------------------------------------------------------
-pick_dest(){ # sets D: the destination chosen; 1 on Back
-  menu "USB" "OneDrive" "Back"
-  case "$CHOICE" in
-    "Back")      return 1 ;;
-    "USB")       D=usb ;;
-    "OneDrive")  D=onedrive ;;
-  esac
-}
 first_dest(){ # first_dest <dest>: nothing scheduled, default retention, its settings now its own
   dset SCHEDULE "$1" off; dset SAVED "$1" 1
   [[ -n "$(dval RETAIN "$1")" ]] || dset RETAIN "$1" "$RETAIN_DEFAULT"
 }
 
-connect(){ # connect: one destination and the password, nothing scheduled (used before a restore); 1 on Back
-  banner "Backup > Connect"
-  info "Where are your backups?"
-  pick_dest || return 1
+restore_app(){ # restore_app <app>: run by an installer; the newest copy is offered first, any destination can be chosen
+  local app="$1" path d t v sid best bt rows=() rc unplugged
+  local -A S=()
+  path="$APPS_DIR/$app"
+  banner "Restore $app"
   need_restic
-  DESTS=""
-  prepare_dest "$D" || fail "No backup destination available"
-  first_dest "$D"; save_conf
+  while true; do
+    rows=(); best=""; bt=""; unplugged=0; S=()
+    for d in usb onedrive; do
+      if ! configured || ! has_dest "$d"; then rows+=("$(mlabel "$d")|not connected"); continue; fi
+      if [[ "$d" == usb ]]; then
+        ls "$USB_MNT" >/dev/null 2>&1 || true                     # triggers the automount
+        if [[ ! -d "$USB_MNT/$REPO_NAME" ]]; then rows+=("USB|not plugged in"); unplugged=1; continue; fi
+      fi
+      v="$(engine versions "$d" "$path" 2>/dev/null)" || { rows+=("$(mlabel "$d")|not reachable"); continue; }
+      if [[ -z "$v" ]]; then rows+=("$(mlabel "$d")|no copy"); continue; fi
+      IFS=$'\t' read -r sid t _ <<<"${v%%$'\n'*}"
+      S[$d]="$sid"; rows+=("$(mlabel "$d")|$t")
+      if [[ -z "$best" || "$t" > "$bt" ]]; then best="$d"; bt="$t"; fi
+    done
+    if [[ -n "$best" ]]; then info "Newest copy: $(label "$best") $bt. Enter restores it"; MENU_DEFAULT="$(mlabel "$best")"
+    elif ! configured; then info "Backups are not connected on this machine yet"
+    elif (( unplugged )); then info "Plug in the USB drive, or choose another source"
+    else info "No copy of $app found. Choose where to look"; fi
+    menu "${rows[@]}" "Back"
+    case "$CHOICE" in
+      "Back") menu_leave ;;
+      "USB")  d=usb ;;
+      *)      d=onedrive ;;
+    esac
+    { mkdir -p "$STATE_DIR"; printf '%s\n' "$d" >"$STATE_DIR/restore-from"; } 2>/dev/null || true   # an installer restoring several apps asks once
+    if [[ -n "${S[$d]:-}" ]]; then rc=0; engine restore "$path" "$d" "${S[$d]}" || rc=$?; exit "$rc"; fi
+    if configured && has_dest "$d"; then
+      if [[ "$d" == usb ]]; then warn "Plug in the USB drive"; else warn "No copy of $app on $(the_label "$d")"; fi
+      continue
+    fi
+    if ! configured; then DESTS=""; fi
+    if prepare_dest "$d"; then
+      first_dest "$d"; save_conf
+      info "Not scheduled: setup-backup → $(mlabel "$d") → Schedule"
+    else warn "$(label "$d") not connected"; fi
+  done
 }
 
 setup_dest(){ # setup_dest <dest>: connect it (password), then its screen; nothing is backed up or scheduled
@@ -2490,15 +2516,17 @@ run_action(){
     restore)
       [[ -n "${2:-}" ]] || fail "Usage: setup-backup restore <app>"
       [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "Not an app name: $2"
-      if ! configured; then
-        have_tty || exit 3
-        info "Backups are not connected on this machine yet."
-        yesno "Connect to your backups now (USB drive or OneDrive)?" y || exit 3
-        connect || exit 3
-        info "Not scheduled: setup-backup → $(mlabel "$D") → Schedule"
-      fi
+      [[ "${RESTORE_FROM:-}" == usb || "${RESTORE_FROM:-}" == onedrive ]] || RESTORE_FROM=""
+      if have_tty && [[ -z "$RESTORE_FROM" ]]; then restore_app "$2"; fi
+      configured || exit 3
       need_restic
-      local rc=0; engine restore "$2" || rc=$?
+      local rc=0 v sid
+      if [[ -n "$RESTORE_FROM" ]]; then                          # the source the first app of this install came from
+        has_dest "$RESTORE_FROM" || exit 3
+        v="$(engine versions "$RESTORE_FROM" "$APPS_DIR/$2")" || exit 1
+        [[ -n "$v" ]] || exit 3
+        sid="${v%%$'\t'*}"; engine restore "$2" "$RESTORE_FROM" "$sid" || rc=$?
+      else engine restore "$2" || rc=$?; fi
       exit "$rc" ;;
     help|-h|--help) printf '%s\n' "Usage: setup-backup [run [usb|onedrive] | restore <app>]" ;;
     *) fail "Unknown action '$1' (try: run, restore <app>)" ;;

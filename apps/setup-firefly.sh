@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -666,11 +666,11 @@ wait_account() {
     info "No account yet. The import connects by itself once you register."
 }
 
-# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, else failed.
+# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, 20-22 Back, Esc and 0, else failed.
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
-    bash <(printf '%s' "$src") restore firefly || rc=$?
+    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?
     return "$rc"
 }
 
@@ -740,18 +740,20 @@ action_install() {
         info "Using Firefly's data in ${DATA_DIR}"
     elif have_tty && [[ ! -d "${DATA_DIR}/db" ]]; then
         info "No Firefly data in ${DATA_DIR} yet"
-        menu "Start fresh" "Restore from backup" "Back"
-        case "$CHOICE" in
-            Back)          return 0 ;;
-            "Start fresh") ;;
-            "Restore from backup")
-                rc=0; backup_restore || rc=$?
-                case "$rc" in
-                    0) ok "Firefly's data restored to ${DATA_DIR}" ;;
-                    3) info "No Firefly backup found. Starting fresh." ;;
-                    *) fail "Restore failed. Restore firefly in setup-backup, then Install." ;;
-                esac ;;
-        esac
+        while true; do
+            menu "Start fresh" "Restore from backup" "Back"
+            case "$CHOICE" in
+                Back)          return 0 ;;
+                "Start fresh") break ;;
+                "Restore from backup")
+                    rc=0; backup_restore || rc=$?
+                    case "$rc" in
+                        0) ok "Firefly's data restored to ${DATA_DIR}"; break ;;
+                        3) info "No Firefly backup found. Starting fresh."; break ;;
+                        *) menu_sub "$rc" || fail "Restore failed. Restore firefly in setup-backup, then Install." ;;
+                    esac ;;
+            esac
+        done
     fi
 
     mkdir -p "${DATA_DIR}/compose"
