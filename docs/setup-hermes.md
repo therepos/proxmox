@@ -194,7 +194,8 @@ Telegram
    message after a switch shows the same. When a switch fails, your previous model runs again. With a fallback
    model that has an API key, it reads the VM's logs and says why, and when extra llama-server flags may help,
    `fix` shows them with Try it and Not now buttons. Nothing changes until you tap Try it. Each diagnosis is
-   one call to the fallback model, so it uses API credit. Without one, Hermes says where to look (setup-llama.sh > Status in the GPU VM).
+   one call to the fallback model, so it uses API credit. Without one, Hermes says where to look
+   (setup-llama.sh > Status in the GPU VM).
 4. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
 5. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.
