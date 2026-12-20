@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -806,7 +806,7 @@ setup_account() {  # setup_account <email> <password> <made: 1 when the password
 
 # --- Actions -----------------------------------------------------------------
 action_install() {
-    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4 restored=0 dump="" oldmail oldbatch
+    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4 restored=0 dump="" oldmail oldbatch cangpu=0 opts
     ensure_docker
     locate
     if installed; then
@@ -824,6 +824,7 @@ action_install() {
     ph=""; [[ -d "$DEF_PHOTOS" ]] && ph="$DEF_PHOTOS"
     port="$DEF_PORT"; sport="$DEF_STATUS_PORT"
     has_gpu && gpu=1
+    cangpu=$gpu
     echo ""
     echo "  Photo folder  ${ph:-none (photos come from the phone app)}"
     echo "  Data folder   ${DATA_DIR}"
@@ -834,24 +835,37 @@ action_install() {
     if have_tty; then
         read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
-            read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
-            if [[ -n "$c" ]]; then
-                [[ "$c" == /* && "$c" != *"'"* ]] || fail "The data folder must be a full path, like /mnt/sec/apps/immich."
-                DATA_DIR="${c%/}"; set_paths
-            fi
+            # One setting at a time; a wrong entry warns and comes back here.
             while true; do
-                read -rp "  Photo folder, or none [${ph:-none}]: " c </dev/tty || c=""
-                c="${c%/}"
-                [[ -z "$c" ]] && break
-                [[ "$c" == "none" ]] && { ph=""; break; }
-                check_photos "$c" && { ph="$c"; break; }
+                banner "Install Immich > Settings"
+                info "Choose a setting to change it. Enter installs"
+                opts=("Install" "Photo folder|${ph:-none}" "Data folder|${DATA_DIR}" "Port|${port}")
+                (( cangpu )) && opts+=("GPU batches|[$( (( gpu )) && echo on || echo off )]")
+                MENU_DEFAULT=Install
+                menu "${opts[@]}" "Back"
+                case "$CHOICE" in
+                    Install) break ;;
+                    Back)    return 0 ;;
+                    "Photo folder")
+                        read -rp "  Photo folder, or none [${ph:-none}]: " c </dev/tty || c=""
+                        c="${c%/}"
+                        if [[ "$c" == "none" ]]; then ph=""; menu_back
+                        elif [[ -z "$c" ]]; then menu_back
+                        elif check_photos "$c"; then ph="$c"; menu_back; fi ;;
+                    "Data folder")
+                        read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        c="${c%/}"
+                        if [[ -z "$c" ]]; then menu_back
+                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then DATA_DIR="$c"; set_paths; menu_back
+                        else warn "Use a full path, like ${DEF_DATA}."; fi ;;
+                    Port)
+                        read -rp "  Port [${port}]: " c </dev/tty || c=""
+                        if [[ -z "$c" ]]; then menu_back
+                        elif [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )); then port="$c"; menu_back
+                        else warn "The port is a number from 1 to 65535."; fi ;;
+                    "GPU batches") gpu=$(( 1 - gpu )); menu_back ;;
+                esac
             done
-            read -rp "  Port [${port}]: " c </dev/tty || c=""
-            [[ -z "$c" ]] || { [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )) || fail "The port must be a number."; port="$c"; }
-            if (( gpu )); then
-                read -rp "  Run large batches on the GPU? [Y/n]: " c </dev/tty || c=y
-                [[ "$c" =~ ^[Nn] ]] && gpu=0
-            fi
         fi
     fi
     [[ -z "$ph" ]] || check_photos "$ph" || fail "Choose another photo folder."
