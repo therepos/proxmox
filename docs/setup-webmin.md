@@ -9,7 +9,7 @@ Webmin
 ├── Install
 ├── Status
 ├── Custom Commands
-│   ├── Report PVE
+│   ├── Report System
 │   ├── Report GPU
 │   ├── Report Network
 │   ├── Report Storage
@@ -34,7 +34,7 @@ Webmin
    up to date for this machine. Portainer and Local LLM commands are listed only where that app is installed,
    USB commands only on the Proxmox host.
    The Report commands save their output in `/mnt/sec/media/shared`, or `/root` where that folder is missing.
-3. **Report PVE:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
+3. **Report System:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
    every guest; in a VM, only that VM. It saves `report-<machine name>.txt` in `/mnt/sec/media/shared`.
 4. **Report GPU:** runs the latest GPU checks (`webmin-gpu.sh`): temperature, power, use over five seconds,
    memory and clock slowdown per card, the programs using it, then what to fix. On the host, when the card is
@@ -84,7 +84,7 @@ proxmox
 2. **`config`:** Webmin's main settings, including where it keeps temporary files.
 3. **`miniserv.conf`:** Webmin's web server settings, including its port (10000 by default).
 4. **`custom`:** the commands from Custom Commands, one private file (mode 600) each, holding the command and
-   its title: `1790200003.cmd` Report PVE, `1790200001.cmd` Report GPU, `1790200002.cmd` Report Network,
+   its title: `1790200003.cmd` Report System, `1790200001.cmd` Report GPU, `1790200002.cmd` Report Network,
    `1790200004.cmd` Report Storage, `1790300001.cmd` Portainer Update, `1790100001.cmd` Local LLM Pause and
    `1790100002.cmd` Local LLM Resume, `1790200005.cmd` USB Attach and `1790200006.cmd` USB Detach (with their
    drive and VM lists). Install rewrites them, so changes made by hand do not last.
