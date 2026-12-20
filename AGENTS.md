@@ -168,7 +168,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   (1790300001 Portainer Update, 17901000xx Local LLM), so those buttons stay the same ones. Its menu option and
   screen are `Custom Commands`, as Webmin calls them. An app's buttons are listed only where that app is installed
   (or the button is already on, so it can be turned off). Titles are `<What> <Action>`
-  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`, `GPU Status`, `Storage Status`, `PVE Report`). Each command is one `sh` line;
+  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`), except a button that reports, which is `Report <What>` (`Report PVE`, `Report GPU`, `Report Network`, `Report Storage`). Each command is one `sh` line;
   a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks
   something runs a script fetched on each click (`report-pve.sh`, or a supporting `webmin-<what>.sh` such as
   `webmin-gpu.sh`) whose output is a Status screen: `ok`/`warn`/fail lines, the count, then `To fix:`.

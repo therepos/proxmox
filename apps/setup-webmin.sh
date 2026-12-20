@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.6"
+SCRIPT_VERSION="2026.12.20.7"
 
 set -euo pipefail
 
@@ -382,10 +382,12 @@ WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("GPU Status" "IP Status" "PVE Report" "Storage Status" "Portainer Update"
-         "Local LLM Pause" "Local LLM Resume" "Local LLM Status" "Local LLM Update")
+BUTTONS=("Report PVE" "Report GPU" "Report Network" "Report Storage" "Portainer Update"
+         "Local LLM Pause" "Local LLM Resume")
 # 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
-BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004 1790300001 1790100001 1790100002 1790100003 1790100004)
+BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790300001 1790100001 1790100002)
+# Buttons no longer offered (Local LLM Status and Update); refresh_buttons deletes them.
+RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
 
 is_installed() { dpkg -s webmin &>/dev/null; }
@@ -468,26 +470,26 @@ button_cmd() {
     local ifc url args note port gpu
     gpu="nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
     case "$1" in
-        "GPU Status")
+        "Report GPU")
             url="${GITHUB_BASE}/webmin-gpu.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\"); else echo %s; fi' %s" \
                 "\"Could not download webmin-gpu.sh: check the internet connection.\"" "$url" ;;
-        "IP Status")
+        "Report Network")
             ifc=$(ip route show default 2>/dev/null | awk '{ print $5; exit }' || true)
             if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
             printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo 'arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
                 "$args" "$note" ;;
-        "PVE Report")
+        "Report PVE")
             url="${GITHUB_BASE}/report-pve.sh"; args=""; note=""
             if ! is_proxmox_host; then
                 args=" guest"
-                note="echo 'Reports only this machine. Click PVE Report on the Proxmox host to cover every guest.'; echo; "
+                note="echo 'Reports only this machine. Click Report PVE on the Proxmox host to cover every guest.'; echo; "
             fi
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
                 "$note" "$args" "\"Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
-        "Storage Status")
+        "Report Storage")
             printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA" ;;
         "Portainer Update")
             url="${GITHUB_BASE}/setup-portainer.sh"
@@ -498,14 +500,7 @@ button_cmd() {
             llm_cmd "systemctl stop llama && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" ;;
         "Local LLM Resume")
             port=$(sed -n 's/^PORT=//p' /etc/llama/env 2>/dev/null | tr -d '"' || true)
-            llm_cmd "systemctl start llama; timeout 180 sh -c 'until curl -fs --max-time 3 http://127.0.0.1:${port:-8080}/health >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: click Local LLM Status in a minute.'; ${gpu}" ;;
-        "Local LLM Status")
-            llm_cmd "echo Service: && systemctl is-active llama; ${gpu}; nvidia-smi --query-compute-apps=process_name,used_memory --format=csv" ;;
-        "Local LLM Update")
-            url="${GITHUB_BASE}/setup-llama.sh"
-            # shellcheck disable=SC2016  # expanded when the button runs
-            llm_cmd "$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s" \
-                "\"Could not download setup-llama.sh: check the internet connection.\"" "$url")" ;;
+            llm_cmd "systemctl start llama; timeout 180 sh -c 'until curl -fs --max-time 3 http://127.0.0.1:${port:-8080}/health >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: the model is still loading.'; ${gpu}" ;;
     esac
 }
 
@@ -522,11 +517,11 @@ write_button() {
 
 ensure_arpscan() {
     command -v arp-scan &>/dev/null && return 0
-    info "Installing arp-scan (IP Status uses it)..."
+    info "Installing arp-scan (Report Network uses it)..."
     export DEBIAN_FRONTEND=noninteractive
     apt-get install -y -qq arp-scan >/dev/null 2>&1 \
         || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq arp-scan >/dev/null 2>&1; } \
-        || { warn "arp-scan not installed (IP Status says so); choose Install again later"; return 0; }
+        || { warn "arp-scan not installed; choose Install again later"; return 0; }
     ok "arp-scan installed."
 }
 
@@ -534,9 +529,10 @@ ensure_arpscan() {
 refresh_buttons() {
     local b
     [[ -d /etc/webmin ]] || return 0
+    for b in "${RETIRED_IDS[@]}"; do rm_button_files "$WEBMIN_CUSTOM/$b.cmd"; done
     for b in "${BUTTONS[@]}"; do
         button_on "$b" || continue
-        [[ "$b" == "IP Status" ]] && ensure_arpscan
+        [[ "$b" == "Report Network" ]] && ensure_arpscan
         write_button "$b" || true
     done
 }
@@ -556,7 +552,7 @@ own_copies() {
 
 button_add() { # button_add <name> [quiet]; quiet: the caller reports
     local c f copies=()
-    [[ "$1" == "IP Status" ]] && ensure_arpscan
+    [[ "$1" == "Report Network" ]] && ensure_arpscan
     write_button "$1" || true
     mapfile -t copies < <(own_copies "$1")
     if (( ${#copies[@]} )); then
@@ -646,8 +642,8 @@ action_status() {
     else bad "Webmin is not running" "Choose Install to start and repair it."; fi
     if tmp_moved || ! tmp_on_ram; then good "Webmin temp files are on disk"
     else soso "Webmin temp files are on a RAM disk: Webmin warns about it" "Choose Install to move them to disk."; fi
-    if button_on "IP Status" && ! command -v arp-scan &>/dev/null; then
-        soso "IP Status is on but arp-scan is missing" "Choose Install to install arp-scan."
+    if button_on "Report Network" && ! command -v arp-scan &>/dev/null; then
+        soso "Report Network is on but arp-scan is missing" "Choose Install to install arp-scan."
     fi
 
     while IFS= read -r b; do all=$((all + 1)); if button_on "$b"; then on=$((on + 1)); fi; done < <(shown_buttons)
