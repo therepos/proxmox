@@ -131,13 +131,17 @@ _menu_footer() {
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  printf '%s%s %sMenu%s   %s %sExit%s\n\n' "$_ML" "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
+  # The same rows as a menu: Back (picked by Enter), Esc when that menu has Back, Exit
+  if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
+  (( ! _MENU_HASBACK )) || printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
+      1|""|LEFT|"<") echo "<"; _menu_drain; _menu_echo_on; return 0 ;;
       ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
     esac
   done

@@ -60,7 +60,7 @@ BLOCK
 # With MENU_MULTI=1, Shift+Up/Down extend the highlight to a range; Space on a range sets
 # CHOICE=__RANGE__ and MENU_RANGE to its option names.
 # A choice other than Back clears the screen under a "Title > Choice" banner; when the loop comes
-# back to the same banner after output, "1 Menu / 0 Exit" shows first, so the result stays on
+# back to the same banner after output, "< Back / Esc Main menu / 0 Exit" shows first, so the result stays on
 # screen; menu_pause shows it before a screen with another title. 0 or no terminal exits.
 # A supporting script started from a menu choice (MENU_FROM passed) exits 20 for Back (menu_leave), 21 for Esc and
 # 22 for 0; the caller hands its exit code to menu_sub, which acts on it as the same key there.
@@ -163,13 +163,17 @@ _menu_footer() {
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  printf '%s%s %sMenu%s   %s %sExit%s\n\n' "$_ML" "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
+  # The same rows as a menu: Back (picked by Enter), Esc when that menu has Back, Exit
+  if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
+  (( ! _MENU_HASBACK )) || printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
+      1|""|LEFT|"<") echo "<"; _menu_drain; _menu_echo_on; return 0 ;;
       ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
     esac
   done
