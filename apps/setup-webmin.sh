@@ -367,8 +367,9 @@ WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Storage Status")
-BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004)
+BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Storage Status" "Portainer Update")
+# 1790300001: the ID setup-portainer.sh gave Portainer Update, so that button stays the same one
+BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004 1790300001)
 
 is_installed() { dpkg -s webmin &>/dev/null; }
 is_running() { systemctl is-active --quiet webmin 2>/dev/null; }
@@ -492,6 +493,11 @@ button_cmd() {
                 "$note" "$args" "\"Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
         "Storage Status")
             printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA" ;;
+        "Portainer Update")
+            url="${GITHUB_BASE}/setup-portainer.sh"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            printf "if docker inspect portainer >/dev/null 2>&1; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Portainer is not on this machine.'; fi" \
+                "\"Could not download setup-portainer.sh: check the internet connection.\"" "$url" ;;
     esac
 }
 
@@ -671,10 +677,10 @@ buttons_menu() {
         info "Buttons appear in Webmin > Tools > Custom Commands."
         opts=()
         for b in "${BUTTONS[@]}"; do opts+=("$b|[$(button_state "$b")]"); done
-        menu "${opts[@]}" "Add all" "Remove all" "Back"
+        menu "${opts[@]}" "All on" "All off" "Back"
         case "$CHOICE" in
-            "Add all")    add_all ;;
-            "Remove all") remove_all ;;
+            "All on")  add_all ;;
+            "All off") remove_all ;;
             Back)         return 0 ;;
             *)            if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi ;;
         esac

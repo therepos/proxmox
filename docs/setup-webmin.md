@@ -13,8 +13,9 @@ Webmin
 │   ├── IP Status
 │   ├── Sysinfo
 │   ├── Storage Status
-│   ├── Add all
-│   └── Remove all
+│   ├── Portainer Update
+│   ├── All on
+│   └── All off
 ├── Guide
 └── Settings
     └── Shortcut
@@ -34,13 +35,15 @@ Webmin
 5. **Sysinfo:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
    every guest; in a VM, only that VM.
 6. **Storage Status:** the size of each folder in `/mnt/sec/media`.
-7. **Add all:** adds every button that is off.
-8. **Remove all:** removes the buttons added here, then asks separately about buttons you made by hand in
+7. **Portainer Update:** pulls the latest Portainer image and recreates its container, keeping its data. Where
+   Portainer is not installed, it says so.
+8. **All on:** adds every button that is off.
+9. **All off:** removes the buttons added here, then asks separately about buttons you made by hand in
    Webmin.
-9. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
-   remove Webmin (`apt-get purge webmin`).
-10. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
-   menu.
+10. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
+    remove Webmin (`apt-get purge webmin`).
+11. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
+    menu.
 
 ## App
 
@@ -53,7 +56,8 @@ proxmox
 │       ├── 1790200001.cmd
 │       ├── 1790200002.cmd
 │       ├── 1790200003.cmd
-│       └── 1790200004.cmd
+│       ├── 1790200004.cmd
+│       └── 1790300001.cmd
 ├── /var/tmp/.webmin
 └── /root/.bashrc
 ```
@@ -62,8 +66,8 @@ proxmox
 2. **`config`:** Webmin's main settings, including where it keeps temporary files.
 3. **`miniserv.conf`:** Webmin's web server settings, including its port (10000 by default).
 4. **`custom`:** the buttons from Buttons, one private file (mode 600) each, holding the command and its
-   title: `1790200001.cmd` GPU Status, `1790200002.cmd` IP Status, `1790200003.cmd` Sysinfo and
-   `1790200004.cmd` Storage Status. Install rewrites them, so changes made by hand do not last. Buttons you
+   title: `1790200001.cmd` GPU Status, `1790200002.cmd` IP Status, `1790200003.cmd` Sysinfo,
+   `1790200004.cmd` Storage Status and `1790300001.cmd` Portainer Update. Install rewrites them, so changes made by hand do not last. Buttons you
    make yourself in Webmin are kept here too.
 5. **`/var/tmp/.webmin`:** Webmin's temporary files, used only when `/tmp` is kept in memory.
 6. **`.bashrc`:** the Shortcut line, `setup-webmin`.
