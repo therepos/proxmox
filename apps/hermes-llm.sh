@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.9"
+SCRIPT_VERSION="2026.12.20.10"
 
 set -euo pipefail
 
@@ -549,9 +549,25 @@ smoke_test() {
 # --- Local LLM ---------------------------------------------------------------
 llm_val() { { grep "^$1=" <<<"$LLM_DATA" || true; } | cut -d= -f2- | tr -d "'"; }
 
-# A line that shows while a quiet step runs and is cleared after it (terminal only).
-busy() { if [[ -t 1 || -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K  %s\r' "$1"; fi; }
-busy_done() { if [[ -t 1 || -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K'; fi; }
+# A live line (spinner, label, elapsed time) while a quiet step runs; busy_done clears it (terminal only).
+BUSY_PID=""
+busy() {
+    busy_done
+    [[ -t 1 || -n "${FORCE_COLOR:-}" ]] || return 0
+    local msg="$1" parent=$$
+    ( f=$'|/-\\'; i=0; t0=$SECONDS
+      while kill -0 "$parent" 2>/dev/null; do
+          t=$(( SECONDS - t0 ))
+          printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+          i=$(( i + 1 )); sleep 0.25
+      done ) 2>/dev/null >/dev/tty &
+    BUSY_PID=$!
+}
+busy_done() {
+    [[ -n "$BUSY_PID" ]] || return 0
+    kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+    { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 
 # Runs a command in VM $1 through the QEMU guest agent: prints its output, returns its
 # exit code (125 when the agent does not answer).
@@ -1097,7 +1113,6 @@ llm_thinking() {
         [[ "$c" =~ ^[Yy] ]] || return 0
         want=off
     fi
-    busy ""
     steps 2 "$STEPS_LOG"
     step "Turning thinking ${want} in VM ${id}" llm_vm_cmd "$id" thinking "$want" || return 0
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || return 0
@@ -1164,9 +1179,8 @@ llm_tools_ready() {
 llm_tools() {
     local flag rc=0 only=() what="Uncensored rules and /load" vm="" n=3
     if ! tg_connected; then only=(--guard-only); what="Uncensored rules"; fi
-    busy "Checking the GPU VM..."
-    llm_state || rc=$?
-    busy_done
+    if [[ -n "${LLM_VM:-}" && -n "${LLM_DATA:-}" ]]; then :  # the caller has read the VM already
+    else busy "Checking the GPU VM..."; llm_state || rc=$?; busy_done; fi
     if (( rc == 0 && ${#only[@]} == 0 )); then vm="$LLM_VM"; fi
     if [[ "${1:-}" == later ]]; then n=1; [[ -z "$vm" ]] || n=2; fi
     flag="$(mktemp)"
@@ -1300,7 +1314,6 @@ llm_switch_to() {
 action_local_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     ensure_host_deps
-    llm_cache_drop
     LLM_DATA=""
     # The VM's settings are the source of truth; the host copy is a backup.
     local rc=0
@@ -1347,7 +1360,7 @@ llm_point_hermes() {
             [[ "$c" =~ ^[Nn] ]] || asmain=1
         fi
     fi
-    info "Pointing Hermes at it..."
+    busy "Pointing Hermes at the local model..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
     # A named provider shows by name in /model instead of "Custom endpoint".
     hx "$ctid" config set "providers.${pid}.name" "$pname" >/dev/null 2>&1
@@ -1374,6 +1387,7 @@ llm_point_hermes() {
         cfg_has_provider "$ctid" "$pid" \
             || fail "Could not add the ${pname} provider to Hermes. See Logs, then retry."
     fi
+    busy_done
     if (( asmain )); then ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
     else ok "Local model: ${pname} (/model ${pid}). Main stays $(provider_name "$oldp")."; fi
     llm_effort "$ctid" "$base" "$key" "$model" "$(llm_val THINKING)"
@@ -1667,14 +1681,30 @@ provider_screen() {
     done
 }
 
+# Models > Main > Local: the local model's state, then Set as main (nothing changes before that).
+local_main_screen() {
+    while true; do
+        banner "Main model > Local"
+        llm_summary; roles_read
+        if [[ -n "$S_VM" ]]; then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
+        else warn "GPU VM not answering"; fi
+        if [[ "$R_MAIN_P" == local ]]; then menu "Main now" "Back"; else menu "Set as main" "Back"; fi
+        case "$CHOICE" in
+            Back) return 0 ;;
+            "Main now") ;;
+            "Set as main") LLM_MAIN=1 action_local_llm || true; menu_pause ;;
+        esac
+    done
+}
+
 # Models > Main: the local model or a cloud provider, each with its key and model.
 main_menu() {
     local ctid="$EXISTING_CTID" name st e p label var where ROWS=()
     while true; do
         banner "Main model"
-        busy "Checking the GPU VM..."
-        llm_summary; keys_load; roles_read
-        busy_done
+        if [[ -n "$LLM_CACHE" && -s "$LLM_CACHE" ]]; then llm_summary
+        else busy "Checking the GPU VM..."; llm_summary; busy_done; fi
+        keys_load; roles_read
         if [[ "$R_MAIN_P" == local ]]; then
             name="$(pct exec "$ctid" -- awk '/^[^[:space:]#]/ { t = $1 } t == "providers:" && /^  local:/ { l = 1; next }
                 l && /^  [^[:space:]]/ { exit } l && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' \
@@ -1689,10 +1719,7 @@ main_menu() {
         menu "${ROWS[@]}" "Back"
         case "$CHOICE" in
             Back) menu_leave ;;  # setup-hermes.sh shows Models again
-            Local)
-                if [[ "$R_MAIN_P" == local ]]; then info "The local model is the main model."; continue; fi
-                LLM_MAIN=1 action_local_llm || true
-                continue ;;
+            Local) local_main_screen; continue ;;
         esac
         for e in "${FB_PROVIDERS[@]}"; do IFS='|' read -r p label var where <<<"$e"; [[ "$label" == "$CHOICE" ]] && break; done
         [[ "$label" == "$CHOICE" ]] && provider_screen main "$p" "$label" "$var" "$where"
@@ -1727,6 +1754,7 @@ fallback_menu() {
 }
 
 # --- Main --------------------------------------------------------------------
+trap busy_done EXIT
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Models > Local."
 case "${1:-}" in
     state)  ensure_host_deps

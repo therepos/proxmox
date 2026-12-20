@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.10"
+SCRIPT_VERSION="2026.12.20.11"
 
 set -euo pipefail
 
@@ -421,9 +421,25 @@ fi
 CYAN="\e[36m"
 RESET="\e[0m"
 
-# A line that shows while a quiet step runs and is cleared after it (terminal only).
-busy() { if [[ -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K  %s\r' "$1"; fi; }
-busy_done() { if [[ -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K'; fi; }
+# A live line (spinner, label, elapsed time) while a quiet step runs; busy_done clears it (terminal only).
+BUSY_PID=""
+busy() {
+    busy_done
+    [[ -n "${FORCE_COLOR:-}" ]] || return 0
+    local msg="$1" parent=$$
+    ( f=$'|/-\\'; i=0; t0=$SECONDS
+      while kill -0 "$parent" 2>/dev/null; do
+          t=$(( SECONDS - t0 ))
+          printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+          i=$(( i + 1 )); sleep 0.25
+      done ) 2>/dev/null >/dev/tty &
+    BUSY_PID=$!
+}
+busy_done() {
+    [[ -n "$BUSY_PID" ]] || return 0
+    kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+    { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 
 hr() { echo "----------------------------------------------------------------"; }
 
@@ -1606,7 +1622,7 @@ action_settings() {
         [[ "$dash" == on ]] && opts+=("Dashboard login")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            Thinking)             busy "Checking the GPU VM..."; run_llm toggle thinking ;;
+            Thinking)             run_llm toggle thinking ;;
             "Shared folder")      share_toggle "$id" ;;
             Dashboard)            dash_toggle "$id" ;;
             "Dashboard login")    DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
@@ -1623,8 +1639,14 @@ st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)
 st_note() { info "$1"; [[ -z "${2:-}" ]] || ST_NOTE+=("$2"); }  # a switch left off: not a problem, not counted
 
 # Prints "provider<TAB>model<TAB>base_url" from config.yaml; base_url comes from providers.<provider> when model: has none.
+# Runs an awk program on config.yaml; uses CFG_TEXT when the caller has read the file already.
+cfg_awk() {
+    if [[ -n "${CFG_TEXT:-}" ]]; then awk "$2" <<<"$CFG_TEXT"
+    else pct exec "$1" -- awk "$2" "${DATA_DIR}/data/config.yaml" 2>/dev/null || true; fi
+}
+
 cfg_model() {
-    pct exec "$1" -- awk '
+    cfg_awk "$1" '
         /^[^[:space:]#]/ { t = $1; s = "" }
         t == "model:" && $1 == "provider:" { p = $2 }
         t == "model:" && $1 == "default:"  { d = $2 }
@@ -1633,8 +1655,7 @@ cfg_model() {
         t == "providers:" && s != "" && $1 == "base_url:" { pb[s] = $2 }
         END { gsub(/["\047]/, "", p); gsub(/["\047]/, "", d)
               if (b == "" && (p in pb)) b = pb[p]
-              gsub(/["\047]/, "", b); print p "\t" d "\t" b }' \
-        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+              gsub(/["\047]/, "", b); print p "\t" d "\t" b }'
 }
 
 provider_name() {
@@ -1869,34 +1890,42 @@ saved_cloud_routes() {
 
 # Prints the first fallback as "<model> (<provider>)", or nothing.
 backup_model_get() {
-    pct exec "$1" -- awk '
+    cfg_awk "$1" '
         /^fallback_(providers|model):/ { f = 1; next }
         f && /^[^[:space:]-]/ { exit }
         f && /provider:/ { sub(/.*provider:[[:space:]]*/, ""); gsub(/["\047]/, ""); p = $0 }
-        f && /model:/    { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); print $0 " (" p ")"; exit }' \
-        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+        f && /model:/    { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); print $0 " (" p ")"; exit }'
 }
 
 # --- Menu --------------------------------------------------------------------
 # Prints the local server's display name (providers.local.name), or nothing.
 local_model_get() {
-    pct exec "$1" -- awk '
+    cfg_awk "$1" '
         /^[^[:space:]#]/ { t = $1; s = "" }
         t == "providers:" && /^  [^[:space:]#]/ { s = $1; sub(/:$/, "", s) }
-        t == "providers:" && s == "local" && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' \
-        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+        t == "providers:" && s == "local" && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }'
 }
 
 models_menu() {
-    local prov main loc fb vloc n
+    local prov main loc fb vloc n CFG_TEXT S_VM S_LABEL S_N
     while true; do
         banner "Models"
-        busy "Checking the GPU VM..."
+        # hermes-llm.sh caches the GPU VM scan for this run; it is read again only after a change drops the cache.
+        if [[ -s "$HERMES_LLM_CACHE" ]]; then
+            S_VM=""; S_LABEL=""; S_N=0
+            # shellcheck disable=SC1090
+            . "$HERMES_LLM_CACHE"
+            vloc=""; n=0; [[ -z "$S_VM" ]] || { vloc="$S_LABEL"; n="$S_N"; }
+        else
+            busy "Checking the GPU VM..."
+            IFS=$'\t' read -r vloc n <<<"$(run_llm summary 2>/dev/null)"
+            busy_done
+        fi
+        CFG_TEXT="$(pct exec "$EXISTING_CTID" -- cat "${DATA_DIR}/data/config.yaml" 2>/dev/null || true)"
         IFS=$'\t' read -r prov main _ <<<"$(cfg_model "$EXISTING_CTID")"
         loc="$(local_model_get "$EXISTING_CTID")"
         fb="$(backup_model_get "$EXISTING_CTID")"
-        IFS=$'\t' read -r vloc n <<<"$(run_llm summary 2>/dev/null)"
-        busy_done
+        CFG_TEXT=""
         [[ -n "$vloc" ]] && loc="$vloc"
         [[ -n "$loc" && "${n:-0}" -gt 0 ]] && loc="${loc}  ·  ${n} downloaded"
         if [[ -n "$fb" ]]; then ok "Fallback answers when the main model fails"
@@ -1954,5 +1983,5 @@ main_menu() {
 
 # The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
 HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
-trap 'rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
+trap 'busy_done; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
 while true; do main_menu; done
