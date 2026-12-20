@@ -365,7 +365,7 @@ WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("GPU Status" "IP Status" "Get SystemInfo" "Get Storage")
+BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Get Storage")
 BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004)
 
 is_installed() { dpkg -s webmin &>/dev/null; }
@@ -479,11 +479,11 @@ button_cmd() {
             if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
             printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo 'arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
                 "$args" "$note" ;;
-        "Get SystemInfo")
+        "Sysinfo")
             url="${GITHUB_BASE}/report-pve.sh"; args=""; note=""
             if ! is_proxmox_host; then
                 args=" guest"
-                note="echo 'Reports only this machine. Click Get SystemInfo on the Proxmox host to cover every guest.'; echo; "
+                note="echo 'Reports only this machine. Click Sysinfo on the Proxmox host to cover every guest.'; echo; "
             fi
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \

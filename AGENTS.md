@@ -142,7 +142,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.
 - Webmin buttons (Tools > Custom Commands) are `/etc/webmin/custom/<id>.cmd` files with fixed IDs per script
-  (`setup-llama.sh` 17901000xx, `setup-webmin.sh` 17902000xx), so re-runs update them. Each command is one `sh` line;
+  (`setup-llama.sh` 17901000xx, `setup-webmin.sh` 17902000xx), so re-runs update them. Titles are `<What> <Action>`
+  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`, `GPU Status`, `Sysinfo`). Each command is one `sh` line;
   a button that cannot work on that machine says why when clicked instead of being hidden.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash <(printf '%s' "$src") <args>`: `bash <(wget ...)` succeeds on a
