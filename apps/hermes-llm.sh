@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.16"
+SCRIPT_VERSION="2026.12.20.17"
 
 set -euo pipefail
 
@@ -1648,7 +1648,7 @@ role_apply() {
     return 0
 }
 
-# One provider for Main or Fallback ($1): Set as main|fallback, Model, API key and Remove key.
+# One provider for Main or Fallback ($1): Set as main or the Fallback switch, Model, API key and Remove key.
 provider_screen() {
     local role="$1" p="$2" label="$3" var="$4" where="$5" Role key m cp cm c rc=0 checked=0 opts=()
     Role="Main"; [[ "$role" == fallback ]] && Role="Fallback"
@@ -1672,19 +1672,35 @@ provider_screen() {
                 *) warn "Key ends ${key: -4}, not checked: ${label} unreachable" ;;
             esac
         fi
-        opts=("Set as ${role}")
+        if [[ "$role" == main ]]; then opts=("Set as main")
+        elif [[ "$cp" == "$p" ]]; then opts=("Fallback|[on]")
+        else opts=("Fallback|[off]"); fi
         if [[ -n "$key" ]]; then opts+=("Model|${m}" "API key|ends ${key: -4}"); else opts+=("Model|${m}" "API key|none"); fi
         [[ -n "$key" && "$R_MAIN_P" != "$p" && "$R_FB_P" != "$p" ]] && opts+=("Remove key")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
             Back) return 0 ;;
-            "Set as main"|"Set as fallback")
-                if [[ "$cp" == "$p" && "$cm" == "$m" ]]; then info "${m} is already the ${role} model"; continue; fi
+            "Set as main")
+                if [[ "$cp" == "$p" && "$cm" == "$m" ]]; then info "${m} is already the main model"; continue; fi
+                ;;&
+            Fallback)
+                if [[ "$cp" == "$p" ]]; then
+                    read -rp "  Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
+                    [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; continue; }
+                    backup_model_clear "$EXISTING_CTID" || fail "Could not edit config.yaml."
+                    hermes_restart "$EXISTING_CTID"
+                    ok "Fallback off. The ${label} key stays saved"
+                    continue
+                fi
                 ;;&
             Model)
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; checked=1; fi
                 (( PK_RC == 2 )) && info "${label} unreachable: showing the recommended models"
-                pick_fallback_model "$p" "$PK_LIST" "${cm} (${cp})" "$Role" && PICK[$role:$p]="$FB_MODEL" ;;
+                pick_fallback_model "$p" "$PK_LIST" "${cm} (${cp})" "$Role" && PICK[$role:$p]="$FB_MODEL"
+                # While this provider is the fallback, a new model takes effect at once.
+                [[ "$role" == fallback && "$cp" == "$p" && "${PICK[$role:$p]:-}" != "$cm" ]] || continue
+                m="${PICK[$role:$p]}"
+                ;;&
             "API key")
                 key_enter "$p" "$label" "$var" "$where" && checked=1
                 menu_pause ;;
@@ -1696,7 +1712,7 @@ provider_screen() {
                     ok "${label} key removed"; checked=0; PK_LIST=""
                 else info "Nothing changed."; fi
                 menu_pause ;;
-            *)  # Set as main / fallback
+            *)  # Set as main, Fallback on, or a new fallback model
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; key="${KEYS[$var]}"; checked=1; fi
                 (( PK_RC == 1 )) && { warn "${label} rejected the key. Choose API key to replace it"; menu_pause; continue; }
                 if [[ "$p" == openrouter ]]; then
@@ -1766,17 +1782,9 @@ fallback_menu() {
         echo "  When the main model fails during a reply, Hermes retries it on the"
         echo "  fallback, which costs nothing until then."
         ROWS=(); provider_rows "$R_FB_P"
-        menu "${ROWS[@]}" "Remove" "Back"
+        menu "${ROWS[@]}" "Back"
         case "$CHOICE" in
             Back) menu_leave ;;  # setup-hermes.sh shows Models again
-            Remove)
-                [[ -z "$R_FB_P" ]] && { info "No fallback model set. Nothing to do."; menu_pause; continue; }
-                read -rp "  Remove the fallback model? [y/N]: " c </dev/tty || c="n"
-                [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; menu_pause; continue; }
-                backup_model_clear "$ctid" || fail "Could not edit config.yaml."
-                hermes_restart "$ctid"
-                ok "Fallback model removed. Its API key stays saved in Hermes."
-                menu_pause; continue ;;
         esac
         for e in "${FB_PROVIDERS[@]}"; do IFS='|' read -r p label var where <<<"$e"; [[ "$label" == "$CHOICE" ]] && break; done
         [[ "$label" == "$CHOICE" ]] && provider_screen fallback "$p" "$label" "$var" "$where"
