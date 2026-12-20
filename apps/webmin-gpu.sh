@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Run by setup-webmin.sh, menu option "Custom Commands" (GPU Status button). Not run directly.
+# Name: Webmin GPU
+# Purpose: GPU health checks for the Webmin GPU Status button
+# =============================================================================
+SCRIPT_VERSION="2026.12.20.1"
+
+set -euo pipefail
+
+# --- Helpers -----------------------------------------------------------------
+# >>> admonition
+if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
+  _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+else
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+fi
+ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
+info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+_RULE='================================================='
+# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
+# first title without " > " in a script not started from a menu
+_banner() {
+  local v=''
+  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
+  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+}
+# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
+banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# Status line: value red when missing/failed, yellow while starting, green when OK.
+row() {
+  local c=''
+  case "${2,,}" in
+    not|*"not "*|*not-*|*missing*|*fail*|*error*|*inactive*|*disconnected*) c="$_CE" ;;
+    *activating*|*reconnecting*|*starting*) c="$_CW" ;;
+    *installed*|*active*|*connected*|*"logged in"*|*running*|*enabled*|*mounted*|*loaded*) c="$_CK" ;;
+  esac
+  printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
+}
+# <<< admonition
+
+is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null; }
+# On the PVE host a GPU passed through to a VM is invisible: print "<vmid>|<vm name>|<gpu>" for the first one.
+passthrough_vm() {
+    is_proxmox_host || return 1
+    local dev addr short gpu maps conf vmid
+    for dev in /sys/bus/pci/devices/*; do
+        [[ "$(cat "$dev/class" 2>/dev/null)" == 0x03* ]] || continue
+        case "$(cat "$dev/vendor" 2>/dev/null)" in 0x10de|0x1002) ;; *) continue ;; esac
+        addr="${dev##*/}"; short="${addr#0000:}"; short="${short%.*}"
+        gpu=$(lspci -s "$addr" 2>/dev/null | sed -e 's/^[^ ]* [^:]*: //' -e 's/.*\[\(.*\)\].*/\1/' || true)
+        maps=""
+        [[ -f /etc/pve/mapping/pci.cfg ]] && maps=$(awk -v a="$short" '
+            /^[^ \t#]/ { m=$1 } /path=/ && (index($0, "path=0000:" a) || index($0, "path=" a)) { print m }' \
+            /etc/pve/mapping/pci.cfg | sort -u || true)
+        for conf in /etc/pve/qemu-server/*.conf; do
+            [[ -f "$conf" ]] || continue
+            # Only the live config: snapshot sections start at the first [name] line.
+            awk -v a="$short" -v maps="$maps" '
+                /^\[/ { exit }
+                /^hostpci[0-9]+:/ {
+                    v=$0; sub(/^hostpci[0-9]+: */, "", v)
+                    if (index(v, "0000:" a) == 1 || index(v, a) == 1) { hit=1; exit }
+                    n=split(maps, m, "\n")
+                    for (i=1; i<=n; i++) if (m[i] != "" && match(v, "(^|,)mapping=" m[i] "(,|$)")) { hit=1; exit }
+                }
+                END { exit !hit }' "$conf" || continue
+            vmid="${conf##*/}"; vmid="${vmid%.conf}"
+            printf '%s|%s|%s\n' "$vmid" "$(awk '/^\[/ { exit } /^name:/ { print $2; exit }' "$conf")" "${gpu:-GPU at $short}"
+            return 0
+        done
+    done
+    return 1
+}
+
+# --- Checks ------------------------------------------------------------------
+PASS=0; WARNS=0; FAILS=0; FIX=()
+# One To fix step per problem, even when two checks share it.
+need() { local f; for f in "${FIX[@]}"; do [[ "$f" == "$1" ]] && return 0; done; FIX+=("$1"); }
+pass() { ok "$1"; PASS=$((PASS + 1)); }
+bad()  { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$1"; WARNS=$((WARNS + 1)); need "$2"; }
+broken() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; FAILS=$((FAILS + 1)); need "$2"; }
+summary() {
+    local s="$PASS passed"
+    if ((WARNS == 1)); then s+=", 1 warning"; elif ((WARNS > 1)); then s+=", $WARNS warnings"; fi
+    if ((FAILS)); then s+=", $FAILS failed"; fi
+    echo; info "$s"
+    ((${#FIX[@]})) || return 0
+    echo; echo "To fix:"
+    local i; for i in "${!FIX[@]}"; do echo "  $((i + 1)). ${FIX[$i]}"; done
+}
+num() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)?$ ]]; }
+gb()  { awk -v m="$1" 'BEGIN { printf "%.1f", m / 1024 }'; }
+
+if ! command -v nvidia-smi &>/dev/null; then
+    if pt=$(passthrough_vm); then
+        IFS='|' read -r vm name gpu <<<"$pt"
+        info "${gpu} is passed through to VM ${vm} (${name})"
+        info "Click GPU Status in the Webmin of that VM."
+        exit 0
+    fi
+    if grep -qiE '(VGA|3D|Display).*nvidia' <<<"$(lspci 2>/dev/null || true)"; then
+        if is_proxmox_host; then fix="Run setup-pve.sh and choose GPU passthrough"
+        else fix="Run setup-vm.sh and choose NVIDIA driver"; fi
+        broken "NVIDIA driver: not installed" "$fix"
+        summary; exit 0
+    fi
+    info "No NVIDIA GPU on this machine."
+    exit 0
+fi
+
+if ! out=$(nvidia-smi --query-gpu=index,name,driver_version,temperature.gpu,power.draw,power.limit,memory.used,memory.total \
+        --format=csv,noheader,nounits 2>&1); then
+    broken "NVIDIA driver: not responding" "Reboot this machine; if it stays, reinstall the NVIDIA driver"
+    summary; exit 0
+fi
+
+# GPU use over 5 seconds, one reading a second.
+declare -A USE=()
+for _ in 1 2 3 4 5; do
+    while IFS=', ' read -r i u; do num "$u" && USE[$i]=$(( ${USE[$i]:-0} + u )); done \
+        < <(nvidia-smi --query-gpu=index,utilization.gpu --format=csv,noheader,nounits 2>/dev/null || true)
+    sleep 1
+done
+# Newer drivers say clocks_event_reasons, older ones clocks_throttle_reasons.
+slow=$(nvidia-smi --query-gpu=index,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.hw_power_brake_slowdown \
+        --format=csv,noheader 2>/dev/null \
+    || nvidia-smi --query-gpu=index,clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown,clocks_throttle_reasons.hw_power_brake_slowdown \
+        --format=csv,noheader 2>/dev/null || true)
+
+while IFS=',' read -r idx name drv temp pw plim mused mtotal; do
+    idx=${idx// /}; name=${name# }; drv=${drv// /}; temp=${temp// /}; pw=${pw// /}; plim=${plim// /}
+    mused=${mused// /}; mtotal=${mtotal// /}
+    [[ -n "$idx" ]] || continue
+    ((idx == 0)) || echo
+    info "GPU $idx: ${name}, driver ${drv}"
+    if ! num "$temp"; then info "Temperature: not reported"
+    elif ((temp >= 85)); then bad "Temperature: ${temp} C, too hot" "Check GPU $idx fans and case airflow"
+    else pass "Temperature: ${temp} C"; fi
+    if num "$pw"; then
+        p=$(printf '%.0f' "$pw"); l=""
+        num "$plim" && l=" of $(printf '%.0f' "$plim") W limit"
+        pass "Power: ${p} W${l}"
+    else info "Power: not reported"; fi
+    if [[ -n "${USE[$idx]:-}" ]]; then pass "GPU use: $(( USE[$idx] / 5 ))% over 5 seconds"
+    else info "GPU use: not reported"; fi
+    if num "$mused" && num "$mtotal" && ((mtotal > 0)); then
+        pct=$(( mused * 100 / mtotal ))
+        pass "Memory: $(gb "$mused") of $(gb "$mtotal") GB used (${pct}%)"
+    else info "Memory: not reported"; fi
+    hot1=""; hot2=""; brake=""
+    IFS="," read -r _ hot1 hot2 brake < <(awk -F", *" -v i="$idx" '$1 == i { print }' <<<"$slow" || true) || true
+    if [[ -z "${hot1:-}" ]]; then :
+    elif [[ "${hot1# }" == Active || "${hot2# }" == Active ]]; then
+        bad "Clock: slowed down, GPU too hot" "Check GPU $idx fans and case airflow"
+    elif [[ "${brake# }" == Active ]]; then
+        bad "Clock: slowed down, power supply cannot keep up" "Check GPU $idx power cables and the power supply"
+    else pass "Clock: full speed"; fi
+done <<<"$out"
+
+# Programs on the GPU: neither right nor wrong, so one info line.
+apps=$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null \
+    | awk -F', *' 'NF >= 2 { n = $1; sub(/.*\//, "", n); printf "%s%s %.1f GB", (c++ ? ", " : ""), n, $2 / 1024 }' || true)
+echo
+if [[ -z "$apps" ]]; then info "Programs on the GPU: none"
+elif ((${#apps} > 50)); then info "Programs on the GPU: ${apps:0:47}..."
+else info "Programs on the GPU: $apps"; fi
+summary
