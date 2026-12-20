@@ -567,6 +567,12 @@ button_remove() {
     ok "$1 removed."
 }
 
+add_all() {
+    local b n=0
+    for b in "${BUTTONS[@]}"; do button_on "$b" || { button_add "$b"; n=$((n + 1)); }; done
+    (( n )) || ok "All buttons already on."
+}
+
 rm_button_files() { local f; for f in "$@"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done; }
 
 # This script's buttons, then (separately confirmed) buttons made by hand in Webmin.
@@ -663,8 +669,9 @@ buttons_menu() {
         info "Buttons appear in Webmin > Tools > Custom Commands."
         opts=()
         for b in "${BUTTONS[@]}"; do opts+=("$b|[$(button_state "$b")]"); done
-        menu "${opts[@]}" "Remove all" "Back"
+        menu "${opts[@]}" "Add all" "Remove all" "Back"
         case "$CHOICE" in
+            "Add all")    add_all ;;
             "Remove all") remove_all ;;
             Back)         return 0 ;;
             *)            if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi ;;

@@ -13,6 +13,7 @@ Webmin
 │   ├── IP Status
 │   ├── Sysinfo
 │   ├── Storage Status
+│   ├── Add all
 │   └── Remove all
 ├── Guide
 └── Settings
@@ -33,11 +34,12 @@ Webmin
 5. **Sysinfo:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
    every guest; in a VM, only that VM.
 6. **Storage Status:** the size of each folder in `/mnt/sec/media`.
-7. **Remove all:** removes the buttons added here, then asks separately about buttons you made by hand in
+7. **Add all:** adds every button that is off.
+8. **Remove all:** removes the buttons added here, then asks separately about buttons you made by hand in
    Webmin.
-8. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
+9. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
    remove Webmin (`apt-get purge webmin`).
-9. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
+10. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
    menu.
 
 ## App
