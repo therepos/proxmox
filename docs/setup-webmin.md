@@ -30,14 +30,15 @@ Webmin
    them here. Each one is on or off: choosing it adds it, or removes it after asking. If you already made a
    command with the same name by hand, it asks whether to replace yours. Install keeps the commands that are on
    up to date for this machine. Portainer and Local LLM commands are listed only where that app is installed.
+   The Report commands save their output in `/mnt/sec/media/shared`, or `/root` where that folder is missing.
 3. **Report PVE:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
    every guest; in a VM, only that VM. It saves `report-<machine name>.txt` in `/mnt/sec/media/shared`.
 4. **Report GPU:** runs the latest GPU checks (`webmin-gpu.sh`): temperature, power, use over five seconds,
    memory and clock slowdown per card, the programs using it, then what to fix. On the host, when the card is
-   passed through to a VM, it names that VM, whose own Webmin shows it.
+   passed through to a VM, it names that VM, whose own Webmin shows it. It saves `report-gpu-<machine name>.txt`.
 5. **Report Network:** lists the devices on your home network and this machine's address. Adding it installs
-   arp-scan, which it uses.
-6. **Report Storage:** the size of each folder in `/mnt/sec/media`.
+   arp-scan, which it uses. It saves `report-network-<machine name>.txt`.
+6. **Report Storage:** the size of each folder in `/mnt/sec/media`. It saves `report-storage-<machine name>.txt`.
 7. **Portainer Update:** pulls the latest Portainer image and recreates its container, keeping its data. Where
    Portainer has been removed since, it says so.
 8. **Local LLM Pause:** stops the local model server, which frees the GPU. Resume or a reboot loads it again.
