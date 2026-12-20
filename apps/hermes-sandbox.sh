@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -911,7 +911,9 @@ summary() {
 }
 
 # --- Actions -----------------------------------------------------------------
+SETTINGS_BACK=0   # 1 when Back left the settings of Install
 choose_settings() {
+    SETTINGS_BACK=0
     VMID=$VMID_DEFAULT
     while vmid_used "$VMID"; do VMID=$((VMID + 1)); done
     info "Looking for a free IP address..."
@@ -930,26 +932,44 @@ choose_settings() {
     echo ""
     [[ -n "$SB_IP" ]] && yes_no "Use these recommended settings?" && return 0
 
-    info "Press Enter to keep each value."
+    # One setting at a time; a wrong entry warns and comes back here.
     local v
-    while :; do
-        v=$(ask "VM ID" "$VMID")
-        if [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 100 )) && ! vmid_used "$v"; then VMID=$v; break; fi
-        warn "VM ID must be a free number from 100 up."
+    while true; do
+        banner "Sandbox settings"
+        info "Choose a setting to change it. Enter continues"
+        MENU_DEFAULT=Continue
+        menu "Continue" "VM ID|${VMID}" "IP address|${SB_IP:-none}" "User name|${VM_USER}" \
+            "CPU cores|${CORES}" "RAM in GB|${MEMORY_GB}" "Disk in GB|${DISK_GB}" "Back"
+        case "$CHOICE" in
+            Continue)
+                [[ -n "$SB_IP" ]] && return 0
+                warn "Choose IP address first: no free one was found." ;;
+            Back) SETTINGS_BACK=1; return 0 ;;
+            "VM ID")
+                v=$(ask "VM ID" "$VMID")
+                if [[ "$v" == "$VMID" ]]; then menu_back
+                elif [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 100 )) && ! vmid_used "$v"; then VMID=$v; menu_back
+                else warn "VM ID must be a free number from 100 up."; fi ;;
+            "IP address")
+                v=$(ask "IP address" "${SB_IP:-}")
+                if [[ -n "$SB_IP" && "$v" == "$SB_IP" ]]; then menu_back
+                elif valid_ip "$v" && in_subnet "$v" && ip_free "$v"; then SB_IP=$v; menu_back
+                else warn "Use a free address in ${NET_CIDR}."; fi ;;
+            "User name")
+                v=$(ask "User name" "$VM_USER")
+                if [[ "$v" =~ ^[a-z][a-z0-9_-]{0,30}$ && "$v" != root ]]; then VM_USER=$v; menu_back
+                else warn "Lowercase letters, digits, - or _, starting with a letter."; fi ;;
+            "CPU cores")
+                v=$(ask "CPU cores" "$CORES")
+                if [[ "$v" =~ ^[1-9][0-9]?$ ]]; then CORES=$v; menu_back; else warn "1 to 99."; fi ;;
+            "RAM in GB")
+                v=$(ask "RAM in GB" "$MEMORY_GB")
+                if [[ "$v" =~ ^[1-9][0-9]?$ ]]; then MEMORY_GB=$v; menu_back; else warn "1 to 99."; fi ;;
+            "Disk in GB")
+                v=$(ask "Disk in GB" "$DISK_GB")
+                if [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 16 )); then DISK_GB=$v; menu_back; else warn "16 or more."; fi ;;
+        esac
     done
-    while :; do
-        v=$(ask "IP address" "${SB_IP:-}")
-        if valid_ip "$v" && in_subnet "$v" && ip_free "$v"; then SB_IP=$v; break; fi
-        warn "Use a free address in ${NET_CIDR}."
-    done
-    while :; do
-        v=$(ask "User name" "$VM_USER")
-        [[ "$v" =~ ^[a-z][a-z0-9_-]{0,30}$ && "$v" != root ]] && { VM_USER=$v; break; }
-        warn "Lowercase letters, digits, - or _, starting with a letter."
-    done
-    while :; do v=$(ask "CPU cores" "$CORES"); [[ "$v" =~ ^[1-9][0-9]?$ ]] && { CORES=$v; break; }; warn "1 to 99."; done
-    while :; do v=$(ask "RAM in GB" "$MEMORY_GB"); [[ "$v" =~ ^[1-9][0-9]?$ ]] && { MEMORY_GB=$v; break; }; warn "1 to 99."; done
-    while :; do v=$(ask "Disk in GB" "$DISK_GB"); [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 16 )) && { DISK_GB=$v; break; }; warn "16 or more."; done
 }
 
 action_install() {
@@ -966,6 +986,7 @@ action_install() {
     else
         has_tty || fail "Run this in a terminal: Install asks for confirmation."
         choose_settings
+        (( SETTINGS_BACK )) && return 0
         local free_mb; free_mb=$(free -m | awk '/^Mem:/ {print $7}')
         (( free_mb < MEMORY_GB * 1024 )) && warn "Only ${free_mb} MB RAM free; the sandbox asks for ${MEMORY_GB} GB."
         banner "Step 2 of 2 - Review"
@@ -1139,7 +1160,7 @@ while true; do
     else info "Not installed. Gives Hermes a browsing computer, cut off from your LAN"; fi
     menu "Install" "Status" "Guide" "Reset" "Disconnect" "Uninstall" "Back"
     case "$CHOICE" in
-        Install)    action_install; exit 0 ;;
+        Install)    action_install; (( SETTINGS_BACK )) || exit 0 ;;  # Back from its settings shows this menu
         Status)     action_status ;;
         Guide)      action_guide ;;
         Reset)      action_reset ;;
