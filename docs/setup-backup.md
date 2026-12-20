@@ -5,8 +5,8 @@ Run `setup-backup.sh` as root on the machine that holds the data: the Proxmox ho
 
 1. **`setup-backup run`:** backs up to every destination now. `run usb` or `run onedrive` backs up to one.
    Schedules and plugging in the USB drive run this for you.
-2. **`setup-backup restore <app>`:** puts back one app's folder from its newest copy. If this machine is not
-   connected to your backups yet, it offers to connect first.
+2. **`setup-backup restore <app>`:** puts back one app's folder. It lists the USB drive and OneDrive with each
+   one's newest copy; Enter takes the newest, and choosing one not connected yet connects it first.
 3. **`setup-backup`:** the command that Settings > Shortcut adds. Without it, use the command from the script
    page and add `run` or `restore <app>` at the end.
 

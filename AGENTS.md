@@ -191,7 +191,11 @@ A restore confirms first, stops the app, restores, always starts it again, and s
 App data (`/mnt/sec/apps`) belongs to `setup-backup.sh` (restic, to a USB drive and/or OneDrive; too large for git):
 `setup-backup.sh restore <app>` exits 0 when restored, 3 when it has no backup for that app, anything else on failure
 (including "backups unreachable", so callers never start an app empty by mistake); with `RESTORE_TO=<folder>` the
-copy goes into that folder, for an app installed somewhere else than it was backed up from. Snapshots use the fixed host
+copy goes into that folder, for an app installed somewhere else than it was backed up from. On a terminal it first
+shows `Restore <app>` with one row per destination (`USB  <newest copy>`, or `no copy`, `not plugged in`, `not
+connected`), the newest copy named on the status line and picked by Enter; choosing one not connected connects it, and
+Back exits 20 for the caller's `menu_sub`. The pick goes to `/var/lib/setup-backup/restore-from`; `RESTORE_FROM=<d>`
+skips the question, so `setup-portainer.sh` restores its stacks' data from where Portainer's came. Snapshots use the fixed host
 `proxmox` so a rebuilt VM finds them; an empty folder is never backed up, so it can never become the latest copy.
 Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in place by a restore.
 `setup-backup.sh` runs on the machine that holds the data (the PVE host, or a VM) with the same menu. On a host it

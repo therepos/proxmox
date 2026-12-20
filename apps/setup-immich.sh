@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -649,13 +649,13 @@ wait_web() {
     ok "Immich started at $(web_url)"
 }
 
-# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, else failed.
+# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, 20-22 Back, Esc and 0, else failed.
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
     # Backups hold the default data folder; another one gets its copy through RESTORE_TO.
-    if [[ "$DATA_DIR" == "$DEF_DATA" ]]; then bash <(printf '%s' "$src") restore immich || rc=$?
-    else RESTORE_TO="$DATA_DIR" bash <(printf '%s' "$src") restore immich || rc=$?; fi
+    if [[ "$DATA_DIR" == "$DEF_DATA" ]]; then MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore immich || rc=$?
+    else RESTORE_TO="$DATA_DIR" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore immich || rc=$?; fi
     return "$rc"
 }
 
@@ -877,18 +877,20 @@ action_install() {
         info "Using Immich's data in ${DATA_DIR}"
     elif have_tty; then
         info "No Immich data in ${DATA_DIR} yet"
-        menu "Start fresh" "Restore from backup" "Back"
-        case "$CHOICE" in
-            Back)          return 0 ;;
-            "Start fresh") ;;
-            "Restore from backup")
-                rc=0; backup_restore || rc=$?
-                case "$rc" in
-                    0) ok "Immich's data restored to ${DATA_DIR}"; restored=1 ;;
-                    3) info "No Immich backup found. Starting fresh." ;;
-                    *) fail "Restore failed. Restore immich in setup-backup, then Install." ;;
-                esac ;;
-        esac
+        while true; do
+            menu "Start fresh" "Restore from backup" "Back"
+            case "$CHOICE" in
+                Back)          return 0 ;;
+                "Start fresh") break ;;
+                "Restore from backup")
+                    rc=0; backup_restore || rc=$?
+                    case "$rc" in
+                        0) ok "Immich's data restored to ${DATA_DIR}"; restored=1; break ;;
+                        3) info "No Immich backup found. Starting fresh."; break ;;
+                        *) menu_sub "$rc" || fail "Restore failed. Restore immich in setup-backup, then Install." ;;
+                    esac ;;
+            esac
+        done
     fi
 
     # A restore brings the database as a raw folder (old installs) or as Immich's nightly copy.
