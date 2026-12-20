@@ -330,6 +330,69 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
+_step_line() {
+  local f=$'|/-\\' bar='' left='' fill=0 width=30
+  if (( STEP_TOTAL > 0 )); then
+    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
+    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
+    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
+    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
+      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  else
+    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
+  fi
+}
+step() {
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  _step_tty && live=1
+  if (( live )); then
+    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
+    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    info "$label"
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    fr=$(( fr + 1 )); sleep 0.25
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  if (( rc == 0 )); then
+    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 [[ $EUID -eq 0 ]] || fail "Run as root."
 
@@ -374,6 +437,13 @@ hermes_restart() {
     done
     warn "Hermes is slow to start; Status shows when it runs"
 }
+# The same as a step: its warning fails the step, so it shows under the progress line.
+hermes_restart_step() {
+    local out
+    out="$(hermes_restart "$1" 2>&1)"
+    [[ -z "$out" ]] || { printf '%s\n' "$out"; return 1; }
+}
+STEPS_LOG="/var/log/hermes-llm.log"
 
 ensure_host_deps() {
     local missing=()
@@ -890,22 +960,28 @@ llm_toggle() {
 
 # Thinking: the model reasons before it answers (smarter, slower replies); setup-llama.sh restarts the server,
 # then Hermes's reasoning effort for the model follows (llm_effort).
+llm_wait_model() {
+    local i
+    for (( i = 0; i < 90; i++ )); do
+        curl -fsS --max-time 3 "$1/health" >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    echo "No answer from $1 after 3 minutes."
+    return 1
+}
 llm_thinking() {
-    local id="$1" c want=on base key i
+    local id="$1" c want=on base key
     if [[ "$2" == on ]]; then
         read -rp "  Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy] ]] || return 0
         want=off
     fi
-    info "Turning thinking ${want}; the model restarts (about a minute)..."
-    llm_vm_cmd "$id" thinking "$want" >/dev/null || { warn "Could not turn thinking ${want} in VM ${id}."; return 0; }
+    busy ""
+    steps 2 "$STEPS_LOG"
+    step "Turning thinking ${want} in VM ${id}" llm_vm_cmd "$id" thinking "$want" || return 0
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || return 0
     key="$(llm_val LLAMA_API_KEY)"; base="http://$(llm_val LAN_IP):$(llm_val PORT)"
-    for (( i = 0; i < 90; i++ )); do
-        curl -fsS --max-time 3 "${base}/health" >/dev/null 2>&1 && break
-        sleep 2
-    done
-    if (( i < 90 )); then ok "Thinking ${want}; the model answers again"
+    if step "Waiting for the model" llm_wait_model "$base"; then ok "Thinking ${want}; the model answers again"
     else warn "Thinking ${want}, but the model is not answering yet"; fi
     llm_effort "$EXISTING_CTID" "${base}/v1" "$key" "$(llm_val MODEL_ALIAS)" "$want"
 }
@@ -927,6 +1003,7 @@ hmodels() {
 
 # Installs the latest hermes-help and hermes-models in Hermes, then the /llm plugin. CHAT_CHANGED=1 when the
 # plugin changed or was just enabled, so Hermes needs a restart; the tools themselves load on each /llm.
+# Run as a step (a subshell), it also writes that 0 or 1 to the file CHAT_FLAG names.
 CHAT_CHANGED=0
 llm_chat_tools() {
     local ctid="$EXISTING_CTID" t src before after out
@@ -941,6 +1018,7 @@ llm_chat_tools() {
     after="$(chat_plugin_sum)"
     CHAT_CHANGED=0
     if [[ "$before" != "$after" || "$out" == *"enabled; restart"* ]]; then CHAT_CHANGED=1; fi
+    [[ -z "${CHAT_FLAG:-}" ]] || echo "$CHAT_CHANGED" > "$CHAT_FLAG"
 }
 
 chat_plugin_sum() {
@@ -950,19 +1028,19 @@ chat_plugin_sum() {
 
 # Telegram switching on: llama-remote in the VM, the /llm command in Hermes. Off asks first.
 llm_chat() {
-    local id="$1" c ip port
+    local id="$1" c ip port flag
+    steps 3 "$STEPS_LOG"
     if [[ "$2" == on ]]; then
         read -rp "  Turn off Telegram switching? /llm stops working [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy] ]] || return 0
-        info "Turning off Telegram switching; Hermes restarts..."
-        llm_vm_cmd "$id" remote off >/dev/null || warn "Could not stop chat switching in VM ${id}."
-        hmodels uninstall >/dev/null || warn "Could not remove the /llm command from Hermes."
-        hermes_restart "$EXISTING_CTID"
+        step "Stopping /llm in VM ${id}" llm_vm_cmd "$id" remote off || true
+        step "Removing /llm from Hermes" hmodels uninstall || true
+        step "Restarting Hermes" hermes_restart_step "$EXISTING_CTID" || true
         ok "Telegram switching off"
         return 0
     fi
-    info "Turning on Telegram switching (under a minute)..."
-    llm_vm_cmd "$id" remote on >/dev/null || { warn "Could not start chat switching in VM ${id}."; return 0; }
+    busy ""
+    step "Starting /llm in VM ${id}" llm_vm_cmd "$id" remote on || return 0
     [[ -n "${LLM_DATA:-}" ]] || LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" \
         || { warn "Could not read the local LLM settings from VM $id."; return 0; }
     ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"; port=$(( ${port:-8080} + 1 ))
@@ -970,8 +1048,10 @@ llm_chat() {
         warn "Hermes cannot reach VM ${id} on port ${port}; check the VM's firewall"
         return 0
     fi
-    llm_chat_tools || return 0
-    if (( CHAT_CHANGED )); then info "Restarting Hermes to load /llm..."; hermes_restart "$EXISTING_CTID"; fi
+    flag="$(mktemp)"
+    CHAT_FLAG="$flag" step "Adding /llm to Hermes" llm_chat_tools || { rm -f "$flag"; return 0; }
+    CHAT_CHANGED="$(cat "$flag" 2>/dev/null || true)"; rm -f "$flag"
+    if [[ "$CHAT_CHANGED" == 1 ]]; then step "Restarting Hermes" hermes_restart_step "$EXISTING_CTID" || true; fi
     ok "Telegram switching on: send /llm in a private chat with Hermes"
 }
 
