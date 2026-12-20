@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   scripts/lint.sh                    check all scripts, change nothing
-#   scripts/lint.sh --fix              also fix bootstrap, shared blocks
+#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, SCRIPT_VERSION
 #   scripts/lint.sh --changed <base>   only scripts changed since <base>
 # =============================================================================
 set -uo pipefail
@@ -59,6 +59,27 @@ oneliner() { printf '# bash <(wget -qLO- %s/%s?$(date +%%s))' "$REPO_RAW" "$1"; 
 # line 2 holds a bootstrap, current or the older bash -c "$(wget ...)" form
 is_bootstrap() { [[ "$1" == '# bash <(wget'* || "$1" == '# bash -c "$(wget'* ]]; }
 
+# SCRIPT_VERSION: yyyy.mm.dd.n (UTC), a new one whenever a script changes since the base
+VBASE="${BASE:-}"; [[ -n "$VBASE" ]] || { git rev-parse -q --verify origin/main >/dev/null && VBASE=origin/main; }
+ver_of() { sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -1; }
+# ver_stale <file>: 0 when the file needs a new version (none, malformed, or changed with the base's version)
+ver_stale() {
+    local f="$1" cur old
+    cur="$(ver_of < "$f")"
+    [[ "$cur" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]] || return 0
+    [[ -n "$VBASE" ]] && git cat-file -e "$VBASE:$f" 2>/dev/null || return 1
+    cmp -s <(git show "$VBASE:$f" | grep -v '^SCRIPT_VERSION=') <(grep -v '^SCRIPT_VERSION=' "$f") && return 1
+    old="$(git show "$VBASE:$f" | ver_of)"
+    [[ -n "$old" && "$(printf '%s\n%s\n' "$old" "$cur" | sort -V | tail -1)" == "$old" ]]
+}
+ver_next() {
+    local f="$1" today old n=1
+    today="$(date -u +%Y.%m.%d)"
+    [[ -n "$VBASE" ]] && old="$(git show "$VBASE:$f" 2>/dev/null | ver_of)" || old=""
+    [[ "$old" == "$today".* ]] && n=$(( ${old##*.} + 1 ))
+    printf '%s.%s' "$today" "$n"
+}
+
 errors=0
 bad() { printf '[FAIL] %s: %s\n' "$1" "$2"; errors=$((errors + 1)); }
 note() { printf '[WARN] %s: %s\n' "$1" "$2"; }
@@ -93,6 +114,17 @@ if (( FIX )); then
         fi
     done
     scripts/sync-blocks.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
+    for f in "${APPS[@]}"; do
+        [[ -f "$f" ]] && ver_stale "$f" || continue
+        v="$(ver_next "$f")"
+        if grep -q '^SCRIPT_VERSION=' "$f"; then
+            sed -i "0,/^SCRIPT_VERSION=.*/s//SCRIPT_VERSION=\"$v\"/" "$f"
+        else   # first line after the header
+            n="$(awk 'NR>5 && !/^#/ {print NR; exit}' "$f")"
+            sed -i "${n}i SCRIPT_VERSION=\"$v\"" "$f"
+        fi
+        echo "[FIX ] $f: SCRIPT_VERSION $v"
+    done
 fi
 
 command -v shellcheck >/dev/null || { echo "[FAIL] shellcheck not installed (apt install shellcheck)"; exit 1; }
@@ -234,7 +266,9 @@ header_ok() {
     [[ -z "$last" || "$last" == "$FENCE" ]] || bad "$f" "header comment block must end with a fence"
 }
 for f in "${APPS[@]}"; do
-    [[ -f "$f" ]] && header_ok "$f" 5
+    [[ -f "$f" ]] || continue
+    header_ok "$f" 5
+    ! ver_stale "$f" || bad "$f" "SCRIPT_VERSION missing or not new since $VBASE (scripts/lint.sh --fix)"
 done
 for f in "${HELPERS[@]}" "${PY[@]}"; do
     [[ -f "$f" ]] || continue

@@ -56,7 +56,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2.2.0"
+SCRIPT_VERSION="2026.12.20.1"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -75,8 +75,15 @@ info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 _RULE='================================================='
-_banner() { printf '\n%s%s%s\n%s  %s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$_C0" "$_CB" "$_RULE" "$_C0"; }
-# With the menu block, a banner after a result first waits for Menu/Exit, then starts a clean screen.
+# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
+# first title without " > " in a script not started from a menu
+_banner() {
+  local v=''
+  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
+  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+}
+# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
 banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
@@ -250,10 +257,10 @@ _menu_footer() {
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  # The same rows as a menu: Back (picked by Enter), Esc when that menu has Back, Exit
+  # The same rows as every result: Back (picked by Enter), Main menu, Exit
   if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
   printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
-  (( ! _MENU_HASBACK )) || printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
   printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
   while true; do
@@ -336,6 +343,7 @@ menu() {
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
   n=$#; _MENU_HASBACK=${#_mb[@]}
+  (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
   # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
   if (( _MENU_HOME )); then
     if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
@@ -1592,7 +1600,7 @@ mode_revert() {
 interactive_menu() {
   if is_proxmox_host; then
     while true; do
-      banner "GPU setup v${SCRIPT_VERSION}"
+      banner "GPU setup"
       info "Proxmox host"
       menu "Status" "Enable" "Bind" "Snapshot" "Revert" "Back"
       case "$CHOICE" in
@@ -1606,7 +1614,7 @@ interactive_menu() {
     done
   else
     while true; do
-      banner "GPU setup v${SCRIPT_VERSION}"
+      banner "GPU setup"
       info "VM"
       menu "Install" "Update" "Uninstall" "Back"
       case "$CHOICE" in

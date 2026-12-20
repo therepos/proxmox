@@ -38,7 +38,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
 - The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-4 with
   `scripts/docgen-pages.py` and deployed to GitHub Pages; nothing is committed.
-- Script page: title `Proxmox Scripts`, one row per script (name, purpose, icon buttons: copy command and
+- Script page: title `Proxmox Scripts`, one row per script (name with its version below, purpose, icon buttons: copy command and
   download; hover text `Copy command` / `Download .sh`), GitHub icon link in the footer.
   The row name is the script's own `# Name:` line (lint checks): Title Case words, acronyms and product
   names as spelled (`LM Sensors`, `GitLab`); as in `Report PVE`, `VM Create`.
@@ -52,6 +52,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Name: `setup-<subject>.sh`. `setup-vm.sh` calls app steps by that name (`docker` -> `setup-docker.sh`).
 - Header: line 2 the bootstrap, `# bash <(wget -qLO- <raw URL of this file>?$(date +%s))`, line 3 `# Name: <display name>`,
   line 4 `# Purpose: <one line>` (the docs generator reads both), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
+- Version: the first line after the header is `SCRIPT_VERSION="yyyy.mm.dd.n"` (every script in `apps/`, UTC date).
+  `scripts/lint.sh --fix` adds it and gives a new one to every script that changed since the base (`n` counts up within
+  a day); lint fails a changed script that kept its old version. The banner of the main menu shows it dimmed after the
+  title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
   `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail and banner, `menu` = the menu helper, `shortcut` = below,
@@ -124,7 +128,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   it as the same key there: Back shows the caller's menu again with no `< Back` stop, Esc goes on to the main
   menu, 0 exits; `menu_sub` returns 1 for any other code (`hermes-llm.sh`, `hermes-sandbox.sh`).
   When the loop comes back to the same menu banner after output, the helper first shows a rule and the rows `< Back`,
-  `Esc Main menu` (when that menu has Back) and `0 Exit`, drawn like a menu with Back highlighted, so Enter, Left or `<`
+  `Esc Main menu` and `0 Exit` (always all three), drawn like a menu with Back highlighted, so Enter, Left or `<`
   show the menu again (`1` too, from habit) and Esc goes to the main menu,
   so the result is the last thing on screen. An action that returns to a screen with another title (Remove
   destination in `setup-backup.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
