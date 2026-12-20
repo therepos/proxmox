@@ -12,7 +12,7 @@ Webmin
 │   ├── GPU Status
 │   ├── IP Status
 │   ├── Sysinfo
-│   ├── Get Storage
+│   ├── Storage Status
 │   └── Remove all
 ├── Guide
 └── Settings
@@ -32,7 +32,7 @@ Webmin
    arp-scan, which it uses.
 5. **Sysinfo:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
    every guest; in a VM, only that VM.
-6. **Get Storage:** the size of each folder in `/mnt/sec/media`.
+6. **Storage Status:** the size of each folder in `/mnt/sec/media`.
 7. **Remove all:** removes the buttons added here, then asks separately about buttons you made by hand in
    Webmin.
 8. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
@@ -61,7 +61,7 @@ proxmox
 3. **`miniserv.conf`:** Webmin's web server settings, including its port (10000 by default).
 4. **`custom`:** the buttons from Buttons, one private file (mode 600) each, holding the command and its
    title: `1790200001.cmd` GPU Status, `1790200002.cmd` IP Status, `1790200003.cmd` Sysinfo and
-   `1790200004.cmd` Get Storage. Install rewrites them, so changes made by hand do not last. Buttons you
+   `1790200004.cmd` Storage Status. Install rewrites them, so changes made by hand do not last. Buttons you
    make yourself in Webmin are kept here too.
 5. **`/var/tmp/.webmin`:** Webmin's temporary files, used only when `/tmp` is kept in memory.
 6. **`.bashrc`:** the Shortcut line, `setup-webmin`.

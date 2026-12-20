@@ -365,7 +365,7 @@ WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Get Storage")
+BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Storage Status")
 BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004)
 
 is_installed() { dpkg -s webmin &>/dev/null; }
@@ -488,7 +488,7 @@ button_cmd() {
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
                 "$note" "$args" "\"Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
-        "Get Storage")
+        "Storage Status")
             printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA" ;;
     esac
 }
