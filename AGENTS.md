@@ -465,7 +465,9 @@ Immich's nightly dump in `library/backups` keeps the database in the app backups
 restores into the data folder chosen for this install (`RESTORE_TO` when it is not the default) and, when the copy
 brings no usable database folder, loads the newest dump into a new database before Immich starts (`db_load`: database
 `immich`, or `postgres` for an older dump of every database); a failed load removes the new database and the compose
-file, so Install can run again. With no dump it warns and installs fresh.
+file, so Install can run again. With no dump it warns and installs fresh. Update (and `install` on an existing
+install) does the same load when the compose files exist but no database does, which is the state after a restore
+from setup-backup's own menu; `db_load` never loads over a database that already has accounts.
 
 `vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
 runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with
