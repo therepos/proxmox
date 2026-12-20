@@ -65,6 +65,7 @@ sync-blocks.sh
 - [setup-firefly](docs/setup-firefly.md)
 - [setup-gitlab](docs/setup-gitlab.md)
 - [setup-hermes](docs/setup-hermes.md)
+- [setup-immich](docs/setup-immich.md)
 - [setup-kasm](docs/setup-kasm.md)
 - [setup-llama](docs/setup-llama.md)
 - [setup-portainer](docs/setup-portainer.md)

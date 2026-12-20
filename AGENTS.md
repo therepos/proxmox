@@ -440,6 +440,21 @@ rewrites that file. The registry, SSH and the CI runner always use the VM's LAN 
 the web and Pages addresses to https names served by a Cloudflare Tunnel (plain http to ports 3028 and 8090). Pages runs
 with `namespace_in_path`, so every site sits under one address and no wildcard DNS is needed.
 
+`setup-immich.sh` installs Immich on the Docker VM from the stack in `therepos/immich-mod` (`docker-compose.yml`,
+downloaded on Install and Update); its settings are the compose `.env` in `<data>/compose`, which the menu rewrites.
+Immich's own images are unchanged. Their machine-learning address (`IMMICH_CONFIG_MACHINE_LEARNING_URLS`) points at
+`immich-mod` (image `ghcr.io/therepos/immich-mod`), which passes small loads and every search to `immich-ml` (CPU) and,
+from `BATCH_SIZE` photos in a row (50), stops `llama.service` over the VM's D-Bus, sends the batch to `immich-ml-gpu`
+(compose profile `gpu`, set only when Docker can use an NVIDIA GPU) and starts llama again 2 minutes after the last
+photo. Keep its interface or change both together: container names (`immich`, `immich-mod`, `immich-ml`,
+`immich-ml-gpu`, `immich-redis`, `immich-db`), the `.env` names (`IMMICH_DATA`, `PHOTOS_DIR`, `IMMICH_PORT`,
+`STATUS_PORT`, `DB_PASSWORD`, `GPU_ENABLED`, `BATCH_SIZE`, `COMPOSE_PROFILES`, `TZ`), and the status page's
+`GET /status` JSON (`mode` cpu|pausing|gpu|releasing, `gpu_wait_seconds`). Install makes the owner account and the
+read-only library of the photo folder (`/mnt/photos` in Immich) through Immich's API (`/auth/admin-sign-up`,
+`/auth/login`, `/libraries`, `/libraries/<id>/scan`); the token and password go to curl on stdin, never in a command
+line. A password Install generated is kept in `/etc/immich/admin.pw`; one the owner typed is not stored. No photo
+folder mounts the empty `<data>/no-photos`. `model-cache` carries a `CACHEDIR.TAG`, so backups skip it.
+
 `vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
 runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with
 `<id>_state` (prints `on`/`off`) and `<id>_toggle`, plus a `"<Menu name>|<id>"` entry in `TWEAKS`; the menu lists every
