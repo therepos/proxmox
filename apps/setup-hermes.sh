@@ -3,7 +3,7 @@
 # Name: Hermes
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.15"
+SCRIPT_VERSION="2026.12.20.16"
 
 set -euo pipefail
 

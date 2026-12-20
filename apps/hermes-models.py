@@ -303,10 +303,7 @@ def cmd_add(args):
         next((f for f in files if want in (f["file"], f["file"].rsplit("/", 1)[-1])), None)
     if not pick:
         raise Fail(f'{want} is not a file in {repo} that fits. Send "/local add {repo}" to see them.', 4)
-    _models_busy = _models(cfg)[1]
-    if _models_busy:
-        raise Fail("A switch is already running: /local status shows how far it is.", 4)
-    code, out = _api(cfg, "POST", "/switch", {"repo": repo, "file": pick["file"]}, timeout=150)
+    code, out = _api(cfg, "POST", "/switch", {"repo": repo, "file": pick["file"]}, timeout=150)  # 409 when busy
     if code == 409:
         raise Fail("A switch is already running: /local status shows how far it is.", 4)
     if code != 202:
@@ -687,8 +684,6 @@ def cmd_fix(args):
         print(f'Waiting: {name} with {fix["flags"]}\n{fix["cause"]}\nReply /local fix yes to try it, or /local fix no.')
         return 0
     cfg = _config()
-    if _models(cfg)[1]:
-        raise Fail("A switch is already running: /local status shows how far it is.", 4)
     code, out = _api(cfg, "POST", "/switch", {**{k: want[k] for k in ("model", "repo", "file") if want.get(k)},
                                               "extra": fix["flags"]}, timeout=150)
     if code == 409:
