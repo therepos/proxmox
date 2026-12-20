@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.7"
+SCRIPT_VERSION="2026.12.20.8"
 
 set -euo pipefail
 
@@ -464,6 +464,12 @@ shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || but
 # Local LLM button: runs $1 where setup-llama.sh installed the model server, else says it is not here.
 llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'Local LLM is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
 
+# A report button also saves its output, like report-pve.sh: report-<what>-<machine>.txt in the shared folder, else /root.
+save_cmd() {
+    # shellcheck disable=SC2016  # expanded when the button runs
+    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; f="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; { %s; } 2>&1 | tee "$f"; echo; echo "[ OK ] Report complete: $f"' "$1" "$2"
+}
+
 # The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
 # filled in here; refresh_buttons rewrites them on every run.
 button_cmd() {
@@ -473,13 +479,13 @@ button_cmd() {
         "Report GPU")
             url="${GITHUB_BASE}/webmin-gpu.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
-            printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\"); else echo %s; fi' %s" \
-                "\"Could not download webmin-gpu.sh: check the internet connection.\"" "$url" ;;
+            save_cmd gpu "$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\"); else echo %s; fi' %s" \
+                "\"Could not download webmin-gpu.sh: check the internet connection.\"" "$url")" ;;
         "Report Network")
             ifc=$(ip route show default 2>/dev/null | awk '{ print $5; exit }' || true)
             if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
-            printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo 'arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
-                "$args" "$note" ;;
+            save_cmd network "$(printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo 'arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
+                "$args" "$note")" ;;
         "Report PVE")
             url="${GITHUB_BASE}/report-pve.sh"; args=""; note=""
             if ! is_proxmox_host; then
@@ -490,7 +496,7 @@ button_cmd() {
             printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
                 "$note" "$args" "\"Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
         "Report Storage")
-            printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA" ;;
+            save_cmd storage "$(printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA")" ;;
         "Portainer Update")
             url="${GITHUB_BASE}/setup-portainer.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
