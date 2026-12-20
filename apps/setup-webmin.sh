@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.13"
+SCRIPT_VERSION="2026.12.20.14"
 
 set -euo pipefail
 
@@ -405,10 +405,11 @@ WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
 BUTTONS=("Report System" "Report GPU" "Report Network" "Report Storage" "Disk Cleanup" "Portainer Update"
-         "Local LLM Pause" "Local LLM Resume" "USB Attach" "USB Detach")
+         "Hermes Update" "llama.cpp Pause" "llama.cpp Resume" "USB Attach" "USB Detach")
 # 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
-BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790300001 1790100001 1790100002 1790200005 1790200006)
-# Buttons no longer offered (Local LLM Status and Update); refresh_buttons deletes them.
+BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790300001 1790200008 1790100001 1790100002
+            1790200005 1790200006)
+# Buttons no longer offered (the old Local LLM Status and Update); refresh_buttons deletes them.
 RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
 
@@ -475,7 +476,8 @@ button_state() { if button_on "$1"; then printf on; else printf off; fi; }
 button_fits() {
     case "$1" in
         "Portainer Update") command -v docker &>/dev/null && docker inspect portainer &>/dev/null ;;
-        "Local LLM "*)      [[ -f "$LLAMA_UNIT" ]] ;;
+        "Hermes Update")    is_pve_host && grep -qsx 'hostname: hermes' /etc/pve/lxc/*.conf ;;
+        "llama.cpp "*)      [[ -f "$LLAMA_UNIT" ]] ;;
         "USB "*)            is_pve_host ;;
         *)                  return 0 ;;
     esac
@@ -483,8 +485,8 @@ button_fits() {
 # The commands to list: those this machine can run, and any already on (so they can be turned off).
 shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || button_fits "$b"; then printf '%s\n' "$b"; fi; done; }
 
-# Local LLM button: runs $1 where setup-llama.sh installed the model server, else says it is not here.
-llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'Local LLM is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
+# llama.cpp button: runs $1 where setup-llama.sh installed the model server, else says it is not here.
+llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'llama.cpp is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
 
 # A report button also saves its output, like report-pve.sh: report-<what>-<machine>.txt in the shared folder, else /root.
 save_cmd() {
@@ -529,15 +531,20 @@ button_cmd() {
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "if docker inspect portainer >/dev/null 2>&1; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Portainer is not on this machine.'; fi" \
                 "\"Could not download setup-portainer.sh: check the internet connection.\"" "$url" ;;
+        "Hermes Update")
+            url="${GITHUB_BASE}/setup-hermes.sh"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Hermes Update works on the Proxmox host only.'; fi" \
+                "\"Could not download setup-hermes.sh: check the internet connection.\"" "$url" ;;
         "USB Attach"|"USB Detach")
             url="${GITHUB_BASE}/webmin-usb.sh"; args=" detach \"\$1\""
             [[ "$1" == "USB Detach" ]] || args=" attach \"\$1\" \"\$2\""
             # shellcheck disable=SC2016  # expanded when the button runs; Webmin fills in $drive and $vm
             printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s \$drive%s; else echo 'USB Attach and USB Detach work on the Proxmox host only.'; fi" \
                 "$args" "\"Could not download webmin-usb.sh: check the internet connection.\"" "$url" "$([[ "$1" == "USB Detach" ]] || echo ' $vm')" ;;
-        "Local LLM Pause")
+        "llama.cpp Pause")
             llm_cmd "systemctl stop llama && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" ;;
-        "Local LLM Resume")
+        "llama.cpp Resume")
             port=$(sed -n 's/^PORT=//p' /etc/llama/env 2>/dev/null | tr -d '"' || true)
             llm_cmd "systemctl start llama; timeout 180 sh -c 'until curl -fs --max-time 3 http://127.0.0.1:${port:-8080}/health >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: the model is still loading.'; ${gpu}" ;;
     esac

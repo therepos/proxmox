@@ -1,6 +1,6 @@
 ## Usage
 
-Run `setup-hermes.sh` on the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
+Run `setup-hermes.sh` on the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command. `setup-hermes.sh update` updates Hermes without the menu.
 
 ## Setup
 
