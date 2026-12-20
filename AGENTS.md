@@ -404,7 +404,7 @@ reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
 rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision`/`n_cpu_moe`/`tokens_per_sec` from the env, plus
-`pinned` from `/etc/llama/tuning`), `POST /switch {"model": name}`
+`pinned` from `/etc/llama/tuning` and `layers`, the model's `block_count` read from its GGUF header), `POST /switch {"model": name}`
 (202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists), `GET /fits?repo=` (`setup-llama.sh fits`
 as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). It starts the switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.

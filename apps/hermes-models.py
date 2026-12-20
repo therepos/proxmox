@@ -336,9 +336,15 @@ def _detail(m):
     parts = []
     n = str(m.get("n_cpu_moe") or "")
     if n.isdigit():
-        parts.append("all layers on the GPU" if n == "0" else
-                     f'{n} MoE layer{"s" if n != "1" else ""} on the CPU, the rest on the GPU'
-                     + (" (pinned)" if m.get("pinned") else ""))
+        total = str(m.get("layers") or "")
+        total = int(total) if total.isdigit() and int(total) >= int(n) else 0
+        if n == "0":
+            split = f"all {total} layers on the GPU" if total else "all layers on the GPU"
+        elif total:
+            split = f"{n} of {total} MoE layers on the CPU, {total - int(n)} on the GPU"
+        else:
+            split = f'{n} MoE layer{"s" if n != "1" else ""} on the CPU, the rest on the GPU'
+        parts.append(split + (" (pinned)" if m.get("pinned") else ""))
     tps = str(m.get("tokens_per_sec") or "")
     if tps.isdigit() and tps != "0":
         parts.append(f"about {tps} tokens/sec")
