@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.10"
+SCRIPT_VERSION="2026.12.20.11"
 
 set -euo pipefail
 
@@ -1645,13 +1645,15 @@ provider_screen() {
                 *) warn "Key ends ${key: -4}, not checked: ${label} unreachable" ;;
             esac
         fi
-        if [[ "$cp" == "$p" && "$cm" == "$m" ]]; then opts=("${Role} now"); else opts=("Set as ${role}"); fi
+        opts=("Set as ${role}")
         if [[ -n "$key" ]]; then opts+=("Model|${m}" "API key|ends ${key: -4}"); else opts+=("Model|${m}" "API key|none"); fi
         [[ -n "$key" && "$R_MAIN_P" != "$p" && "$R_FB_P" != "$p" ]] && opts+=("Remove key")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
             Back) return 0 ;;
-            "Main now"|"Fallback now") ;;
+            "Set as main"|"Set as fallback")
+                if [[ "$cp" == "$p" && "$cm" == "$m" ]]; then info "${m} is already the ${role} model"; continue; fi
+                ;;&
             Model)
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; checked=1; fi
                 (( PK_RC == 2 )) && info "${label} unreachable: showing the recommended models"
@@ -1688,11 +1690,12 @@ local_main_screen() {
         llm_summary; roles_read
         if [[ -n "$S_VM" ]]; then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
         else warn "GPU VM not answering"; fi
-        if [[ "$R_MAIN_P" == local ]]; then menu "Main now" "Back"; else menu "Set as main" "Back"; fi
+        menu "Set as main" "Back"
         case "$CHOICE" in
             Back) return 0 ;;
-            "Main now") ;;
-            "Set as main") LLM_MAIN=1 action_local_llm || true; menu_pause ;;
+            "Set as main")
+                if [[ "$R_MAIN_P" == local ]]; then info "The local model is already the main model"; continue; fi
+                LLM_MAIN=1 action_local_llm || true; menu_pause ;;
         esac
     done
 }

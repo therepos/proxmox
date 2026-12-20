@@ -443,7 +443,7 @@ when another provider becomes the main model.
 Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
 `<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Local makes the local model main
 (`LLM_MAIN=1`). A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
-`Set as main|fallback` (`Main now` when already so; uses the Model row), `Model` (`pick_fallback_model`, kept per role and
+`Set as main|fallback` (always that name; chosen when already so, it says so and changes nothing; uses the Model row), `Model` (`pick_fallback_model`, kept per role and
 provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
 reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
 last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
