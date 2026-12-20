@@ -1035,7 +1035,19 @@ MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 HEAD = re.compile(r"^\s*#\s*(.+?)\s*:\s*$")
 
 
+_READS = None  # a dict while a batch preview runs: contacts and month groups are read once, not per person
+
+
 def _all(name):
+    if _READS is not None and ("all", name) in _READS:
+        return list(_READS[("all", name)])
+    out = _all_read(name)
+    if _READS is not None:
+        _READS[("all", name)] = out
+    return list(out)
+
+
+def _all_read(name):
     out, tok = [], None
     while True:
         q = {"personFields": FULL, "pageSize": 1000}
@@ -1072,9 +1084,14 @@ def _with_tag(src):
 
 
 def _month_groups(name):
+    if _READS is not None and ("groups", name) in _READS:
+        return dict(_READS[("groups", name)])
     r = _people(name, "GET", "contactGroups?pageSize=1000")
-    return {g.get("formattedName", g.get("name")): g["resourceName"] for g in r.get("contactGroups", [])
-            if g.get("formattedName", g.get("name")) in MONTHS}
+    out = {g.get("formattedName", g.get("name")): g["resourceName"] for g in r.get("contactGroups", [])
+           if g.get("formattedName", g.get("name")) in MONTHS}
+    if _READS is not None:
+        _READS[("groups", name)] = out
+    return dict(out)
 
 
 def _month_label(person, groups):
@@ -1650,6 +1667,8 @@ def _batch(a, fn):
         return _ask(f"Delete {names} from {pair[0]} or {pair[1]}?", {x: f"{cmd} --account {shlex.quote(x)}" for x in pair})
     codes = dict(x.split("=", 1) for x in (a.codes or "").split(",") if "=" in x)
     previews, ready, outs = [], {}, []
+    global _READS
+    _READS = None if codes else {}  # a preview changes nothing, so every person shares one read; an apply reads live
     for i, q in enumerate(a.query, 1):
         b = _person(a, i, q)
         if codes:

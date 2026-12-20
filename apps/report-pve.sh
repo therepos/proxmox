@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.6"
+SCRIPT_VERSION="2026.12.20.7"
 
 set -euo pipefail
 
@@ -125,13 +125,13 @@ _await() {
     wait "$pid"
 }
 
-# Several sections ask Proxmox for the same lists and configs, and each call takes up to a second:
-# _pve_memo keeps the first answer for the run. Status calls stay live (a guest can stop meanwhile).
-_pve_memo() {
-    local f="${_WORKDIR:-}/memo.${*//[^A-Za-z0-9]/_}"
-    [[ -n "${_WORKDIR:-}" ]] || { command "$@"; return; }
-    local rc=0
-    if [[ ! -f "$f.rc" ]]; then command "$@" >"$f" 2>"$f.err" || rc=$?; echo "$rc" >"$f.rc"; fi
+# Several sections ask for the same lists (Proxmox guests and configs, Docker containers, upgradable packages) and
+# each call takes up to a second: _memo keeps the first answer for the run. Status calls stay live.
+_memo() {
+    [[ -n "${_WORKDIR:-}" ]] || { "$@"; return; }
+    local f rc=0
+    f="$_WORKDIR/memo.$(printf '%s\0' "$@" | md5sum | cut -c1-32)"
+    if [[ ! -f "$f.rc" ]]; then "$@" >"$f" 2>"$f.err" || rc=$?; echo "$rc" >"$f.rc"; fi
     cat "$f"; cat "$f.err" >&2
     return "$(cat "$f.rc")"
 }
@@ -262,10 +262,10 @@ sec_secrets() {
     echo "---- Files (path, mode, owner, what it holds) ----"
     body=$(_secret_files | awk '!seen[$1]++' | sort)
     echo "${body:-(none found)}"
-    has docker && docker info &>/dev/null || return 0
+    has docker && _memo docker info &>/dev/null || return 0
     echo ""
     echo "---- Docker containers (read with: docker inspect <name>) ----"
-    body=$(docker ps -a --format '{{.Names}}' 2>/dev/null | sort | while IFS= read -r c; do
+    body=$(_memo docker ps -a --format '{{.Names}}' 2>/dev/null | sort | while IFS= read -r c; do
         what=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null |
             sed -nE "s/^([A-Za-z0-9_.-]*(${_SECRET_NAMES}))=.+$/\1/Ip" | sort -u | paste -sd' ' -)
         [[ -n "$what" ]] && printf '%-24s %s\n' "$c" "$what"
@@ -330,7 +330,7 @@ _fw() { # firewall summary for guest $1 with NIC line $2
 _guest_line() { # type id
     local t="$1" id="$2" cfg name state cores mem disk net0 ip mode extra=() kids=() fw sn d
     if [[ "$t" == CT ]]; then
-        cfg=$(_pve_memo pct config "$id" 2>/dev/null) || return 0
+        cfg=$(_memo pct config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^hostname: //p' <<<"$cfg")
         state=$(pct status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(_kv "$(sed -n 's/^rootfs: //p' <<<"$cfg")" size)
@@ -344,7 +344,7 @@ _guest_line() { # type id
             [[ -n "$d" ]] && kids+=("docker: $d  $img  $st")
         done < <(_ct_docker "$id")
     else
-        cfg=$(_pve_memo qm config "$id" 2>/dev/null) || return 0
+        cfg=$(_memo qm config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^name: //p' <<<"$cfg")
         state=$(qm status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(awk -F': ' '/^(scsi|virtio|sata|ide)[0-9]+: / && $2 !~ /media=cdrom|cloudinit/ { print $2; exit }' <<<"$cfg")
@@ -381,10 +381,10 @@ sec_map() {
     fi
     echo "$(hostname)  host ${cidr:-?}  gw ${gw:-?}  ${ver:-}"
     echo "│   datacenter firewall: $cfw"
-    for id in $( { _pve_memo pct list 2>/dev/null | awk 'NR>1 {print $1 " CT"}'; _pve_memo qm list 2>/dev/null | awk 'NR>1 {print $1 " VM"}'; } | sort -n | tr ' ' ':'); do
+    for id in $( { _memo pct list 2>/dev/null | awk 'NR>1 {print $1 " CT"}'; _memo qm list 2>/dev/null | awk 'NR>1 {print $1 " VM"}'; } | sort -n | tr ' ' ':'); do
         _guest_line "${id#*:}" "${id%%:*}"
     done
-    _pve_memo pvesm status 2>/dev/null | awk 'NR>1 {
+    _memo pvesm status 2>/dev/null | awk 'NR>1 {
         u = $5 / 1048576; t = $4 / 1048576
         rows[++n] = sprintf("storage %-12s %-8s %s  %.0fG/%.0fG (%s)", $1, $2, $3, u, t, $7) }
         END { for (i = 1; i <= n; i++) print (i == n ? "└── " : "├── ") rows[i] }'
@@ -400,8 +400,8 @@ sec_summary() {
     # Query the guest lists once each: on a busy node `qm list` is not free.
     pvever=$(pveversion 2>/dev/null | head -1 || true)
     up=$(uptime -p 2>/dev/null || uptime || true)
-    vms=$(_pve_memo qm list 2>/dev/null | awk 'NR>1' || true)
-    cts=$(_pve_memo pct list 2>/dev/null | awk 'NR>1' || true)
+    vms=$(_memo qm list 2>/dev/null | awk 'NR>1' || true)
+    cts=$(_memo pct list 2>/dev/null | awk 'NR>1' || true)
 
     echo "---- At a glance ----"
     printf '%-24s %s\n' "PVE version:" "${pvever:-(unknown)}"
@@ -522,7 +522,7 @@ sec_host() {
 sec_guest_configs() {
     local ids i
     echo "---- VIRTUAL MACHINES ----"
-    if ! ids=$(_pve_memo qm list 2>/dev/null | awk 'NR>1{print $1}'); then
+    if ! ids=$(_memo qm list 2>/dev/null | awk 'NR>1{print $1}'); then
         echo "(qm unavailable)"
     elif [[ -z "$ids" ]]; then
         echo "(no VMs)"
@@ -530,13 +530,13 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== VM $i ==="
-            _pve_memo qm config "$i" 2>&1 || echo "(config unavailable)"
+            _memo qm config "$i" 2>&1 || echo "(config unavailable)"
         done
     fi
 
     echo ""
     echo "---- LXC CONTAINERS ----"
-    if ! ids=$(_pve_memo pct list 2>/dev/null | awk 'NR>1{print $1}'); then
+    if ! ids=$(_memo pct list 2>/dev/null | awk 'NR>1{print $1}'); then
         echo "(pct unavailable)"
     elif [[ -z "$ids" ]]; then
         echo "(no containers)"
@@ -544,7 +544,7 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== CT $i ==="
-            _pve_memo pct config "$i" 2>&1 || echo "(config unavailable)"
+            _memo pct config "$i" 2>&1 || echo "(config unavailable)"
         done
     fi
 }
@@ -703,7 +703,7 @@ sec_repos() {
     pvesubscription get 2>/dev/null | grep -Ei 'status|level' || echo "(unavailable)"
     echo ""
     echo "---- Pending upgrades ----"
-    body=$(apt list --upgradable 2>/dev/null | tail -n +2 || true)
+    body=$(_memo apt list --upgradable 2>/dev/null | tail -n +2 || true)
     echo "${body:-(none — system up to date)}"
 }
 
@@ -847,7 +847,7 @@ guest_summary() {
         printf '%-24s %s\n' "GPU:" "$(lspci 2>/dev/null | grep -iE 'VGA|3D controller' | head -1 | cut -d: -f3- | sed 's/^ //')"
     fi
     if has docker; then
-        if docker info &>/dev/null; then
+        if _memo docker info &>/dev/null; then
             printf '%-24s %s\n' "Docker containers:" "$(docker ps -q | wc -l) running / $(docker ps -aq | wc -l) total"
         else
             printf '%-24s %s\n' "Docker containers:" "(daemon not reachable)"
@@ -880,7 +880,7 @@ guest_summary() {
     line=$(pending_reboot) && issues+=("Reboot pending: $line")
 
     # Pending upgrades
-    n=$(apt list --upgradable 2>/dev/null | grep -c '/' || true)
+    n=$(_memo apt list --upgradable 2>/dev/null | grep -c '/' || true)
     (( ${n:-0} > 0 )) && issues+=("$n package upgrade(s) pending — see APT")
 
     # GPU passed through but no driver
@@ -1112,7 +1112,7 @@ guest_network() {
 
 guest_docker() {
     has docker || { echo "(docker not installed)"; return 0; }
-    docker info &>/dev/null || { echo "(docker daemon not reachable)"; return 0; }
+    _memo docker info &>/dev/null || { echo "(docker daemon not reachable)"; return 0; }
     docker version --format 'Docker {{.Server.Version}} (API {{.Server.APIVersion}}), {{.Server.Platform.Name}}' 2>/dev/null || true
     echo ""
     echo "---- Containers ----"
@@ -1128,7 +1128,7 @@ guest_docker() {
     docker info --format '{{range $k,$v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null | grep -q nvidia && echo "nvidia runtime registered" || echo "no nvidia runtime (install nvidia-container-toolkit for GPU containers)"
     echo ""
     echo "---- Restart policies not 'always/unless-stopped' ----"
-    show "$(docker ps -a --format '{{.Names}}' 2>/dev/null | while read -r c; do
+    show "$(_memo docker ps -a --format '{{.Names}}' 2>/dev/null | while read -r c; do
         p=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)
         [[ "$p" == "always" || "$p" == "unless-stopped" ]] || echo "$c: ${p:-no}"
     done)" "(all containers restart automatically)"
@@ -1209,10 +1209,10 @@ for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_a
     if v is not None: print(f"{k + ":":<14} {v}")
 ' 2>&1
     if has nvidia-smi && [[ -n "$pid" ]]; then
+        local gmem; gmem=$(nvidia-smi --query-gpu=memory.total,memory.free --format=csv,noheader 2>/dev/null | head -1 || true)
         printf '%-14s %s of %s (GPU free: %s)\n' "vram:" \
             "$(nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader 2>/dev/null | awk -F', ' -v p="$pid" '$1 == p { print $2 }' | grep . || echo '?')" \
-            "$(nvidia-smi --query-gpu=memory.total --format=csv,noheader 2>/dev/null | head -1)" \
-            "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader 2>/dev/null | head -1)"
+            "${gmem%%, *}" "${gmem#*, }"
     fi
     echo ""
     echo "---- Measured speed (last requests) ----"
@@ -1228,11 +1228,11 @@ for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_a
 
 guest_hermes() {
     local cfg="$HERMES_DATA/config.yaml" base d
-    if [[ ! -f "$cfg" ]] && ! { has docker && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx hermes; }; then
+    if [[ ! -f "$cfg" ]] && ! { has docker && _memo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx hermes; }; then
         echo "(Hermes not installed)"; return 0
     fi
     echo "---- Container ----"
-    if has docker && docker inspect hermes &>/dev/null; then
+    if has docker && _memo docker inspect hermes &>/dev/null; then
         docker inspect -f 'status={{.State.Status}}  started={{.State.StartedAt}}  image={{.Config.Image}}' hermes 2>/dev/null || true
         docker image inspect -f 'built={{.Created}}  version={{index .Config.Labels "org.opencontainers.image.version"}}' \
             "$(docker inspect -f '{{.Image}}' hermes 2>/dev/null)" 2>/dev/null || true
@@ -1258,7 +1258,7 @@ guest_hermes() {
     show "$(sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$HERMES_DATA/.env" 2>/dev/null | paste -sd' ' -)" "(no .env)"
     echo ""
     echo "---- Shared folder ----"
-    d=$(_hermes_shared)
+    d=$(_memo _hermes_shared)
     case "$d" in
         off) echo "off (setup-hermes > Settings > Shared folder)" ;;
         *)   echo "$(findmnt -rn -o SOURCE /mnt/shared 2>/dev/null | head -1) -> /mnt/shared, Hermes: $d" ;;
@@ -1269,7 +1269,7 @@ guest_hermes() {
     show "$(_hermes_jobs)" "(none)"
     echo ""
     echo "---- Connected accounts ----"
-    if has docker && docker inspect hermes &>/dev/null; then
+    if has docker && _memo docker inspect hermes &>/dev/null; then
         _hermes_py <<'PY_ACCOUNTS'
 import os, subprocess
 def run(*a):  # all output lines; [0] is the status line
@@ -1373,7 +1373,7 @@ guest_apt() {
     show "$(grep -Ehv '^\s*(//|$)' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null)" "(not configured)"
     echo ""
     echo "---- Pending upgrades ----"
-    show "$(apt list --upgradable 2>/dev/null | tail -n +2)" "(none — system up to date)"
+    show "$(_memo apt list --upgradable 2>/dev/null | tail -n +2)" "(none — system up to date)"
     echo ""
     echo "---- Last apt activity ----"
     show "$(grep -hE '^(Start-Date|Commandline)' /var/log/apt/history.log 2>/dev/null | tail -4)" "(no history)"
@@ -1479,7 +1479,7 @@ guest_map() {
             echo "llama.cpp: $(systemctl is-active llama 2>/dev/null | grep . || echo '?')  model $(_llama_val MODEL_ALIAS | grep . || echo '?')  ctx $(_llama_val CTX | grep . || echo '?')  vision $(_llama_val VISION | grep . || echo '?')  port $(_llama_val PORT | grep . || echo 8080)"
         fi
         if [[ -f "$HERMES_DATA/config.yaml" ]]; then
-            echo "hermes: $(_hermes_model | grep . || echo 'model not set')  shared $(_hermes_shared)  $(has docker && _hermes_jobs brief 2>/dev/null | tail -1)"
+            echo "hermes: $(_hermes_model | grep . || echo 'model not set')  shared $(_memo _hermes_shared)  $(has docker && _hermes_jobs brief 2>/dev/null | tail -1)"
         fi
         if has docker; then
             docker ps --format 'docker: {{.Names}}  {{.Image}}  {{.Status}}' 2>/dev/null || echo "docker: installed, daemon not reachable"
@@ -1589,11 +1589,11 @@ run_guest_reports() {
         [[ -n "$id" ]] || continue
         k=$(( k + 1 ))
         if [[ "$t" == CT ]]; then
-            cfg=$(_pve_memo pct config "$id" 2>/dev/null || true)
+            cfg=$(_memo pct config "$id" 2>/dev/null || true)
             label="LXC $id $(sed -n 's/^hostname: //p' <<<"$cfg")"
             [[ "$(pct status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
         else
-            cfg=$(_pve_memo qm config "$id" 2>/dev/null || true)
+            cfg=$(_memo qm config "$id" 2>/dev/null || true)
             label="VM $id $(sed -n 's/^name: //p' <<<"$cfg")"
             [[ "$(qm status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
             if grep -q '^ostype: win' <<<"$cfg"; then rows[k]="$label  —  skipped: Windows guest"; continue; fi
@@ -1605,7 +1605,7 @@ run_guest_reports() {
         fi
         _guest_report "$t" "$id" "$_WORKDIR/guest-$id.txt" </dev/null &
         pids+=($!); slots+=("$k"); labels+=("$label"); files+=("$_WORKDIR/guest-$id.txt")
-    done < <({ _pve_memo pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; _pve_memo qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } | sort -k2n || true)
+    done < <({ _memo pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; _memo qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } | sort -k2n || true)
     for i in "${!pids[@]}"; do
         if wait "${pids[i]}"; then
             ok "Guest: ${labels[i]}"
@@ -1684,10 +1684,10 @@ collect "PVE / KERNEL VERSION" sec_versions
 collect "HOST / BOOT / IOMMU"  sec_host
 collect "CLUSTER STATUS"       sec_cluster
 collect "COROSYNC CONFIG"      sec_corosync
-collect "VIRTUAL MACHINES"     _pve_memo qm list
-collect "LXC CONTAINERS"       _pve_memo pct list
+collect "VIRTUAL MACHINES"     _memo qm list
+collect "LXC CONTAINERS"       _memo pct list
 collect "GUEST CONFIGS"        sec_guest_configs
-collect "STORAGE STATUS"       _pve_memo pvesm status
+collect "STORAGE STATUS"       _memo pvesm status
 collect "STORAGE CONFIG"       sec_storage_cfg
 collect "FILESYSTEM USAGE"     sec_filesystems
 collect "LVM"                  sec_lvm
