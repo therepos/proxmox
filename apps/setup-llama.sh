@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.10"
+SCRIPT_VERSION="2026.12.20.11"
 
 set -euo pipefail
 
@@ -636,6 +636,11 @@ unset_env() { [[ -f "$ENV_FILE" ]] && sed -i "/^$1=/d" "$ENV_FILE"; backup_env; 
 get_env() { { grep -s "^$1=" "$ENV_FILE" || true; } | cut -d= -f2- | tr -d "'"; }
 
 is_installed() { [[ -f "$UNIT_FILE" && -f "$ENV_FILE" ]]; }
+by_hermes() { [[ "${LLM_CALLER:-}" == hermes ]]; }
+# A repair from setup-hermes shows only changes, the test and problems.
+QUIET=0
+same() { (( QUIET )) || ok "$@"; }
+note() { (( QUIET )) || info "$@"; }
 
 # Picks a preset by name (LLM_PRESET from setup-hermes.sh) and saves it as the model choice.
 use_preset() {
@@ -705,14 +710,14 @@ remember_model() {
     backup_env
 }
 
-# Non-interactive switch for setup-hermes.sh: "switch <preset>" or "switch <repo> <file>". Returns 1 if it rolled back.
+# switch <preset> | <repo> <file>, no questions. Returns 1 if it rolled back.
 action_switch() {
     local p name repo file label
     require_root; require_gpu_vm; YES=1
     is_installed || fail "Not installed yet."
     if [[ -n "${2:-}" ]]; then
         repo="$(repo_from_input "$1")"; file="$2"; label="$(model_name "$file")"; label="${repo##*/} (${label%.gguf})"
-        [[ "${LLM_CALLER:-}" == "hermes" ]] || untested_model_warning "$repo"
+        by_hermes || untested_model_warning "$repo"
         switch_model "$repo" "$file" "$label" || exit 1; return
     fi
     p="$({ known_models; folder_models; } | awk -F'|' -v s="${1,,}" 'tolower($1) == s && !n++')"
@@ -723,7 +728,7 @@ action_switch() {
     fail "Unknown model '${1:-}'."
 }
 
-# remove <name>: deletes a model that is not running, the folder's vision file once no other model is left, and its settings.
+# remove <name>: a model not running, its settings, and the vision file once the folder has no other model.
 action_remove() {
     local p name repo file label dir f b=0 keep=0
     p="$({ known_models; folder_models; } | awk -F'|' -v s="${1,,}" 'tolower($1) == s && !n++')"
@@ -841,7 +846,7 @@ step_driver() {
     # Older installs lack the pve-gpu.sh guard against automatic driver updates; its driver step adds it.
     if has_cmd nvidia-smi && nvidia-smi &>/dev/null && [[ -f /etc/apt/apt.conf.d/51nvidia-no-auto-upgrade ]]; then
         local g; g="$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1)" || true
-        ok "GPU: $g"
+        same "GPU: $g"
         return 0
     fi
     info "Checking the NVIDIA driver..."
@@ -879,7 +884,7 @@ step_storage() {
     [[ "$(get_env MODEL_LABEL)" == "$MODEL_LABEL" ]] || set_env MODEL_LABEL "$MODEL_LABEL"
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
         MODEL_DIR="${MOUNT_POINT}/models/$(model_subdir "$HF_REPO")"
-        ok "Model storage: ${MODEL_DIR} (host drive, survives a VM rebuild)"
+        same "Model storage: ${MODEL_DIR} (host drive, survives a VM rebuild)"
     else
         MODEL_DIR="${APP_DIR}/models/$(model_subdir "$HF_REPO")"
         warn "No '${VIRTIOFS_TAG}' share; the model would go on this VM's own disk"
@@ -980,7 +985,7 @@ step_llama() {
     mkdir -p "$APP_DIR/releases"
     local want="${1:-}" tag label
     if [[ -z "$want" ]] && verify_binary; then
-        ok "llama.cpp present: $(readlink -f "$APP_DIR/current" | grep -oE 'b[0-9]+' | head -1 || echo 'source build')"
+        same "llama.cpp present: $(readlink -f "$APP_DIR/current" | grep -oE 'b[0-9]+' | head -1 || echo 'source build')"
         return 0
     fi
     tag="${want:-$(latest_tag)}"
@@ -1038,9 +1043,9 @@ step_mmproj() {
     local_f="$(compgen -G "$(dirname "$MODEL_PATH")/mmproj*.gguf" | head -1 || true)"
     if [[ -z "$found" ]]; then
         if [[ -n "$local_f" && -s "$local_f" ]]; then
-            MMPROJ_PATH="$local_f"; ok "Vision file present: ${local_f##*/}"
+            MMPROJ_PATH="$local_f"; same "Vision file present: ${local_f##*/}"
         else
-            info "This model has no vision file: it reads text only."
+            note "This model has no vision file: it reads text only."
         fi
         return 0
     fi
@@ -1063,7 +1068,7 @@ step_mmproj() {
         chmod 644 "$dest"
     fi
     MMPROJ_PATH="$dest"
-    ok "Vision file present: ${file##*/} (the model can read images)"
+    same "Vision file present: ${file##*/} (the model can read images)"
 }
 
 step_model() {
@@ -1086,7 +1091,7 @@ step_model() {
     (( unsure )) && [[ "$HF_REPO" != local/* ]] && warn "A model file already exists; assuming it is complete."
     if (( missing == 0 )); then
         local note=""; (( ${#parts[@]} > 1 )) && note=", ${#parts[@]} parts"
-        ok "Model present: $(model_name "$MODEL_FILE_NAME")${note} ($(( total / 1024 / 1024 / 1024 )) GB)"
+        same "Model present: $(model_name "$MODEL_FILE_NAME")${note} ($(( total / 1024 / 1024 / 1024 )) GB)"
         return 0
     fi
     free=$(df -B1 --output=avail "$(dirname "$MODEL_PATH")" | tail -n1 | tr -dc '0-9')
@@ -1158,7 +1163,7 @@ measure_tps3() { # measure_tps3 port [api-key]
     printf '%s\n' "$a" "$b" "$c" | sort -n | sed -n 2p
 }
 
-# Start a trial server with split $1, wait for it, measure, stop it. Prints tokens/sec or "" if it did not fit.
+# Trial server with split $1: prints tokens/sec, or "" if it did not fit.
 # The vision file runs on the CPU here, so it takes no GPU memory away from the model.
 try_split() {
     local n="$1" pid tps
@@ -1219,12 +1224,12 @@ step_tune() {
     IFS='|' read -r _ s_n s_tps s_pin _ _ <<< "$saved"
     if [[ -n "$prev_n" && "$prev_for" == "$key" && ( -z "$s_n" || "$s_n" == "$prev_n" ) ]]; then
         [[ -n "$saved" ]] || tune_save 0
-        ok "GPU/RAM split tuned: --n-cpu-moe ${prev_n} (~${prev_tps:-?} tokens/sec)"
+        same "GPU/RAM split tuned: --n-cpu-moe ${prev_n} (~${prev_tps:-?} tokens/sec)"
         return 0
     fi
     if [[ -n "$s_n" ]]; then
         set_env N_CPU_MOE "$s_n"; set_env TOKENS_PER_SEC "$s_tps"; set_env TUNED_FOR "$key"
-        ok "GPU/RAM split $([[ "$s_pin" == 1 ]] && echo pinned || echo saved): --n-cpu-moe ${s_n} (~${s_tps:-?} tokens/sec)"
+        same "GPU/RAM split $([[ "$s_pin" == 1 ]] && echo pinned || echo saved): --n-cpu-moe ${s_n} (~${s_tps:-?} tokens/sec)"
         return 0
     fi
     for p in "${SPLIT_SEEDS[@]}"; do [[ "${p%|*}" == "$MODEL_FILE_NAME" ]] && seed="${p##*|}"; done
@@ -1329,7 +1334,7 @@ step_vision() {
     n="$(get_env N_CPU_MOE)"
     if [[ -z "${MMPROJ_PATH:-}" ]]; then
         VISION="off"; set_env VISION off; unset_env VISION_FOR
-        info "Image reading: not available for this model."
+        note "Image reading: not available for this model."
         return 0
     fi
     want_for="${MMPROJ_PATH##*/}:${MODEL_FILE_NAME}:${CTX}:${n}:${IMAGE_MAX_TOKENS}"
@@ -1340,7 +1345,7 @@ step_vision() {
     fi
     VISION="$(get_env VISION)"
     if [[ "$VISION" =~ ^(gpu|cpu)$ && "$(get_env VISION_FOR)" == "$want_for" ]]; then
-        ok "Image reading already checked: runs on the ${VISION^^}."
+        same "Image reading already checked: runs on the ${VISION^^}."
         return 0
     fi
     systemctl stop "$SERVICE" 2>/dev/null || true
@@ -1405,18 +1410,18 @@ EOF
         || ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -qF -- "$MODEL_PATH"; }; then
         systemctl restart "$SERVICE"
     fi
-    echo -n "  Starting the server"
+    (( QUIET )) || echo -n "  Starting the server"
     local i
     for i in $(seq 1 200); do
         curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 && break
         systemctl is-active --quiet "$SERVICE" || break
-        echo -n "."; sleep 2
+        (( QUIET )) || echo -n "."; sleep 2
     done
-    echo
+    (( QUIET )) || echo
     curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 \
         || fail "The server did not start. Recent log:
 $(journalctl -u "$SERVICE" --no-pager -n 15 | sed 's/^/    /')"
-    ok "Service '${SERVICE}' is running on port ${PORT}."
+    same "Service '${SERVICE}' is running on port ${PORT}."
 }
 
 # --- Step 7: test ------------------------------------------------------------
@@ -1427,10 +1432,10 @@ run_test() {
 
     props="$(curl -s --max-time 5 "$base/props" -H "Authorization: Bearer ${LLAMA_API_KEY}" || true)"
     nctx="$(echo "$props" | jq -r '.default_generation_settings.n_ctx // 0' 2>/dev/null || echo 0)"
-    if (( nctx >= 64000 )); then ok "Context: ${nctx} tokens (Hermes needs 64,000+)."
+    if (( nctx >= 64000 )); then same "Context: ${nctx} tokens (Hermes needs 64,000+)."
     else warn "Context is ${nctx}; Hermes needs 64,000+. Choose Repair."; fi
 
-    info "Sending one tool-calling request..."
+    note "Sending one tool-calling request..."
     resp=$(curl -s --max-time 180 "$base/v1/chat/completions" \
         -H "Authorization: Bearer ${LLAMA_API_KEY}" -H "Content-Type: application/json" \
         -d '{"model":"'"${MODEL_ALIAS}"'",
@@ -1438,11 +1443,11 @@ run_test() {
              "tools":[{"type":"function","function":{"name":"get_weather","description":"Get current weather for a city",
                "parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}' || true)
     tool="$(echo "$resp" | jq -c '.choices[0].message.tool_calls[0].function // empty' 2>/dev/null || true)"
-    if [[ -n "$tool" ]]; then ok "Tool call works: ${tool}"
+    if [[ -n "$tool" ]]; then ok "Tool call works."
     else warn "No tool call came back. Raw reply:"; echo "$resp" | jq . 2>/dev/null | head -30 | sed 's/^/    /' || echo "$resp"; fi
 
     if [[ "${VISION:-off}" =~ ^(gpu|cpu)$ ]]; then
-        info "Sending one image..."
+        note "Sending one image..."
         if ! has_cmd python3; then
             info "python3 is missing, so the image test was skipped."
         else
@@ -1457,14 +1462,14 @@ run_test() {
 
     tps="$(measure_tps "$PORT" "$LLAMA_API_KEY")"
     [[ "$tps" != "0" ]] && { set_env TOKENS_PER_SEC "$tps"; ok "Speed: ~${tps} tokens/sec"; }
-    echo "  GPU now: $(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | head -1)"
+    (( QUIET )) || echo "  GPU now: $(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | head -1)"
 }
 
 # --- Hermes connection details -----------------------------------------------
 print_connect() {
     load_env || return 0
     # setup-hermes.sh connects itself and logs this output; keep the key out of it.
-    [[ "${LLM_CALLER:-}" == "hermes" ]] && return 0
+    by_hermes && return 0
     local ip; ip="$(lan_ip)"
     echo ""
     banner "Connect Hermes"
@@ -1481,21 +1486,23 @@ print_connect() {
 # --- Actions -----------------------------------------------------------------
 action_install() {
     require_root; require_gpu_vm
-    banner "Install / Repair"
-    info "Step 1/7  NVIDIA driver";        step_driver
-    info "Step 2/7  Model storage";        step_storage
+    by_hermes && is_installed && QUIET=1
+    (( QUIET )) || banner "Install / Repair"
+    note "Step 1/7  NVIDIA driver";        step_driver
+    note "Step 2/7  Model storage";        step_storage
     # A repair or model switch keeps the saved thinking setting unless LLM_THINKING is given.
     [[ -n "${LLM_THINKING:-}" ]] || THINKING="$(get_env THINKING)"; THINKING="${THINKING:-off}"
-    info "Step 3/7  llama.cpp";            step_llama
-    info "Step 4/7  Model download";       step_model; step_mmproj; MODEL_OT="$(model_ot)"; MODEL_EXTRA="$(model_extra)"
+    note "Step 3/7  llama.cpp";            step_llama
+    note "Step 4/7  Model download";       step_model; step_mmproj; MODEL_OT="$(model_ot)"; MODEL_EXTRA="$(model_extra)"
     # New flags change what fits, so a model tried with a fix is tuned again.
     [[ -n "${LLM_EXTRA:-}" ]] && { tune_drop "${MODEL_FILE_NAME}:${CTX}"; set_env TUNED_FOR ""; set_env VISION_FOR ""; }
-    info "Step 5/7  GPU/RAM split";        step_tune; step_vision
-    info "Step 6/7  Service";              write_service
-    info "Step 7/7  Test";                 run_test
+    note "Step 5/7  GPU/RAM split";        step_tune; step_vision
+    note "Step 6/7  Service";              write_service
+    note "Step 7/7  Test";                 run_test
     remember_model
     [[ -n "${LLM_EXTRA:-}" ]] && extra_save "$MODEL_EXTRA"
     [[ -f "$REMOTE_UNIT" ]] && { remote_install >/dev/null || warn "Could not update chat switching; run: remote on"; }
+    (( QUIET )) && return 0
     echo ""
     banner "Done. The model runs as a service and starts with the VM."
     action_status_brief
@@ -1629,7 +1636,7 @@ switch_model() { # switch_model repo file label
          action_install ); then
         rm -f "$ENV_FILE.prev"
         ok "Switched to ${label}."
-        if [[ "${LLM_CALLER:-}" != "hermes" ]]; then
+        if ! by_hermes; then
             info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local,"
             echo "       so Hermes shows the new name and matches its image setting."
         fi
@@ -1641,8 +1648,6 @@ switch_model() { # switch_model repo file label
     fi
 }
 
-# Pick a .gguf from any public Hugging Face repo. A split model is listed once, by its first part, with the
-# size of all parts; vision (mmproj) files are not listed: install fetches the repo's vision file by itself.
 # Prints the GGUF files in a repo that fit this VM: "@@fit <gpu GB> <ram GB>", then "file|GB|rec" (rec marks
 # the largest file within GPU + 4 GB). Returns 2 for a bad or empty repo, 3 when nothing fits.
 fit_files() {
