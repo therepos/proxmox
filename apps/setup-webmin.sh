@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -589,7 +589,7 @@ own_copies() {
     return 0
 }
 
-button_add() {
+button_add() { # button_add <name> [quiet]; quiet: the caller reports
     local c f copies=()
     [[ "$1" == "IP Status" ]] && ensure_arpscan
     write_button "$1" || true
@@ -606,7 +606,7 @@ button_add() {
             info "Kept your own '$1' command as well."
         fi
     fi
-    ok "$1 added: Webmin > Tools > Custom Commands."
+    [[ -n "${2:-}" ]] || ok "$1 added"
 }
 
 button_remove() {
@@ -615,13 +615,19 @@ button_remove() {
     [[ "$c" =~ ^[Yy]$ ]] || { info "Kept $1."; return 0; }
     f=$(button_file "$1")
     rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"
-    ok "$1 removed."
+    ok "$1 removed"
 }
 
-add_all() {
-    local b n=0
-    for b in "${BUTTONS[@]}"; do button_on "$b" || ! button_fits "$b" || { button_add "$b"; n=$((n + 1)); }; done
-    (( n )) || ok "All custom commands already on."
+add_all() { # add_all [place]; place: where they show, for a caller whose screen does not say
+    local b n=0 s=s bad=0
+    for b in "${BUTTONS[@]}"; do
+        if button_on "$b" || ! button_fits "$b"; then continue; fi
+        button_add "$b" quiet
+        if button_on "$b"; then n=$((n + 1)); else warn "$b not added"; bad=1; fi
+    done
+    (( n != 1 )) || s=""
+    if (( n )); then ok "${n} command${s} added${1:+: $1}"
+    elif (( ! bad )); then ok "All commands already on"; fi
 }
 
 rm_button_files() { local f; for f in "$@"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done; }
@@ -653,9 +659,8 @@ remove_all() {
 }
 
 cmd_buttons() {
-    local b
     is_installed || fail "Webmin is not installed. Run this again and choose Install."
-    for b in "${BUTTONS[@]}"; do button_on "$b" || ! button_fits "$b" || button_add "$b"; done
+    add_all "Webmin > Tools > Custom Commands"
     refresh_buttons
 }
 
