@@ -408,6 +408,10 @@ smoke_test() {
 # --- Local LLM ---------------------------------------------------------------
 llm_val() { { grep "^$1=" <<<"$LLM_DATA" || true; } | cut -d= -f2- | tr -d "'"; }
 
+# A line that shows while a quiet step runs and is cleared after it (terminal only).
+busy() { if [[ -t 1 || -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K  %s\r' "$1"; fi; }
+busy_done() { if [[ -t 1 || -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K'; fi; }
+
 # Runs a command in VM $1 through the QEMU guest agent: prints its output, returns its
 # exit code (125 when the agent does not answer).
 vm_exec() {
@@ -824,7 +828,9 @@ llm_toggle() {
     llm_pick_vm || return 0
     id="$LLM_VM"
     llm_vm_ready "$id" || return 0
+    busy "Checking VM ${id}..."
     llm_state || rc=$?
+    busy_done
     if (( rc )) || [[ "$LLM_VM" != "$id" ]]; then
         warn "No local model in VM ${id}; Models > Local model installs one"
         return 0
@@ -845,13 +851,16 @@ llm_thinking() {
         [[ "$c" =~ ^[Yy] ]] || return 0
         want=off
     fi
-    llm_vm_cmd "$id" thinking "$want" || { warn "Could not turn thinking ${want} in VM ${id}."; return 0; }
+    info "Turning thinking ${want}; the model restarts (about a minute)..."
+    llm_vm_cmd "$id" thinking "$want" >/dev/null || { warn "Could not turn thinking ${want} in VM ${id}."; return 0; }
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || return 0
     key="$(llm_val LLAMA_API_KEY)"; base="http://$(llm_val LAN_IP):$(llm_val PORT)"
     for (( i = 0; i < 90; i++ )); do
         curl -fsS --max-time 3 "${base}/health" >/dev/null 2>&1 && break
         sleep 2
     done
+    if (( i < 90 )); then ok "Thinking ${want}; the model answers again"
+    else warn "Thinking ${want}, but the model is not answering yet"; fi
     llm_effort "$EXISTING_CTID" "${base}/v1" "$key" "$(llm_val MODEL_ALIAS)" "$want"
 }
 
@@ -888,12 +897,14 @@ llm_chat() {
     if [[ "$2" == on ]]; then
         read -rp "  Turn off Telegram switching? /llm stops working [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy] ]] || return 0
+        info "Turning off Telegram switching; Hermes restarts..."
         llm_vm_cmd "$id" remote off >/dev/null || warn "Could not stop chat switching in VM ${id}."
         hmodels uninstall >/dev/null || warn "Could not remove the /llm command from Hermes."
         pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
         ok "Telegram switching off"
         return 0
     fi
+    info "Turning on Telegram switching; Hermes restarts (about a minute)..."
     llm_vm_cmd "$id" remote on >/dev/null || { warn "Could not start chat switching in VM ${id}."; return 0; }
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 0; }
     ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"; port=$(( ${port:-8080} + 1 ))

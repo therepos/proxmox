@@ -371,6 +371,10 @@ fi
 CYAN="\e[36m"
 RESET="\e[0m"
 
+# A line that shows while a quiet step runs and is cleared after it (terminal only).
+busy() { if [[ -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K  %s\r' "$1"; fi; }
+busy_done() { if [[ -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K'; fi; }
+
 hr() { echo "----------------------------------------------------------------"; }
 
 # --- Config ------------------------------------------------------------------
@@ -1442,6 +1446,7 @@ share_on() {
     share_acl "$id" "$path" on || warn "No write access for Hermes (does the drive support ACLs?); it can read"
     pct exec "$id" -- sh -c "grep -q ':${SHARE_CT}\$' ${DATA_DIR}/docker-compose.yml || \
         sed -i 's|^\(\( *\)- [^ ]*:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
+    info "Restarting Hermes with the folder..."
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
         || { echo "$out" | tail -5 | sed 's/^/       /'; warn "Restart failed."; return 1; }
     sleep 10
@@ -1463,6 +1468,7 @@ share_off() {
     local id="$1" path n out
     path="$(share_path "$id")"
     [[ -n "$path" ]] || return 0
+    info "Turning off the shared folder; Hermes restarts..."
     pct exec "$id" -- sed -i "\|- ${SHARE_CT}:${SHARE_CT}\$|d" "${DATA_DIR}/docker-compose.yml" 2>/dev/null || true
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
         || { echo "$out" | tail -5 | sed 's/^/       /'; warn "Restart failed."; }
@@ -1541,6 +1547,7 @@ action_settings() {
         [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
         local id="$EXISTING_CTID" vm think chat aifix share=off dash=off opts=() on=0 o
         banner "Settings"
+        busy "Checking switches..."
         read -r vm think chat aifix <<<"$(run_llm state 2>/dev/null)"
         [[ -n "$(share_path "$id")" ]] && share=on
         [[ -n "$(dash_user "$id")" ]] && dash=on
@@ -1549,14 +1556,15 @@ action_settings() {
         fi
         opts+=("Shared folder|[${share}]" "Dashboard|[${dash}]")
         for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
+        busy_done
         if [[ "$think" == unreachable ]]; then info "VM ${vm} not answering, so its model switches are hidden"
         else info "${on} of ${#opts[@]} switches on"; fi
         [[ "$dash" == on ]] && opts+=("Dashboard login")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            Thinking)             run_llm toggle thinking ;;
-            "Telegram switching") run_llm toggle chat ;;
-            "AI fix")             run_llm toggle aifix ;;
+            Thinking)             busy "Checking the GPU VM..."; run_llm toggle thinking ;;
+            "Telegram switching") busy "Checking the GPU VM..."; run_llm toggle chat ;;
+            "AI fix")             busy "Checking the GPU VM..."; run_llm toggle aifix ;;
             "Shared folder")      share_toggle "$id" ;;
             Dashboard)            dash_toggle "$id" ;;
             "Dashboard login")    DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
@@ -1725,7 +1733,9 @@ action_status() {
 # One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
 status_switches() {
     local id="$1" ip="${2:-<container-ip>}" fb="$3" vm think chat aifix path code url u prefs=()
+    busy "Checking switches..."
     read -r vm think chat aifix <<<"$(run_llm state 2>/dev/null)"
+    busy_done
     if [[ "$think" == unreachable ]]; then
         st_note "Local model switches not checked: VM ${vm} not answering" \
             "Local model: start VM ${vm} to check Thinking, Telegram switching and AI fix."
