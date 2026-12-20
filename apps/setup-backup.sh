@@ -1908,14 +1908,6 @@ view_log(){ # History: the last 20 results, newest last; choosing one shows its 
 }
 
 # --- Flows ---------------------------------------------------------------------------------
-pick_dest(){ # sets D: the destination chosen; 1 on Back
-  menu "USB" "OneDrive" "Back"
-  case "$CHOICE" in
-    "Back")      return 1 ;;
-    "USB")       D=usb ;;
-    "OneDrive")  D=onedrive ;;
-  esac
-}
 first_dest(){ # first_dest <dest>: nothing scheduled, default retention, its settings now its own
   dset SCHEDULE "$1" off; dset SAVED "$1" 1
   [[ -n "$(dval RETAIN "$1")" ]] || dset RETAIN "$1" "$RETAIN_DEFAULT"
@@ -1923,12 +1915,12 @@ first_dest(){ # first_dest <dest>: nothing scheduled, default retention, its set
 
 restore_app(){ # restore_app <app>: run by an installer; the newest copy is offered first, any destination can be chosen
   local app="$1" path d t v sid best bt rows=() rc unplugged
-  local -A S=() W=()
+  local -A S=()
   path="$APPS_DIR/$app"
   banner "Restore $app"
   need_restic
   while true; do
-    rows=(); best=""; bt=""; unplugged=0; S=(); W=()
+    rows=(); best=""; bt=""; unplugged=0; S=()
     for d in usb onedrive; do
       if ! configured || ! has_dest "$d"; then rows+=("$(mlabel "$d")|not connected"); continue; fi
       if [[ "$d" == usb ]]; then
@@ -1938,7 +1930,7 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
       v="$(engine versions "$d" "$path" 2>/dev/null)" || { rows+=("$(mlabel "$d")|not reachable"); continue; }
       if [[ -z "$v" ]]; then rows+=("$(mlabel "$d")|no copy"); continue; fi
       IFS=$'\t' read -r sid t _ <<<"${v%%$'\n'*}"
-      S[$d]="$sid"; W[$d]="$t"; rows+=("$(mlabel "$d")|$t")
+      S[$d]="$sid"; rows+=("$(mlabel "$d")|$t")
       if [[ -z "$best" || "$t" > "$bt" ]]; then best="$d"; bt="$t"; fi
     done
     if [[ -n "$best" ]]; then info "Newest copy: $(label "$best") $bt. Enter restores it"; MENU_DEFAULT="$(mlabel "$best")"
