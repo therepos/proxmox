@@ -8,7 +8,7 @@
 #   setup-docker watchdog          Check containers once (what the watchdog timer runs)
 #   setup-docker watchdog-off      Turn the restart watchdog off
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -217,7 +217,7 @@ $logs
 
 See more: docker logs --tail 50 $ctr
 This email repeats at most once a day per container."; then st_set "mailed_$ctr" "$now"
-    else warn "Alert email not sent (not set up in setup-backup/setup-kasm, or failed)"; fi
+    else warn "Alert email not sent (not set up, or failed)"; fi
   done < <(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
   return 0
 }
@@ -248,7 +248,7 @@ EOF
   systemctl enable --now "$WD_UNIT.timer" >/dev/null 2>&1
   ok "Restart watchdog on: emails when a container restarts 10+ times an hour"
   load_env "$MAIL_CONF"
-  mail_ready || info "No alert email yet (setup-backup sets it); see journalctl -u $WD_UNIT"
+  mail_ready || info "No alert email yet; see journalctl -u $WD_UNIT"
 }
 wd_disable(){
   systemctl disable --now "$WD_UNIT.timer" >/dev/null 2>&1 || true
