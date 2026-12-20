@@ -62,6 +62,8 @@ VM
 │       ├── stopped.json
 │       └── history.json
 ├── /mnt/sec/media/photos
+├── /var/lib/immich
+│   └── postgres
 ├── /etc/immich
 │   └── admin.pw
 └── docker
@@ -79,7 +81,9 @@ VM
 3. **`.env`:** this install's settings: photo folder, ports, time zone, GPU batches, batch size and the
    database password. The menu changes it.
 4. **`library`:** uploads from the phone app and the web page, with their thumbnails.
-5. **`postgres`:** the database: accounts, albums, faces and search data.
+5. **`postgres`:** the database: accounts, albums, faces and search data. It sits in the data folder on a
+   Linux disk, or in `/var/lib/immich` when the data folder is on a shared or Windows drive, which would
+   corrupt it. Immich saves a copy of it in `library/backups` every night, so your app backups still hold it.
 6. **`model-cache`:** the analysis models. They download again by themselves, so backups skip this folder.
 7. **`stopped.json`:** the services paused for a batch, so they are started again even after a crash.
 8. **`history.json`:** the last 20 GPU batches, shown on the status page.

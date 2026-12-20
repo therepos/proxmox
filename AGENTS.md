@@ -448,12 +448,15 @@ from `BATCH_SIZE` photos in a row (50), stops `llama.service` over the VM's D-Bu
 (compose profile `gpu`, set only when Docker can use an NVIDIA GPU) and starts llama again 2 minutes after the last
 photo. Keep its interface or change both together: container names (`immich`, `immich-mod`, `immich-ml`,
 `immich-ml-gpu`, `immich-redis`, `immich-db`), the `.env` names (`IMMICH_DATA`, `PHOTOS_DIR`, `IMMICH_PORT`,
-`STATUS_PORT`, `DB_PASSWORD`, `GPU_ENABLED`, `BATCH_SIZE`, `COMPOSE_PROFILES`, `TZ`), and the status page's
+`STATUS_PORT`, `DB_PASSWORD`, `DB_DATA`, `GPU_ENABLED`, `BATCH_SIZE`, `COMPOSE_PROFILES`, `TZ`), and the status page's
 `GET /status` JSON (`mode` cpu|pausing|gpu|releasing, `gpu_wait_seconds`). Install makes the owner account and the
 read-only library of the photo folder (`/mnt/photos` in Immich) through Immich's API (`/auth/admin-sign-up`,
 `/auth/login`, `/libraries`, `/libraries/<id>/scan`); the token and password go to curl on stdin, never in a command
 line. A password Install generated is kept in `/etc/immich/admin.pw`; one the owner typed is not stored. No photo
 folder mounts the empty `<data>/no-photos`. `model-cache` carries a `CACHEDIR.TAG`, so backups skip it.
+The database image refuses a data folder that is not on a Linux filesystem (VirtIO-FS, NTFS, network shares), so
+`db_place` then sets `DB_DATA=/var/lib/immich/postgres` (on Install, and on Update while no database exists yet);
+Immich's nightly dump in `library/backups` keeps the database in the app backups.
 
 `vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
 runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with
