@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.20"
+SCRIPT_VERSION="2026.12.20.21"
 
 set -euo pipefail
 
@@ -951,11 +951,11 @@ local_model_menu() {
         if (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
         else warn "Stopped: ${S_LABEL} in VM ${id}. Server llama.cpp > Running starts it"; fi
         opts+=("Download a model")
-        (( spare )) && opts+=("Remove models")
+        (( spare )) && opts+=("Remove model")
         menu "${opts[@]}" "Server llama.cpp" "Back"
         case "$CHOICE" in
             "Download a model") llm_download "$id" || true ;;
-            "Remove models")    llm_remove "$id" ;;
+            "Remove model")    llm_remove "$id" ;;
             "Server llama.cpp") llm_server "$id" ;;
             Back)               menu_leave ;;  # setup-hermes.sh shows Models again
             *)
@@ -1014,7 +1014,7 @@ llm_summary() {
     llm_cache_save
 }
 
-# Remove models: the downloaded models that are not running; a key removes one, Remove all every one, each after a [y/N].
+# Remove model: the downloaded models that are not running; a key removes one, Remove all every one, each after a [y/N].
 llm_remove() {
     local id="$1" list="$S_LIST" name mlabel state gb c n total opts=() pick=() fail=0 l
     local -A gone=()
@@ -1026,7 +1026,7 @@ llm_remove() {
             opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb)); n=$((n + 1))
         done <<<"$list"
         if (( n == 0 )); then (( ${#gone[@]} == 0 )) || menu_pause; return 0; fi
-        banner "Models > Local > Remove models"
+        banner "Models > Local > Remove model"
         c="models"; (( n == 1 )) && c="model"
         info "${n} ${c} can be removed, ${total} GB"
         (( n > 1 )) && opts+=("Remove all")

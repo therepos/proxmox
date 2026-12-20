@@ -444,10 +444,10 @@ Before a fresh install, setup-hermes asks which model to deploy: the first line 
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
 GGUF is chosen later, once the GPU driver can check what fits.
 Once installed, Models > Local lists every downloaded model (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
-`[on]` for the running one and `[off]` for the rest; a key switches to it), then Download a model, Remove models and Server llama.cpp (build, port and speed; `Running|[on]` stops or starts the
+`[on]` for the running one and `[off]` for the rest; a key switches to it), then Download a model, Remove model and Server llama.cpp (build, port and speed; `Running|[on]` stops or starts the
 `llama` service, `[y/N]` before stopping; Repair re-runs `install -y` in the
 VM, then updates Hermes; Update runs `setup-llama.sh update`). The Models screen shows Main as `Local` while the local model is main, and Local as `<running model>  ·  N
-downloaded` (`hermes-llm.sh summary`). Remove models lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
+downloaded` (`hermes-llm.sh summary`). Remove model lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
 removed: switch first): a key removes that one and `Remove all` every one not running, each after a `[y/N]`; `setup-llama.sh remove
 <name>` deletes the parts, the folder's vision file once no other model is left in it, and its `models`, `tuning` and
 `extra` lines, and refuses the running model. Download a model lists `setup-llama.sh presets`
