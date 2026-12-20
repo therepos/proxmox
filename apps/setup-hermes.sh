@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.12"
 
 set -euo pipefail
 
@@ -421,9 +421,25 @@ fi
 CYAN="\e[36m"
 RESET="\e[0m"
 
-# A line that shows while a quiet step runs and is cleared after it (terminal only).
-busy() { if [[ -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K  %s\r' "$1"; fi; }
-busy_done() { if [[ -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K'; fi; }
+# A live line (spinner, label, elapsed time) while a quiet step runs; busy_done clears it (terminal only).
+BUSY_PID=""
+busy() {
+    busy_done
+    [[ -n "${FORCE_COLOR:-}" ]] || return 0
+    local msg="$1" parent=$$
+    ( f=$'|/-\\'; i=0; t0=$SECONDS
+      while kill -0 "$parent" 2>/dev/null; do
+          t=$(( SECONDS - t0 ))
+          printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+          i=$(( i + 1 )); sleep 0.25
+      done ) 2>/dev/null >/dev/tty &
+    BUSY_PID=$!
+}
+busy_done() {
+    [[ -n "$BUSY_PID" ]] || return 0
+    kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+    { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 
 hr() { echo "----------------------------------------------------------------"; }
 
@@ -750,11 +766,11 @@ run_llm() {
     local rc=0
     [[ -n "$LLM_SRC" ]] || LLM_SRC=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") || LLM_SRC=""
     [[ -n "$LLM_SRC" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
-    if (( $# )); then
+    if (( $# )) && [[ "$1" != fallback && "$1" != main ]]; then
         HERMES_CTID="$EXISTING_CTID" bash <(printf '%s' "$LLM_SRC") "$@" || true
         return 0
     fi
-    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$LLM_SRC") || rc=$?
+    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$LLM_SRC") "$@" || rc=$?
     menu_sub "$rc" || true
     return 0
 }
@@ -1165,16 +1181,6 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     else
         warn "Saved, but the test message failed. Run this again and choose Logs."
     fi
-}
-
-action_change_provider() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    ensure_host_deps
-    choose_provider || return 0
-    write_env "$EXISTING_CTID"
-    set_model "$EXISTING_CTID"
-    pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
-    smoke_test "$EXISTING_CTID" || true
 }
 
 # True when the container can resolve and reach Docker Hub.
@@ -1616,7 +1622,7 @@ action_settings() {
         [[ "$dash" == on ]] && opts+=("Dashboard login")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            Thinking)             busy "Checking the GPU VM..."; run_llm toggle thinking ;;
+            Thinking)             run_llm toggle thinking ;;
             "Shared folder")      share_toggle "$id" ;;
             Dashboard)            dash_toggle "$id" ;;
             "Dashboard login")    DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
@@ -1633,8 +1639,14 @@ st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)
 st_note() { info "$1"; [[ -z "${2:-}" ]] || ST_NOTE+=("$2"); }  # a switch left off: not a problem, not counted
 
 # Prints "provider<TAB>model<TAB>base_url" from config.yaml; base_url comes from providers.<provider> when model: has none.
+# Runs an awk program on config.yaml; uses CFG_TEXT when the caller has read the file already.
+cfg_awk() {
+    if [[ -n "${CFG_TEXT:-}" ]]; then awk "$2" <<<"$CFG_TEXT"
+    else pct exec "$1" -- awk "$2" "${DATA_DIR}/data/config.yaml" 2>/dev/null || true; fi
+}
+
 cfg_model() {
-    pct exec "$1" -- awk '
+    cfg_awk "$1" '
         /^[^[:space:]#]/ { t = $1; s = "" }
         t == "model:" && $1 == "provider:" { p = $2 }
         t == "model:" && $1 == "default:"  { d = $2 }
@@ -1643,8 +1655,7 @@ cfg_model() {
         t == "providers:" && s != "" && $1 == "base_url:" { pb[s] = $2 }
         END { gsub(/["\047]/, "", p); gsub(/["\047]/, "", d)
               if (b == "" && (p in pb)) b = pb[p]
-              gsub(/["\047]/, "", b); print p "\t" d "\t" b }' \
-        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+              gsub(/["\047]/, "", b); print p "\t" d "\t" b }'
 }
 
 provider_name() {
@@ -1786,7 +1797,7 @@ action_status() {
 status_switches() {
     local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat guard path code url u prefs=()
     busy "Checking switches..."
-    read -r vm think chat <<<"$(run_llm state 2>/dev/null)"
+    read -r vm think chat <<<"$(run_llm state fresh 2>/dev/null)"
     guard="$(run_llm guard 2>/dev/null)"
     busy_done
     case "$guard" in
@@ -1796,20 +1807,20 @@ status_switches() {
     esac
     if [[ "$think" == unreachable ]]; then
         st_note "Local model not checked: VM ${vm} not answering" \
-            "Local model: start VM ${vm} to check Thinking and /load."
+            "Local model: start VM ${vm} to check Thinking and /local."
     elif [[ -n "$vm" ]]; then
         prefs+=("Thinking ${think}")
         case "$chat" in
-            on)   st_ok "/load reaches the local model" ;;
-            down) st_fail "/load: Hermes cannot reach VM ${vm}" "/load: check VM ${vm}'s firewall, then choose Update." ;;
+            on)   st_ok "/local reaches the local model" ;;
+            down) st_fail "/local: Hermes cannot reach VM ${vm}" "/local: check VM ${vm}'s firewall, then choose Update." ;;
             *)    if pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-                      st_warn "/load not set up" "/load: choose Update to add it."
+                      st_warn "/local not set up" "/local: choose Update to add it."
                   fi ;;
         esac
-        # Without a fallback model a failed /load says only what to check (a local main model warns already).
+        # Without a fallback model a failed /local says only what to check (a local main model warns already).
         if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
             st_note "No fallback model to explain failed loads" \
-                "Fallback model: add one in Models > Fallback, so a failed /load is explained."
+                "Fallback model: add one in Models > Fallback, so a failed /local is explained."
         fi
     fi
 
@@ -1879,155 +1890,52 @@ saved_cloud_routes() {
 
 # Prints the first fallback as "<model> (<provider>)", or nothing.
 backup_model_get() {
-    pct exec "$1" -- awk '
+    cfg_awk "$1" '
         /^fallback_(providers|model):/ { f = 1; next }
         f && /^[^[:space:]-]/ { exit }
         f && /provider:/ { sub(/.*provider:[[:space:]]*/, ""); gsub(/["\047]/, ""); p = $0 }
-        f && /model:/    { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); print $0 " (" p ")"; exit }' \
-        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
-}
-
-# Removes fallback_providers and the legacy fallback_model block from config.yaml.
-backup_model_clear() {
-    pct exec "$1" -- sed -i -E \
-        '/^fallback_(providers|model):/,/^[^[:space:]-]/{/^fallback_(providers|model):/d;/^[[:space:]-]/d}' \
-        "${DATA_DIR}/data/config.yaml"
-}
-
-backup_model_set() {
-    local ctid="$1" provider="$2" model="$3"
-    backup_model_clear "$ctid" || return 1
-    pct exec "$ctid" -- bash -c "f='${DATA_DIR}/data/config.yaml'
-[ -n \"\$(tail -c1 \"\$f\")\" ] && echo >> \"\$f\"
-printf 'fallback_providers:\n  - provider: %s\n    model: %s\n' '${provider}' '${model}' >> \"\$f\""
-}
-
-# Returns 0 when the key gets a reply from BACKUP_MODEL, 2 when OpenRouter is unreachable.
-openrouter_check() {
-    local out code msg
-    info "Testing the key with ${BACKUP_MODEL} (one tiny paid request)..."
-    out=$(curl -s --max-time 60 -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
-        -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
-        -d "{\"model\":\"${BACKUP_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: ok\"}],\"max_tokens\":10}" \
-        2>/dev/null || true)
-    code="${out##*$'\n'}"
-    msg=$(jq -r '.error.message // empty' <<<"${out%$'\n'*}" 2>/dev/null || true)
-    case "$code" in
-        200)     ok "OpenRouter key works." ;;
-        401|403) warn "OpenRouter rejected that key. Copy it again from openrouter.ai > Keys."; return 1 ;;
-        402)     warn "No credits: add at openrouter.ai > Settings > Credits or raise key limit"; return 1 ;;
-        000|"")  warn "Could not reach openrouter.ai from this host."; return 2 ;;
-        *)       warn "OpenRouter test failed (HTTP ${code})${msg:+: ${msg}}"; return 1 ;;
-    esac
-}
-
-action_backup_model() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-    ensure_host_deps
-    local ctid="$EXISTING_CTID" cur saved key c rc=0 target r p label m opts=()
-    local -A routes=()
-    target="${BACKUP_MODEL} (openrouter)"
-    banner "Fallback model"
-    cur="$(backup_model_get "$ctid")"
-    if [[ -n "$cur" ]]; then ok "Fallback: ${cur}"; else info "No fallback model. If the main model fails, the reply fails."; fi
-    echo ""
-    echo "  If the main model fails during a reply (local GPU VM down, provider"
-    echo "  outage), Hermes retries that reply on the fallback. It costs nothing"
-    echo "  until it is used. Pick a provider Hermes already has a key for, or"
-    echo "  OpenRouter, which needs an API key with credits:"
-    echo "    1. openrouter.ai > Settings > Credits: add credits (card or USDC)"
-    echo "    2. openrouter.ai > Keys > New key: set a credit limit, copy the key"
-    while IFS='|' read -r p label m; do
-        [[ -z "$p" || "$p" == openrouter ]] && continue
-        routes["$label"]="${p}|${m}"; opts+=("${label}|${m}, saved key")
-    done < <(saved_cloud_routes "$ctid")
-    menu "${opts[@]}" "OpenRouter|${BACKUP_MODEL}" "Remove" "Back"
-    case "$CHOICE" in
-        OpenRouter) ;;
-        Back) return ;;
-        Anthropic|OpenAI|Google)
-            r="${routes[$CHOICE]:-}"; [[ -n "$r" ]] || return
-            p="${r%%|*}"; m="${r#*|}"
-            if [[ "$cur" == "${m} (${p})" ]]; then ok "Fallback already set to ${cur}. Nothing to change."; return; fi
-            pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
-            backup_model_set "$ctid" "$p" "$m" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
-            [[ "$(backup_model_get "$ctid")" == "${m} (${p})" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
-            info "Restarting Hermes..."
-            pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-            ok "Fallback: ${m} via ${CHOICE} when the main model fails"
-            return ;;
-        Remove)
-            [[ -z "$cur" ]] && { info "No fallback model set. Nothing to do."; return; }
-            read -rp "  Remove the fallback model? [y/N]: " c </dev/tty || c="n"
-            [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return; }
-            backup_model_clear "$ctid" || fail "Could not edit config.yaml."
-            pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-            ok "Fallback model removed. Its API key stays saved in Hermes."
-            return ;;
-    esac
-
-    saved=$(pct exec "$ctid" -- sed -n 's/^OPENROUTER_API_KEY=//p' "${DATA_DIR}/data/.env" 2>/dev/null | tail -n 1 || true)
-    if [[ -n "$saved" ]]; then
-        read -rp "  Use the saved OpenRouter key (ends ${saved: -4})? [Y/n]: " c </dev/tty || c="y"
-        [[ "$c" =~ ^[Nn] ]] || key="$saved"
-    fi
-    if [[ -z "${key:-}" ]]; then
-        read -rsp "  Paste your OpenRouter API key (typing is hidden): " key </dev/tty; echo ""
-        key="${key//[[:space:]]/}"
-        [[ -n "$key" ]] || fail "No API key entered."
-    fi
-    openrouter_check "$key" || rc=$?
-    (( rc == 1 )) && fail "Nothing changed."
-    (( rc == 2 )) && warn "Saving it anyway; Hermes tests it on its first fallback."
-
-    if [[ "$key" == "$saved" && "$cur" == "$target" ]]; then
-        ok "Fallback already set to ${target}. Nothing to change."
-        return
-    fi
-    if [[ "$key" != "$saved" ]]; then
-        printf '%s\n' "$key" | pct exec "$ctid" -- bash -c "umask 077; f='${DATA_DIR}/data/.env'; touch \"\$f\"
-sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_KEY=\$k\" >> \"\$f\"; chmod 600 \"\$f\"" \
-            || fail "Could not save the key."
-        ok "Key saved."
-    fi
-    if [[ "$cur" != "$target" ]]; then
-        pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
-        backup_model_set "$ctid" openrouter "$BACKUP_MODEL" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
-        [[ "$(backup_model_get "$ctid")" == "$target" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
-    fi
-    info "Restarting Hermes..."
-    pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
-    pct exec "$ctid" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | grep -q '^Up' \
-        || fail "Hermes did not come back up. Choose Logs (old config: config.yaml.bak)"
-    ok "Fallback: ${BACKUP_MODEL} via OpenRouter when the main model fails"
-    echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
+        f && /model:/    { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); print $0 " (" p ")"; exit }'
 }
 
 # --- Menu --------------------------------------------------------------------
 # Prints the local server's display name (providers.local.name), or nothing.
 local_model_get() {
-    pct exec "$1" -- awk '
+    cfg_awk "$1" '
         /^[^[:space:]#]/ { t = $1; s = "" }
         t == "providers:" && /^  [^[:space:]#]/ { s = $1; sub(/:$/, "", s) }
-        t == "providers:" && s == "local" && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' \
-        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+        t == "providers:" && s == "local" && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }'
 }
 
 models_menu() {
-    local prov main loc fb
+    local prov main loc fb vloc n CFG_TEXT S_VM S_LABEL S_N
     while true; do
         banner "Models"
+        # hermes-llm.sh caches the GPU VM scan for this run; it is read again only after a change drops the cache.
+        if [[ -s "$HERMES_LLM_CACHE" ]]; then
+            S_VM=""; S_LABEL=""; S_N=0
+            # shellcheck disable=SC1090
+            . "$HERMES_LLM_CACHE"
+            vloc=""; n=0; [[ -z "$S_VM" ]] || { vloc="$S_LABEL"; n="$S_N"; }
+        else
+            busy "Checking the GPU VM..."
+            IFS=$'\t' read -r vloc n <<<"$(run_llm summary 2>/dev/null)"
+            busy_done
+        fi
+        CFG_TEXT="$(pct exec "$EXISTING_CTID" -- cat "${DATA_DIR}/data/config.yaml" 2>/dev/null || true)"
         IFS=$'\t' read -r prov main _ <<<"$(cfg_model "$EXISTING_CTID")"
         loc="$(local_model_get "$EXISTING_CTID")"
         fb="$(backup_model_get "$EXISTING_CTID")"
+        CFG_TEXT=""
+        [[ -n "$vloc" ]] && loc="$vloc"
+        [[ -n "$loc" && "${n:-0}" -gt 0 ]] && loc="${loc}  ·  ${n} downloaded"
         if [[ -n "$fb" ]]; then ok "Fallback answers when the main model fails"
         else info "No fallback: replies stop when the main model fails"; fi
-        [[ "$prov" == local && -n "$loc" ]] && main="$loc"
+        [[ "$prov" == local ]] && main="Local"
         menu "Main|${main:-not set}" "Local|${loc:-none}" "Fallback|${fb:-none}" "Back"
         case "$CHOICE" in
-            Main)     action_change_provider ;;
+            Main)     run_llm main ;;
             Local)    run_llm ;;
-            Fallback) action_backup_model ;;
+            Fallback) run_llm fallback ;;
             Back)     return ;;
         esac
     done
@@ -2073,4 +1981,7 @@ main_menu() {
     esac
 }
 
+# The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
+HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
+trap 'busy_done; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
 while true; do main_menu; done

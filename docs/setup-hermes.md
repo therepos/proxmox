@@ -11,10 +11,28 @@ Hermes Agent
 ├── Update
 ├── Models
 │   ├── Main
+│   │   ├── Local
+│   │   └── <each cloud provider>
+│   │       ├── Set as main
+│   │       ├── Model
+│   │       ├── API key
+│   │       └── Remove key
 │   ├── Local
-│   │   ├── Switch model
-│   │   └── Repair
+│   │   ├── <each downloaded model>
+│   │   ├── Download a model
+│   │   │   ├── <each built-in model>
+│   │   │   └── Other model
+│   │   ├── Remove models
+│   │   └── Server llama.cpp
+│   │       ├── Repair
+│   │       └── Update
 │   └── Fallback
+│       ├── <each cloud provider>
+│       │   ├── Set as fallback
+│       │   ├── Model
+│       │   ├── API key
+│       │   └── Remove key
+│       └── Remove
 ├── Telegram
 │   └── Connect
 ├── Google
@@ -43,7 +61,7 @@ Hermes Agent
 ```
 
 1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. It also refreshes
-   the rules for uncensored models and `/load`, and updates
+   the rules for uncensored models and `/local`, and updates
    the Google tools, the `/gcontacts`, `/gtasks` and `/menu` commands and the Google skills, and restarts Hermes when they
    changed; Google > Update tools does the same on its own. Opening GitHub in the menu refreshes the
    hermes-github tool. Update also removes the old nightly GitHub backup that earlier versions set up.
@@ -51,9 +69,23 @@ Hermes Agent
    Opening Google installs the Google tools only when they are missing. Its Status lists the commands, skills
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
-   and a fallback model Hermes switches to when the main one fails. Repair and Switch model keep the local
-   model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
-   not medium), Local sets one it takes for that model only.
+   and a fallback model Hermes switches to when the main one fails.
+   - Main lists Local (when installed) and Anthropic, OpenAI, Google and OpenRouter, with `[on]` beside the one
+     in use and the end of each saved key. Choosing Local makes it the main model. Switching or repairing the
+     local model leaves a cloud main model as it is; a first local install asks.
+   - A provider opens its own screen: Set as main uses the model shown, Model picks one from the provider's
+     own list, API key replaces the key after the provider accepts it, and Remove key shows only while
+     neither main nor fallback uses it.
+   - Fallback lists the same providers and opens the same screen, with Set as fallback.
+   - The GPU VM is checked once per run; switching, downloading or removing a model checks it again.
+   - The Models screen shows Main as Local while the local model is the main one, and Local as the running
+     model and how many are downloaded.
+   - Local lists every downloaded model with its size: choosing one switches to it. Remove models deletes the
+     ones turned on, with their vision file and saved settings; the running model is not listed. Server
+     llama.cpp shows the build, port and speed: Repair runs the server's installer again in the GPU VM, Update
+     installs the newest llama.cpp release.
+   - Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's
+     reasoning effort (Qwen4 takes low and high, not medium), Local sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
    off, and turning one off asks first. Thinking shows only when a GPU VM runs a local model, and makes it
    think before it answers (smarter, slower replies). Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page
@@ -62,7 +94,7 @@ Hermes Agent
    and login.
 4. **Status:** one line per check, then a count and `To fix:` steps for real problems. Each switch that is on
    gets a check that it works (Hermes can write the shared folder, the dashboard answers), and so do the
-   uncensored rules and `/load`. A switch left off is an `[INFO]` line under `Notes:`, not a warning. Thinking, the dashboard
+   uncensored rules and `/local`. A switch left off is an `[INFO]` line under `Notes:`, not a warning. Thinking, the dashboard
    when off, and the browser sandbox share one `[INFO]` line.
 5. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
    network.
@@ -135,7 +167,7 @@ proxmox
     a preview first.
 14. **`hermes-help`:** builds the help that `/gtasks` and `/gcontacts` show when sent on their own, so every
     command lists its actions in the same layout, and adds `/menu`.
-15. **`hermes-models`:** answers `/load llm`: lists the downloaded local models, asks the GPU VM to load or add
+15. **`hermes-models`:** answers `/local`: lists the downloaded local models, asks the GPU VM to load or add
     one, and once that ends points Hermes at the new model, with a reasoning effort it takes. Its `local-model`
     skill has Hermes answer questions about the local model from there, not from its own container, which has no
     GPU. It also adds the uncensored rules (see Commands below).
@@ -154,12 +186,11 @@ proxmox
 ```
 Telegram
 ├── /menu
-├── /load
-│   └── llm
-│       ├── <number>
-│       ├── status
-│       ├── add <repo>
-│       └── fix
+├── /local
+│   ├── <number>
+│   ├── status
+│   ├── add <repo>
+│   └── fix
 ├── /gtasks
 │   ├── add <item>
 │   ├── list
@@ -184,20 +215,19 @@ Telegram
    on its own (`/gtasks`, `/gcontacts`) to see how to use it.
 2. **`/menu`:** lists the commands and skills this setup adds, then the skills Hermes made for itself. Hermes'
    own commands and skills are in `/help`.
-3. **`/load llm`:** changes the model loaded on your own GPU, which holds one at a time. Connecting Telegram adds
+3. **`/local`:** changes the model loaded on your own GPU, which holds one at a time. Connecting Telegram adds
    it and Update refreshes it. It shows the loaded model and buttons with the others already downloaded, also
-   ones you copied into the models folder yourself; `/load llm 2` picks by number, and `/load` alone does the
-   same. Your fallback model answers while it loads. Hermes messages you when it is ready, with its GPU/RAM
-   split (`11 of 40 MoE layers on the CPU, 29 on the GPU`), speed, context and reasoning effort; `status` shows
+   ones you copied into the models folder yourself; `/local 2` picks by number. Your fallback model answers
+   while it loads. Hermes messages you when it is ready, with its GPU/RAM split (`11 of 40 MoE layers on the CPU, 29 on the GPU`), speed, context and reasoning effort; `status` shows
    the same, or how far a load has got.
-4. **`/load llm add`:** takes a Hugging Face name (`/load llm add unsloth/gpt-oss-20b-GGUF`), shows the files
+4. **`/local add`:** takes a Hugging Face name (`/local add unsloth/gpt-oss-20b-GGUF`), shows the files
    that fit as buttons, then downloads, tunes and loads, with a message at each slow step.
-5. **`/load llm fix`:** when a load fails, your previous model runs again. With a fallback model that has an API
+5. **`/local fix`:** when a load fails, your previous model runs again. With a fallback model that has an API
    key, Hermes reads the VM's logs and says why, and when extra llama-server flags may help, `fix` shows them
    with Try it and Not now buttons. Nothing changes until you tap Try it. Each diagnosis is one call to the
    fallback model, so it uses API credit. Without one, Hermes says where to look (setup-llama.sh > Status in the
    GPU VM).
-6. **Uncensored models:** research only, however you picked the model (`/load`, `/model` or the Models menu) and
+6. **Uncensored models:** research only, however you picked the model (`/local`, `/model` or the Models menu) and
    in every chat. Install adds this rule and Update checks it. Such a model can search and read the web, and read
    files you put in `@apphub/hermes` in the shared folder. Mail, calendar, other files, the terminal, browser,
    memory, past chats and every change are blocked while it answers, because such models follow instructions

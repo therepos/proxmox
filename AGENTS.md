@@ -82,7 +82,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
   column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
   turns something on or off shows its state beside its name (`"Shortcut|[on]"`, the helper draws `[on]` green and
-  `[off]` dimmed); choosing it flips it, and turning off something the user set up asks `[y/N]` first.
+  `[off]` dimmed); choosing it flips it, and turning off something the user set up asks `[y/N]` first. A list where one item is in use (models,
+  providers) marks it the same way: `[on]` for that item, `[off]` for the rest, never words such as `running`.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
@@ -420,8 +421,15 @@ settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALI
 Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
 GGUF is chosen later, once the GPU driver can check what fits.
-Once installed, Models > Local offers Switch model and Repair (re-runs `install -y` in the VM, then updates Hermes). Switch model lists `setup-llama.sh presets`
-(`Name|label|running|downloaded`) plus Other model, where `setup-llama.sh fits <repo>` (exit 2 no GGUF, 3 nothing fits)
+Once installed, Models > Local lists every downloaded model (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
+`[on]` for the running one and `[off]` for the rest; a key switches to it), then Download a model, Remove models and Server llama.cpp (build, port and speed; `Running|[on]` stops or starts the
+`llama` service, `[y/N]` before stopping; Repair re-runs `install -y` in the
+VM, then updates Hermes; Update runs `setup-llama.sh update`). The Models screen shows Main as `Local` while the local model is main, and Local as `<running model>  ·  N
+downloaded` (`hermes-llm.sh summary`). Remove models lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
+removed: switch first): a key removes that one and `Remove all` every one not running, each after a `[y/N]`; `setup-llama.sh remove
+<name>` deletes the parts, the folder's vision file once no other model is left in it, and its `models`, `tuning` and
+`extra` lines, and refuses the running model. Download a model lists `setup-llama.sh presets`
+(`Name|label|running|downloaded`) not yet downloaded, plus Other model, where `setup-llama.sh fits <repo>` (exit 2 no GGUF, 3 nothing fits)
 lists the files that fit; both run in the VM through the guest agent (`wget` of the latest script). The switch itself is
 `setup-llama.sh switch <preset>` or `switch <repo> <file>` (no questions; exit 1 when it rolled back), run in the
 background like install (`LLM_ARGS`), after which setup-hermes points Hermes at the new model.
@@ -435,13 +443,25 @@ it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays 
 with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
+Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
+`<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Local makes the local model main
+(`LLM_MAIN=1`). A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
+`Set as main` (always that name; chosen when already so, it says so and changes nothing; uses the Model row), or on
+Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while on, a new Model applies at once; no separate Remove), `Model` (`pick_fallback_model`, kept per role and
+provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
+reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
+last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
+setup-hermes sets `HERMES_LLM_CACHE` (a temp file, removed on exit): `llm_summary`/`llm_scan` read the GPU VM once per run
+(VM, running model, server state, `downloaded` list) and `state` its Settings line; Local's actions, Thinking and
+`action_local_llm` drop it; Status reads `state fresh`. Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
+sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
-The provider's display name is `MODEL_LABEL`, refreshed on every run.
+The provider's display name is `Local` (`/model` shows `Local (n)`, n the models its server lists), set on every run and by `hermes-llm.sh tools`.
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
-model that was main before, else another saved key. Models > Fallback lists every provider with a saved key, plus
-OpenRouter (which can take a new key).
+model that was main before, else another saved key. A provider's Model list is read live from its API with the
+key (the recommended ones first), paged, so no model ID is typed.
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
 `openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
 adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
@@ -449,9 +469,9 @@ adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anth
 through `hermes-models install`. `uncensored-guard` always: while a model named as uncensored answers (`UNCENSORED` in
 `hermes-models.py`, the same words as `UNCENSORED_RE` in `setup-llama.sh`, which keeps them in the server name), it blocks
 every tool but `web_search`, `web_extract` and file reads in `/mnt/shared/@apphub/hermes`; never tie it to Telegram or
-`/load`. It writes its checksum to `/opt/data/state/uncensored_guard` once Hermes has loaded it, and
-`hermes-models guard` (on, waiting, off) compares that for Status. `load` only with Telegram: `/load llm` loads another
-local model; a new kind of model is a handler in its `TYPES`. Both replaced the old `llm` plugin, which install removes. Hermes cannot
+`/local`. It writes its checksum to `/opt/data/state/uncensored_guard` once Hermes has loaded it, and
+`hermes-models guard` (on, waiting, off) compares that for Status. `local` only with Telegram: `/local` loads another
+local model (`/local <number|status|add <repo>|fix>`). Both replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
@@ -460,11 +480,11 @@ rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision`/`n_c
 (202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists), `GET /fits?repo=` (`setup-llama.sh fits`
 as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). It starts the switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.
-`apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/load llm` and finds the service from `providers.local.base_url`
+`apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/local` and finds the service from `providers.local.base_url`
 (port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,
 model, context, image mode only while `local` is the main provider, and the reasoning effort the model takes, as
 `llm_effort`) through `hermes config set` with no restart (the gateway reads config.yaml each turn), then messages the
-chat with `hermes send`; that message and `/load llm status` end with one line on the split, speed, context, thinking, reasoning effort and
+chat with `hermes send`; that message and `/local status` end with one line on the split, speed, context, thinking, reasoning effort and
 images (`_detail`). `hermes-models install` also writes the `local-model` skill, so Hermes answers local-model questions
 from `hermes-models status` instead of its own GPU-less container. `setup-llama.sh` remembers every non-preset model it switched to in `/etc/llama/models`
 (`model_slug|repo|file|label`), so `presets` lists it and `switch <slug>` takes it; a model folder it does not know
@@ -473,13 +493,13 @@ image setting in `/etc/llama/tuning` (`file:ctx|n_cpu_moe|tok/s|pinned|vision|vi
 pinned split (`split <n>`, Settings > GPU/RAM split, or `SPLIT_SEEDS`, Qwen4 at 11) is never retuned, only checked to fit.
 The tuner judges each split on the middle of three readings; when nothing loads because llama.cpp does not know the
 model type, it updates llama.cpp once and retries, then fails with that reason.
-AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_aifix` flag): after a failed `/load`
+AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_aifix` flag): after a failed `/local`
 switch, when Hermes has a fallback model with an API key, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
 first fallback model with an API key, called straight over HTTP with no tools (Anthropic, OpenAI, OpenRouter, Google),
 and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`); without one it tells the owner where to look
-(setup-llama.sh > Status) and how to add one, and Status notes it while `/load` is there. Flags it suggests are checked against `EXTRA_FLAGS`
+(setup-llama.sh > Status) and how to add one, and Status notes it while `/local` is there. Flags it suggests are checked against `EXTRA_FLAGS`
 (the same list in `setup-llama.sh` and `hermes-models.py`; no spaces, quotes, `$`, `%`, `*` or `?`), saved in
-`/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/load llm fix` (`POST /switch` with
+`/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/local fix` (`POST /switch` with
 `extra`, which the runner passes as `LLM_EXTRA`). setup-llama saves a model's flags in `/etc/llama/extra` only when it
 then passes its test, and tunes it again with them; `$(server_args)` runs under `set -f`, as a tensor pattern may hold `[ ]`.
 

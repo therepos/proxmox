@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Run by setup-hermes.sh, menu options "Install", "Update" and "Telegram". Not run directly.
 # Name: Hermes Models
-# Purpose: Load the GPU VM's local model from chat (/load llm) and keep uncensored models to research.
+# Purpose: Load the GPU VM's local model from chat (/local) and keep uncensored models to research.
 # =============================================================================
 # Usage:
 #   hermes-models list                               downloaded local models, numbered, and how the loaded one runs
@@ -13,7 +13,7 @@
 #   hermes-models point                              point Hermes at the model the VM runs (name, effort, images)
 #   hermes-models fix [yes|no] [--to TARGET]         the fix waiting for a yes; yes tries it, no drops it
 #   hermes-models install [--home DIR] [--no-enable] [--guard-only]
-#                                                    write and enable the uncensored-guard plugin, then the /load
+#                                                    write and enable the uncensored-guard plugin, then the /local
 #                                                    plugin and local-model skill (--guard-only: the guard alone)
 #   hermes-models guard                              on, waiting (Hermes has not loaded it) or off
 # Exit codes:
@@ -181,7 +181,7 @@ def _pick(models, want):
 
 
 def _downloaded(models):
-    """What /load offers: only models already on the VM's disk, so no tap starts a big download."""
+    """What /local offers: only models already on the VM's disk, so no tap starts a big download."""
     return [m for m in models if m.get("state") in ("running", "downloaded")]
 
 
@@ -214,7 +214,7 @@ def cmd_list(_args):
     rows = _downloaded(models)
     lines += [""] + [f'{i}. {m["label"]}{_note(m)}{" - loaded" if m["state"] == "running" else ""}'
                      for i, m in enumerate(rows, 1)]
-    lines.append("Load one: /load llm <number>" if len(rows) > 1 else "Get another: /load llm add <repo>")
+    lines.append("Load one: /local <number>" if len(rows) > 1 else "Get another: /local add <repo>")
     print("\n".join(lines))
     return 0
 
@@ -235,7 +235,7 @@ def _repo(text):
     r = re.sub(r"^https?://(www\.)?huggingface\.co/", "", r)
     r = r.split("/tree/")[0].split("/blob/")[0].strip("/")
     if not re.match(r"^[A-Za-z0-9._-]{1,96}/[A-Za-z0-9._-]{1,96}$", r):
-        raise Fail('Give the Hugging Face name as owner/name, e.g. "/load llm add unsloth/gpt-oss-20b-GGUF".', 2)
+        raise Fail('Give the Hugging Face name as owner/name, e.g. "/local add unsloth/gpt-oss-20b-GGUF".', 2)
     return r
 
 
@@ -289,26 +289,26 @@ def cmd_add(args):
     rest = list(args)
     target = _target_of(rest)
     if not rest:
-        raise Fail('Say which Hugging Face model, e.g. "/load llm add unsloth/gpt-oss-20b-GGUF".', 2)
+        raise Fail('Say which Hugging Face model, e.g. "/local add unsloth/gpt-oss-20b-GGUF".', 2)
     cfg = _config()
     repo = _repo(rest[0])
     files = _fits(cfg, repo)
     want = " ".join(rest[1:]).strip()
     if not want:
         lines = [f"Files in {repo} that fit:"] + [f"{i}. {_file_label(f)}" for i, f in enumerate(files, 1)]
-        lines.append(f"Add one: /load llm add {repo} <number>")
+        lines.append(f"Add one: /local add {repo} <number>")
         print("\n".join(lines))
         return 0
     pick = files[int(want) - 1] if want.isdigit() and 1 <= int(want) <= len(files) else \
         next((f for f in files if want in (f["file"], f["file"].rsplit("/", 1)[-1])), None)
     if not pick:
-        raise Fail(f'{want} is not a file in {repo} that fits. Send "/load llm add {repo}" to see them.', 4)
+        raise Fail(f'{want} is not a file in {repo} that fits. Send "/local add {repo}" to see them.', 4)
     _models_busy = _models(cfg)[1]
     if _models_busy:
-        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /local status shows how far it is.", 4)
     code, out = _api(cfg, "POST", "/switch", {"repo": repo, "file": pick["file"]}, timeout=150)
     if code == 409:
-        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /local status shows how far it is.", 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start it ({out.get("error") or code}).', 1)
     _started(cfg, pick["file"].rsplit("/", 1)[-1].replace(".gguf", ""), False, target,
@@ -324,20 +324,20 @@ def cmd_use(args):
     rest = list(args)
     target = _target_of(rest)
     if not rest:
-        raise Fail('Say which model, e.g. "/load llm 2". Send "/load llm" to see them.', 2)
+        raise Fail('Say which model, e.g. "/local 2". Send "/local" to see them.', 2)
     cfg = _config()
     models, busy = _models(cfg)
     if busy:
-        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /local status shows how far it is.", 4)
     m = _pick(_downloaded(models), " ".join(rest))
     if not m:
-        raise Fail(f'No downloaded model called "{" ".join(rest)}". Send "/load llm" to see them.', 4)
+        raise Fail(f'No downloaded model called "{" ".join(rest)}". Send "/local" to see them.', 4)
     code, out = _api(cfg, "POST", "/switch", {"model": m["name"]})
     if code == 200 and out.get("running"):
         print(f'{m["label"]} is already running.')
         return 0
     if code == 409:
-        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /local status shows how far it is.", 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start the switch ({out.get("error") or code}).', 1)
     _started(cfg, m["label"], out.get("downloaded"), target, {"model": m["name"]})
@@ -458,7 +458,7 @@ def _point(cfg, st):
     if not alias:
         raise Fail("The GPU VM didn't say which model it runs.", 1)
     on_local = _dig(cfg, "model", "provider") == "local"
-    _set(cfg, "providers.local.name", label or alias)
+    _set(cfg, "providers.local.name", "Local")  # /model shows "Local (n)"; the model name is the row's model
     _set(cfg, "providers.local.default_model", alias)
     _set(cfg, "providers.local.context_length", ctx)
     _set(cfg, "model_aliases.local.provider", "local")
@@ -549,7 +549,7 @@ def cmd_watch(args):
                     return 1
                 detail = _detail(st["model"], _effort_name(_config(), st["model"].get("model_alias") or ""))
                 _send(target, f"{label} is ready." + (f"\n{detail}" if detail else "")
-                              + (f"\nNote: {note}." if note else "") + "\nChange it any time: /load llm")
+                              + (f"\nNote: {note}." if note else "") + "\nChange it any time: /local")
                 return 0
             why = st.get("last") or "see setup-llama.sh > Status in the VM"
             _send(target, f"Couldn't switch: {why} Now running {label}.")
@@ -562,7 +562,7 @@ def cmd_watch(args):
                     _send(target, f"AI fix: {f.msg}")
             return 1
         time.sleep(10)
-    _send(target, "The switch is taking unusually long: /load llm status shows how far it is.")
+    _send(target, "The switch is taking unusually long: /local status shows how far it is.")
     return 1
 
 
@@ -655,7 +655,7 @@ def _diagnose(cfg, want):
         os.makedirs(STATE, exist_ok=True)
         with open(FIX_FILE, "w", encoding="utf-8") as f:
             json.dump({"want": want, "flags": flags, "cause": cause, "at": int(time.time())}, f)
-        return f"{who}: {cause} It suggests trying again with: {flags}\nSend /load llm fix to try it."
+        return f"{who}: {cause} It suggests trying again with: {flags}\nSend /local fix to try it."
     return f"{who}: {cause}{' ' + advice if advice else ''}"
 
 
@@ -684,15 +684,15 @@ def cmd_fix(args):
         print("Fix dropped; nothing changed.")
         return 0
     if what != "yes":
-        print(f'Waiting: {name} with {fix["flags"]}\n{fix["cause"]}\nReply /load llm fix yes to try it, or /load llm fix no.')
+        print(f'Waiting: {name} with {fix["flags"]}\n{fix["cause"]}\nReply /local fix yes to try it, or /local fix no.')
         return 0
     cfg = _config()
     if _models(cfg)[1]:
-        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /local status shows how far it is.", 4)
     code, out = _api(cfg, "POST", "/switch", {**{k: want[k] for k in ("model", "repo", "file") if want.get(k)},
                                               "extra": fix["flags"]}, timeout=150)
     if code == 409:
-        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /local status shows how far it is.", 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start it ({out.get("error") or code}).', 1)
     os.remove(FIX_FILE)
@@ -721,7 +721,7 @@ nvidia-smi, free or ps here say nothing about it. For any question about the loc
 with its GPU/RAM split (MoE layers kept on the CPU), speed, context, thinking and image reading, or how far a
 switch has got. `/opt/data/bin/hermes-models list` lists the models the VM has.
 
-Never switch, add or fix a model yourself: the owner does that with /load llm.
+Never switch, add or fix a model yourself: the owner does that with /local.
 
 ## Changing the tool
 
@@ -766,7 +766,7 @@ BLOCKED = ("Blocked: an uncensored model is for research only. It can search the
            "pages (web_extract) and read files in __DROP__ (read_file, search_files; give the full path). It "
            "cannot use the terminal, browser, mail, calendar, skills, memory, past chats or any other file, and "
            "cannot change, send or save anything. Answer from what you can read; for the rest the owner "
-           "changes model with /load llm or /model.")
+           "changes model with /local or /model.")
 # Tools that change nothing and read nothing of the owner's.
 ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "web_search", "web_extract")
 PATH_TOOLS = ("read_file", "search_files")  # only inside DROP
@@ -871,24 +871,23 @@ def register(ctx):
 '''
 
 
-PLUGIN_YAML = """name: load
+PLUGIN_YAML = """name: local
 version: 1.0.0
-description: "/load command: load another model on your own GPU, picked from the downloaded ones (no model)."
+description: "/local command: load another model on your own GPU, picked from the downloaded ones (no model)."
 author: therepos/proxmox (hermes-models install)
 """
 
-PLUGIN_PY = '''"""load: the /load command, loading another model on the owner's own GPU, answered by hermes-models.
+PLUGIN_PY = '''"""local: the /local command, loading another model on the owner's own GPU, answered by hermes-models.
 
 Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
-    /load, /load llm       -> the loaded LLM and buttons with the other downloaded ones (a numbered list where
+    /local                 -> the loaded model and buttons with the other downloaded ones (a numbered list where
                               the chat has no buttons)
-    /load llm <number>     -> hermes-models use <number> --to <this chat>: switches, then messages the chat
-    /load llm status       -> hermes-models status
-    /load llm fix          -> the fix the fallback model suggested after a failed switch, with Try it / Not now buttons
-    /load llm add <repo>   -> buttons with the files that fit (the list where the chat has no buttons), then
+    /local <number>        -> hermes-models use <number> --to <this chat>: switches, then messages the chat
+    /local status          -> hermes-models status
+    /local fix             -> the fix the fallback model suggested after a failed switch, with Try it / Not now buttons
+    /local add <repo>      -> buttons with the files that fit (the list where the chat has no buttons), then
                               hermes-models add <repo> <file> --to <this chat>: downloads, tunes, switches
-    an unknown type        -> the usage reply (nothing changes)
-A new type (image models, say) gets its own handler in TYPES; with more than one, /load alone asks which.
+    /local help            -> the usage reply (nothing changes)
 The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
 """
 from __future__ import annotations
@@ -906,7 +905,7 @@ USAGE = __USAGE__
 TIMEOUT_S = 180  # add looks the repo up on Hugging Face from the VM
 _TRAIL = ".,!?;:~ \\t"
 _PRIVATE = ("dm", "private", "direct")
-GROUP_REPLY = "/load works in a private chat with me."
+GROUP_REPLY = "/local works in a private chat with me."
 CTX = None
 
 
@@ -922,7 +921,7 @@ def _run(*args):
     except subprocess.TimeoutExpired:
         return 1, "The GPU VM is slow to answer; try again."
     except Exception:
-        logger.warning("/load failed", exc_info=True)
+        logger.warning("/local failed", exc_info=True)
         return 1, "Couldn't run the model switcher just now; try again."
     return r.returncode, (r.stdout or r.stderr).strip() or "Done."
 
@@ -957,7 +956,7 @@ def _ask(question, choices):
     try:
         return ask(question, choices)
     except Exception:
-        logger.warning("/load buttons failed", exc_info=True)
+        logger.warning("/local buttons failed", exc_info=True)
         return None
 
 
@@ -970,7 +969,7 @@ def _json(*args):
 
 
 def _llm(rest, to):
-    """/load llm ...: to is ["--to", <this chat>] or []."""
+    """/local ...: to is ["--to", <this chat>] or []."""
     action, _, item = rest.partition(" ")
     action, item = action.lower(), item.strip()
     if action in ("", "list", "use") and not item:
@@ -995,34 +994,27 @@ def _llm(rest, to):
     if action == "add":
         repo, _, file = item.partition(" ")
         if not repo:
-            return 'Say which Hugging Face model, e.g. "/load llm add unsloth/gpt-oss-20b-GGUF".'
+            return 'Say which Hugging Face model, e.g. "/local add unsloth/gpt-oss-20b-GGUF".'
         file = file.strip() or _ask("Which file?", _json("fits", repo) or []) or ""
         return _run("add", repo, file, *to)[1] if file else _run("add", repo)[1]
     return _run("use", item if action == "use" else rest, *to)[1]
 
 
-TYPES = {"llm": ("LLM", _llm)}
-
-
-def _load(raw_args: str = "", source=None, platform: str = "", **_kw):
+def _local(raw_args: str = "", source=None, platform: str = "", **_kw):
     if not _private(source):
         return GROUP_REPLY
-    kind, _, rest = (raw_args or "").strip().rstrip(_TRAIL).partition(" ")
-    kind = kind.lower()
-    if not kind:
-        kind = next(iter(TYPES)) if len(TYPES) == 1 else \\
-            _ask("What do you want to load?", [{"value": k, "label": v[0]} for k, v in TYPES.items()])
-    if kind not in TYPES:
+    rest = (raw_args or "").strip().rstrip(_TRAIL)
+    if rest.lower() in ("help", "?"):
         return USAGE
     target = _target(source, platform)
-    return TYPES[kind][1](rest.strip(), ["--to", target] if target else [])
+    return _llm(rest, ["--to", target] if target else [])
 
 
 def register(ctx):
     global CTX
     CTX = ctx
-    ctx.register_command("load", _load, description="Load a model on your GPU: llm",
-                         args_hint="llm [number | status | add <repo> | fix]")
+    ctx.register_command("local", _local, description="Load another local model on your GPU",
+                         args_hint="[number | status | add <repo> | fix]")
 '''
 
 
@@ -1043,7 +1035,7 @@ def _write(path, text):
 
 
 def _help_usage():
-    """/load's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
+    """/local's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
     import importlib.machinery
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
@@ -1052,7 +1044,7 @@ def _help_usage():
             loader = importlib.machinery.SourceFileLoader("hermes_help", path)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
-            return mod.usage("load", "<type> <number>", ["llm", "llm status", "llm add <repo>", "llm fix"])
+            return mod.usage("local", "<action> <item>", ["<number>", "status", "add <repo>", "fix"])
     raise Fail("hermes-help is missing; run setup-hermes.sh > Update.", 2)
 
 
@@ -1127,14 +1119,15 @@ def cmd_install(args):
     if not guard_only:
         installed = os.path.join(home, "bin", "hermes-models")
         tool = installed if os.path.isfile(installed) else os.path.realpath(__file__)
-        plugin = os.path.join(home, "plugins", "load")
+        plugin = os.path.join(home, "plugins", "local")
         _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
         _write(os.path.join(plugin, "__init__.py"),
                PLUGIN_PY.replace("__TOOL__", repr(tool), 1).replace("__USAGE__", repr(_help_usage()), 1))
         _write(os.path.join(home, *SKILL_DIR, "SKILL.md"), SKILL_TEXT)
-        if not _enable(cli, home, "load"):
+        if not _enable(cli, home, "local"):
             return 1
-    _remove(cli, home, "llm")  # /llm before it became /load llm
+    _remove(cli, home, "llm")  # /llm before it became /local, then /local
+    _remove(cli, home, "load")  # the old /load llm command
     try:
         os.remove(os.path.join(home, "state", "llm_aifix"))
     except OSError:
