@@ -121,10 +121,11 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   first banner replaces the caller's "Title > Choice" banner instead of adding a second title.
   Its first menu's Back runs `menu_leave`, never `exit 20` (lint checks): exit 20 for Back, 21 when Esc is on its way
   to the main menu; its `0` exits 22. The caller hands the exit code to `menu_sub "$rc"` (menu block), which acts on
-  it as the same key there: Back shows the caller's menu again with no `1 Menu  0 Exit` stop, Esc goes on to the main
+  it as the same key there: Back shows the caller's menu again with no `< Back` stop, Esc goes on to the main
   menu, 0 exits; `menu_sub` returns 1 for any other code (`hermes-llm.sh`, `hermes-sandbox.sh`).
-  When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`
-  (Left or `<` is Menu there too, Esc the main menu),
+  When the loop comes back to the same menu banner after output, the helper first shows a rule and the rows `< Back`,
+  `Esc Main menu` (when that menu has Back) and `0 Exit`, drawn like a menu with Back highlighted, so Enter, Left or `<`
+  show the menu again (`1` too, from habit) and Esc goes to the main menu,
   so the result is the last thing on screen. An action that returns to a screen with another title (Remove
   destination in `setup-backup.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
