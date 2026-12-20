@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -666,7 +666,7 @@ cmd_buttons() {
 
 # --- Screens -----------------------------------------------------------------
 action_status() {
-    local pass=0 warns=0 fails=0 fixes=() i b on=() off=()
+    local pass=0 warns=0 fails=0 fixes=() i b on=0 all=0
     banner "Webmin > Status"
     good() { ok "$1"; pass=$((pass + 1)); }
     soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
@@ -685,8 +685,10 @@ action_status() {
         soso "IP Status is on but arp-scan is missing" "Choose Install to install arp-scan."
     fi
 
-    while IFS= read -r b; do if button_on "$b"; then on+=("$b"); else off+=("$b"); fi; done < <(shown_buttons)
-    info "Custom commands on: $(IFS=,; echo "${on[*]:-none}" | sed 's/,/, /g')  ·  off: $(IFS=,; echo "${off[*]:-none}" | sed 's/,/, /g')"
+    while IFS= read -r b; do all=$((all + 1)); if button_on "$b"; then on=$((on + 1)); fi; done < <(shown_buttons)
+    if (( on == 0 )); then info "Custom commands off"
+    elif (( on == all )); then info "Custom commands on"
+    else info "Custom commands on: ${on} of ${all}"; fi
     echo ""
     echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
     if (( ${#fixes[@]} )); then

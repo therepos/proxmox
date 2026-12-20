@@ -82,6 +82,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
+  A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
 - Menus use the helper: `menu "Install" "Status|what it shows" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
   Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
