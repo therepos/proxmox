@@ -208,7 +208,9 @@ Menu options and screen titles name a destination `USB` or `OneDrive` (`mlabel`)
 Each destination is its own backup job, opened from the main menu (`USB`, `OneDrive`, always both) with Browse, Source,
 Schedule, Retention, Backup (OneDrive also Reconnect) and Remove
 destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
-the main menu offers USB, OneDrive and Guide. Choosing a destination that is not set up connects it
+the main menu offers Restore, USB, OneDrive and Guide; Restore there asks `Where are your backups?` (USB, OneDrive),
+connects that one (its password; one without backups is refused, never created: `prepare_dest <d> restore`) with
+nothing chosen or scheduled, and goes straight to the Restore list. Choosing a destination that is not set up connects it
 (password; a drive with backups asks for theirs) and opens its screen, whose first status line says what happened:
 nothing is chosen (no recommended selection), backed up or scheduled until the user does it, a destination set up
 before gets its own settings back, and a second destination copies the other one's Source and Retention (Schedule off).

@@ -54,7 +54,9 @@ Backup
 └── Uninstall
 ```
 
-1. **First run:** the menu offers only USB, OneDrive and Guide. Choosing one connects it and asks for the
+1. **First run:** the menu offers Restore, USB, OneDrive and Guide. Restore asks where your backups are,
+   connects that drive or OneDrive with its password and goes straight to the list of what it holds.
+   Choosing USB or OneDrive connects it and asks for the
    backup password, or for the existing one when that drive or OneDrive already holds backups. Nothing is
    backed up or scheduled until you choose its Source and Schedule.
 2. **Backup:** backs up now to every destination. A USB drive that is not plugged in is skipped. Apps are
