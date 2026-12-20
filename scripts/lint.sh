@@ -88,10 +88,11 @@ ver_stale() {
     cur="$(ver_of < "$f")"
     [[ "$cur" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]] || return 0
     [[ -n "$VBASE" ]] && git cat-file -e "$VBASE:$f" 2>/dev/null || return 1
-    if cmp -s <(git show "$VBASE:$f" | grep -v '^SCRIPT_VERSION=') <(grep -v '^SCRIPT_VERSION=' "$f"); then
+    local base; base="$(git show "$VBASE:$f"; echo x)"; base="${base%x}"
+    if cmp -s <(printf '%s' "$base" | grep -v '^SCRIPT_VERSION=') <(grep -v '^SCRIPT_VERSION=' "$f"); then
         [[ "$f" == apps/setup-* ]] && supp_changed "$f" || return 1
     fi
-    old="$(git show "$VBASE:$f" | ver_of)"
+    old="$(printf '%s' "$base" | ver_of)"
     [[ -n "$old" && "$(printf '%s\n%s\n' "$old" "$cur" | sort -V | tail -1)" == "$old" ]]
 }
 ver_next() {
@@ -247,47 +248,51 @@ PY
 scripts/sync-blocks.sh --check >/dev/null || bad "scripts/sync-blocks.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
 
 # --- Menu helper: every option has a case branch ------------------------------
+MENUS=()
 for f in "${APPS[@]}"; do
     grep -qE '^\s*menu "' "$f" || continue
     grep -qx '# >>> menu' "$f" || bad "$f" "calls menu but has no menu block (scripts/lint.sh --fix)"
-    while IFS= read -r msg; do bad "$f" "$msg"; done < <(python3 - "$f" <<'PY'
+    MENUS+=("$f")
+done
+# one python run for every script
+(( ! ${#MENUS[@]} )) || while IFS='|' read -r f msg; do bad "$f" "$msg"; done < <(python3 - "${MENUS[@]}" <<'PY'
 import re, shlex, sys
-src = open(sys.argv[1]).read().replace("\\\n", " ")
-lines = src.split("\n")
-for i, line in enumerate(lines):
-    if not re.match(r'\s*menu "', line):
-        continue
-    names = [o.split("|")[0] for o in shlex.split(line.strip())[1:]]
-    body = []
-    for l in lines[i + 1:]:
-        body.append(l)
-        if re.match(r"\s*esac\b", l):
-            break
-    text = "\n".join(body)
-    if 'case "$CHOICE" in' not in text:
-        print(f"line {i+1}: menu is not followed by case \"$CHOICE\" in")
-        continue
-    for n in names:
-        if n.startswith("$"):  # dynamic list, handled by a *) branch
+for f in sys.argv[1:]:
+    src = open(f).read().replace("\\\n", " ")
+    lines = src.split("\n")
+    for i, line in enumerate(lines):
+        if not re.match(r'\s*menu "', line):
             continue
-        pat = r'(^|[\s|(])("' + re.escape(n) + r'"|' + re.escape(n) + r')\s*[|)]'
-        if not re.search(pat, text, re.M):
-            print(f"line {i+1}: menu option '{n}' has no case branch")
-    # Checklists name their bulk options "All on" and "All off"
-    for n in names:
-        if n in ("All", "None", "Add all", "Remove all", "Select all", "Clear all"):
-            print(f"line {i+1}: menu option '{n}': use \"All on\" / \"All off\"")
-    # Every screen but the main menu has Back (Esc walks Back to the main menu); a list built
-    # above the call counts when it adds Back
-    if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
-            and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
-        print(f"line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
-for i, line in enumerate(lines):
-    if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
-        print(f"line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")
+        names = [o.split("|")[0] for o in shlex.split(line.strip())[1:]]
+        body = []
+        for l in lines[i + 1:]:
+            body.append(l)
+            if re.match(r"\s*esac\b", l):
+                break
+        text = "\n".join(body)
+        if 'case "$CHOICE" in' not in text:
+            print(f"{f}|line {i+1}: menu is not followed by case \"$CHOICE\" in")
+            continue
+        for n in names:
+            if n.startswith("$"):  # dynamic list, handled by a *) branch
+                continue
+            pat = r'(^|[\s|(])("' + re.escape(n) + r'"|' + re.escape(n) + r')\s*[|)]'
+            if not re.search(pat, text, re.M):
+                print(f"{f}|line {i+1}: menu option '{n}' has no case branch")
+        # Checklists name their bulk options "All on" and "All off"
+        for n in names:
+            if n in ("All", "None", "Add all", "Remove all", "Select all", "Clear all"):
+                print(f"{f}|line {i+1}: menu option '{n}': use \"All on\" / \"All off\"")
+        # Every screen but the main menu has Back (Esc walks Back to the main menu); a list built
+        # above the call counts when it adds Back
+        if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
+                and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
+            print(f"{f}|line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
+    for i, line in enumerate(lines):
+        if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
+            print(f"{f}|line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")
 PY
 )
-done
 
 # --- Headers (AGENTS.md "Documentation") -------------------------------------
 FENCE='# ============================================================================='

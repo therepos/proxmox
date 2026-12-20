@@ -78,7 +78,30 @@ def llama(*args, timeout=60):
     return p.returncode, p.stdout
 
 
+_KEPT = {}  # answers one /local action asks for again within seconds: key -> (time, value)
+
+
+def _kept(key, ttl, make):
+    hit = _KEPT.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    val = make()
+    if not busy():  # a list read during a switch is out of date as soon as it ends
+        _KEPT[key] = (time.time(), val)
+    return val
+
+
 def fits(repo):
+    """Files of a repo that fit, kept 10 minutes: the picker, the command and /switch all ask."""
+    return _kept(("fits", repo), 600, lambda: _fits(repo))
+
+
+def models():
+    """The model list, kept 30 seconds and dropped when a switch starts."""
+    return _kept("models", 30, _models)
+
+
+def _fits(repo):
     """Files of a repo that fit: {"gpu", "ram", "files": [{file, gb, rec}]}; None for a bad or empty repo."""
     rc, out = llama("fits", repo, timeout=120)
     lines = out.decode("utf-8", "replace").splitlines()
@@ -91,7 +114,7 @@ def fits(repo):
     return None if rc == 2 else res
 
 
-def models():
+def _models():
     """setup-llama.sh presets, from the latest script: [{name, label, state}]."""
     _rc, out = llama("presets")
     rows = []
@@ -103,6 +126,7 @@ def models():
 
 
 def start_switch(args, extra=""):
+    _KEPT.pop("models", None)
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "run.sh"), "w", encoding="utf-8") as f:
         f.write(RUNNER)

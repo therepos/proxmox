@@ -196,9 +196,12 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `/etc/pve/qemu-server/<id>.conf` (the lines above the first `[`), not from `pct`/`qm`, which take about a second a
   call (`find_ctid`, `find_vmid`). A credential that passed its check is not checked again in the run
   (`need_pat`, `need_token` in `setup-portainer.sh`). The same holds inside one run of a helper or report: one
-  token refresh and one label list per run of `hermes-google`, one download of `setup-llama.sh` a minute in
-  `llama-remote.py`, and in `report-pve.sh` the first answer of `qm`/`pct` `list` and `config` and `pvesm status`
-  is kept for the run (`_pve_memo`). What may change outside the script and costs little (is the
+  token refresh and one label list per run of `hermes-google`, and one read of the contacts for a whole batch
+  preview (`_READS`; an apply reads live); in `llama-remote.py` one download of `setup-llama.sh` a minute, the model
+  list kept 30 seconds (dropped when a switch starts, never kept during one) and a repo's `fits` 10 minutes
+  (`_kept`), so `hermes-models` asks `/switch` straight away and takes its 409 as busy; in `report-pve.sh` `_memo
+  <command>` keeps the first answer for the run (`qm`/`pct` `list` and `config`, `pvesm status`, `docker info`,
+  the container list, upgradable packages). `scripts/lint.sh` checks every menu in one Python run. What may change outside the script and costs little (is the
   service running) stays live; a Status screen is always live. Any read that can take over a second shows
   `busy "Checking X..."` until `busy_done` (admonition block; `fail` ends it).
 - Idempotent: detect existing state and skip; "nothing to do" exits 0. Restart a service only when its config changed.
