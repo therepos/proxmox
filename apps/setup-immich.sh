@@ -640,8 +640,32 @@ wait_web() {
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
-    bash <(printf '%s' "$src") restore immich || rc=$?
+    # Backups hold the default data folder; another one gets its copy through RESTORE_TO.
+    if [[ "$DATA_DIR" == "$DEF_DATA" ]]; then bash <(printf '%s' "$src") restore immich || rc=$?
+    else RESTORE_TO="$DATA_DIR" bash <(printf '%s' "$src") restore immich || rc=$?; fi
     return "$rc"
+}
+
+# Immich's nightly database copies sit in library/backups, so app backups hold them.
+db_copy() { ls -1t "${DATA_DIR}/library/backups"/*.sql.gz 2>/dev/null | head -n 1 || true; }
+db_wait() {
+    local i
+    for i in $(seq 1 60); do
+        docker exec immich-db pg_isready -U postgres -d postgres >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    return 1
+}
+# db_load <file>: into a new, empty database, before Immich itself starts.
+# Current copies hold the one database; older ones (every database) say which with \connect.
+db_load() {
+    local db=immich
+    dc up -d immich-db && db_wait || return 1
+    [[ "$(gunzip -c "$1" | grep -c '^\\connect ' || true)" == 0 ]] || db=postgres
+    gunzip -c "$1" \
+        | sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" \
+        | docker exec -i immich-db psql --dbname="$db" --username=postgres >/dev/null || return 1
+    [[ "$(docker exec immich-db psql -U postgres -d immich -tAc 'SELECT count(*) FROM "user"' 2>/dev/null || true)" =~ ^[1-9] ]]
 }
 
 # Folders restic must skip (re-downloadable), and the empty stand-in for "no photo folder".
@@ -651,9 +675,9 @@ has_db() { local d; d=$(db_dir); [[ -d "$d" && -n "$(ls -A "$d" 2>/dev/null)" ]]
 db_place() {
     local fs
     [[ -z "$(env_get DB_DATA)" ]] || return 0
-    has_db && return 0
     fs=$(findmnt -no FSTYPE -T "$DATA_DIR" 2>/dev/null || true)
     case "$fs" in ext2|ext3|ext4|xfs|btrfs|zfs|f2fs) return 0 ;; esac
+    case "$fs" in fuse*|virtiofs|nfs*|cifs|9p) ;; *) has_db && return 0 ;; esac
     env_set DB_DATA "$DB_LOCAL"
     info "Database goes on this VM's disk (the data folder is a shared drive)"
     rmdir "${DATA_DIR}/postgres" 2>/dev/null || true
@@ -759,7 +783,7 @@ setup_account() {  # setup_account <email> <password> <made: 1 when the password
 
 # --- Actions -----------------------------------------------------------------
 action_install() {
-    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4
+    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4 restored=0 dump="" oldmail oldbatch dbd
     ensure_docker
     locate
     if installed; then
@@ -820,14 +844,20 @@ action_install() {
             "Restore from backup")
                 rc=0; backup_restore || rc=$?
                 case "$rc" in
-                    0) ok "Immich's data restored to ${DATA_DIR}" ;;
+                    0) ok "Immich's data restored to ${DATA_DIR}"; restored=1 ;;
                     3) info "No Immich backup found. Starting fresh." ;;
                     *) fail "Restore failed. Restore immich in setup-backup, then Install." ;;
                 esac ;;
         esac
     fi
 
-    if ! has_db && have_tty; then
+    # A restore brings the database as a raw folder (old installs) or as Immich's nightly copy.
+    oldmail=$(env_get ADMIN_EMAIL); oldbatch=$(env_get BATCH_SIZE)
+    if (( restored )) && ! has_db; then
+        dump=$(db_copy)
+        [[ -n "$dump" ]] || warn "No database copy in the backup: accounts and albums start empty"
+    fi
+    if ! has_db && [[ -z "$dump" ]] && have_tty; then
         echo ""
         info "Immich signs in with an email. This makes your owner account."
         while true; do
@@ -857,16 +887,29 @@ action_install() {
     env_set STATUS_PORT "$sport"
     env_set TZ "$(host_tz)"
     env_set DB_PASSWORD "$dbpw"
-    env_set BATCH_SIZE "$DEF_BATCH"
+    env_set BATCH_SIZE "${oldbatch:-$DEF_BATCH}"
     env_set GPU_ENABLED "$gpu"
     (( gpu )) && env_set COMPOSE_PROFILES gpu
+    [[ -z "$oldmail" ]] || env_set ADMIN_EMAIL "$oldmail"
     prepare_folders
+    # The raw folder is not used when the database moved to this VM's disk.
+    [[ -z "$dump" ]] && (( restored )) && ! has_db && dump=$(db_copy)
+    [[ -z "$dump" ]] || total=$((total + 1))
 
     steps "$total" "$LOG"
     step "Download Immich stack" fetch_compose || { rm -f "$ENV_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     step "Download Immich" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    if [[ -n "$dump" ]]; then
+        if ! step "Load database copy" db_load "$dump"; then
+            # Leave nothing half-made, so Install can run again.
+            dbd=$(db_dir); dc down >>"$LOG" 2>&1 || true
+            rm -rf "${dbd:?}"; rm -f "$COMPOSE_FILE"
+            fail "Could not load the database copy. Check: ${LOG}"
+        fi
+    fi
     step "Start Immich" dc up -d || fail "Could not start Immich. Check: ${LOG}"
     wait_web || return 1
+    [[ -z "$dump" ]] || ok "Accounts and albums restored from the database copy"
     setup_account "$email" "$pass" "$made"
     info "$(gpu_line)"
     [[ -n "${FROM_MENU:-}" ]] && menu_pause
