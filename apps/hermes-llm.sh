@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run by setup-hermes.sh, menu option "Local model". Not run directly.
 # Name: Hermes LLM
-# Purpose: Local model for Hermes Agent: install, switch or repair llama.cpp in the GPU VM, then connect Hermes
+# Purpose: Local and fallback models for Hermes Agent: install, switch or repair llama.cpp in the GPU VM, then connect Hermes
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
@@ -11,10 +11,12 @@
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
 #   hermes-llm.sh summary        "<running model>\t<models downloaded>", or nothing
+#   hermes-llm.sh fallback       Fallback model menu (provider, key, model)
+#   hermes-llm.sh fallback       Fallback model menu
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -429,6 +431,7 @@ GEMINI_MODEL="gemini-3.6-flash"
 OPENAI_MODEL="gpt-6.1-sol"
 OPENAI_STRONG="gpt-6-astra"
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
+BACKUP_STRONG="anthropic/claude-opus-5.5"
 TG_TOKEN=""
 TG_USERID=""
 EXISTING_CTID="${HERMES_CTID:-}"
@@ -1362,6 +1365,186 @@ llm_point_hermes() {
     echo ""
 }
 
+# --- Fallback model ----------------------------------------------------------
+# Fallback providers as "id|Label|ENVVAR|where to get a key".
+FB_PROVIDERS=(
+    "anthropic|Anthropic|ANTHROPIC_API_KEY|console.anthropic.com > API keys > Create key"
+    "openai-api|OpenAI|OPENAI_API_KEY|platform.openai.com > API keys > Create new secret key"
+    "gemini|Google|GEMINI_API_KEY|aistudio.google.com > Get API key > Create API key"
+    "openrouter|OpenRouter|OPENROUTER_API_KEY|openrouter.ai > Keys > New key (needs credits)"
+)
+
+# Recommended fallback models per provider, best first; they lead the list.
+fallback_models() {
+    case "$1" in
+        anthropic)  echo "$LLM_SONNET $LLM_OPUS" ;;
+        openai-api) echo "$OPENAI_MODEL $OPENAI_STRONG" ;;
+        gemini)     echo "$GEMINI_MODEL" ;;
+        openrouter) echo "$BACKUP_MODEL $BACKUP_STRONG" ;;
+    esac
+}
+
+# Prints the saved key of env var $2 (Google also GOOGLE_API_KEY), or nothing.
+fb_key_get() {
+    local re="$2"; [[ "$2" == GEMINI_API_KEY ]] && re='(GEMINI|GOOGLE)_API_KEY'
+    pct exec "$1" -- sed -nE "s/^${re}=//p" "${DATA_DIR}/data/.env" 2>/dev/null | tail -n 1 || true
+}
+
+fb_key_save() {  # fb_key_save <ctid> <VAR> <key>
+    printf '%s\n' "$3" | pct exec "$1" -- bash -c "umask 077; f='${DATA_DIR}/data/.env'; touch \"\$f\"
+sed -i '/^$2=/d' \"\$f\"; IFS= read -r k; echo \"$2=\$k\" >> \"\$f\"; chmod 600 \"\$f\""
+}
+
+# Prints provider $1's chat models as "id|name", newest first, using key $2 (sent on stdin).
+# Returns 1 when the key is rejected, 2 when the provider is unreachable.
+fb_list_models() {
+    local p="$1" key="$2" url hdr out code body
+    case "$p" in
+        anthropic)  url="https://api.anthropic.com/v1/models?limit=1000"
+                    hdr=$(printf 'header = "x-api-key: %s"\nheader = "anthropic-version: 2023-06-01"' "$key") ;;
+        openai-api) url="https://api.openai.com/v1/models"; hdr=$(printf 'header = "Authorization: Bearer %s"' "$key") ;;
+        gemini)     url="https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+                    hdr=$(printf 'header = "x-goog-api-key: %s"' "$key") ;;
+        openrouter) url="https://openrouter.ai/api/v1/key"; hdr=$(printf 'header = "Authorization: Bearer %s"' "$key") ;;
+    esac
+    out=$(printf '%s\n' "$hdr" | curl -s --max-time 30 -K - -w '\n%{http_code}' "$url" 2>/dev/null || true)
+    code="${out##*$'\n'}"; body="${out%$'\n'*}"
+    case "$code" in 200) ;; 400|401|403) return 1 ;; *) return 2 ;; esac
+    if [[ "$p" == openrouter ]]; then
+        body=$(curl -s --max-time 30 https://openrouter.ai/api/v1/models 2>/dev/null) || return 2
+    fi
+    case "$p" in
+        anthropic)  jq -r '.data[] | "\(.id)|\(.display_name // .id)"' <<<"$body" ;;
+        openai-api) jq -r '.data | sort_by(-.created)[] | .id
+                        | select(test("^(gpt-|o[0-9]|chatgpt-)"))
+                        | select(test("audio|tts|realtime|transcribe|image|search|embed|instruct|moderation") | not)
+                        | "\(.)|\(.)"' <<<"$body" ;;
+        gemini)     jq -r '.models[] | select(.supportedGenerationMethods | index("generateContent"))
+                        | select(.name | test("gemini")) | "\(.name | sub("^models/"; ""))|\(.displayName // .name)"' <<<"$body" ;;
+        openrouter) jq -r '.data | sort_by(-.created)[] | select((.supported_parameters // []) | index("tools"))
+                        | "\(.id)|\(.name // .id)"' <<<"$body" ;;
+    esac 2>/dev/null || true
+}
+
+# Sets FB_MODEL to a model of provider $1 picked from list $2 ("id|name" lines); returns 1 on Back.
+pick_fallback_model() {
+    local p="$1" list="$2" cur="$3" m id name opts=() n=0
+    local -A seen=()
+    FB_MODEL=""
+    for m in $(fallback_models "$p"); do
+        name=$(awk -F'|' -v i="$m" '$1 == i { print $2; exit }' <<<"$list")
+        if (( n == 0 )); then opts+=("${m}|${name:+${name}, }recommended"); else opts+=("${m}|${name}"); fi
+        seen["$m"]=1; n=$((n + 1))
+    done
+    while IFS='|' read -r id name; do
+        [[ -z "$id" || -n "${seen[$id]:-}" ]] && continue
+        seen["$id"]=1; [[ "$name" == "$id" ]] && name=""
+        opts+=("${id}${name:+|${name}}")
+    done <<<"$list"
+    [[ "$cur" == *" (${p})" ]] && cur="Fallback now: ${cur%% (*}" || cur="${#opts[@]} models"
+    choose_long "$cur" "${opts[@]}"
+    [[ "$CHOICE" == Back ]] && return 1
+    FB_MODEL="$CHOICE"
+}
+
+# Saves provider $2 and model $3 as the fallback (old config: config.yaml.bak).
+fallback_apply() {
+    local ctid="$1" p="$2" m="$3"
+    pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
+    backup_model_set "$ctid" "$p" "$m" || fail "Could not edit config.yaml (old copy: config.yaml.bak)."
+    [[ "$(backup_model_get "$ctid")" == "${m} (${p})" ]] || fail "config.yaml did not take the change (old copy: config.yaml.bak)."
+}
+
+# Returns 0 when key $1 gets a reply from model $2, 2 when OpenRouter is unreachable.
+openrouter_check() {
+    local out code msg
+    info "Testing the key with ${2} (one tiny paid request)..."
+    out=$(curl -s --max-time 60 -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
+        -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
+        -d "{\"model\":\"${2}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: ok\"}],\"max_tokens\":10}" \
+        2>/dev/null || true)
+    code="${out##*$'\n'}"
+    msg=$(jq -r '.error.message // empty' <<<"${out%$'\n'*}" 2>/dev/null || true)
+    case "$code" in
+        200)     ok "OpenRouter key works." ;;
+        401|403) warn "OpenRouter rejected that key. Copy it again from openrouter.ai > Keys."; return 1 ;;
+        402)     warn "No credits: add at openrouter.ai > Settings > Credits or raise key limit"; return 1 ;;
+        404)     warn "OpenRouter has no model ${2}. Check the ID at openrouter.ai/models."; return 1 ;;
+        000|"")  warn "Could not reach openrouter.ai from this host."; return 2 ;;
+        *)       warn "OpenRouter test failed (HTTP ${code})${msg:+: ${msg}}"; return 1 ;;
+    esac
+}
+
+fallback_menu() {
+    local ctid="$EXISTING_CTID" cur key c rc p label var where m e list newkey opts=()
+    while true; do
+        banner "Fallback model"
+        cur="$(backup_model_get "$ctid")"
+        if [[ -n "$cur" ]]; then ok "Fallback: ${cur}"; else info "No fallback model. If the main model fails, the reply fails."; fi
+        echo ""
+        echo "  When the main model fails during a reply, Hermes retries it on the"
+        echo "  fallback, which costs nothing until then. Choose a provider, then"
+        echo "  its model. A provider without a saved key asks for one."
+        opts=()
+        for e in "${FB_PROVIDERS[@]}"; do
+            IFS='|' read -r p label var where <<<"$e"
+            if [[ -n "$(fb_key_get "$ctid" "$var")" ]]; then opts+=("${label}|saved key"); else opts+=("${label}|needs key"); fi
+        done
+        menu "${opts[@]}" "Remove" "Back"
+        case "$CHOICE" in
+            Back) menu_leave ;;  # setup-hermes.sh shows Models again
+            Remove)
+                [[ -z "$cur" ]] && { info "No fallback model set. Nothing to do."; menu_pause; continue; }
+                read -rp "  Remove the fallback model? [y/N]: " c </dev/tty || c="n"
+                [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; menu_pause; continue; }
+                backup_model_clear "$ctid" || fail "Could not edit config.yaml."
+                pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
+                ok "Fallback model removed. Its API key stays saved in Hermes."
+                menu_pause; continue ;;
+        esac
+        for e in "${FB_PROVIDERS[@]}"; do IFS='|' read -r p label var where <<<"$e"; [[ "$label" == "$CHOICE" ]] && break; done
+        [[ "$label" == "$CHOICE" ]] || continue
+
+        key="$(fb_key_get "$ctid" "$var")"; newkey=0; rc=0
+        if [[ -n "$key" ]]; then
+            info "Reading ${label} models..."
+            list=$(fb_list_models "$p" "$key") || rc=$?
+            if (( rc == 1 )); then warn "${label} rejected the saved key. Paste a new one."; key=""; fi
+        fi
+        if [[ -z "$key" ]]; then
+            echo "  Get a key: ${where}"
+            read -rsp "  Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
+            key="${key//[[:space:]]/}"
+            [[ -n "$key" ]] || { warn "No API key entered. Nothing changed."; menu_pause; continue; }
+            newkey=1; rc=0
+            info "Checking the key with ${label}..."
+            list=$(fb_list_models "$p" "$key") || rc=$?
+            (( rc == 1 )) && { warn "${label} rejected that key. Copy it again. Nothing changed."; menu_pause; continue; }
+        fi
+        (( rc == 2 )) && warn "Could not reach ${label} to list models; showing recommended."
+
+        pick_fallback_model "$p" "$list" "$cur" || continue
+        m="$FB_MODEL"
+        if [[ "$p" == openrouter ]]; then
+            rc=0; openrouter_check "$key" "$m" || rc=$?
+            (( rc == 1 )) && { info "Nothing changed."; menu_pause; continue; }
+            (( rc == 2 )) && warn "Saving it anyway; Hermes tests it on its first fallback."
+        fi
+        if (( ! newkey )) && [[ "$cur" == "${m} (${p})" ]]; then
+            ok "Fallback already ${m}. Nothing to change."; menu_pause; continue
+        fi
+        if (( newkey )); then fb_key_save "$ctid" "$var" "$key" || fail "Could not save the key."; ok "Key saved."; fi
+        [[ "$cur" == "${m} (${p})" ]] || fallback_apply "$ctid" "$p" "$m"
+        info "Restarting Hermes..."
+        pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
+        [[ "$(pct exec "$ctid" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null || true)" == Up* ]] \
+            || fail "Hermes did not come back up. Choose Logs (old config: config.yaml.bak)"
+        ok "Fallback: ${m} via ${label} when the main model fails"
+        [[ "$p" == openrouter ]] && echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
+        menu_pause
+    done
+}
+
 # --- Main --------------------------------------------------------------------
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Models > Local."
 case "${1:-}" in
@@ -1370,5 +1553,6 @@ case "${1:-}" in
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
     summary) ensure_host_deps; llm_summary ;;
+    fallback) ensure_host_deps; fallback_menu ;;
     *)      local_model_menu ;;
 esac

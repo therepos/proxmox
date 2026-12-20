@@ -55,8 +55,8 @@ Hermes Agent
    Opening Google installs the Google tools only when they are missing. Its Status lists the commands, skills
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
-   and a fallback model Hermes switches to when the main one fails. Fallback lists each provider with a saved key, plus
-   OpenRouter; choosing one lists its models, and Other model takes any model ID. Main shows Local while the local model is
+   and a fallback model Hermes switches to when the main one fails. Fallback lists Anthropic, OpenAI, Google and
+   OpenRouter; one without a key asks for it here, then you pick a model by number from the provider's own list. Main shows Local while the local model is
    the main one; Local shows the running model and how many are downloaded. Local lists every downloaded model
    with its size: choosing one switches to it. Remove models deletes the ones turned on, with their vision file
    and saved settings; the running model is not listed. Repair llama.cpp runs the server's installer again in
