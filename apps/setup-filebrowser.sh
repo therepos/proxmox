@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-filebrowser.sh?$(date +%s))
-# Name: File Browser
+# Name: Filebrowser
 # Purpose: Installs FileBrowser.
 # =============================================================================
 SCRIPT_VERSION="2026.12.20.2"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-pve.sh?$(date +%s))
-# Name: Proxmox Host
+# Name: Proxmox
 # Purpose: Installs Proxmox host features.
 # =============================================================================
 # Usage:

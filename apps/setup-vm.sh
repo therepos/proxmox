@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-vm.sh?$(date +%s))
-# Name: VM Setup
+# Name: VM
 # Purpose: Installs Ubuntu VM (with Nvidia GPU Passthrough).
 # =============================================================================
 # Usage (auto-detects side; run on host first, then inside the VM):
