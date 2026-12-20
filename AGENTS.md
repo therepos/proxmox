@@ -440,19 +440,24 @@ it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays 
 with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
-Models > Main (`hermes-llm.sh main`) lists Local, when a GPU VM has a local model, and the Fallback providers (`saved key` or
-`needs key`, the same key and model pickers): Local makes the local model main (`LLM_MAIN=1`), a provider sets `model.provider`
-and `model.default` and drops `model.context_length`. Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
+Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
+`<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Local makes the local model main
+(`LLM_MAIN=1`). A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
+`Set as main|fallback` (`Main now` when already so; uses the Model row), `Model` (`pick_fallback_model`, kept per role and
+provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
+reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
+last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
+setup-hermes sets `HERMES_LLM_CACHE` (a temp file, removed on exit): `llm_summary`/`llm_scan` read the GPU VM once per run
+(VM, running model, server state, `downloaded` list) and `state` its Settings line; Local's actions, Thinking and
+`action_local_llm` drop it; Status reads `state fresh`. Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
 sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
 The provider's display name is `MODEL_LABEL`, refreshed on every run.
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
-model that was main before, else another saved key. Models > Fallback (`hermes-llm.sh fallback`) lists Anthropic,
-OpenAI, Google and OpenRouter with `saved key` or `needs key`; one without a key asks for it (with where to get it) and
-saves it once the provider accepts it; then a paged list of that provider's models, read live from its API with the key
-(the recommended ones first), so no model ID is typed.
+model that was main before, else another saved key. A provider's Model list is read live from its API with the
+key (the recommended ones first), paged, so no model ID is typed.
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
 `openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
 adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
