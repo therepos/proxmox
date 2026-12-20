@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.9"
+SCRIPT_VERSION="2026.12.20.10"
 
 set -euo pipefail
 
@@ -1776,7 +1776,7 @@ action_status() {
 status_switches() {
     local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat guard path code url u prefs=()
     busy "Checking switches..."
-    read -r vm think chat <<<"$(run_llm state 2>/dev/null)"
+    read -r vm think chat <<<"$(run_llm state fresh 2>/dev/null)"
     guard="$(run_llm guard 2>/dev/null)"
     busy_done
     case "$guard" in
@@ -1952,4 +1952,7 @@ main_menu() {
     esac
 }
 
+# The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
+HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
+trap 'rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
 while true; do main_menu; done

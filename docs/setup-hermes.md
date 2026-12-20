@@ -13,6 +13,10 @@ Hermes Agent
 │   ├── Main
 │   │   ├── Local
 │   │   └── <each cloud provider>
+│   │       ├── Set as main
+│   │       ├── Model
+│   │       ├── API key
+│   │       └── Remove key
 │   ├── Local
 │   │   ├── <each downloaded model>
 │   │   ├── Download a model
@@ -23,6 +27,12 @@ Hermes Agent
 │   │       ├── Repair
 │   │       └── Update
 │   └── Fallback
+│       ├── <each cloud provider>
+│       │   ├── Set as fallback
+│       │   ├── Model
+│       │   ├── API key
+│       │   └── Remove key
+│       └── Remove
 ├── Telegram
 │   └── Connect
 ├── Google
@@ -60,11 +70,14 @@ Hermes Agent
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
    and a fallback model Hermes switches to when the main one fails.
-   - Main lists Local (when installed) and Anthropic, OpenAI, Google and OpenRouter; choosing one makes it the
-     main model. Switching or repairing the local model leaves a cloud main model as it is; a first local
-     install asks.
-   - Fallback lists the same providers. A provider without a key asks for it, then you pick a model by number
-     from the provider's own list.
+   - Main lists Local (when installed) and Anthropic, OpenAI, Google and OpenRouter, with `[on]` beside the one
+     in use and the end of each saved key. Choosing Local makes it the main model. Switching or repairing the
+     local model leaves a cloud main model as it is; a first local install asks.
+   - A provider opens its own screen: Set as main uses the model shown, Model picks one from the provider's
+     own list, API key replaces the key after the provider accepts it, and Remove key shows only while
+     neither main nor fallback uses it.
+   - Fallback lists the same providers and opens the same screen, with Set as fallback.
+   - The GPU VM is checked once per run; switching, downloading or removing a model checks it again.
    - The Models screen shows Main as Local while the local model is the main one, and Local as the running
      model and how many are downloaded.
    - Local lists every downloaded model with its size: choosing one switches to it. Remove models deletes the
