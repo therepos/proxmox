@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -451,7 +451,7 @@ fi
 # --- Settings ----------------------------------------------------------------
 STACK_URL="https://github.com/therepos/immich-mod/raw/main/docker-compose.yml"
 DOCKER_SETUP_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh"
-BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
+BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-recovery.sh"
 DEF_DATA="${IMMICH_DATA_DIR:-/mnt/sec/apps/immich}"
 DEF_PHOTOS="/mnt/sec/media/photos"
 DEF_PORT=3402
@@ -649,7 +649,7 @@ wait_web() {
     ok "Immich started at $(web_url)"
 }
 
-# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, 20-22 Back, Esc and 0, else failed.
+# setup-recovery.sh restore <app>: 0 restored, 3 no backup for that app, 20-22 Back, Esc and 0, else failed.
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
@@ -888,7 +888,7 @@ action_install() {
                     case "$rc" in
                         0) ok "Immich's data restored to ${DATA_DIR}"; restored=1; break ;;
                         3) info "No Immich backup found. Starting fresh."; break ;;
-                        *) menu_sub "$rc" || fail "Restore failed. Restore immich in setup-backup, then Install." ;;
+                        *) menu_sub "$rc" || fail "Restore failed. Restore immich in setup-recovery, then Install." ;;
                     esac ;;
             esac
         done
@@ -1063,7 +1063,7 @@ action_guide() {
     echo "  Watch it    $(status_url)"
     echo "  Test        Search for a word like beach once the first scan is done."
     echo ""
-    echo "  Data        ${DATA_DIR} (included in setup-backup.sh's backup"
+    echo "  Data        ${DATA_DIR} (in your app backups"
     echo "              when it sits under /mnt/sec/apps)."
     echo "  Undo        Run this again and choose Uninstall."
     echo ""

@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -452,7 +452,7 @@ fi
 # --- Settings ----------------------------------------------------------------
 STACK_URL="https://github.com/therepos/firefly/raw/main/docker-compose.yml"
 DOCKER_SETUP_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh"
-BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
+BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-recovery.sh"
 DEF_DATA="${FIREFLY_DATA_DIR:-/mnt/sec/apps/firefly}"
 DEF_STATEMENTS="/mnt/sec/media/shared/@apphub/firefly/statements"
 DEF_PORT=3033
@@ -666,7 +666,7 @@ wait_account() {
     info "No account yet. The import connects by itself once you register."
 }
 
-# setup-backup.sh restore <app>: 0 restored, 3 no backup for that app, 20-22 Back, Esc and 0, else failed.
+# setup-recovery.sh restore <app>: 0 restored, 3 no backup for that app, 20-22 Back, Esc and 0, else failed.
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
@@ -750,7 +750,7 @@ action_install() {
                     case "$rc" in
                         0) ok "Firefly's data restored to ${DATA_DIR}"; break ;;
                         3) info "No Firefly backup found. Starting fresh."; break ;;
-                        *) menu_sub "$rc" || fail "Restore failed. Restore firefly in setup-backup, then Install." ;;
+                        *) menu_sub "$rc" || fail "Restore failed. Restore firefly in setup-recovery, then Install." ;;
                     esac ;;
             esac
         done
@@ -855,7 +855,7 @@ action_guide() {
     echo "  Review      Lines it can't place get the tag needs-review in Firefly."
     echo "  Telegram    A message after each import: Settings > Telegram."
     echo ""
-    echo "  Data        ${DATA_DIR} (included in setup-backup.sh's backup"
+    echo "  Data        ${DATA_DIR} (in your app backups"
     echo "              when it sits under /mnt/sec/apps). Its secrets folder holds the"
     echo "              keys to the database: without it the data can't be opened."
     echo "  Undo        Run this again and choose Uninstall."

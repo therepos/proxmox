@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -796,7 +796,7 @@ action_guide() {
     echo "  Pages       $(pages_url)/<user>/<project>"
     has_domain || echo "  Own domain  Choose Settings, then Domain (needs a Cloudflare Tunnel)."
     echo ""
-    echo "  Data        ${DATA_DIR} (included in setup-backup.sh's backup"
+    echo "  Data        ${DATA_DIR} (in your app backups"
     echo "              when it sits under /mnt/sec/apps)"
     echo "  Undo        Run this again and choose Uninstall."
     echo ""

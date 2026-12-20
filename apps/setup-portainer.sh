@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -929,12 +929,12 @@ drop_old_backup(){
 }
 
 # --- Flows -------------------------------------------------------------------
-# App data comes from setup-backup.sh (separate tool): "restore <app>" exits 0 when
+# App data comes from setup-recovery.sh (separate tool): "restore <app>" exits 0 when
 # restored, 3 when it has no backup for that app, 20-22 for Back, Esc and 0, anything else on failure.
-BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-backup.sh"
+BACKUP_TOOL_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-recovery.sh"
 BACKUP_TOOL=""
 
-backup_restore(){ # backup_restore <app> -> setup-backup's exit code (2: tool not downloaded)
+backup_restore(){ # backup_restore <app> -> setup-recovery's exit code (2: tool not downloaded)
   if [[ -z "$BACKUP_TOOL" ]]; then
     BACKUP_TOOL="$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null)" || BACKUP_TOOL=""
     [[ -n "$BACKUP_TOOL" ]] || return 2
@@ -945,7 +945,7 @@ backup_restore(){ # backup_restore <app> -> setup-backup's exit code (2: tool no
 
 restore_app_data(){ # restore_app_data <stack...>
   local app rc restored=0 fresh=0 from
-  from="$(cat /var/lib/setup-backup/restore-from 2>/dev/null || true)"   # where Portainer's own data came from
+  from="$(cat /var/lib/setup-recovery/restore-from 2>/dev/null || true)"   # where Portainer's own data came from
   for app in "$@"; do
     rc=0; RESTORE_FROM="$from" backup_restore "$app" || rc=$?
     case "$rc" in
@@ -959,15 +959,15 @@ restore_app_data(){ # restore_app_data <stack...>
   return 0
 }
 
-flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup-backup
+flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup-recovery
   local rc=0 names=()
-  rm -f /var/lib/setup-backup/restore-from
+  rm -f /var/lib/setup-recovery/restore-from
   backup_restore portainer || rc=$?
   case "$rc" in
     0) ok "Portainer's data restored to $DATA_DIR" ;;
     20|21|22) menu_sub "$rc"; return 1 ;;
     3) warn "No Portainer backup found"; return 1 ;;
-    *) warn "Restore failed; restore portainer in setup-backup, then Install"; return 1 ;;
+    *) warn "Restore failed; restore portainer in setup-recovery, then Install"; return 1 ;;
   esac
   start_portainer
   info "Log in with your Portainer account from the backup"

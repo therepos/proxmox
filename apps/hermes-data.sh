@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run by setup-hermes.sh, menu option "Backups" (also Install and Reinstall). Not run directly.
 # Name: Hermes Data
-# Purpose: Hermes data in a host folder for setup-backup: move, keep and permissions
+# Purpose: Hermes data in a host folder for setup-recovery: move, keep and permissions
 # =============================================================================
 # Usage:
 #   hermes-data.sh                     Backups menu
@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -390,10 +390,10 @@ autofix_run() { sh -c "$(_autofix_sh)" >/dev/null 2>&1 || true; }
 
 # --- Config ------------------------------------------------------------------
 DATA_DIR="/opt/hermes"
-# Same path on the host and in the LXC, so setup-backup links Hermes' container to this app folder.
+# Same path on the host and in the LXC, so setup-recovery links Hermes' container to this app folder.
 HOST_DATA="${HERMES_HOST_DATA:-${APPS_DIR:-/mnt/sec/apps}/hermes}"
 HOST_DATA="${HOST_DATA%/}"
-# Re-downloadable folders: a CACHEDIR.TAG makes setup-backup (restic --exclude-caches) skip them.
+# Re-downloadable folders: a CACHEDIR.TAG makes setup-recovery (restic --exclude-caches) skip them.
 CACHE_DIRS="cache .cache home/.cache .npm home/.npm lsp logs"
 EXISTING_CTID="${HERMES_CTID:-}"
 
@@ -467,7 +467,7 @@ write_tags() {
         [[ -d "$HOST_DATA/$d" && ! -L "$HOST_DATA/$d" ]] || continue
         [[ "$(head -c 43 "$t" 2>/dev/null)" == 'Signature: 8a477f597d28d172789f06886806bc55' ]] && continue
         printf '%s\n%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
-            '# Cache folder: setup-backup skips it.' > "$t"
+            '# Cache folder: setup-recovery skips it.' > "$t"
         chown "$u:$g" "$t"; chmod 600 "$t"
     done
 }
@@ -582,7 +582,7 @@ data_move() {
         if [[ "$(pct exec "$id" -- docker inspect -f '{{.State.Running}}' hermes 2>/dev/null)" == true ]] \
             && pct exec "$id" -- docker exec -u "$uid" hermes sh -c 'f=/opt/data/.move-test; touch $f && rm -f $f' 2>/dev/null; then
             fix_perms "$hu" quiet || true
-            ok "Hermes data moved to ${HOST_DATA}; setup-backup can back it up."
+            ok "Hermes data moved to ${HOST_DATA}; setup-recovery can back it up."
             [[ "${1:-}" == noask ]] && return 0
             info "Old copy kept in CT ${id}: ${old}"
             echo "       Delete it once all is well: Backups > Delete old copy"
@@ -644,7 +644,7 @@ detect() {
     else
         info "${HOST_DATA} has files but no Hermes settings."
     fi
-    # Dot name: setup-backup skips it, so it does not stay in every backup.
+    # Dot name: setup-recovery skips it, so it does not stay in every backup.
     aside="${HOST_DATA%/*}/.${HOST_DATA##*/}-old-$(date +%Y%m%d-%H%M)"
     mv "$HOST_DATA" "$aside" || fail "Could not move ${HOST_DATA} aside."
     ok "Old data moved to ${aside}; delete it yourself when sure."
@@ -666,8 +666,8 @@ backups_menu() {
         banner "Backups"
         host=0
         on_host "$id" && host=1
-        if (( host )); then ok "Data in ${HOST_DATA}, backed up by setup-backup"
-        else warn "Data on the container's disk, out of setup-backup's reach"; fi
+        if (( host )); then ok "Data in ${HOST_DATA}, backed up by setup-recovery"
+        else warn "Data on the container's disk, out of setup-recovery's reach"; fi
         opts=()
         if (( host )); then opts+=("Fix permissions"); else opts+=("Move data to host"); fi
         [[ -z "$(old_copies "$id")" ]] || opts+=("Delete old copy")
