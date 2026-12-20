@@ -30,7 +30,7 @@ Immich
    It shows the photo folder, data folder, port and GPU use with one `Use these? [Y/n]`. With no data yet it
    asks Start fresh or Restore from backup, then for your email and a password (Enter makes one and saves
    it). It makes that account as the owner, adds the photo folder as a read-only library and starts the first
-   scan. Enter at the email skips the account: register in the browser instead.
+   scan, so nothing is left to register in the browser.
 3. **GPU sharing:** a day's new photos and every search are analysed on the CPU. From 50 photos in a row
    (a first scan, a phone's whole camera roll) the batch runs on the GPU: the local model is paused, and
    started again two minutes after the last photo. Without a local model the GPU is used directly; without

@@ -827,17 +827,18 @@ action_install() {
 
     if ! has_db && have_tty; then
         echo ""
-        info "The first account is the owner. Enter skips: register in the browser."
-        read -rp "  Your email: " email </dev/tty || email=""
-        if [[ -n "$email" ]]; then
-            [[ "$email" == *@*.* && "$email" != *" "* ]] || fail "That is not an email address."
-            read -rsp "  Password (Enter makes one): " pass </dev/tty || pass=""
-            echo ""
-            if [[ -z "$pass" ]]; then
-                pass="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)"
-                [[ ${#pass} -eq 16 ]] || fail "Could not generate the password."
-                made=1
-            fi
+        info "Immich signs in with an email. This makes your owner account."
+        while true; do
+            read -rp "  Your email: " email </dev/tty || fail "No email given."
+            [[ "$email" == *@*.* && "$email" != *" "* ]] && break
+            warn "That is not an email address."
+        done
+        read -rsp "  Password (Enter makes one): " pass </dev/tty || pass=""
+        echo ""
+        if [[ -z "$pass" ]]; then
+            pass="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)"
+            [[ ${#pass} -eq 16 ]] || fail "Could not generate the password."
+            made=1
         fi
     fi
 
