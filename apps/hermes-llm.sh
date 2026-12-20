@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.11"
+SCRIPT_VERSION="2026.12.20.12"
 
 set -euo pipefail
 
@@ -935,8 +935,8 @@ local_model_menu() {
         opts=(); spare=0
         while IFS='|' read -r name mlabel state gb; do
             [[ -n "$name" ]] || continue
-            if [[ "$state" == running ]]; then opts+=("${mlabel}|running  $(printf '%4s' "$gb") GB")
-            else opts+=("${mlabel}|         $(printf '%4s' "$gb") GB"); spare=1; fi
+            if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB")
+            else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); spare=1; fi
         done <<<"$S_LIST"
         if (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
         else warn "Stopped: ${S_LABEL} in VM ${id}. Server llama.cpp > Repair starts it."; fi
@@ -950,7 +950,7 @@ local_model_menu() {
             Back)               menu_leave ;;  # setup-hermes.sh shows Models again
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$S_LIST"
-                if [[ "$state" == running ]]; then info "Already running ${mlabel}."; continue; fi
+                if [[ "$state" == running ]]; then info "${mlabel} is already on"; continue; fi
                 llm_switch_to "$id" "switch ${name}" "$mlabel" || true; llm_cache_drop ;;
         esac
     done
