@@ -10,10 +10,11 @@
 #   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /load when Telegram is connected;
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
+#   hermes-llm.sh summary        "<running model>\t<models downloaded>", or nothing
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -906,16 +907,92 @@ local_model_menu() {
     if (( rc )) || ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         action_local_llm; return
     fi
+    local list name mlabel state gb spare opts=()
     while true; do
         banner "Models > Local"
+        busy "Checking VM ${id}..."
         label="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${MODEL_LABEL:-$MODEL_ALIAS}"' || true)"
-        if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} in VM ${id}"
-        else warn "Stopped: ${label} in VM ${id}. Repair starts it."; fi
-        menu "Switch model" "Repair" "Back"
+        list="$(llm_vm_cmd "$id" downloaded || true)"
+        opts=(); spare=0
+        while IFS='|' read -r name mlabel state gb; do
+            [[ -n "$name" ]] || continue
+            if [[ "$state" == running ]]; then opts+=("${mlabel}|running  $(printf '%4s' "$gb") GB")
+            else opts+=("${mlabel}|         $(printf '%4s' "$gb") GB"); spare=1; fi
+        done <<<"$list"
+        busy_done
+        if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} on llama.cpp in VM ${id}"
+        else warn "Stopped: ${label} in VM ${id}. Repair llama.cpp starts it."; fi
+        opts+=("Download a model")
+        (( spare )) && opts+=("Remove models")
+        menu "${opts[@]}" "Repair llama.cpp" "Back"
         case "$CHOICE" in
-            "Switch model") llm_switch "$id" ;;
-            Repair)         llm_repair "$id" ;;
-            Back)           menu_leave ;;  # setup-hermes.sh shows Models again
+            "Download a model") llm_download "$id" || true ;;
+            "Remove models")    llm_remove "$id" "$list" ;;
+            "Repair llama.cpp") llm_repair "$id" ;;
+            Back)               menu_leave ;;  # setup-hermes.sh shows Models again
+            *)
+                while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
+                if [[ "$state" == running ]]; then info "Already running ${mlabel}."; continue; fi
+                llm_switch_to "$id" "switch ${name}" "$mlabel" || true ;;
+        esac
+    done
+}
+
+# hermes-llm.sh summary: the running local model and how many are downloaded, for the Models screen.
+llm_summary() {
+    local id label n
+    while read -r id; do
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' || continue
+        qm status "$id" 2>/dev/null | grep -q running && vm_agent_up "$id" || continue
+        label="$(vm_exec "$id" bash -c '[ -f /etc/llama/env ] || exit 1; . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}"')" || continue
+        n="$(llm_vm_cmd "$id" downloaded 2>/dev/null | grep -c '|' || true)"
+        printf '%s\t%s\n' "$label" "$n"
+        return 0
+    done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
+}
+
+# Remove models: a checklist of the downloaded models that are not running; files go after a [y/N].
+llm_remove() {
+    local id="$1" list="$2" name mlabel state gb o on=0 total=0 c opts=() keep=()
+    local -A sel=()
+    while true; do
+        menu_back; banner "Models > Local > Remove models"
+        opts=(); on=0; total=0
+        while IFS='|' read -r name mlabel state gb; do
+            [[ -n "$name" && "$state" != running ]] || continue
+            if (( ${sel[$mlabel]:-0} )); then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB"); on=$((on + 1)); total=$((total + gb))
+            else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); fi
+        done <<<"$list"
+        if (( on )); then info "${on} on, ${total} GB. Enter removes them"
+        else info "Space or a key turns a model on or off. Enter is done"; fi
+        MENU_DEFAULT=Done; MENU_MULTI=1
+        menu "${opts[@]}" "All on" "All off" "Done" "Back"
+        case "$CHOICE" in
+            Back)      return 0 ;;
+            "All on")  for o in "${opts[@]}"; do sel[${o%%|*}]=1; done ;;
+            "All off") sel=() ;;
+            "__RANGE__")  # Shift+arrows: all on, or all off when all were on
+                c=0
+                for o in "${MENU_RANGE[@]}"; do case "$o" in "All on"|"All off"|Done|Back) ;; *) (( ${sel[$o]:-0} )) || c=1 ;; esac; done
+                for o in "${MENU_RANGE[@]}"; do case "$o" in "All on"|"All off"|Done|Back) ;; *) sel[$o]=$c ;; esac; done ;;
+            Done)
+                (( on )) || continue
+                o="models"; (( on == 1 )) && o="model"
+                read -rp "  Delete ${on} ${o}, ${total} GB? [y/N]: " c </dev/tty || c="n"
+                [[ "$c" =~ ^[Yy] ]] || { info "Nothing removed."; menu_pause; return 0; }
+                keep=()
+                while IFS='|' read -r name mlabel state gb; do
+                    [[ -n "$name" && "$state" != running ]] && (( ${sel[$mlabel]:-0} )) || continue
+                    busy "Removing ${mlabel}..."
+                    if ! llm_vm_cmd "$id" remove "$name" >/dev/null; then
+                        busy_done; warn "Could not remove ${mlabel} in VM ${id}"; keep+=("$mlabel")
+                    fi
+                done <<<"$list"
+                busy_done
+                if (( ${#keep[@]} == 0 )); then ok "${on} ${o} removed, ${total} GB freed"
+                elif (( ${#keep[@]} < on )); then ok "$(( on - ${#keep[@]} )) of ${on} models removed"; fi
+                menu_pause; return 0 ;;
+            *) if (( ${sel[$CHOICE]:-0} )); then sel[$CHOICE]=0; else sel[$CHOICE]=1; fi ;;
         esac
     done
 }
@@ -1099,14 +1176,17 @@ llm_repair() {
     llm_point_hermes
 }
 
-# Switch model: built-in models or any Hugging Face GGUF that fits; setup-llama.sh does the work in the VM.
-llm_switch() {
-    local id="$1" list name label state opts=() args="" repo out rc=0 vram ram file gb rec fb c
-    banner "Models > Local > Switch model"
+# Download a model: built-in models not on disk yet, or any Hugging Face GGUF that fits; then switches to it.
+llm_download() {
+    local id="$1" list name label state opts=() args="" repo out rc=0 vram ram file gb rec
+    banner "Models > Local > Download a model"
+    busy "Checking VM ${id}..."
     list="$(llm_vm_cmd "$id" presets || true)"
+    busy_done
     while IFS='|' read -r name label state; do
-        [[ -n "$name" ]] && opts+=("${name}|${label}${state:+   ${state}}")
+        [[ -n "$name" && -z "$state" ]] && opts+=("${label}")
     done <<<"$list"
+    info "Built-in models not downloaded yet, or any GGUF from Hugging Face"
     menu "${opts[@]}" "Other model" "Back"
     case "$CHOICE" in
         Back) return 0 ;;
@@ -1140,11 +1220,15 @@ llm_switch() {
             label="${CHOICE%.gguf}"; label="${repo##*/} (${label/-00001-of-[0-9][0-9][0-9][0-9][0-9]/})"
             args="switch ${repo} ${file}" ;;
         *)
-            while IFS='|' read -r name label state; do [[ "$name" == "$CHOICE" ]] && break; done <<<"$list"
-            [[ "$state" == running ]] && { info "Already running ${label}."; return 0; }
-            args="switch ${CHOICE}" ;;
+            while IFS='|' read -r name label state; do [[ "$label" == "$CHOICE" && -z "$state" ]] && break; done <<<"$list"
+            args="switch ${name}" ;;
     esac
+    llm_switch_to "$id" "$args" "$label"
+}
 
+# Asks, then runs setup-llama.sh switch in the VM and points Hermes at the new model.
+llm_switch_to() {
+    local id="$1" args="$2" label="$3" fb c
     echo ""
     info "${label}"
     fb="$(backup_model_get "$EXISTING_CTID")"
@@ -1285,5 +1369,6 @@ case "${1:-}" in
     toggle) ensure_host_deps; llm_toggle "${2:-}" ;;
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
+    summary) ensure_host_deps; llm_summary ;;
     *)      local_model_menu ;;
 esac
