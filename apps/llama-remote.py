@@ -6,7 +6,8 @@
 # Usage:
 #   GET  /health           ok (no key)
 #   GET  /models           [{name, label, state}]: setup-llama.sh presets, state running, downloaded or ""
-#   GET  /status           the switch in progress (busy, step, progress, rc, last) and the loaded model
+#   GET  /status           the switch in progress (busy, step, progress, rc, last) and the loaded model with its
+#                          GPU/RAM split (n_cpu_moe of layers, pinned), speed (tokens_per_sec) and context
 #   GET  /fits?repo=o/n    GGUF files of a Hugging Face repo that fit this VM (setup-llama.sh fits)
 #   POST /switch           {"model": "<name from /models>"}: runs setup-llama.sh switch <name> in the background
 #   POST /switch           {"repo": "o/n", "file": "<file from /fits>"}: adds that model (download, tune), then switches
@@ -148,6 +149,73 @@ def diag():
     return out
 
 
+def _pinned(key):
+    """True when the running model's split is pinned (setup-llama.sh's tuning file: key|n|tok/s|pinned|...)."""
+    try:
+        with open("/etc/llama/tuning", encoding="utf-8") as f:
+            return any(ln.split("|")[0] == key and ln.split("|")[3:4] == ["1"] for ln in f)
+    except OSError:
+        return False
+
+
+_LAYERS = {}
+
+
+def _layers(path):
+    """Number of layers (<arch>.block_count) in a GGUF file's header, or "" when it cannot be read."""
+    import struct
+    if not path:
+        return ""
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return ""
+    if key in _LAYERS:
+        return _LAYERS[key]
+    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    found = ""
+    try:
+        with open(path, "rb") as f:
+            def take(n):
+                b = f.read(n)
+                if len(b) != n:
+                    raise ValueError("short read")
+                return b
+
+            def text():
+                return take(struct.unpack("<Q", take(8))[0]).decode("utf-8", "replace")
+
+            def skip(t):
+                if t == 8:
+                    f.seek(struct.unpack("<Q", take(8))[0], 1)
+                elif t == 9:
+                    et, n = struct.unpack("<IQ", take(12))
+                    if et in size:
+                        f.seek(size[et] * n, 1)
+                    else:
+                        for _ in range(n):
+                            skip(et)
+                elif t in size:
+                    f.seek(size[t], 1)
+                else:
+                    raise ValueError("unknown type")
+
+            if take(4) != b"GGUF":
+                raise ValueError("not GGUF")
+            _ver, _tensors, kvs = struct.unpack("<IQQ", take(20))
+            for _ in range(min(kvs, 100000)):
+                k = text()
+                t = struct.unpack("<I", take(4))[0]
+                if k.endswith(".block_count") and t in (4, 5, 10, 11):
+                    found = str(struct.unpack({4: "<I", 5: "<i", 10: "<Q", 11: "<q"}[t], take(size[t]))[0])
+                    break
+                skip(t)
+    except (OSError, ValueError, struct.error):
+        found = ""
+    _LAYERS[key] = found
+    return found
+
+
 def status():
     e = env()
     try:
@@ -173,7 +241,9 @@ def status():
     return {
         "busy": run, "step": step if run else "", "progress": (pct[-1] + "%") if run and pct else "",
         "rc": None if run else rc, "last": last[7:].strip() if last else "", "server": "running" if up else "stopped",
-        "model": {k.lower(): e.get(k, "") for k in ("MODEL_ALIAS", "MODEL_LABEL", "CTX", "THINKING", "VISION")},
+        "model": {**{k.lower(): e.get(k, "") for k in ("MODEL_ALIAS", "MODEL_LABEL", "CTX", "THINKING", "VISION",
+                                                       "N_CPU_MOE", "TOKENS_PER_SEC")},
+                  "pinned": _pinned(e.get("TUNED_FOR", "")), "layers": _layers(e.get("MODEL_PATH", ""))},
     }
 
 
