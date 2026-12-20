@@ -458,7 +458,7 @@ def _point(cfg, st):
     if not alias:
         raise Fail("The GPU VM didn't say which model it runs.", 1)
     on_local = _dig(cfg, "model", "provider") == "local"
-    _set(cfg, "providers.local.name", label or alias)
+    _set(cfg, "providers.local.name", "Local")  # /model shows "Local (n)"; the model name is the row's model
     _set(cfg, "providers.local.default_model", alias)
     _set(cfg, "providers.local.context_length", ctx)
     _set(cfg, "model_aliases.local.provider", "local")

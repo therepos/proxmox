@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.13"
+SCRIPT_VERSION="2026.12.20.14"
 
 set -euo pipefail
 
@@ -999,16 +999,16 @@ llm_remove() {
     local id="$1" list="$2" name mlabel state gb c n total opts=() pick=() fail=0
     local -A gone=()
     while true; do
-        opts=(); total=0
+        opts=(); total=0; n=0
         while IFS='|' read -r name mlabel state gb; do
-            [[ -n "$name" && "$state" != running && -z "${gone[$name]:-}" ]] || continue
-            opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb))
+            [[ -n "$name" && -z "${gone[$name]:-}" ]] || continue
+            if [[ "$state" == running ]]; then opts+=("${mlabel}|$(printf '%4s' "$gb") GB  running"); continue; fi
+            opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb)); n=$((n + 1))
         done <<<"$list"
-        n=${#opts[@]}
         if (( n == 0 )); then (( ${#gone[@]} == 0 )) || menu_pause; return 0; fi
         banner "Models > Local > Remove models"
         c="models"; (( n == 1 )) && c="model"
-        info "${n} ${c} not in use, ${total} GB"
+        info "${n} ${c} can be removed, ${total} GB"
         (( n > 1 )) && opts+=("Remove all")
         menu "${opts[@]}" "Back"
         pick=()
@@ -1022,6 +1022,7 @@ llm_remove() {
                 done <<<"$list" ;;
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
+                if [[ "$state" == running ]]; then info "${mlabel} is running: switch to another model to remove it"; continue; fi
                 read -rp "  Remove ${mlabel}, ${gb} GB? [y/N]: " c </dev/tty || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { info "Nothing removed."; continue; }
                 pick=("${name}|${mlabel}|${gb}") ;;
@@ -1183,6 +1184,8 @@ llm_tools() {
     else busy "Checking the GPU VM..."; llm_state || rc=$?; busy_done; fi
     if (( rc == 0 && ${#only[@]} == 0 )); then vm="$LLM_VM"; fi
     if [[ "${1:-}" == later ]]; then n=1; [[ -z "$vm" ]] || n=2; fi
+    # /model lists the local server as "Local (n)"; older installs named it after the model.
+    cfg_has_provider "$EXISTING_CTID" local && { hx "$EXISTING_CTID" config set providers.local.name Local >/dev/null 2>&1 || true; }
     flag="$(mktemp)"
     steps "$n" "$STEPS_LOG"
     if ! CHAT_FLAG="$flag" step "Adding ${what/U/u}" llm_chat_tools "${only[@]}"; then
@@ -1363,7 +1366,7 @@ llm_point_hermes() {
     busy "Pointing Hermes at the local model..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
     # A named provider shows by name in /model instead of "Custom endpoint".
-    hx "$ctid" config set "providers.${pid}.name" "$pname" >/dev/null 2>&1
+    hx "$ctid" config set "providers.${pid}.name" Local >/dev/null 2>&1
     hx "$ctid" config set "providers.${pid}.base_url" "$base" >/dev/null 2>&1
     hx "$ctid" config set "providers.${pid}.key_env" LLAMA_API_KEY >/dev/null 2>&1
     hx "$ctid" config set "providers.${pid}.default_model" "$model" >/dev/null 2>&1
@@ -1383,7 +1386,7 @@ llm_point_hermes() {
     if ! cfg_has_provider "$ctid" "$pid"; then
         pct exec "$ctid" -- bash -c "grep -q '^providers:' ${DATA_DIR}/data/config.yaml 2>/dev/null \
             || printf '\nproviders:\n  %s:\n    name: \"%s\"\n    base_url: %s\n    key_env: LLAMA_API_KEY\n    default_model: %s\n    context_length: %s\n' \
-                '${pid}' '${pname}' '${base}' '${model}' '${ctx:-65536}' >> ${DATA_DIR}/data/config.yaml"
+                '${pid}' 'Local' '${base}' '${model}' '${ctx:-65536}' >> ${DATA_DIR}/data/config.yaml"
         cfg_has_provider "$ctid" "$pid" \
             || fail "Could not add the ${pname} provider to Hermes. See Logs, then retry."
     fi
