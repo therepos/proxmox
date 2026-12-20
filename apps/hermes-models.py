@@ -741,8 +741,8 @@ GUARD_PY = '''"""uncensored-guard: an uncensored model may only do research, how
 
 Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
 A model with its refusals removed obeys instructions planted in pages and files far more often. While such a
-model answers a session, a tool call runs only when it searches or reads the web, or reads a file in the drop
-folder. Everything else is blocked before it runs (pre_tool_call), also any tool this list does not name. The
+model answers a session, a tool call runs only when it searches or reads the web, looks at an image from the web
+or sent in chat (vision_analyze), or reads a file in the drop folder. Everything else is blocked before it runs (pre_tool_call), also any tool this list does not name. The
 model is known from the session's last request (pre_api_request); for the local provider the GPU VM is asked
 which model it has loaded, since a session can keep an older model name after a switch.
 Once its hooks are in place it writes its own checksum to state/uncensored_guard, which `hermes-models guard`
@@ -763,13 +763,15 @@ logger = logging.getLogger(__name__)
 UNCENSORED = re.compile(__UNCENSORED__, re.I)
 DROP = "__DROP__"  # the only folder an uncensored model reads
 BLOCKED = ("Blocked: an uncensored model is for research only. It can search the web (web_search), read web "
-           "pages (web_extract) and read files in __DROP__ (read_file, search_files; give the full path). It "
+           "pages (web_extract), look at web images and images sent in chat (vision_analyze) and read files in "
+           "__DROP__ (read_file, search_files; give the full path). It "
            "cannot use the terminal, browser, mail, calendar, skills, memory, past chats or any other file, and "
            "cannot change, send or save anything. Answer from what you can read; for the rest the owner "
            "changes model with /local or /model.")
 # Tools that change nothing and read nothing of the owner's.
 ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "web_search", "web_extract")
 PATH_TOOLS = ("read_file", "search_files")  # only inside DROP
+IMAGE_TOOLS = ("vision_analyze",)  # web or data: images, or local ones in DROP or the chat image cache
 _SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request
 _LOADED = {"at": 0.0, "alias": ""}
 
@@ -837,12 +839,35 @@ def _in_drop(path):
     return real == DROP or real.startswith(DROP + "/")
 
 
+def _in_dir(path, top):
+    real = os.path.realpath(path)
+    return real == top or real.startswith(top + "/")
+
+
+def _chat_image(src):
+    """True for an image the model may look at: on the web, inline (data:), or a picture sent in chat or in DROP."""
+    if not isinstance(src, str):
+        return False
+    s = src.strip()
+    if s.lower().startswith(("http://", "https://", "data:")):
+        return True
+    if s.lower().startswith("file://"):
+        s = s[len("file://"):]
+    if not s.startswith("/"):
+        return False
+    home = os.path.realpath(os.environ.get("HERMES_HOME") or "/opt/data")
+    tops = [os.path.join(home, "cache", "images"), os.path.join(home, "image_cache")]
+    return _in_drop(s) or any(_in_dir(s, t) for t in tops)
+
+
 def _reads_only(tool_name, args):
     args = args if isinstance(args, dict) else {}
     if tool_name in ALLOWED_TOOLS:
         return True
     if tool_name in PATH_TOOLS:
         return _in_drop(args.get("path"))
+    if tool_name in IMAGE_TOOLS:
+        return _chat_image(args.get("image_url"))
     return False
 
 
