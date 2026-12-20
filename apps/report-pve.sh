@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -123,6 +123,17 @@ _await() {
         ticks=$(( ticks + 1 ))
     done
     wait "$pid"
+}
+
+# Several sections ask Proxmox for the same lists and configs, and each call takes up to a second:
+# _pve_memo keeps the first answer for the run. Status calls stay live (a guest can stop meanwhile).
+_pve_memo() {
+    local f="${_WORKDIR:-}/memo.${*//[^A-Za-z0-9]/_}"
+    [[ -n "${_WORKDIR:-}" ]] || { command "$@"; return; }
+    local rc=0
+    if [[ ! -f "$f.rc" ]]; then command "$@" >"$f" 2>"$f.err" || rc=$?; echo "$rc" >"$f.rc"; fi
+    cat "$f"; cat "$f.err" >&2
+    return "$(cat "$f.rc")"
 }
 
 # Write a section banner into the report, then run a command/function and append
@@ -319,7 +330,7 @@ _fw() { # firewall summary for guest $1 with NIC line $2
 _guest_line() { # type id
     local t="$1" id="$2" cfg name state cores mem disk net0 ip mode extra=() kids=() fw sn d
     if [[ "$t" == CT ]]; then
-        cfg=$(pct config "$id" 2>/dev/null) || return 0
+        cfg=$(_pve_memo pct config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^hostname: //p' <<<"$cfg")
         state=$(pct status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(_kv "$(sed -n 's/^rootfs: //p' <<<"$cfg")" size)
@@ -333,7 +344,7 @@ _guest_line() { # type id
             [[ -n "$d" ]] && kids+=("docker: $d  $img  $st")
         done < <(_ct_docker "$id")
     else
-        cfg=$(qm config "$id" 2>/dev/null) || return 0
+        cfg=$(_pve_memo qm config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^name: //p' <<<"$cfg")
         state=$(qm status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(awk -F': ' '/^(scsi|virtio|sata|ide)[0-9]+: / && $2 !~ /media=cdrom|cloudinit/ { print $2; exit }' <<<"$cfg")
@@ -370,10 +381,10 @@ sec_map() {
     fi
     echo "$(hostname)  host ${cidr:-?}  gw ${gw:-?}  ${ver:-}"
     echo "│   datacenter firewall: $cfw"
-    for id in $( { pct list 2>/dev/null | awk 'NR>1 {print $1 " CT"}'; qm list 2>/dev/null | awk 'NR>1 {print $1 " VM"}'; } | sort -n | tr ' ' ':'); do
+    for id in $( { _pve_memo pct list 2>/dev/null | awk 'NR>1 {print $1 " CT"}'; _pve_memo qm list 2>/dev/null | awk 'NR>1 {print $1 " VM"}'; } | sort -n | tr ' ' ':'); do
         _guest_line "${id#*:}" "${id%%:*}"
     done
-    pvesm status 2>/dev/null | awk 'NR>1 {
+    _pve_memo pvesm status 2>/dev/null | awk 'NR>1 {
         u = $5 / 1048576; t = $4 / 1048576
         rows[++n] = sprintf("storage %-12s %-8s %s  %.0fG/%.0fG (%s)", $1, $2, $3, u, t, $7) }
         END { for (i = 1; i <= n; i++) print (i == n ? "└── " : "├── ") rows[i] }'
@@ -389,8 +400,8 @@ sec_summary() {
     # Query the guest lists once each: on a busy node `qm list` is not free.
     pvever=$(pveversion 2>/dev/null | head -1 || true)
     up=$(uptime -p 2>/dev/null || uptime || true)
-    vms=$(qm list 2>/dev/null | awk 'NR>1' || true)
-    cts=$(pct list 2>/dev/null | awk 'NR>1' || true)
+    vms=$(_pve_memo qm list 2>/dev/null | awk 'NR>1' || true)
+    cts=$(_pve_memo pct list 2>/dev/null | awk 'NR>1' || true)
 
     echo "---- At a glance ----"
     printf '%-24s %s\n' "PVE version:" "${pvever:-(unknown)}"
@@ -511,7 +522,7 @@ sec_host() {
 sec_guest_configs() {
     local ids i
     echo "---- VIRTUAL MACHINES ----"
-    if ! ids=$(qm list 2>/dev/null | awk 'NR>1{print $1}'); then
+    if ! ids=$(_pve_memo qm list 2>/dev/null | awk 'NR>1{print $1}'); then
         echo "(qm unavailable)"
     elif [[ -z "$ids" ]]; then
         echo "(no VMs)"
@@ -519,13 +530,13 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== VM $i ==="
-            qm config "$i" 2>&1 || echo "(config unavailable)"
+            _pve_memo qm config "$i" 2>&1 || echo "(config unavailable)"
         done
     fi
 
     echo ""
     echo "---- LXC CONTAINERS ----"
-    if ! ids=$(pct list 2>/dev/null | awk 'NR>1{print $1}'); then
+    if ! ids=$(_pve_memo pct list 2>/dev/null | awk 'NR>1{print $1}'); then
         echo "(pct unavailable)"
     elif [[ -z "$ids" ]]; then
         echo "(no containers)"
@@ -533,7 +544,7 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== CT $i ==="
-            pct config "$i" 2>&1 || echo "(config unavailable)"
+            _pve_memo pct config "$i" 2>&1 || echo "(config unavailable)"
         done
     fi
 }
@@ -1578,11 +1589,11 @@ run_guest_reports() {
         [[ -n "$id" ]] || continue
         k=$(( k + 1 ))
         if [[ "$t" == CT ]]; then
-            cfg=$(pct config "$id" 2>/dev/null || true)
+            cfg=$(_pve_memo pct config "$id" 2>/dev/null || true)
             label="LXC $id $(sed -n 's/^hostname: //p' <<<"$cfg")"
             [[ "$(pct status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
         else
-            cfg=$(qm config "$id" 2>/dev/null || true)
+            cfg=$(_pve_memo qm config "$id" 2>/dev/null || true)
             label="VM $id $(sed -n 's/^name: //p' <<<"$cfg")"
             [[ "$(qm status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
             if grep -q '^ostype: win' <<<"$cfg"; then rows[k]="$label  —  skipped: Windows guest"; continue; fi
@@ -1594,7 +1605,7 @@ run_guest_reports() {
         fi
         _guest_report "$t" "$id" "$_WORKDIR/guest-$id.txt" </dev/null &
         pids+=($!); slots+=("$k"); labels+=("$label"); files+=("$_WORKDIR/guest-$id.txt")
-    done < <({ pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } | sort -k2n || true)
+    done < <({ _pve_memo pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; _pve_memo qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } | sort -k2n || true)
     for i in "${!pids[@]}"; do
         if wait "${pids[i]}"; then
             ok "Guest: ${labels[i]}"
@@ -1673,10 +1684,10 @@ collect "PVE / KERNEL VERSION" sec_versions
 collect "HOST / BOOT / IOMMU"  sec_host
 collect "CLUSTER STATUS"       sec_cluster
 collect "COROSYNC CONFIG"      sec_corosync
-collect "VIRTUAL MACHINES"     qm list
-collect "LXC CONTAINERS"       pct list
+collect "VIRTUAL MACHINES"     _pve_memo qm list
+collect "LXC CONTAINERS"       _pve_memo pct list
 collect "GUEST CONFIGS"        sec_guest_configs
-collect "STORAGE STATUS"       pvesm status
+collect "STORAGE STATUS"       _pve_memo pvesm status
 collect "STORAGE CONFIG"       sec_storage_cfg
 collect "FILESYSTEM USAGE"     sec_filesystems
 collect "LVM"                  sec_lvm

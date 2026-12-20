@@ -195,7 +195,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `run_accounts`, `run_part`, `run_remote`). A guest's settings come from `/etc/pve/lxc/<id>.conf` and
   `/etc/pve/qemu-server/<id>.conf` (the lines above the first `[`), not from `pct`/`qm`, which take about a second a
   call (`find_ctid`, `find_vmid`). A credential that passed its check is not checked again in the run
-  (`need_pat`, `need_token` in `setup-portainer.sh`). What may change outside the script and costs little (is the
+  (`need_pat`, `need_token` in `setup-portainer.sh`). The same holds inside one run of a helper or report: one
+  token refresh and one label list per run of `hermes-google`, one download of `setup-llama.sh` a minute in
+  `llama-remote.py`, and in `report-pve.sh` the first answer of `qm`/`pct` `list` and `config` and `pvesm status`
+  is kept for the run (`_pve_memo`). What may change outside the script and costs little (is the
   service running) stays live; a Status screen is always live. Any read that can take over a second shows
   `busy "Checking X..."` until `busy_done` (admonition block; `fail` ends it).
 - Idempotent: detect existing state and skip; "nothing to do" exits 0. Restart a service only when its config changed.
