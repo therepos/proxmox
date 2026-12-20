@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-llama.sh, command "remote on" (setup-hermes.sh adds it with /load). Not run directly.
+# Run by setup-llama.sh, command "remote on" (setup-hermes.sh adds it with /local). Not run directly.
 # Name: Llama Remote
 # Purpose: Small web service in the GPU VM that lets Hermes list the local models and switch between them.
 # =============================================================================

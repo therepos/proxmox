@@ -22,14 +22,14 @@
 #   retune           redo the GPU/RAM split search for this model (drops its saved or pinned split)
 #   split <n>|auto   pin this model's split at n MoE layers on the CPU, or let the tuner choose
 #   extra [<flags>]  show, or set for this model, extra llama-server flags (allowed ones only; "off" clears)
-#   remote on|off    Hermes can list and switch models from chat (/load), on port 8081 with the same key
+#   remote on|off    Hermes can list and switch models from chat (/local), on port 8081 with the same key
 #   uninstall        remove server + settings; asks separately about the model file
 #
 # Config (env): LLM_PORT=8080  LLM_CTX=65536  LLM_QUANT=UD-Q4_K_XL (or UD-Q3_K_XL: smaller,
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -1508,7 +1508,7 @@ action_status_brief() {
     esac
     echo "  GPU      : $(gpu_mem)"
     echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
-    [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/load), port $(( ${PORT:-8080} + 1 ))"
+    [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/local), port $(( ${PORT:-8080} + 1 ))"
     return 0
 }
 
@@ -1800,7 +1800,7 @@ split_menu() {
 }
 
 # --- Chat switching ----------------------------------------------------------
-# llama-remote.py lets Hermes list the models and switch them from chat (/load). It listens on PORT + 1,
+# llama-remote.py lets Hermes list the models and switch them from chat (/local). It listens on PORT + 1,
 # takes the same API key and runs the same switch as setup-hermes.sh > Models > Local.
 remote_install() { # 0 when running; prints one status line
     local src old port i

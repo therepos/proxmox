@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.11"
+SCRIPT_VERSION="2026.12.20.12"
 
 set -euo pipefail
 
@@ -1807,20 +1807,20 @@ status_switches() {
     esac
     if [[ "$think" == unreachable ]]; then
         st_note "Local model not checked: VM ${vm} not answering" \
-            "Local model: start VM ${vm} to check Thinking and /load."
+            "Local model: start VM ${vm} to check Thinking and /local."
     elif [[ -n "$vm" ]]; then
         prefs+=("Thinking ${think}")
         case "$chat" in
-            on)   st_ok "/load reaches the local model" ;;
-            down) st_fail "/load: Hermes cannot reach VM ${vm}" "/load: check VM ${vm}'s firewall, then choose Update." ;;
+            on)   st_ok "/local reaches the local model" ;;
+            down) st_fail "/local: Hermes cannot reach VM ${vm}" "/local: check VM ${vm}'s firewall, then choose Update." ;;
             *)    if pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-                      st_warn "/load not set up" "/load: choose Update to add it."
+                      st_warn "/local not set up" "/local: choose Update to add it."
                   fi ;;
         esac
-        # Without a fallback model a failed /load says only what to check (a local main model warns already).
+        # Without a fallback model a failed /local says only what to check (a local main model warns already).
         if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
             st_note "No fallback model to explain failed loads" \
-                "Fallback model: add one in Models > Fallback, so a failed /load is explained."
+                "Fallback model: add one in Models > Fallback, so a failed /local is explained."
         fi
     fi
 
