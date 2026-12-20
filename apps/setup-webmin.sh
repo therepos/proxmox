@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.12"
+SCRIPT_VERSION="2026.12.20.13"
 
 set -euo pipefail
 
@@ -403,12 +403,11 @@ fi
 GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
-MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("Report System" "Report GPU" "Report Network" "Report Storage" "Portainer Update"
+BUTTONS=("Report System" "Report GPU" "Report Network" "Report Storage" "Disk Cleanup" "Portainer Update"
          "Local LLM Pause" "Local LLM Resume" "USB Attach" "USB Detach")
 # 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
-BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790300001 1790100001 1790100002 1790200005 1790200006)
+BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790300001 1790100001 1790100002 1790200005 1790200006)
 # Buttons no longer offered (Local LLM Status and Update); refresh_buttons deletes them.
 RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
@@ -518,8 +517,13 @@ button_cmd() {
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
                 "$note" "$args" "\"Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
-        "Report Storage")
-            save_cmd storage "$(printf "if [ -d %s ]; then du -sh %s/*; else echo '%s is not mounted on this machine.'; fi" "$MEDIA" "$MEDIA" "$MEDIA")" ;;
+        "Report Storage"|"Disk Cleanup")
+            url="${GITHUB_BASE}/webmin-disk.sh"; args=" clean"
+            [[ "$1" == "Disk Cleanup" ]] || args=" report"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            note="$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
+                "$args" "\"Could not download webmin-disk.sh: check the internet connection.\"" "$url")"
+            if [[ "$1" == "Disk Cleanup" ]]; then printf '%s' "$note"; else save_cmd storage "$note"; fi ;;
         "Portainer Update")
             url="${GITHUB_BASE}/setup-portainer.sh"
             # shellcheck disable=SC2016  # expanded when the button runs

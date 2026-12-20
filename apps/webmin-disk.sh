@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Run by setup-webmin.sh, menu option "Custom Commands" (Report Storage and Disk Cleanup buttons). Not run directly.
+# Name: Webmin Disk
+# Purpose: Shows what fills the system disk, and frees space that is safe to free
+# =============================================================================
+# Usage:
+#   webmin-disk.sh report   largest folders, Docker images and media folders, then the checks
+#   webmin-disk.sh clean    unused Docker images and build cache, old logs, crash dumps, package cache
+# =============================================================================
+SCRIPT_VERSION="2026.12.20.1"
+
+set -euo pipefail
+
+# --- Helpers -----------------------------------------------------------------
+# >>> admonition
+if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
+  _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+else
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+fi
+ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
+info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+# Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
+is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
+need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
+need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
+_RULE='================================================='
+# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
+# first title without " > " in a script not started from a menu
+_banner() {
+  local v=''
+  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
+  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+}
+# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
+banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# Status line: value red when missing/failed, yellow while starting, green when OK.
+row() {
+  local c=''
+  case "${2,,}" in
+    not|*"not "*|*not-*|*missing*|*fail*|*error*|*inactive*|*disconnected*) c="$_CE" ;;
+    *activating*|*reconnecting*|*starting*) c="$_CW" ;;
+    *installed*|*active*|*connected*|*"logged in"*|*running*|*enabled*|*mounted*|*loaded*) c="$_CK" ;;
+  esac
+  printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
+}
+# <<< admonition
+
+MEDIA="${MEDIA:-/mnt/sec/media}"
+LOG_KEEP="200M"
+
+# Bytes to "12.3 GB".
+human() { awk -v b="${1:-0}" 'BEGIN { if (b >= 1073741824) printf "%.1f GB", b / 1073741824; else printf "%.0f MB", b / 1048576 }'; }
+# Docker's sizes ("5.109GB", "3.8MB", "0B", "1.53kB") to bytes.
+to_bytes() {
+    awk -v s="$1" 'BEGIN {
+        n = s + 0; u = s; sub(/^[0-9.]+/, "", u); u = toupper(u)
+        m = 1
+        if (u ~ /^K/) m = 1000; else if (u ~ /^M/) m = 1000^2; else if (u ~ /^G/) m = 1000^3; else if (u ~ /^T/) m = 1000^4
+        printf "%.0f", n * m }'
+}
+disk_free() { df -B1 --output=avail / | tail -1 | tr -d ' '; }
+disk_size() { df -B1 --output=size / | tail -1 | tr -d ' '; }
+disk_pct()  { df --output=pcent / | tail -1 | tr -dc '0-9'; }
+has_docker() { command -v docker &>/dev/null && docker info &>/dev/null; }
+# Unused images plus build cache Docker could free, in bytes.
+docker_spare() {
+    local t=0 v
+    while IFS=$'\t' read -r type v; do
+        case "$type" in Images|"Build Cache") t=$((t + $(to_bytes "${v%% *}"))) ;; esac
+    done < <(docker system df --format '{{.Type}}\t{{.Reclaimable}}' 2>/dev/null || true)
+    printf '%s' "$t"
+}
+journal_bytes() {
+    local s
+    s=$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT]?i?B?' | head -1 || true)
+    [[ -n "$s" ]] || { printf 0; return 0; }
+    s="${s//i/}"
+    awk -v s="$s" 'BEGIN { n = s + 0; u = s; sub(/^[0-9.]+/, "", u)
+        m = 1; if (u ~ /^K/) m = 1024; else if (u ~ /^M/) m = 1024^2; else if (u ~ /^G/) m = 1024^3; else if (u ~ /^T/) m = 1024^4
+        printf "%.0f", n * m }'
+}
+crash_bytes() { du -sb /var/crash 2>/dev/null | cut -f1 || printf 0; }
+
+# --- Checks ------------------------------------------------------------------
+PASS=0; WARNS=0; FAILS=0; FIX=()
+need() { local f; for f in "${FIX[@]}"; do [[ "$f" == "$1" ]] && return 0; done; FIX+=("$1"); }
+pass() { ok "$1"; PASS=$((PASS + 1)); }
+bad()  { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$1"; WARNS=$((WARNS + 1)); need "$2"; }
+broken() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; FAILS=$((FAILS + 1)); need "$2"; }
+summary() {
+    local s="$PASS passed"
+    if ((WARNS == 1)); then s+=", 1 warning"; elif ((WARNS > 1)); then s+=", $WARNS warnings"; fi
+    if ((FAILS)); then s+=", $FAILS failed"; fi
+    echo; info "$s"
+    ((${#FIX[@]})) || return 0
+    echo; echo "To fix:"
+    local i; for i in "${!FIX[@]}"; do echo "  $((i + 1)). ${FIX[$i]}"; done
+}
+
+# --- Report ------------------------------------------------------------------
+do_report() {
+    local pct free size spare logs crash
+    echo "Largest folders on the system disk:"
+    du -xh --max-depth=2 / 2>/dev/null | sort -rh | sed -n '2,16p' | sed 's/^/  /'
+    if has_docker; then
+        echo; echo "Docker:"
+        docker system df 2>/dev/null | sed 's/^/  /'
+        echo; echo "Largest Docker images:"
+        local used
+        used=$(docker ps -aq 2>/dev/null | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null | sed 's/^sha256://' | sort -u || true)
+        docker image ls --format '{{.Size}}\t{{.ID}}\t{{.Repository}}:{{.Tag}}' 2>/dev/null | sort -rh | head -15 \
+            | while IFS=$'\t' read -r sz id name; do
+                id="${id#sha256:}"
+                if grep -q "^${id}" <<<"$used"; then printf '  %-9s %-7s %s\n' "$sz" "in use" "$name"
+                else printf '  %-9s %-7s %s\n' "$sz" "unused" "$name"; fi
+            done
+    fi
+    if [[ -d "$MEDIA" ]]; then
+        echo; echo "Media folders ($MEDIA):"
+        du -sh "$MEDIA"/* 2>/dev/null | sort -rh | sed 's/^/  /'
+    fi
+    echo
+
+    pct=$(disk_pct); free=$(human "$(disk_free)"); size=$(human "$(disk_size)")
+    if ((pct >= 90)); then broken "System disk: ${pct}% used, ${free} free of ${size}" \
+        "Click Disk Cleanup, then remove apps you no longer use (largest images above)"
+    elif ((pct >= 80)); then bad "System disk: ${pct}% used, ${free} free of ${size}" \
+        "Click Disk Cleanup, then remove apps you no longer use (largest images above)"
+    else pass "System disk: ${pct}% used, ${free} free of ${size}"; fi
+    if has_docker; then
+        spare=$(docker_spare)
+        if ((spare >= 2 * 1073741824)); then bad "Docker: $(human "$spare") of unused images and build cache" "Click Disk Cleanup"
+        else pass "Docker: $(human "$spare") of unused images and build cache"; fi
+    fi
+    logs=$(journal_bytes)
+    if ((logs >= 1073741824)); then bad "System logs: $(human "$logs")" "Click Disk Cleanup"
+    else pass "System logs: $(human "$logs")"; fi
+    crash=$(crash_bytes); crash=${crash:-0}
+    if ((crash >= 104857600)); then bad "Crash dumps: $(human "$crash")" "Click Disk Cleanup"
+    else pass "Crash dumps: $(human "$crash")"; fi
+    summary
+}
+
+# --- Clean -------------------------------------------------------------------
+do_clean() {
+    [[ $EUID -eq 0 ]] || fail "Run this as root."
+    local before after freed bad=0 pct
+    before=$(disk_free)
+    if has_docker; then
+        docker image prune -af >/dev/null 2>&1 || { warn "Unused Docker images not removed"; bad=1; }
+        docker builder prune -af >/dev/null 2>&1 || { warn "Docker build cache not cleared"; bad=1; }
+    fi
+    journalctl --vacuum-size="$LOG_KEEP" >/dev/null 2>&1 || { warn "Old system logs not removed"; bad=1; }
+    if [[ -d /var/crash ]]; then find /var/crash -mindepth 1 -delete 2>/dev/null || { warn "Crash dumps not removed"; bad=1; }; fi
+    if command -v apt-get &>/dev/null; then apt-get clean >/dev/null 2>&1 || { warn "Package cache not cleared"; bad=1; }; fi
+    after=$(disk_free)
+    freed=$((after - before)); ((freed > 0)) || freed=0
+    ok "Freed $(human "$freed"): $(human "$after") free of $(human "$(disk_size)")"
+    pct=$(disk_pct)
+    ((pct < 80)) || info "Still ${pct}% used: Report Storage shows what takes the rest"
+    return "$bad"
+}
+
+case "${1:-}" in
+    report) do_report ;;
+    clean)  do_clean ;;
+    *)      fail "Usage: webmin-disk.sh report|clean" ;;
+esac

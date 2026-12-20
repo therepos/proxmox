@@ -13,6 +13,7 @@ Webmin
 │   ├── Report GPU
 │   ├── Report Network
 │   ├── Report Storage
+│   ├── Disk Cleanup
 │   ├── Portainer Update
 │   ├── Local LLM Pause
 │   ├── Local LLM Resume
@@ -41,22 +42,27 @@ Webmin
    passed through to a VM, it names that VM, whose own Webmin shows it. It saves `report-gpu-<machine name>.txt`.
 5. **Report Network:** lists the devices on your home network and this machine's address. Adding it installs
    arp-scan, which it uses. It saves `report-network-<machine name>.txt`.
-6. **Report Storage:** the size of each folder in `/mnt/sec/media`. It saves `report-storage-<machine name>.txt`.
-7. **Portainer Update:** pulls the latest Portainer image and recreates its container, keeping its data. Where
+6. **Report Storage:** runs the latest disk checks (`webmin-disk.sh`): the largest folders on the system disk,
+   the largest Docker images (in use or unused) and the size of each folder in `/mnt/sec/media`, then how full
+   the disk is, what Disk Cleanup would free and what to fix. It saves `report-storage-<machine name>.txt`.
+7. **Disk Cleanup:** frees space that is safe to free: Docker images no container uses, Docker build cache, system
+   logs over 200 MB, crash dumps and the package cache, then says how much it freed. Docker volumes and the
+   images of apps you have (running or stopped) are kept; to free more, remove an app you no longer use.
+8. **Portainer Update:** pulls the latest Portainer image and recreates its container, keeping its data. Where
    Portainer has been removed since, it says so.
-8. **Local LLM Pause:** stops the local model server, which frees the GPU. Resume or a reboot loads it again.
-9. **Local LLM Resume:** starts the model server and waits until the model answers. Where the model server has
+9. **Local LLM Pause:** stops the local model server, which frees the GPU. Resume or a reboot loads it again.
+10. **Local LLM Resume:** starts the model server and waits until the model answers. Where the model server has
    been removed since, the Local LLM commands say so.
-10. **USB Attach:** pick a USB drive plugged into the server and a VM; the drive moves to that VM (from another
+11. **USB Attach:** pick a USB drive plugged into the server and a VM; the drive moves to that VM (from another
     VM too), so only that VM sees it. Unplugged and plugged in again, it goes back to the same VM, which mounts it
     as a new disk. Runs the latest `webmin-usb.sh`.
-11. **USB Detach:** pick a drive; it goes back to the host.
-12. **All on:** adds every command listed that is off.
-13. **All off:** removes the commands added here, then asks separately about commands you made by hand in
+12. **USB Detach:** pick a drive; it goes back to the host.
+13. **All on:** adds every command listed that is off.
+14. **All off:** removes the commands added here, then asks separately about commands you made by hand in
     Webmin.
-14. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
+15. **Guide:** the address and login, the settings for using Webmin behind a domain or a proxy, and how to
     remove Webmin (`apt-get purge webmin`).
-15. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
+16. **Shortcut:** adds the command `setup-webmin` to the root shell, which runs the latest version of this
     menu.
 
 ## App
@@ -71,6 +77,7 @@ proxmox
 │       ├── 1790200002.cmd
 │       ├── 1790200003.cmd
 │       ├── 1790200004.cmd
+│       ├── 1790200007.cmd
 │       ├── 1790300001.cmd
 │       ├── 1790100001.cmd
 │       ├── 1790100002.cmd
@@ -85,7 +92,7 @@ proxmox
 3. **`miniserv.conf`:** Webmin's web server settings, including its port (10000 by default).
 4. **`custom`:** the commands from Custom Commands, one private file (mode 600) each, holding the command and
    its title: `1790200003.cmd` Report System, `1790200001.cmd` Report GPU, `1790200002.cmd` Report Network,
-   `1790200004.cmd` Report Storage, `1790300001.cmd` Portainer Update, `1790100001.cmd` Local LLM Pause and
+   `1790200004.cmd` Report Storage, `1790200007.cmd` Disk Cleanup, `1790300001.cmd` Portainer Update, `1790100001.cmd` Local LLM Pause and
    `1790100002.cmd` Local LLM Resume, `1790200005.cmd` USB Attach and `1790200006.cmd` USB Detach (with their
    drive and VM lists). Install rewrites them, so changes made by hand do not last.
    Commands you make yourself in Webmin are kept here too.
