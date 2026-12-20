@@ -754,8 +754,8 @@ action_install() {
     echo "  Photo folder  ${ph:-none (photos come from the phone app)}"
     echo "  Data folder   ${DATA_DIR}"
     echo "  Port          ${port}"
-    if (( gpu )) && has_model; then echo "  GPU           large batches, pausing the local model meanwhile"
-    elif (( gpu )); then            echo "  GPU           large batches"
+    if (( gpu )) && has_model; then echo "  GPU           from ${DEF_BATCH} photos in a row (pauses the local model)"
+    elif (( gpu )); then            echo "  GPU           from ${DEF_BATCH} photos in a row"
     else                            echo "  GPU           none found: everything runs on the CPU"; fi
     if have_tty; then
         read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
