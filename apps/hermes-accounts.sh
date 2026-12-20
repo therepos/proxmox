@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -1026,16 +1026,32 @@ EOSH
 }
 
 # --- Menus -------------------------------------------------------------------
-google_remove() {  # google_remove <names...>
+google_remove() {  # google_remove <names...>; "you" (the owner's own sign-in) comes last
     local c
     choose_long "$# accounts" "$@"
     case "$CHOICE" in
         Back) return 0 ;;
+        you) google_remove_own ;;
         *)  read -rp "  Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
             [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
             hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes >/dev/null && ok "Removed ${CHOICE}. Their mail is untouched."
             echo "       ${CHOICE} can also remove Hermes at myaccount.google.com/permissions." ;;
     esac
+}
+
+# The owner's own sign-in (google-workspace skill): revoked at Google when it answers, then the token deleted.
+# The Google app and the sorting rules stay, so Connect brings everything back.
+google_remove_own() {
+    local id="$EXISTING_CTID" c
+    warn "Hermes loses your Gmail sorting, Calendar, Tasks and Drive"
+    read -rp "  Remove your own Google sign-in? Type yes: " c </dev/tty || c=""
+    [[ "${c,,}" == yes ]] || { info "Nothing changed."; return 0; }
+    gsetup "$id" --revoke >/dev/null 2>&1 || true
+    pct exec "$id" -- rm -f "${DATA_DIR}/data/google_token.json" \
+        || fail "Could not delete google_token.json."
+    if [[ "$(google_status "$id")" == AUTHENTICATED* ]]; then warn "Still signed in. Check Google > Status."
+    else ok "Removed your sign-in. Your mail and sorting rules are untouched."; fi
+    echo "       Also remove Hermes at myaccount.google.com/permissions."
 }
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
@@ -1164,12 +1180,12 @@ google_menu() {
         else
             info "Google: ${st}"
         fi
-        if (( ${#others[@]} )); then menu "Status" "Connect" "Remove account" "Consent pages" "Update tools" "Back"
+        if (( ${#who[@]} )); then menu "Status" "Connect" "Remove account" "Consent pages" "Update tools" "Back"
         else menu "Status" "Connect" "Consent pages" "Update tools" "Back"; fi
         case "$CHOICE" in
             Status)            google_status_screen "${who[@]}" ;;
             Connect)           google_connect ;;
-            "Remove account")  google_remove "${others[@]}" ;;
+            "Remove account")  google_remove "${others[@]}" "${who[@]:0:${#who[@]}-${#others[@]}}" ;;
             "Consent pages")   action_consent_pages ;;
             "Update tools")    google_update_tools "$EXISTING_CTID" || true ;;
             Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
