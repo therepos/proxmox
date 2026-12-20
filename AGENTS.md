@@ -155,7 +155,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   (1790300001 Portainer Update, 17901000xx Local LLM), so those buttons stay the same ones. Its menu option and
   screen are `Custom Commands`, as Webmin calls them. An app's buttons are listed only where that app is installed
   (or the button is already on, so it can be turned off). Titles are `<What> <Action>`
-  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`, `GPU Status`, `Storage Status`, `Sysinfo`). Each command is one `sh` line;
+  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`, `GPU Status`, `Storage Status`, `PVE Report`). Each command is one `sh` line;
   a button that cannot work on that machine says why when clicked instead of being hidden.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash <(printf '%s' "$src") <args>`: `bash <(wget ...)` succeeds on a
