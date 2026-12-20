@@ -14,7 +14,7 @@
 # Config (env): VMID, VM_NAME, VM_CORES, VM_MEMORY, VM_BALLOON, VM_DISK,
 #   VM_BRIDGE, VM_STORAGE, ISO_STORAGE, GPU_PCI, VM_ISO.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -29,11 +29,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu

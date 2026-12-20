@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -50,11 +50,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -817,20 +836,24 @@ move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the vo
 }
 
 # --- Credentials -------------------------------------------------------------
+PAT_OK=""; TOKEN_OK=""  # the PAT and the token that passed their check in this run: checked once, not per screen
 need_pat(){ # ensure a working PAT is stored; re-ask if the stored one stopped working
-  if [[ -n "${GH_PAT:-}" ]] && engine check-pat >/dev/null 2>&1; then return; fi
+  if [[ -n "${GH_PAT:-}" && "$PAT_OK" == "$GH_PAT" ]]; then return; fi
+  if [[ -n "${GH_PAT:-}" ]] && engine check-pat >/dev/null 2>&1; then PAT_OK="$GH_PAT"; return; fi
   [[ -n "${GH_PAT:-}" ]] && warn "Stored GitHub PAT no longer works"
   have_tty || fail "GitHub PAT missing or invalid; run setup-portainer in a terminal"
   while true; do
     GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")"; export GH_PAT
     engine check-pat && break
   done
+  PAT_OK="$GH_PAT"
   write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "GH_PAT=$GH_PAT"
   if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then engine update-source || true; fi
 }
 
 need_token(){ # ensure a working Portainer API token is stored
-  if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then return; fi
+  if [[ -n "${PORTAINER_TOKEN:-}" && "$TOKEN_OK" == "$PORTAINER_TOKEN" ]]; then return; fi
+  if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then TOKEN_OK="$PORTAINER_TOKEN"; return; fi
   have_tty || fail "Portainer API token missing or bad; run setup-portainer in a terminal"
   local u p t
   while true; do
@@ -892,7 +915,9 @@ manage_stacks(){
   local o n st free=() was=() add=() del=() v
   local -A run=() pick=()
   have_tty || fail "No terminal; pass app names, e.g. add jellyfin vaultwarden"
-  o="$(engine stack-apps)" || return 0
+  busy "Reading the apps..."
+  o="$(engine stack-apps)" || { busy_done; return 0; }
+  busy_done
   [[ -n "$o" ]] || { info "No apps in $GH_REPO"; return 0; }
   while read -r n st; do free+=("$n"); [[ "$st" == on ]] && { was+=("$n"); run[$n]=1; }; done <<<"$o"
   CHECK_ON=("${was[@]}")

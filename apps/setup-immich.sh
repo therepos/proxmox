@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.6"
+SCRIPT_VERSION="2026.12.20.7"
 
 set -euo pipefail
 
@@ -27,11 +27,30 @@ fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
+# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+BUSY_PID=""
+busy() {
+  busy_done
+  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
+  local msg="$1" parent=$$
+  ( f=$'|/-\\'; i=0; t0=$SECONDS
+    while kill -0 "$parent" 2>/dev/null; do
+      t=$(( SECONDS - t0 ))
+      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
+      i=$(( i + 1 )); sleep 0.25
+    done ) 2>/dev/null >/dev/tty &
+  BUSY_PID=$!
+}
+busy_done() {
+  [[ -n "$BUSY_PID" ]] || return 0
+  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+}
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -1179,6 +1198,7 @@ case "${1:-}" in
 esac
 
 FROM_MENU=1
+VERS=""  # version: read once, and again after Install, Update or Uninstall
 while true; do
     banner "Immich"
     locate
@@ -1188,18 +1208,18 @@ while true; do
         menu "Install" "Guide"
     else
         if { ! has_db || moved_copy; } && [[ -n "$(db_copy)" ]]; then info "Restored from backup. Choose Update to start it."
-        elif web_up; then ok "Running at $(web_url) · $(versions)"
+        elif web_up; then [[ -n "$VERS" ]] || VERS="$(versions)"; ok "Running at $(web_url) · ${VERS}"
         else warn "Installed but not running. Choose Update to start it."; fi
         mod_line
         # Main menu
         menu "Status" "Update" "Settings" "Guide" "Uninstall"
     fi
     case "$CHOICE" in
-        Install)   action_install || true ;;
+        Install)   VERS=""; action_install || true ;;
         Status)    action_status ;;
-        Update)    action_update || true ;;
+        Update)    VERS=""; action_update || true ;;
         Settings)  settings_menu ;;
         Guide)     action_guide ;;
-        Uninstall) action_uninstall ;;
+        Uninstall) VERS=""; action_uninstall ;;
     esac
 done

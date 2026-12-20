@@ -63,7 +63,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail, banner and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
+  `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail, banner, the waiting line `busy`/`busy_done` and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
   `steps` = progress of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
@@ -187,6 +187,17 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   command named after the script that runs the latest version from GitHub (set `SCRIPT_URL` above the block).
   Never save a local copy of a script; remove an old one on the next run. Next-step hints name the menu option
   ("run this again and choose Bind"), not a command that may not exist.
+- A screen never repeats a slow read. Slow is anything that leaves the machine or starts another one's shell: an API
+  on the internet, `pct exec`, `qm guest exec`, `docker exec`, `qm list`/`qm config`/`pct list`/`pveversion`, a
+  download. A menu's status is read once per visit (a `fresh` flag set before the loop) and again only after a choice
+  that can change it (Connect, Remove, Install, Update), never after one that only shows something (Status, Guide,
+  Back from a submenu). A supporting script is downloaded once per run and kept in a variable (`run_llm`,
+  `run_accounts`, `run_part`, `run_remote`). A guest's settings come from `/etc/pve/lxc/<id>.conf` and
+  `/etc/pve/qemu-server/<id>.conf` (the lines above the first `[`), not from `pct`/`qm`, which take about a second a
+  call (`find_ctid`, `find_vmid`). A credential that passed its check is not checked again in the run
+  (`need_pat`, `need_token` in `setup-portainer.sh`). What may change outside the script and costs little (is the
+  service running) stays live; a Status screen is always live. Any read that can take over a second shows
+  `busy "Checking X..."` until `busy_done` (admonition block; `fail` ends it).
 - Idempotent: detect existing state and skip; "nothing to do" exits 0. Restart a service only when its config changed.
 - Prechecks: the wrong machine is refused with one `[FAIL]` line that says where to run it, never a `[WARN]` (which
   means take care) and never a paragraph: `need_host` (`Run this on the Proxmox host, not a VM or container.`) in a
