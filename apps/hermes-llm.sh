@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.21"
+SCRIPT_VERSION="2026.12.20.22"
 
 set -euo pipefail
 
@@ -472,7 +472,7 @@ hx() { local id="$1"; shift; pct exec "$id" -- docker exec -u "$(hermes_uid "$id
 # Restarts Hermes and returns once its Telegram gateway runs again (at most 90 seconds), not after a fixed wait.
 hermes_restart() {
     local id="$1" i
-    pct exec "$id" -- docker restart hermes >/dev/null || { warn "Could not restart Hermes."; return 0; }
+    pct exec "$id" -- docker restart hermes >/dev/null || { busy_done; warn "Could not restart Hermes."; return 0; }
     if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         sleep 5; return 0
     fi
@@ -480,7 +480,7 @@ hermes_restart() {
         sleep 2
         [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]] && return 0
     done
-    warn "Hermes is slow to start; Status shows when it runs"
+    busy_done; warn "Hermes is slow to start; Status shows when it runs"
 }
 # The same as a step: its warning fails the step, so it shows under the progress line.
 hermes_restart_step() {
@@ -547,8 +547,10 @@ printf 'fallback_providers:\n  - provider: %s\n    model: %s\n' '${provider}' '$
 
 smoke_test() {
     local ctid="$1" out=""
-    info "Testing the AI connection (makes one real API call)..."
+    say info "Testing the AI connection (makes one real API call)..."
+    [[ "${LLM_QUIET:-}" != 1 ]] || busy "Testing Hermes..."
     out=$(hx "$ctid" chat -q "Reply with exactly: hermes-ok" 2>&1 || true)
+    busy_done
     if grep -q "hermes-ok" <<<"$out"; then
         ok "AI provider is working."
     else
@@ -673,25 +675,26 @@ llm_follow() {
     while true; do
         if ! out=$(vm_exec "$id" bash -c "$LLM_POLL" _ "$n"); then
             miss=$((miss + 1))
-            (( miss > 60 )) && { warn "Lost contact with VM $id. To follow the install: Models > Local"; return 1; }
+            (( miss > 60 )) && { busy_done; warn "Lost contact with VM $id. To follow the install: Models > Local"; return 1; }
             sleep 5; continue
         fi
         miss=0; meta=""
         while IFS= read -r line; do
-            if [[ "$line" == "@@hermes "* ]]; then meta="$line"; else printf '%s\n' "$line"; fi
+            if [[ "$line" == "@@hermes "* ]]; then meta="$line"; else busy_done; printf '%s\n' "$line"; fi
         done <<<"$out"
+        [[ -n "$BUSY_PID" ]] || busy "Working in VM ${id}..."
         [[ -z "$meta" ]] && { sleep 5; continue; }
         read -r _ t p rc st <<<"$meta"
         [[ "$t" =~ ^[0-9]+$ ]] && n="$t"
         if [[ "$p" != "-" && -n "$p" && "$p" != "$last" ]] && { [[ -z "$last" ]] || (( SECONDS - lastt >= 30 )); }; then
-            info "Downloading the model: $p"; last="$p"; lastt=$SECONDS
+            busy_done; info "Downloading the model: $p"; last="$p"; lastt=$SECONDS
         fi
         if [[ -n "$rc" && "$rc" != "-" ]]; then
-            (( final )) && { LLM_RC="$rc"; return 0; }
+            (( final )) && { busy_done; LLM_RC="$rc"; return 0; }
             final=1; continue
         fi
         if [[ "$st" != "active" && "$st" != "activating" ]]; then
-            (( final )) && { warn "The install in VM $id stopped early. To retry: Models > Local"; return 1; }
+            (( final )) && { busy_done; warn "The install in VM $id stopped early. To retry: Models > Local"; return 1; }
             final=1; continue
         fi
         sleep 5
@@ -906,7 +909,7 @@ llm_effort() {
     elif [[ "$per" == 1 ]]; then
         # Hermes matches dots and dashes alike, and a dot in the key would split it.
         hx "$ctid" config set "agent.reasoning_overrides.${model//./-}" "$e" >/dev/null 2>&1 \
-            && ok "Reasoning effort for ${model}: ${e/none/off (thinking off)}" \
+            && say ok "Reasoning effort for ${model}: ${e/none/off (thinking off)}" \
             || warn "Could not set the reasoning effort for ${model}."
     else
         hx "$ctid" config set agent.reasoning_effort "$e" >/dev/null 2>&1 \
@@ -1302,13 +1305,12 @@ llm_server_toggle() {
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
 llm_repair() {
     local id="$1"
-    info "Checking the local LLM in VM ${id}; it runs there, shown here"
+    info "Repairing the local LLM in VM ${id}..."
     LLM_PRESET=""
-    llm_run "$id" install || { warn "The repair in VM ${id} stopped; the messages above say why."; return 1; }
+    llm_run "$id" install || return 1
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
     LLM_VM="$id"
-    info "Updating Hermes..."
-    llm_point_hermes
+    LLM_QUIET=1 llm_point_hermes
 }
 
 # Download a model: built-in models not on disk yet, or any Hugging Face GGUF that fits; then switches to it.
@@ -1406,6 +1408,9 @@ action_local_llm() {
     llm_point_hermes
 }
 
+# With LLM_QUIET=1 (Repair) a line that only confirms what was already so is left out.
+say() { [[ "${LLM_QUIET:-}" == 1 ]] || "$@"; }
+
 # Points Hermes at the local model described by LLM_DATA, then tests it.
 llm_point_hermes() {
     local key ip port model ctx base
@@ -1419,11 +1424,11 @@ llm_point_hermes() {
         || fail "Local LLM settings incomplete. In the GPU VM: setup-llama.sh > Install"
     base="http://${ip}:${port}/v1"
 
-    info "Checking the local model at ${base}..."
+    say info "Checking the local model at ${base}..."
     if ! curl -fsS --max-time 5 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
         fail "Local LLM: no answer at ${base}. GPU VM on? setup-llama.sh > Status"
     fi
-    ok "Local model is online (${model})."
+    say ok "Local model is online (${model})."
 
     local ctid="$EXISTING_CTID" pid pname prev asmain=1 had=0 c oldp oldb
     # Provider and /model shortcut stay "local"; the model name and display name follow the loaded model.
@@ -1467,16 +1472,16 @@ llm_point_hermes() {
             || fail "Could not add the ${pname} provider to Hermes. See Logs, then retry."
     fi
     busy_done
-    if (( asmain )); then ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
-    else ok "Local model: ${pname} (/model ${pid}). Main stays $(provider_name "$oldp")."; fi
+    if (( asmain )); then say ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
+    else say ok "Local model: ${pname} (/model ${pid}). Main stays $(provider_name "$oldp")."; fi
     llm_effort "$ctid" "$base" "$key" "$model" "$(llm_val THINKING)"
     # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
     (( asmain )) && case "$(llm_val VISION)" in
         gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
-                     && ok "Images go straight to the local model." \
+                     && say ok "Images go straight to the local model." \
                      || warn "Could not turn on image reading in Hermes." ;;
         off)     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
-                 info "This model reads text only; Hermes handles images the usual way" ;;
+                 say info "This model reads text only; Hermes handles images the usual way" ;;
     esac
 
     # Claude stays one command away.
@@ -1485,26 +1490,27 @@ llm_point_hermes() {
         hx "$ctid" config set model_aliases.sonnet.model "$LLM_SONNET" >/dev/null 2>&1
         hx "$ctid" config set model_aliases.opus.provider anthropic >/dev/null 2>&1
         hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS" >/dev/null 2>&1
-        ok "Claude shortcuts set: /model sonnet --once (judgement),"
-        echo "       /model opus --once (hard analysis)"
+        say ok "Claude shortcuts set: /model sonnet --once (judgement),"
+        say echo "       /model opus --once (hard analysis)"
     fi
     if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         hx "$ctid" config set model_aliases.sol.provider openai-api >/dev/null 2>&1
         hx "$ctid" config set model_aliases.sol.model "$OPENAI_MODEL" >/dev/null 2>&1
         hx "$ctid" config set model_aliases.astra.provider openai-api >/dev/null 2>&1
         hx "$ctid" config set model_aliases.astra.model "$OPENAI_STRONG" >/dev/null 2>&1
-        ok "OpenAI shortcuts set: /model sol --once (judgement),"
-        echo "       /model astra --once (hard analysis)"
+        say ok "OpenAI shortcuts set: /model sol --once (judgement),"
+        say echo "       /model astra --once (hard analysis)"
     fi
     if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main"
+        say info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main"
     fi
     (( asmain )) && local_fallback "$ctid" "$pid" "$prev"
 
     llm_tools later || true
-    hermes_restart "$ctid"
+    [[ "${LLM_QUIET:-}" != 1 ]] || busy "Restarting Hermes..."
+    hermes_restart "$ctid"; busy_done
     smoke_test "$ctid" || return 1
-    (( asmain )) || return 0
+    (( asmain )) && [[ "${LLM_QUIET:-}" != 1 ]] || return 0
     echo ""
     echo "  Done. Hermes works on your own GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
