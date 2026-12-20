@@ -424,8 +424,8 @@ GGUF is chosen later, once the GPU driver can check what fits.
 Once installed, Models > Local lists every downloaded model (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
 `[on]` for the running one and `[off]` for the rest; a key switches to it), then Download a model, Remove models and Server llama.cpp (build, port and speed; Repair re-runs `install -y` in the
 VM, then updates Hermes; Update runs `setup-llama.sh update`). The Models screen shows Main as `Local` while the local model is main, and Local as `<running model>  ·  N
-downloaded` (`hermes-llm.sh summary`). Remove models lists the models not running (no `[on]`/`[off]`): a key removes that one and `Remove all`
-every one, each after a `[y/N]`; `setup-llama.sh remove
+downloaded` (`hermes-llm.sh summary`). Remove models lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
+removed: switch first): a key removes that one and `Remove all` every one not running, each after a `[y/N]`; `setup-llama.sh remove
 <name>` deletes the parts, the folder's vision file once no other model is left in it, and its `models`, `tuning` and
 `extra` lines, and refuses the running model. Download a model lists `setup-llama.sh presets`
 (`Name|label|running|downloaded`) not yet downloaded, plus Other model, where `setup-llama.sh fits <repo>` (exit 2 no GGUF, 3 nothing fits)
@@ -456,7 +456,7 @@ sets `model:` only with `LLM_MAIN=1`, when the local model is already main or no
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
-The provider's display name is `MODEL_LABEL`, refreshed on every run.
+The provider's display name is `Local` (`/model` shows `Local (n)`, n the models its server lists), set on every run and by `hermes-llm.sh tools`.
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
 model that was main before, else another saved key. A provider's Model list is read live from its API with the
 key (the recommended ones first), paged, so no model ID is typed.
