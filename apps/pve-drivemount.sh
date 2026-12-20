@@ -3,7 +3,7 @@
 # Name: PVE Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -490,7 +490,7 @@ fi
 status_message "success" "Added to fstab (auto-mount on boot)"
 
 echo ""
-read -p "Register as Proxmox storage (dump/ images/ private/ snippets/ template/)? [y/N]: " reg </dev/tty
+read -p "Register as Proxmox storage? [y/N]: " reg </dev/tty
 REGISTERED=0
 if [[ "$reg" =~ ^[Yy]$ ]]; then
     if ! grep -q "^dir: ${MNT_NAME}\b" /etc/pve/storage.cfg 2>/dev/null; then

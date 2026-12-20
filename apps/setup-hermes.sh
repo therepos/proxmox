@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -1148,7 +1148,7 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     ensure_host_deps
     local c
     if [[ -n "${1:-}" ]]; then
-        read -rp "  Already connected to @${1}. Connect a different bot or pair again? [y/N]: " c </dev/tty || c=""
+        read -rp "  Connected to @${1}. Change bot or pair again? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
     fi
     tg_steps

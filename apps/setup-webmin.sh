@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -626,28 +626,28 @@ add_all() {
 
 rm_button_files() { local f; for f in "$@"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done; }
 
-# This script's buttons, then (separately confirmed) buttons made by hand in Webmin.
+# This script's buttons, then (separately confirmed, as they cannot be added back) buttons made by hand in Webmin.
 remove_all() {
-    local b c="" f id title mine=() mine_names=() own=() own_names=()
-    for b in "${BUTTONS[@]}"; do button_on "$b" && { mine+=("$(button_file "$b")"); mine_names+=("$b"); }; done
+    local b c="" f id n s mine=() own=()
+    for b in "${BUTTONS[@]}"; do if button_on "$b"; then mine+=("$(button_file "$b")"); fi; done
     for f in "$WEBMIN_CUSTOM"/*.cmd; do
         [[ -f "$f" ]] || continue
         id="${f##*/}"; id="${id%.cmd}"
-        [[ " ${BUTTON_IDS[*]} " == *" $id "* ]] && continue
-        title=$(sed -n 2p "$f"); own+=("$f"); own_names+=("${title:-$id}")
+        [[ " ${BUTTON_IDS[*]} " == *" $id "* ]] || own+=("$f")
     done
     if (( ${#mine[@]} == 0 && ${#own[@]} == 0 )); then info "No custom commands to remove."; return 0; fi
 
-    if (( ${#mine[@]} )); then
-        read -rp "  Remove ${#mine[@]} command(s) added here ($(IFS=,; echo "${mine_names[*]}" | sed 's/,/, /g'))? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "Removed ${#mine[@]} command(s)."
-        else info "Kept the commands added here."; fi
+    n=${#mine[@]}; s=s; (( n != 1 )) || s=""
+    if (( n )); then
+        read -rp "  Remove ${s:+all }${n} command${s}? [y/N]: " c </dev/tty || c=""
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "${n} command${s} removed"
+        else info "Nothing removed"; fi
     fi
-    if (( ${#own[@]} )); then
-        c=""
-        read -rp "  Also remove ${#own[@]} command(s) made by hand in Webmin ($(IFS='|'; echo "${own_names[*]}" | sed 's/|/, /g'))? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Removed ${#own[@]} hand-made command(s)."
-        else info "Kept the hand-made commands."; fi
+    n=${#own[@]}; s=s; (( n != 1 )) || s=""
+    if (( n )); then
+        read -rp "  Also remove ${n} you made in Webmin? [y/N]: " c </dev/tty || c=""
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "${n} command${s} removed"
+        else info "Kept your ${n} command${s}"; fi
     fi
     return 0
 }

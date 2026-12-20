@@ -135,6 +135,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
   A banner inside an action is a plain heading.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
+- A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
+  `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
 - Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
   `step "Label" cmd...` (steps block): one live line with the bar, `x of y`, spinner and time; `[ OK ] Label  m:ss`
   when done; on failure `[FAIL]`, the last log lines and the log path. A step runs in a subshell: it must not prompt

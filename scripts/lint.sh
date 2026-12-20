@@ -197,15 +197,22 @@ for f in "${APPS[@]}"; do
         && bad "$f" "calls step but has no steps block (scripts/lint.sh --fix)"
 done
 
-# --- Messages: one line of at most 72 characters after the tag ---------------
+# --- Messages and questions: one line of at most 72 characters, no lists of names ---
 while IFS='|' read -r f msg; do bad "$f" "$msg"; done < <(python3 - "${APPS[@]}" <<'PY'
 import re, sys
 pat = re.compile(r'\b(ok|info|warn|fail)\s+"((?:[^"\\]|\\.)*)"')
+ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
+names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
 for f in sys.argv[1:]:
     for n, line in enumerate(open(f, encoding="utf-8"), 1):
         for m in pat.finditer(line):
             if len(m.group(2)) > 72:
                 print(f"{f}|line {n}: {m.group(1)} text is {len(m.group(2))} characters; keep it to 72, a summary")
+        for m in ask.finditer(line):
+            if len(m.group(1).strip()) > 72:
+                print(f"{f}|line {n}: question is {len(m.group(1).strip())} characters; keep it to 72")
+        if names.search(line):
+            print(f"{f}|line {n}: question lists names; give a count")
 PY
 )
 
