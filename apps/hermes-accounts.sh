@@ -428,7 +428,7 @@ google_helper_ready() {
     hgo "$id" install-skill >/dev/null || fail "Could not add the Google skills to Hermes."
     "${py[@]}" /opt/data/bin/hermes-tasks install >/dev/null || fail "Could not add the /gtasks command to Hermes."
     "${py[@]}" /opt/data/bin/hermes-help install >/dev/null || fail "Could not add the /menu command to Hermes."
-    # Telegram switching (Models > Local model) is on: keep its /llm command current too.
+    # Telegram switching (Settings) is on: keep its /llm command current too.
     if pct exec "$id" -- test -f "${DATA_DIR}/data/plugins/llm/plugin.yaml" 2>/dev/null; then
         src="$(wget -qLO- "${GO_HELPER_URL%/*}/hermes-models.py?$(date +%s)")" && [[ -n "$src" ]] || fail "Could not download hermes-models.py."
         printf '%s\n' "$src" | pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \

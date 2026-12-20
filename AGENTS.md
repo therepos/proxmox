@@ -237,13 +237,20 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
+`setup-hermes.sh` > Settings lists every on/off switch of the install, each read live: Thinking, Telegram switching
+and AI fix (from `hermes-llm.sh state`, only when a GPU VM has a local model; `hermes-llm.sh toggle <name>` flips one),
+Shared folder and Dashboard (with Dashboard login while it is on). A new switch goes there, not in its feature's menu.
+Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
+`Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
+(Thinking, Dashboard off, Sandbox) share the one `[INFO]` line.
+
 `setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
 `/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
 not tool steps) and `tools.tool_search.enabled false` (local models write the deferred-tool call as text instead of
 making it, so every tool is offered directly). `platforms.telegram.extra.disable_link_previews true` (links stay clickable,
 without a preview card) has its own marker `/opt/hermes/.chat-defaults-2`, set at Install, Update or opening Google.
 
-`setup-hermes.sh` > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
+`setup-hermes.sh` > Settings > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
 `hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119), not the retired `hermes dashboard` s6 service.
 `dashboard.env` (the compose `env_file`) holds only the `HERMES_DASHBOARD_BASIC_AUTH_*` login, which the Webapp's
 sign-in reads too; it never sets `HERMES_DASHBOARD=1`, which would start the old service on the same port. Update moves
@@ -278,7 +285,7 @@ script changes only its own rule file. `pve-smb.sh` install and Repair permissio
 `/mnt/sec/apps` (`SHARE_SKIP_PATHS`, `CHOWN_SKIP`): app data keeps its own owners and modes. Samba shows the folder
 unfiltered; files root creates there (Samba, FileBrowser) get Hermes' owner back within 5 minutes.
 
-`setup-hermes.sh` > Shared folder bind-mounts a host folder (`/mnt/sec/media/shared` offered with `[Y/n]`, `n` asks
+`setup-hermes.sh` > Settings > Shared folder bind-mounts a host folder (`/mnt/sec/media/shared` offered with `[Y/n]`, `n` asks
 for another under `/mnt`, `/media` or `/srv`, since the ACL is applied recursively) into the LXC and the
 Hermes container as `/mnt/shared` (an `mpN` entry plus one compose volume line), gives Hermes' host UID (100000 + its
 container UID, the LXC is unprivileged) an ACL with a default ACL on every directory, and writes the `shared-folder`
@@ -382,7 +389,7 @@ OpenRouter (which can take a new key).
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
 `openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
 adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
-Models > Local model > Telegram switching (on/off) adds `/llm`, which switches the local model from chat. Hermes cannot
+Settings > Telegram switching (on/off) adds `/llm`, which switches the local model from chat. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
@@ -400,7 +407,7 @@ image setting in `/etc/llama/tuning` (`file:ctx|n_cpu_moe|tok/s|pinned|vision|vi
 pinned split (`split <n>`, Settings > GPU/RAM split, or `SPLIT_SEEDS`, Qwen4 at 11) is never retuned, only checked to fit.
 The tuner judges each split on the middle of three readings; when nothing loads because llama.cpp does not know the
 model type, it updates llama.cpp once and retries, then fails with that reason.
-Models > Local model > AI fix (on/off, `hermes-models aifix`, flag `/opt/data/state/llm_aifix`): after a failed `/llm`
+Settings > AI fix (on/off, `hermes-models aifix`, flag `/opt/data/state/llm_aifix`): after a failed `/llm`
 switch, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
 first fallback model with an API key, called straight over HTTP with no tools (Anthropic, OpenAI, OpenRouter, Google),
 and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`). Flags it suggests are checked against `EXTRA_FLAGS`

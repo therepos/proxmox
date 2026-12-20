@@ -592,7 +592,7 @@ setup_dashboard() {
     echo ""
     echo "  The dashboard is a web page on your home network where you can"
     echo "  see logs, skills, memory and settings in a browser."
-    echo "  You can turn it on or off later (choose Dashboard)."
+    echo "  You can turn it on or off later (choose Settings > Dashboard)."
     echo ""
     local c
     read -p "  Enable the web dashboard? [Y/n]: " c </dev/tty
@@ -688,12 +688,18 @@ run_sandbox() {
     MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") "$@"
 }
 
-# Models > Local model lives in hermes-llm.sh.
+# Models > Local model and its switches (Settings, Status) live in hermes-llm.sh; downloaded once per run.
+LLM_SRC=""
 run_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    local src rc=0
-    src=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") && [[ -n "$src" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
-    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") || rc=$?
+    local rc=0
+    [[ -n "$LLM_SRC" ]] || LLM_SRC=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") || LLM_SRC=""
+    [[ -n "$LLM_SRC" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
+    if (( $# )); then
+        HERMES_CTID="$EXISTING_CTID" bash <(printf '%s' "$LLM_SRC") "$@" || true
+        return 0
+    fi
+    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$LLM_SRC") || rc=$?
     if (( rc == 20 )); then menu_back; fi
     return 0
 }
@@ -1447,7 +1453,7 @@ share_on() {
     elif pct exec "$id" -- docker exec hermes ls "$SHARE_CT" >/dev/null 2>&1; then
         warn "Hermes can read ${path} but not write to it."
     else
-        warn "Hermes cannot see ${path} yet. Run this again and choose Shared folder."
+        warn "Hermes cannot see ${path} yet. Retry: Settings > Shared folder"
         return 1
     fi
 }
@@ -1468,42 +1474,27 @@ share_off() {
     ok "Hermes no longer sees ${path}. Its files there stay."
 }
 
-action_shared() {
-    while true; do
-        [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-        local id="$EXISTING_CTID" path c
-        path="$(share_path "$id")"
-        banner "Shared folder"
-        if [[ -n "$path" ]]; then
-            ok "On: ${path} is ${SHARE_CT} in Hermes; its files for you go to hermes/"
-            menu "Shared folder|[on]" "Back"
-        else
-            info "Off. Lets Hermes read and write a host folder, so files pass directly"
-            menu "Shared folder|[off]" "Back"
-        fi
-        case "$CHOICE" in
-            "Shared folder")
-                if [[ -n "$path" ]]; then
-                    read -rp "  Stop sharing ${path} with Hermes? [y/N]: " c </dev/tty || c=""
-                    [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; continue; }
-                    share_off "$id"
-                else
-                    path=""
-                    if [[ -d "$SHARE_HOST" ]]; then
-                        info "Recommended folder: ${SHARE_HOST}"
-                        read -rp "  Use this? [Y/n]: " c </dev/tty || c=""
-                        [[ "$c" =~ ^[Nn] ]] || path="$SHARE_HOST"
-                    fi
-                    if [[ -z "$path" ]]; then
-                        read -rp "  Folder on this host to share: " path </dev/tty || path=""
-                        path="${path%/}"
-                        [[ -n "$path" ]] || { info "Nothing changed."; continue; }
-                    fi
-                    share_on "$id" "$path" || true
-                fi ;;
-            Back) return ;;
-        esac
-    done
+# Settings > Shared folder: on asks which folder, off asks first.
+share_toggle() {
+    local id="$1" path c
+    path="$(share_path "$id")"
+    if [[ -n "$path" ]]; then
+        read -rp "  Stop sharing ${path} with Hermes? [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
+        share_off "$id"
+        return 0
+    fi
+    if [[ -d "$SHARE_HOST" ]]; then
+        info "Recommended folder: ${SHARE_HOST}"
+        read -rp "  Use this? [Y/n]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Nn] ]] || path="$SHARE_HOST"
+    fi
+    if [[ -z "$path" ]]; then
+        read -rp "  Folder on this host to share: " path </dev/tty || path=""
+        path="${path%/}"
+        [[ -n "$path" ]] || { info "Nothing changed."; return 0; }
+    fi
+    share_on "$id" "$path" || true
 }
 
 # Dashboard login user, empty when the dashboard is off.
@@ -1529,41 +1520,57 @@ dash_apply() {
     fi
 }
 
-action_dashboard() {
+# Settings > Dashboard: on asks for a login, off asks first.
+dash_toggle() {
+    local id="$1" c
+    if [[ -n "$(dash_user "$id")" ]]; then
+        read -rp "  Turn the dashboard off? [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
+        DASH_ENABLE=""
+    else
+        DASH_ENABLE="1"; dash_login
+    fi
+    dash_apply "$id"
+}
+
+# --- Settings ----------------------------------------------------------------
+# Every on/off switch of this install, each read live. The local model's switches (hermes-llm.sh)
+# show only when a GPU VM has one.
+action_settings() {
     while true; do
         [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-        local id="$EXISTING_CTID" user ip c
-        user="$(dash_user "$id")"
-        banner "Dashboard"
-        if [[ -n "$user" ]]; then
-            ip="$(ct_ip "$id")"; ip="${ip:-<container-ip>}"
-            ok "On: http://${ip}:${DASH_PORT}  (user ${user}, home network only)"
-            menu "Dashboard|[on]" "Change login" "Back"
-        else
-            info "Off. The dashboard shows logs, skills, memory and settings in a browser."
-            menu "Dashboard|[off]" "Back"
+        local id="$EXISTING_CTID" vm think chat aifix share=off dash=off opts=() on=0 o
+        banner "Settings"
+        read -r vm think chat aifix <<<"$(run_llm state 2>/dev/null)"
+        [[ -n "$(share_path "$id")" ]] && share=on
+        [[ -n "$(dash_user "$id")" ]] && dash=on
+        if [[ -n "$vm" && "$think" != unreachable ]]; then
+            opts+=("Thinking|[${think}]" "Telegram switching|[${chat/down/on}]" "AI fix|[${aifix}]")
         fi
+        opts+=("Shared folder|[${share}]" "Dashboard|[${dash}]")
+        for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
+        if [[ "$think" == unreachable ]]; then info "VM ${vm} not answering, so its model switches are hidden"
+        else info "${on} of ${#opts[@]} switches on"; fi
+        [[ "$dash" == on ]] && opts+=("Dashboard login")
+        menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            Dashboard)
-                if [[ -n "$user" ]]; then
-                    read -rp "  Turn the dashboard off? [y/N]: " c </dev/tty || c=""
-                    [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; return 0; }
-                    DASH_ENABLE=""
-                else
-                    DASH_ENABLE="1"; dash_login
-                fi
-                dash_apply "$id" ;;
-            "Change login") DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
-            Back)           return ;;
+            Thinking)             run_llm toggle thinking ;;
+            "Telegram switching") run_llm toggle chat ;;
+            "AI fix")             run_llm toggle aifix ;;
+            "Shared folder")      share_toggle "$id" ;;
+            Dashboard)            dash_toggle "$id" ;;
+            "Dashboard login")    DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
+            Back)                 return ;;
         esac
     done
 }
 
-# Status: one check per line (status only), a count, then "To fix:" steps.
-ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
+# Status: one check per line (status only), a count, then "To fix:" steps and "Notes:" for switches left off.
+ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=(); ST_NOTE=()
 st_ok()   { ok "$1"; ST_PASS=$((ST_PASS + 1)); }
 st_warn() { warn "$1"; ST_WARN=$((ST_WARN + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
 st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
+st_note() { info "$1"; [[ -z "${2:-}" ]] || ST_NOTE+=("$2"); }  # a switch left off: not a problem, not counted
 
 # Prints "provider<TAB>model<TAB>base_url" from config.yaml; base_url comes from providers.<provider> when model: has none.
 cfg_model() {
@@ -1600,7 +1607,7 @@ action_status() {
         [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
         local id="$EXISTING_CTID" ip up doc line prov model base host pname fb fbname api mark text n f
         local -A apis=()
-        ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
+        ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=(); ST_NOTE=()
         banner "Hermes Status"
         ip="$(ct_ip "$id")"
 
@@ -1704,11 +1711,7 @@ action_status() {
 
         ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
-        local dash="off" sb
-        pct exec "$id" -- grep -q '^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=.' "${DATA_DIR}/dashboard.env" 2>/dev/null \
-            && dash="http://${ip:-<container-ip>}:${DASH_PORT}"
-        sb="$(sandbox_vmid)"
-        info "Dashboard ${dash} · Sandbox ${sb:+VM }${sb:-none}"
+        status_switches "$id" "$ip" "$fb"
         status_summary
 
         menu "Full health report" "Back"
@@ -1719,6 +1722,58 @@ action_status() {
     done
 }
 
+# One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
+status_switches() {
+    local id="$1" ip="${2:-<container-ip>}" fb="$3" vm think chat aifix path code url u prefs=()
+    read -r vm think chat aifix <<<"$(run_llm state 2>/dev/null)"
+    if [[ "$think" == unreachable ]]; then
+        st_note "Local model switches not checked: VM ${vm} not answering" \
+            "Local model: start VM ${vm} to check Thinking, Telegram switching and AI fix."
+    elif [[ -n "$vm" ]]; then
+        prefs+=("Thinking ${think}")
+        case "$chat" in
+            on)   st_ok "Telegram switching: /llm ready" ;;
+            down) st_fail "Telegram switching: Hermes cannot reach VM ${vm}" \
+                      "Telegram switching: check VM ${vm}'s firewall, then turn it off and on in Settings." ;;
+            *)    st_note "Telegram switching off" "Telegram switching: off. Turn on in Settings to switch models from chat." ;;
+        esac
+        if [[ "$chat" != off && "$aifix" == on ]]; then
+            if [[ -n "$fb" ]]; then st_ok "AI fix on (uses the fallback model)"
+            else st_warn "AI fix on, but no fallback model" "AI fix: add a fallback model in Models > Fallback model."; fi
+        elif [[ "$chat" != off ]]; then
+            st_note "AI fix off" "AI fix: off. Turn on in Settings."
+        fi
+    fi
+
+    path="$(share_path "$id")"
+    if [[ -z "$path" ]]; then
+        st_note "Shared folder off" "Shared folder: off. Turn on in Settings to pass files to and from Hermes."
+    else
+        u="$(hermes_uid "$id")"
+        if pct exec "$id" -- docker exec -u "$u" hermes test -w "$SHARE_CT" 2>/dev/null; then
+            st_ok "Shared folder: ${path}, read and write"
+        elif pct exec "$id" -- docker exec -u "$u" hermes test -r "$SHARE_CT" 2>/dev/null; then
+            st_warn "Shared folder read only (${path})" "Shared folder: turn it off and on in Settings to repair access."
+        else
+            st_fail "Shared folder not mounted in Hermes" "Shared folder: turn it off and on in Settings."
+        fi
+    fi
+
+    if [[ -n "$(dash_user "$id")" ]]; then
+        url="http://${ip}:${DASH_PORT}"
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || true)"
+        if [[ -n "$code" && "$code" != 000 ]]; then st_ok "Dashboard answers (${url})"
+        else st_fail "Dashboard not answering (${url})" "Dashboard: choose Logs to see why, then Update to restart Hermes."; fi
+    else
+        prefs+=("Dashboard off")
+    fi
+
+    local sb; sb="$(sandbox_vmid)"
+    prefs+=("Sandbox ${sb:+VM }${sb:-none}")
+    local line; line="$(printf '%s · ' "${prefs[@]}")"
+    info "${line% · }"
+}
+
 status_summary() {
     local parts=() i=1 fx
     (( ST_PASS )) && parts+=("${ST_PASS} passed")
@@ -1727,14 +1782,19 @@ status_summary() {
     (( ST_FAIL )) && parts+=("${ST_FAIL} failed")
     echo ""
     local IFS=','; echo "  ${parts[*]}" | sed 's/,/, /g'
-    (( ${#ST_FIX[@]} )) || return 0
+    if (( ${#ST_FIX[@]} )); then
+        echo ""
+        echo "  To fix:"
+        for fx in "${ST_FIX[@]}"; do
+            printf '    %d. %s\n' "$i" "${fx%%$'\n'*}"
+            [[ "$fx" == *$'\n'* ]] && printf '       %s\n' "${fx#*$'\n'}"
+            i=$((i + 1))
+        done
+    fi
+    (( ${#ST_NOTE[@]} )) || return 0
     echo ""
-    echo "  To fix:"
-    for fx in "${ST_FIX[@]}"; do
-        printf '    %d. %s\n' "$i" "${fx%%$'\n'*}"
-        [[ "$fx" == *$'\n'* ]] && printf '       %s\n' "${fx#*$'\n'}"
-        i=$((i + 1))
-    done
+    echo "  Notes:"
+    for fx in "${ST_NOTE[@]}"; do printf '    %s\n' "$fx"; done
 }
 
 # --- Fallback model ----------------------------------------------------------
@@ -1910,8 +1970,8 @@ main_menu() {
     else
         warn "Stopped (CT $EXISTING_CTID). Start it with: pct start $EXISTING_CTID"
     fi
-    menu "Status" "Logs" "Update" "Models" "Telegram" "Google" "Outlook" "GitHub" "Dashboard" \
-        "Browser" "Shared folder" "Backups" "Reinstall" "Uninstall"
+    menu "Status" "Logs" "Update" "Models" "Telegram" "Google" "Outlook" "GitHub" \
+        "Browser" "Backups" "Settings" "Reinstall" "Uninstall"
     case "$CHOICE" in
         Status)             action_status ;;
         Logs)               action_logs ;;
@@ -1921,9 +1981,8 @@ main_menu() {
         Google)             run_accounts google ;;
         Outlook)            run_accounts outlook ;;
         GitHub)             run_accounts github ;;
-        Dashboard)          action_dashboard ;;
         Browser)            run_sandbox || { [[ $? == 20 ]] && menu_back; true; } ;;
-        "Shared folder")    action_shared ;;
+        Settings)           action_settings ;;
         Backups)            run_data || { [[ $? == 20 ]] && menu_back; true; } ;;
         Reinstall)          action_install ;;
         Uninstall)          action_uninstall ;;
