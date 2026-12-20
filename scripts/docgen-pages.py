@@ -7,6 +7,7 @@
 
 import html
 import os
+import re
 import shutil
 import sys
 
@@ -58,6 +59,11 @@ def extract_purpose(filepath):
         pass
     return None
 
+def extract_version(filepath):
+    with open(filepath, 'r') as f:
+        m = re.search(r'^SCRIPT_VERSION="([^"]+)"', f.read(), re.M)
+    return m.group(1) if m else None
+
 def extract_bootstrap(filepath):
     with open(filepath, 'r') as f:
         f.readline()
@@ -76,8 +82,11 @@ def html_rows(folder, installers):
         if not cmd:
             continue  # installed by another script, nothing to copy
         purpose = extract_purpose(filepath) or ''
-        rows.append('<div class="row"><b>{}</b><p>{}</p>{}</div>'.format(
-            html.escape(extract_name(filepath) or filename), html.escape(purpose), actions(filename, cmd)))
+        ver = extract_version(filepath)
+        name = html.escape(extract_name(filepath) or filename)
+        if ver:
+            name += ' <small class="ver">v{}</small>'.format(html.escape(ver))
+        rows.append('<div class="row"><b>{}</b><p>{}</p>{}</div>'.format(name, html.escape(purpose), actions(filename, cmd)))
     return '\n'.join(rows)
 
 PAGE = """<!DOCTYPE html>
@@ -99,6 +108,7 @@ input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--
 .row{display:grid;grid-template-columns:180px 1fr auto;gap:4px 16px;align-items:center;padding:10px 14px;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
 .row b{font-weight:600}
+.row .ver{font-weight:400;color:var(--muted);font-size:12px;display:block}
 .row p{margin:0;color:var(--muted);font-size:14px}
 .act{display:flex;gap:6px}
 .ic{box-sizing:border-box;width:36px;height:36px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--text);cursor:pointer}
