@@ -53,12 +53,29 @@ row() {
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 _MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
+# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
+_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
 # A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
 # MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
 if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
+[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
 unset MENU_ROW MENU_FROM
+# 0: leave the script, and the caller too when it started this one from a menu
+_menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
+# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
+menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
 # After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
+# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+menu_sub() {
+  case "$1" in
+    20) menu_back ;;
+    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
+    22) _menu_quit ;;
+    *)  return 1 ;;
+  esac
+}
 # After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
 menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
@@ -115,14 +132,15 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (picked by Left/Esc and Right); the
+# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
-_MENU_GL=()
+_MENU_GL=(); _MENU_HASBACK=0
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
+  (( ! _MENU_HOME )) || return 0
   _menu_echo_off
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
@@ -132,8 +150,9 @@ _menu_footer() {
   while true; do
     _menu_read k
     case "$k" in
-      0) echo 0; _menu_echo_on; exit 0 ;;
-      1|"") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
+      0) echo 0; _menu_echo_on; _menu_quit ;;
+      1|""|LEFT|"<") echo 1; _menu_drain; _menu_echo_on; return 0 ;;
+      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
     esac
   done
 }
@@ -192,14 +211,27 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
-  printf '  %s %sExit%s%s\n%s\n' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0" "$eol" "$eol"
+  printf '  %s %sExit%s' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  if (( _MENU_HASBACK )); then printf '   %s %sMain menu%s' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"; fi
+  printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
 }
 # MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
 # while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
-  local o i=0 w=0 n=$# m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}"
+  local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" _mr=() _mm=() _mb=()
+  # More and Back always come last, More above Back, whatever order the caller gives
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
+  n=$#; _MENU_HASBACK=${#_mb[@]}
+  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
+  if (( _MENU_HOME )); then
+    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
+      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
+    fi
+    _MENU_HOME=0; _MENU_HOPS=0
+  fi
   _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
@@ -234,10 +266,11 @@ menu() {
     case "$k" in
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
-      0)   echo 0; _menu_echo_on; exit 0 ;;
-      LEFT|ESC|RIGHT)                       # Left or Esc picks Back, Right picks More; nothing without them
-        o=Back; [[ "$k" == RIGHT ]] && o=More
-        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
+      0)   echo 0; _menu_echo_on; _menu_quit ;;
+      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+        o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
+        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
       KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -299,7 +332,7 @@ choose_long(){
     menu "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
-      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
       *)      return 0 ;;
     esac
   done
@@ -352,14 +385,14 @@ run_remote() {
     MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$body") "$@"
 }
 
-# Runs a supporting script from a menu choice: its Back (exit 20) returns to this menu as a Back choice
-# would, 10 means a reboot is needed, any other failure is reported and the menu comes back.
+# Runs a supporting script from a menu choice: its Back, Esc and 0 (exit 20, 21, 22) act as the same key here,
+# 10 means a reboot is needed, any other failure is reported and the menu comes back.
 run_sub() {
     local rc=0
     run_remote "$@" || rc=$?
     case "$rc" in
         0)  ;;
-        20) menu_back ;;
+        20|21|22) menu_sub "$rc" ;;
         10) warn "Restart the VM to finish." ;;
         *)  warn "${1%.sh} stopped (exit ${rc})." ;;
     esac
@@ -489,6 +522,7 @@ if is_proxmox_host; then
     host_menu() {
         banner "VM Setup"
         info "Create a VM here, then run this again inside the VM."
+        # Main menu
         menu "Create VM" "VM status" "Change VM memory" "Expand VM disk" "Share a folder" "Remove VM"
         case "$CHOICE" in
             "Create VM")        run_sub vm-create.sh ;;
@@ -781,6 +815,7 @@ full_setup() {
 vm_menu() {
     banner "VM Setup"
     info "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Ubuntu VM}")  |  $(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    # Main menu
     menu "Full setup" "Mount VirtIO-FS share" "Disk space" "NVIDIA driver" "Tweaks" "Status"
     case "$CHOICE" in
         "Full setup")
