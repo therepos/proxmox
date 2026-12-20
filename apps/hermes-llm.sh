@@ -5,8 +5,8 @@
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
-#   hermes-llm.sh state          "<vm> <thinking> <chat> <aifix>", "<vm> unreachable" or nothing
-#   hermes-llm.sh toggle <name>  flips thinking, chat (Telegram switching) or aifix
+#   hermes-llm.sh state          "<vm> <thinking> <chat>", "<vm> unreachable" or nothing
+#   hermes-llm.sh toggle <name>  flips thinking or chat (Telegram switching)
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
@@ -359,6 +359,20 @@ hermes_uid() {
 
 hx() { local id="$1"; shift; pct exec "$id" -- docker exec -u "$(hermes_uid "$id")" hermes hermes "$@"; }
 
+# Restarts Hermes and returns once its Telegram gateway runs again (at most 90 seconds), not after a fixed wait.
+hermes_restart() {
+    local id="$1" i
+    pct exec "$id" -- docker restart hermes >/dev/null || { warn "Could not restart Hermes."; return 0; }
+    if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        sleep 5; return 0
+    fi
+    for (( i = 0; i < 45; i++ )); do
+        sleep 2
+        [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]] && return 0
+    done
+    warn "Hermes is slow to start; Status shows when it runs"
+}
+
 ensure_host_deps() {
     local missing=()
     command -v curl >/dev/null || missing+=(curl)
@@ -440,6 +454,10 @@ smoke_test() {
 
 # --- Local LLM ---------------------------------------------------------------
 llm_val() { { grep "^$1=" <<<"$LLM_DATA" || true; } | cut -d= -f2- | tr -d "'"; }
+
+# A line that shows while a quiet step runs and is cleared after it (terminal only).
+busy() { if [[ -t 1 || -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K  %s\r' "$1"; fi; }
+busy_done() { if [[ -t 1 || -n "${FORCE_COLOR:-}" ]]; then printf '\033[2K'; fi; }
 
 # Runs a command in VM $1 through the QEMU guest agent: prints its output, returns its
 # exit code (125 when the agent does not answer).
@@ -812,8 +830,8 @@ local_model_menu() {
     done
 }
 
-# Thinking, Telegram switching and AI fix of the VM's local model, read live; never asks.
-# Sets LLM_VM, L_THINK (on|off), L_CHAT (on|off|down: on, but Hermes cannot reach the VM) and L_AIFIX.
+# Thinking and Telegram switching of the VM's local model, read live; never asks.
+# Sets LLM_VM, L_THINK (on|off) and L_CHAT (on|off|down: on, but Hermes cannot reach the VM).
 # Returns 3 when there is no local model, 4 when its VM does not answer (LLM_VM set).
 llm_state() {
     local id ip port vms=() down=()
@@ -831,8 +849,6 @@ llm_state() {
             pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port}/health" \
                 >/dev/null 2>&1 || L_CHAT=down
         fi
-        L_AIFIX=off; [[ "$L_CHAT" != off ]] && L_AIFIX="$(hmodels aifix status 2>/dev/null || true)"
-        [[ "$L_AIFIX" == on ]] || L_AIFIX=off
         return 0
     done
     [[ -f "$LLM_ENV" && ${#down[@]} -gt 0 ]] || return 3
@@ -845,19 +861,21 @@ llm_state_line() {
     local rc=0
     llm_state || rc=$?
     case "$rc" in
-        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT} ${L_AIFIX}" ;;
+        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT}" ;;
         4) echo "${LLM_VM} unreachable" ;;
     esac
     return 0
 }
 
-# hermes-llm.sh toggle thinking|chat|aifix: flips one switch (setup-hermes.sh > Settings).
+# hermes-llm.sh toggle thinking|chat: flips one switch (setup-hermes.sh > Settings).
 llm_toggle() {
     local id rc=0
     llm_pick_vm || return 0
     id="$LLM_VM"
     llm_vm_ready "$id" || return 0
+    busy "Checking VM ${id}..."
     llm_state || rc=$?
+    busy_done
     if (( rc )) || [[ "$LLM_VM" != "$id" ]]; then
         warn "No local model in VM ${id}; Models > Local model installs one"
         return 0
@@ -865,7 +883,6 @@ llm_toggle() {
     case "$1" in
         thinking) llm_thinking "$id" "$L_THINK" ;;
         chat)     llm_chat "$id" "${L_CHAT/down/on}" ;;
-        aifix)    llm_aifix "${L_CHAT/down/on}" "$L_AIFIX" ;;
     esac
 }
 
@@ -878,13 +895,16 @@ llm_thinking() {
         [[ "$c" =~ ^[Yy] ]] || return 0
         want=off
     fi
-    llm_vm_cmd "$id" thinking "$want" || { warn "Could not turn thinking ${want} in VM ${id}."; return 0; }
+    info "Turning thinking ${want}; the model restarts (about a minute)..."
+    llm_vm_cmd "$id" thinking "$want" >/dev/null || { warn "Could not turn thinking ${want} in VM ${id}."; return 0; }
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || return 0
     key="$(llm_val LLAMA_API_KEY)"; base="http://$(llm_val LAN_IP):$(llm_val PORT)"
     for (( i = 0; i < 90; i++ )); do
         curl -fsS --max-time 3 "${base}/health" >/dev/null 2>&1 && break
         sleep 2
     done
+    if (( i < 90 )); then ok "Thinking ${want}; the model answers again"
+    else warn "Thinking ${want}, but the model is not answering yet"; fi
     llm_effort "$EXISTING_CTID" "${base}/v1" "$key" "$(llm_val MODEL_ALIAS)" "$want"
 }
 
@@ -903,16 +923,27 @@ hmodels() {
         python /opt/data/bin/hermes-models "$@"
 }
 
-# Installs the latest hermes-help and hermes-models in Hermes, then the /llm plugin.
+# Installs the latest hermes-help and hermes-models in Hermes, then the /llm plugin. CHAT_CHANGED=1 when the
+# plugin changed or was just enabled, so Hermes needs a restart; the tools themselves load on each /llm.
+CHAT_CHANGED=0
 llm_chat_tools() {
-    local ctid="$EXISTING_CTID" t src
+    local ctid="$EXISTING_CTID" t src before after out
     for t in $CHAT_TOOLS; do
         src="$(wget -qLO- "${LLAMA_URL%/*}/${t}.py?$(date +%s)")" && [[ -n "$src" ]] || { warn "Could not download ${t}.py."; return 1; }
         printf '%s\n' "$src" | pct exec "$ctid" -- docker exec -i -u "$(hermes_uid "$ctid")" hermes \
             sh -c "mkdir -p /opt/data/bin && umask 022 && cat > /opt/data/bin/$t && chmod 755 /opt/data/bin/$t" \
             || { warn "Could not install $t in Hermes."; return 1; }
     done
-    hmodels install >/dev/null || { warn "Could not add the /llm command to Hermes."; return 1; }
+    before="$(chat_plugin_sum)"
+    out="$(hmodels install)" || { warn "Could not add the /llm command to Hermes."; return 1; }
+    after="$(chat_plugin_sum)"
+    CHAT_CHANGED=0
+    if [[ "$before" != "$after" || "$out" == *"enabled; restart"* ]]; then CHAT_CHANGED=1; fi
+}
+
+chat_plugin_sum() {
+    pct exec "$EXISTING_CTID" -- sh -c \
+        "cat ${CHAT_PLUGIN} ${CHAT_PLUGIN%/*}/__init__.py 2>/dev/null | md5sum" 2>/dev/null || true
 }
 
 # Telegram switching on: llama-remote in the VM, the /llm command in Hermes. Off asks first.
@@ -921,40 +952,25 @@ llm_chat() {
     if [[ "$2" == on ]]; then
         read -rp "  Turn off Telegram switching? /llm stops working [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy] ]] || return 0
+        info "Turning off Telegram switching; Hermes restarts..."
         llm_vm_cmd "$id" remote off >/dev/null || warn "Could not stop chat switching in VM ${id}."
         hmodels uninstall >/dev/null || warn "Could not remove the /llm command from Hermes."
-        pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
+        hermes_restart "$EXISTING_CTID"
         ok "Telegram switching off"
         return 0
     fi
+    info "Turning on Telegram switching (under a minute)..."
     llm_vm_cmd "$id" remote on >/dev/null || { warn "Could not start chat switching in VM ${id}."; return 0; }
-    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 0; }
+    [[ -n "${LLM_DATA:-}" ]] || LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" \
+        || { warn "Could not read the local LLM settings from VM $id."; return 0; }
     ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"; port=$(( ${port:-8080} + 1 ))
     if ! pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port}/health" >/dev/null 2>&1; then
         warn "Hermes cannot reach VM ${id} on port ${port}; check the VM's firewall"
         return 0
     fi
     llm_chat_tools || return 0
-    pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
+    if (( CHAT_CHANGED )); then info "Restarting Hermes to load /llm..."; hermes_restart "$EXISTING_CTID"; fi
     ok "Telegram switching on: send /llm in a private chat with Hermes"
-}
-
-# AI fix: after a failed /llm switch, the fallback model reads the VM's logs and suggests llama-server flags;
-# /llm fix shows the suggestion and tries it only on the owner's yes.
-llm_aifix() {
-    local c
-    if [[ "$1" != on ]]; then warn "AI fix works with /llm: turn on Telegram switching first"; return 0; fi
-    if [[ "$2" == on ]]; then
-        read -rp "  Turn off AI fix? Failed switches get no suggestion [y/N]: " c </dev/tty || c=""
-        [[ "$c" =~ ^[Yy] ]] || return 0
-        hmodels aifix off >/dev/null && ok "AI fix off" || warn "Could not turn off AI fix."
-        return 0
-    fi
-    if hmodels aifix on >/dev/null; then
-        ok "AI fix on: a failed switch asks the fallback model what to change"
-    else
-        warn "AI fix needs a fallback model with an API key: Models > Fallback model"
-    fi
 }
 
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
@@ -1132,7 +1148,7 @@ llm_point_hermes() {
     fi
     local_fallback "$ctid" "$pid" "$prev"
 
-    pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
+    hermes_restart "$ctid"
     smoke_test "$ctid" || return 1
     echo ""
     echo "  Done. Hermes works on your own GPU for free."

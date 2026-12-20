@@ -37,7 +37,6 @@ Hermes Agent
 ├── Settings
 │   ├── Thinking
 │   ├── Telegram switching
-│   ├── AI fix
 │   ├── Shared folder
 │   ├── Dashboard
 │   └── Dashboard login
@@ -56,11 +55,9 @@ Hermes Agent
    model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
    not medium), Local model sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
-   off, and turning one off asks first. Thinking, Telegram switching and AI fix show only when a GPU VM runs a
-   local model. Thinking makes the local model think before it answers (smarter, slower replies). Telegram
-   switching adds the `/llm` command, which switches the local model from a chat (see Commands below). AI fix
-   (needs Telegram switching and a fallback model with an API key) asks the fallback model why a failed switch
-   failed. Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page
+   off, and turning one off asks first. Thinking and Telegram switching show only when a GPU VM runs a local
+   model. Thinking makes the local model think before it answers (smarter, slower replies). Telegram switching
+   adds the `/llm` command, which switches the local model from a chat (see Commands below). Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page
    on your home network, `http://<host-ip>:9119`, with logs, skills, memory and settings, behind the login
    you choose (Dashboard login changes it); Update moves older installs to the Hermes Webapp, same address
    and login.
@@ -191,9 +188,10 @@ Telegram
    fallback model answers while it switches, and Hermes messages you when the new model is ready. `add` takes a
    Hugging Face name (`/llm add unsloth/gpt-oss-20b-GGUF`), shows the files that fit as buttons, then downloads,
    tunes and switches, with a message at each slow step. `status` shows how far a switch has got. When a
-   switch fails, your previous model runs again; with AI fix on, the fallback model reads the VM's logs and says
-   why, and when extra llama-server flags may help, `fix` shows them with Try it and Not now buttons. Nothing
-   changes until you tap Try it. Each diagnosis is one call to the fallback model, so it uses API credit.
+   switch fails, your previous model runs again. With a fallback model that has an API key, it reads the VM's
+   logs and says why, and when extra llama-server flags may help, `fix` shows them with Try it and Not now
+   buttons. Nothing changes until you tap Try it. Each diagnosis is one call to the fallback model, so it uses
+   API credit. Without one, Hermes says where to look (setup-llama.sh > Status in the GPU VM).
 4. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
 5. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.

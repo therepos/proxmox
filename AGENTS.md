@@ -247,8 +247,8 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
-`setup-hermes.sh` > Settings lists every on/off switch of the install, each read live: Thinking, Telegram switching
-and AI fix (from `hermes-llm.sh state`, only when a GPU VM has a local model; `hermes-llm.sh toggle <name>` flips one),
+`setup-hermes.sh` > Settings lists every on/off switch of the install, each read live: Thinking and Telegram switching
+(from `hermes-llm.sh state`, only when a GPU VM has a local model; `hermes-llm.sh toggle <name>` flips one),
 Shared folder and Dashboard (with Dashboard login while it is on). A new switch goes there, not in its feature's menu.
 Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
 `Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
@@ -417,10 +417,11 @@ image setting in `/etc/llama/tuning` (`file:ctx|n_cpu_moe|tok/s|pinned|vision|vi
 pinned split (`split <n>`, Settings > GPU/RAM split, or `SPLIT_SEEDS`, Qwen4 at 11) is never retuned, only checked to fit.
 The tuner judges each split on the middle of three readings; when nothing loads because llama.cpp does not know the
 model type, it updates llama.cpp once and retries, then fails with that reason.
-Settings > AI fix (on/off, `hermes-models aifix`, flag `/opt/data/state/llm_aifix`): after a failed `/llm`
-switch, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
+AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_aifix` flag): after a failed `/llm`
+switch, when Hermes has a fallback model with an API key, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
 first fallback model with an API key, called straight over HTTP with no tools (Anthropic, OpenAI, OpenRouter, Google),
-and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`). Flags it suggests are checked against `EXTRA_FLAGS`
+and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`); without one it tells the owner where to look
+(setup-llama.sh > Status) and how to add one, and Status notes it while Telegram switching is on. Flags it suggests are checked against `EXTRA_FLAGS`
 (the same list in `setup-llama.sh` and `hermes-models.py`; no spaces, quotes, `$`, `%`, `*` or `?`), saved in
 `/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/llm fix` (`POST /switch` with
 `extra`, which the runner passes as `LLM_EXTRA`). setup-llama saves a model's flags in `/etc/llama/extra` only when it
