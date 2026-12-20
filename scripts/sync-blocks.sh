@@ -95,7 +95,9 @@ menu_sub() {
 # After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
 menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
-_menu_key() { if [[ -n "$_MK" ]]; then printf '%s %s %s' "${2:-$_MK}" "$1" "$_C0"; else printf '[%s]' "$1"; fi; }
+# Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
+_menu_key() { if [[ -n "$_MK" ]]; then printf '%s%s%s' "${2:-$_MK}" "$( ((${#1} > 1)) && printf ' %s ' "$1" || printf '  %s  ' "$1")" "$_C0"; else printf '[%s]' "$1"; fi; }
+if [[ -n "$_MK" ]]; then _ML=''; else _ML='  '; fi
 # On a terminal, also when the script tees its output to a log (FORCE_COLOR set); the short wait
 # lets tee catch up before the screen is cleared or the cursor is read.
 _menu_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
@@ -161,7 +163,7 @@ _menu_footer() {
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  printf '  %s %sMenu%s   %s %sExit%s\n\n' "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sMenu%s   %s %sExit%s\n\n' "$_ML" "$(_menu_key 1)" "$_CH" "$_C0" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '  %sChoose 0-1 [1]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
@@ -216,7 +218,7 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
-    lead="  "; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
@@ -230,7 +232,7 @@ _menu_draw() {
   if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
     printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
   fi
-  printf '  %s %sExit%s' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
 }

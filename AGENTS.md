@@ -80,7 +80,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   main menu has `Back`, a picker inside an action too (Back cancels it); the main menu is the one menu without
   `Back`, marked by a `# Main menu` line above the call (lint checks). The helper draws `More` and `Back` last, More
   above Back, whatever order the caller gives, then `0 Exit`, with an `Esc Main menu` row above it on a screen with Back.
-  It shows each key as a DarkGray block (keys 1-9, then a-z) with `0 Exit` last, dims the labels of
+  It shows each key as a DarkGray block 5 wide with the key centred, so `Esc` fits the same column (keys 1-9, then a-z) with `0 Exit` last, dims the labels of
   `Back`, `More` and `Exit`, and shows `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move
   a highlight (the row's key a White block, `>` without colours; the same in therepos/windows) that starts on the last
   choice and is redrawn in place; Space picks the highlighted row and
