@@ -11,7 +11,7 @@ Webmin
 ├── Buttons
 │   ├── GPU Status
 │   ├── IP Status
-│   ├── Get SystemInfo
+│   ├── Sysinfo
 │   ├── Get Storage
 │   └── Remove all
 ├── Guide
@@ -30,7 +30,7 @@ Webmin
    names that VM, whose own Webmin shows it.
 4. **IP Status:** lists the devices on your home network and this machine's address. Adding it installs
    arp-scan, which it uses.
-5. **Get SystemInfo:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
+5. **Sysinfo:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
    every guest; in a VM, only that VM.
 6. **Get Storage:** the size of each folder in `/mnt/sec/media`.
 7. **Remove all:** removes the buttons added here, then asks separately about buttons you made by hand in
@@ -60,7 +60,7 @@ proxmox
 2. **`config`:** Webmin's main settings, including where it keeps temporary files.
 3. **`miniserv.conf`:** Webmin's web server settings, including its port (10000 by default).
 4. **`custom`:** the buttons from Buttons, one private file (mode 600) each, holding the command and its
-   title: `1790200001.cmd` GPU Status, `1790200002.cmd` IP Status, `1790200003.cmd` Get SystemInfo and
+   title: `1790200001.cmd` GPU Status, `1790200002.cmd` IP Status, `1790200003.cmd` Sysinfo and
    `1790200004.cmd` Get Storage. Install rewrites them, so changes made by hand do not last. Buttons you
    make yourself in Webmin are kept here too.
 5. **`/var/tmp/.webmin`:** Webmin's temporary files, used only when `/tmp` is kept in memory.

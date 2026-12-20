@@ -67,8 +67,8 @@ Local LLM
     restarts and is tested.
 11. **New API key:** replaces the key, and the old one stops working at once. It prints the commands that give
     Hermes the new key on the Proxmox host; Hermes is offline until you run them.
-12. **Webmin buttons:** adds Local LLM: pause, resume and status buttons under Tools > Custom Commands, when
-    Webmin is in the VM. Install adds them too.
+12. **Webmin buttons:** adds Local LLM Pause, Local LLM Resume, Local LLM Status and Local LLM Update under
+    Tools > Custom Commands, when Webmin is in the VM. Install adds them too. Update does the same as Update here.
 13. **Update:** installs the newest llama.cpp release, keeping the model and settings, then tests it.
 14. **Repair:** runs Install again; finished steps are skipped.
 15. **Uninstall:** removes the server, its settings and the API key. It asks separately whether to delete the
@@ -126,7 +126,7 @@ VM
     when it fails. It runs as the user who ran sudo, else root.
 11. **`llama-remote.service`:** only with `remote on`: runs `llama-remote.py` on port 8081 as root, so it can
     start a switch.
-12. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
+12. **`/etc/webmin/custom`:** the four Webmin buttons, `1790100001.cmd` to `1790100004.cmd`, only when Webmin is
     in the VM.
 13. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
 14. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.

@@ -41,7 +41,7 @@
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # 
 # Webmin (if installed in the VM): Install adds Tools > Custom Commands buttons
-#   "Local LLM: pause", "Local LLM: resume" and "Local LLM: status".
+#   "Local LLM Pause", "Local LLM Resume", "Local LLM Status" and "Local LLM Update".
 # =============================================================================
 
 set -euo pipefail
@@ -507,7 +507,7 @@ TUNE_LOG="/var/log/llama-setup-tune.log"
 TEST_PORT=18080
 WEBMIN_CUSTOM="/etc/webmin/custom"
 # Fixed IDs so re-runs update the same Webmin buttons.
-WEBMIN_IDS=(1790100001 1790100002 1790100003)
+WEBMIN_IDS=(1790100001 1790100002 1790100003 1790100004)
 
 GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 LLAMA_RELEASES="https://github.com/ggml-org/llama.cpp/releases"
@@ -1839,7 +1839,7 @@ write_webmin_cmd() {
     printf '%s\n' "$new" > "$f"; chmod 600 "$f"
 }
 
-# Pause / Resume / Status buttons in Webmin > Tools > Custom Commands. Returns 1 without Webmin.
+# Pause / Resume / Status / Update buttons in Webmin > Tools > Custom Commands. Returns 1 without Webmin.
 webmin_buttons() {
     [[ -d /etc/webmin ]] || return 1
     is_installed || return 1
@@ -1848,14 +1848,17 @@ webmin_buttons() {
     gpu="nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
     health="curl -fs --max-time 3 http://127.0.0.1:${PORT:-8080}/health"
     mkdir -p "$WEBMIN_CUSTOM"
-    # No $ in these commands: Webmin substitutes $name parameters.
-    write_webmin_cmd "${WEBMIN_IDS[0]}" "Local LLM: pause (free the GPU)" \
+    # Only shell $ in these commands: Webmin substitutes $name parameters it defines.
+    write_webmin_cmd "${WEBMIN_IDS[0]}" "Local LLM Pause" \
         "systemctl stop ${SERVICE} && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" && changed=1 || true
-    write_webmin_cmd "${WEBMIN_IDS[1]}" "Local LLM: resume (load the model)" \
-        "systemctl start ${SERVICE}; timeout 180 sh -c 'until ${health} >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: run Local LLM: status in a minute.'; ${gpu}" && changed=1 || true
-    write_webmin_cmd "${WEBMIN_IDS[2]}" "Local LLM: status" \
+    write_webmin_cmd "${WEBMIN_IDS[1]}" "Local LLM Resume" \
+        "systemctl start ${SERVICE}; timeout 180 sh -c 'until ${health} >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: click Local LLM Status in a minute.'; ${gpu}" && changed=1 || true
+    write_webmin_cmd "${WEBMIN_IDS[2]}" "Local LLM Status" \
         "echo Service: && systemctl is-active ${SERVICE}; ${gpu}; nvidia-smi --query-compute-apps=process_name,used_memory --format=csv" && changed=1 || true
-    if (( changed )); then ok "Webmin buttons: Tools > Custom Commands > Local LLM: pause/resume/status"
+    # shellcheck disable=SC2016  # expanded when the button runs
+    write_webmin_cmd "${WEBMIN_IDS[3]}" "Local LLM Update" \
+        "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%s)\"); then bash <(printf %s \"\$src\") update; else echo \"Could not download setup-llama.sh: check the internet connection.\"; fi' ${SCRIPT_URL}" && changed=1 || true
+    if (( changed )); then ok "Webmin buttons: Tools > Custom Commands > Local LLM"
     else ok "Webmin buttons already set (Tools > Custom Commands)."; fi
 }
 
