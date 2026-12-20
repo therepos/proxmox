@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.14"
+SCRIPT_VERSION="2026.12.20.15"
 
 set -euo pipefail
 
@@ -939,7 +939,7 @@ local_model_menu() {
             else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); spare=1; fi
         done <<<"$S_LIST"
         if (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
-        else warn "Stopped: ${S_LABEL} in VM ${id}. Server llama.cpp > Repair starts it."; fi
+        else warn "Stopped: ${S_LABEL} in VM ${id}. Server llama.cpp > Running starts it"; fi
         opts+=("Download a model")
         (( spare )) && opts+=("Remove models")
         menu "${opts[@]}" "Server llama.cpp" "Back"
@@ -1211,24 +1211,48 @@ llm_tools() {
 
 # Server llama.cpp: build, port and speed, with Repair and Update.
 llm_server() {
-    local id="$1" st
+    local id="$1" st on
     while true; do
         banner "Models > Local > Server llama.cpp"
         busy "Checking VM ${id}..."
         # shellcheck disable=SC2016
         st="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; t=$(readlink -f /opt/llama/current | sed -n "s|.*/releases/\([^/]*\).*|\1|p")
             echo "${t:-unknown build} in VM $1, port ${PORT:-8080}${TOKENS_PER_SEC:+, ${TOKENS_PER_SEC} tokens/s}"' _ "$id" || true)"
+        on=off; vm_exec "$id" systemctl is-active -q llama && on=on
         busy_done
-        if vm_exec "$id" systemctl is-active -q llama; then ok "${st}"
-        else warn "Stopped: ${st}. Repair starts it."; fi
-        menu "Repair" "Update" "Back"
+        if [[ "$on" == on ]]; then ok "${st}"
+        else warn "Stopped: ${st}"; fi
+        menu "Running|[${on}]" "Repair" "Update" "Back"
         case "$CHOICE" in
+            Running) llm_server_toggle "$id" "$on" ;;
             Repair) llm_repair "$id" || true ;;
             Update) info "Updating llama.cpp in VM ${id}; the model and settings stay"
                     LLM_PRESET=""; llm_run "$id" update || true ;;
             Back)   return 0 ;;
         esac
     done
+}
+
+# Server llama.cpp > Running: stops the server (frees the GPU; the model stays the loaded one) or starts it.
+llm_server_toggle() {
+    local id="$1" c
+    if [[ "$2" == on ]]; then
+        roles_read
+        if [[ "$R_MAIN_P" == local && -n "$R_FB_P" ]]; then info "Hermes answers with the fallback model while it is stopped"
+        elif [[ "$R_MAIN_P" == local ]]; then warn "The local model is main and there is no fallback: Hermes cannot reply"; fi
+        read -rp "  Stop the local model server? [y/N]: " c </dev/tty || c="n"
+        [[ "$c" =~ ^[Yy] ]] || { info "Nothing changed."; return 0; }
+        busy "Stopping llama.cpp in VM ${id}..."
+        if vm_exec "$id" systemctl stop llama; then busy_done; ok "Stopped. Running starts it again"
+        else busy_done; warn "Could not stop llama.cpp in VM ${id}"; fi
+    else
+        busy "Starting llama.cpp in VM ${id}..."
+        vm_exec "$id" systemctl start llama || true
+        busy_done
+        if vm_exec "$id" systemctl is-active -q llama; then ok "Started"
+        else warn "Did not start. Repair sets it up again"; fi
+    fi
+    llm_cache_drop
 }
 
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
