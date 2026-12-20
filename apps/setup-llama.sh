@@ -13,6 +13,8 @@
 #   new-key          replace the API key; prints the one command Hermes needs
 #   model            switch model (official, uncensored or any GGUF); Hermes needs no change
 #   presets          list the built-in and downloaded models, recommended first
+#   downloaded       list the models on disk, with their size in GB
+#   remove <model>   delete a model that is not running
 #   fits <repo>      GGUF files in a Hugging Face repo that fit this VM
 #   switch <model>   switch without questions: a preset name, or <repo> <file>
 #   pause            stop the model to free the GPU for other apps (a VM reboot or resume loads it again)
@@ -23,24 +25,11 @@
 #   remote on|off    Hermes can list and switch models from chat (/load), on port 8081 with the same key
 #   uninstall        remove server + settings; asks separately about the model file
 #
-# What install does (safe to re-run, finished steps are skipped):
-#   1. NVIDIA driver          -> pve-gpu.sh driver          (reboot once if freshly installed)
-#   2. Model storage          -> vm-share.sh mount    (/mnt/sec, the host's big drive)
-#      model file  : /mnt/sec/models/<model>/      (shared asset, survives a VM rebuild)
-#      settings    : /etc/llama/env on the VM, with a copy in /mnt/sec/apps/llama/
-#                    so the API key and tuning come back after a VM rebuild (Hermes keeps working)
-#   3. llama.cpp              -> prebuilt CUDA release, falls back to building from source
-#   4. Model download         -> Hugging Face, resumable, size-verified (~22 GB + ~1 GB vision file)
-#   5. GPU/RAM split          -> tries settings until the model fits the GPU with 64K context;
-#                                image reading goes on the GPU if it still fits, else the CPU
-#   6. systemd service        -> service "llama" on port 8080, API key in /etc/llama/env
-#   7. Test                   -> tool call must come back, context must be 64K
-#
 # Config (env): LLM_PORT=8080  LLM_CTX=65536  LLM_QUANT=UD-Q4_K_XL (or UD-Q3_K_XL: smaller,
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -571,6 +560,8 @@ usage() {
     new-key           replace the API key (then update Hermes)
     model             switch model (Hermes needs no change)
     presets           list the built-in and downloaded models, recommended first
+    downloaded        list the models on disk, with their size in GB
+    remove <model>    delete a model that is not running
     fits <repo>       GGUF files in a Hugging Face repo that fit this VM
     switch <model>    switch without questions: a preset name, or <repo> <file>
     pause             stop the model to free the GPU
@@ -676,15 +667,18 @@ folder_models() {
 }
 
 # Prints every model as "Name|label|state", recommended first; state is running, downloaded or empty.
+# With "sizes", only the models on disk, as "Name|label|state|GB".
 list_presets() {
-    local name repo file label state cur=""
+    local name repo file label state cur="" dir
     [[ -f "$ENV_FILE" ]] && cur="$(get_env MODEL_REPO)|$(get_env MODEL_FILE)"
     [[ "$cur" == "|" ]] && is_installed && cur="${DEFAULT_REPO}|${PRESETS_DEFAULT_FILE}"
     while IFS='|' read -r name repo file label; do
         [[ -n "$name" ]] || continue; state=""
         if [[ "$cur" == "${repo}|${file}" ]]; then state="running"
         elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then state="downloaded"; fi
-        echo "${name}|${label}|${state}"
+        if [[ "${1:-}" != sizes ]]; then echo "${name}|${label}|${state}"
+        elif [[ -n "$state" ]]; then dir="$(dirname "$(model_file_path "$repo" "$file")")"
+            echo "${name}|${label}|${state}|$(model_parts "${file##*/}" | sed "s|^|$dir/|" | xargs stat -c %s 2>/dev/null | awk '{b+=$1} END {printf "%.0f", b/1e9}')"; fi
     done < <(known_models; folder_models)
 }
 
@@ -719,6 +713,30 @@ action_switch() {
         switch_model "$repo" "$file" "$label" || exit 1; return
     fi
     fail "Unknown model '${1:-}'."
+}
+
+# remove <name>: deletes a model that is not running, the folder's vision file once no other model is left, and its settings.
+action_remove() {
+    local p name repo file label dir f b=0 keep=0
+    p="$({ known_models; folder_models; } | awk -F'|' -v s="${1,,}" 'tolower($1) == s && !n++')"
+    [[ -n "${1:-}" && -n "$p" ]] || fail "Unknown model '${1:-}'."
+    IFS='|' read -r name repo file label <<< "$p"
+    is_installed && load_model_choice && [[ "${HF_REPO}|${MODEL_FILE_NAME}" == "${repo}|${file}" ]] \
+        && fail "${label} is running. Switch to another model first."
+    dir="$(dirname "$(model_file_path "$repo" "$file")")"
+    while IFS= read -r f; do b=$(( b + $(stat -c %s "$dir/$f" 2>/dev/null || echo 0) )); rm -f "$dir/$f"; done < <(model_parts "${file##*/}")
+    for f in "$dir"/*.gguf; do [[ -e "$f" && "${f,,}" != *mmproj* ]] && keep=1; done
+    if (( ! keep )); then
+        for f in "$dir"/*.gguf; do [[ -e "$f" ]] && b=$(( b + $(stat -c %s "$f") )) && rm -f "$f"; done
+        rmdir "$dir" 2>/dev/null || true
+    fi
+    for f in "$KNOWN_FILE" "$TUNING_FILE" "$EXTRA_FILE"; do
+        [[ -f "$f" ]] || continue
+        awk -F'|' -v r="$repo" -v k="$file" '!($2 == r && $3 == k) && $1 != k && index($1, k ":") != 1' "$f" > "$f.tmp"
+        mv -f "$f.tmp" "$f"; chmod 600 "$f"
+    done
+    backup_env
+    ok "Removed ${label}: $(( (b + 500000000) / 10**9 )) GB freed"
 }
 
 # Saved model choice overrides the default preset.
@@ -1950,6 +1968,8 @@ case "${1:-}" in
     "")         main_menu ;;
     model)      model_menu ;;
     presets)    list_presets ;;
+    downloaded) list_presets sizes ;;
+    remove)     action_remove "${2:-}" ;;
     fits)       rc=0; fit_files "$(repo_from_input "${2:-}")" || rc=$?; exit "$rc" ;;
     switch)     action_switch "${2:-}" "${3:-}" ;;
     remote)     action_remote "${2:-}" ;;

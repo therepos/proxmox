@@ -12,8 +12,12 @@ Hermes Agent
 ├── Models
 │   ├── Main
 │   ├── Local
-│   │   ├── Switch model
-│   │   └── Repair
+│   │   ├── <each downloaded model>
+│   │   ├── Download a model
+│   │   │   ├── <each built-in model>
+│   │   │   └── Other model
+│   │   ├── Remove models
+│   │   └── Repair llama.cpp
 │   └── Fallback
 ├── Telegram
 │   └── Connect
@@ -51,8 +55,11 @@ Hermes Agent
    Opening Google installs the Google tools only when they are missing. Its Status lists the commands, skills
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
-   and a fallback model Hermes switches to when the main one fails. Repair and Switch model keep the local
-   model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
+   and a fallback model Hermes switches to when the main one fails. Main shows Local while the local model is
+   the main one; Local shows the running model and how many are downloaded. Local lists every downloaded model
+   with its size: choosing one switches to it. Remove models deletes the ones turned on, with their vision file
+   and saved settings; the running model is not listed. Repair llama.cpp runs the server's installer again in
+   the GPU VM. Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
    not medium), Local sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
    off, and turning one off asks first. Thinking shows only when a GPU VM runs a local model, and makes it

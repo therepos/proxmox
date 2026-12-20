@@ -6,14 +6,17 @@ the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/
 1. **`install -y`:** installs or repairs everything with no questions. Exits 10 when the VM needs a reboot first.
 2. **`presets`:** prints the tested models, recommended first, and any other model in the models
    folder, with which one is running or downloaded.
-3. **`fits <repo>`:** lists the model files in a Hugging Face repository that fit this VM's GPU and memory.
-4. **`switch <name>`:** switches to a tested model by name, or `switch <repo> <file>` to any model file, with
+3. **`downloaded` and `remove <name>`:** `downloaded` lists the models on disk with their size in GB. `remove`
+   deletes one that is not running, its vision file once no other model shares its folder, and its saved
+   split and flags.
+4. **`fits <repo>`:** lists the model files in a Hugging Face repository that fit this VM's GPU and memory.
+5. **`switch <name>`:** switches to a tested model by name, or `switch <repo> <file>` to any model file, with
    no questions. If the switch fails, the previous model runs again. Any other model switched to before is
    remembered, so `presets` lists it and `switch` takes its name.
-5. **`remote on|off`:** lets Hermes list the models and switch them from chat (`/load llm`), through a small service
+6. **`remote on|off`:** lets Hermes list the models and switch them from chat (`/load llm`), through a small service
    on port 8081 that takes the same API key.
-6. **Hermes:** the Hermes installer on the Proxmox host runs these commands for you.
-7. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and
+7. **Hermes:** the Hermes installer on the Proxmox host runs these commands for you.
+8. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and
    `uninstall` do the same as the menu options. `retune` searches for the running model's GPU/RAM split
    again, and `split <n>` or `split auto` does what Settings > GPU/RAM split does. `extra <flags>` adds
    llama-server flags for the running model (only a fixed list of flags; `extra off` clears them, `extra` shows them).

@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -2014,15 +2014,20 @@ local_model_get() {
 }
 
 models_menu() {
-    local prov main loc fb
+    local prov main loc fb vloc n
     while true; do
         banner "Models"
+        busy "Checking the GPU VM..."
         IFS=$'\t' read -r prov main _ <<<"$(cfg_model "$EXISTING_CTID")"
         loc="$(local_model_get "$EXISTING_CTID")"
         fb="$(backup_model_get "$EXISTING_CTID")"
+        IFS=$'\t' read -r vloc n <<<"$(run_llm summary 2>/dev/null)"
+        busy_done
+        [[ -n "$vloc" ]] && loc="$vloc"
+        [[ -n "$loc" && "${n:-0}" -gt 0 ]] && loc="${loc}  ·  ${n} downloaded"
         if [[ -n "$fb" ]]; then ok "Fallback answers when the main model fails"
         else info "No fallback: replies stop when the main model fails"; fi
-        [[ "$prov" == local && -n "$loc" ]] && main="$loc"
+        [[ "$prov" == local ]] && main="Local"
         menu "Main|${main:-not set}" "Local|${loc:-none}" "Fallback|${fb:-none}" "Back"
         case "$CHOICE" in
             Main)     action_change_provider ;;
