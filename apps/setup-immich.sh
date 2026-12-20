@@ -1035,12 +1035,16 @@ set_photos() {
     ph=$(photos)
     read -rp "  Photo folder [${ph:-none}]: " c </dev/tty || c=""
     c="${c%/}"
-    [[ -n "$c" && "$c" != "$ph" ]] || { info "Photo folder unchanged."; return 0; }
-    check_photos "$c" || return 0
-    env_set PHOTOS_DIR "$c"
-    steps 2 "$LOG"
-    step "Restart Immich" dc up -d immich || { warn "Could not restart Immich. Check: ${LOG}"; return 0; }
-    wait_web || return 0
+    if [[ -z "$c" || "$c" == "$ph" ]]; then
+        # Same folder: still add it to Immich, for an account registered in the browser.
+        [[ -n "$ph" ]] || { info "Photo folder unchanged."; return 0; }
+    else
+        check_photos "$c" || return 0
+        env_set PHOTOS_DIR "$c"
+        steps 2 "$LOG"
+        step "Restart Immich" dc up -d immich || { warn "Could not restart Immich. Check: ${LOG}"; return 0; }
+        wait_web || return 0
+    fi
     if ! has_account; then info "Register at $(web_url), then choose Photo folder again."; return 0; fi
     owner_sign_in || { warn "Not signed in. Choose Photo folder again to add it to Immich."; return 0; }
     add_library || true
