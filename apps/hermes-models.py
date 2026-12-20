@@ -49,7 +49,8 @@ APIS = {
                ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openai"),
 }
 # A model with its refusals removed obeys instructions planted in pages, mail and files far more often, so it
-# gets no tools: the /llm plugin blocks every tool call while such a model answers (chat only).
+# is read only: the /llm plugin lets it read the owner's mail, calendar, contacts, tasks and shared folder and
+# blocks every other tool call while such a model answers (no changes, nothing sent out, nothing kept).
 UNCENSORED = r"uncensored|abliterat|heretic|obliterat|unbound|dealign"
 MSG_OFF = "Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run setup-hermes.sh > Settings > Telegram switching."
 
@@ -360,7 +361,7 @@ def _detail(m):
     if vision:
         parts.append(vision)
     if re.search(UNCENSORED, str(m.get("model_alias") or ""), re.I):
-        parts.append("chat only (uncensored: tools are off)")
+        parts.append("read only (uncensored: no changes, no web)")
     return ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
 
 
@@ -707,11 +708,14 @@ Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); 
     /llm, or an unknown action -> the usage reply (nothing changes)
 The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
 
-Chat only for uncensored models: a model with its refusals removed obeys instructions planted in pages, mail
-and files far more often. While such a model answers a session, every tool call is blocked before it runs
-(pre_tool_call), so it cannot read mail or files, browse or run commands. The model is known from the
-session's last request (pre_api_request); for the local provider the GPU VM is asked which model it has loaded,
-since a session can keep an older model name after a switch.
+Read only for uncensored models: a model with its refusals removed obeys instructions planted in pages, mail
+and files far more often. While such a model answers a session, a tool call runs only when it reads the
+owner's own data: the read commands of hermes-google, outlook_mail, hermes-tasks and hermes-models in the
+terminal (exactly those, no shell syntax, no --yes), files under the shared folder, skills and past chats.
+Everything else is blocked before it runs (pre_tool_call): changes, the web and browser, other commands and
+files, code, memory, schedules, sub-agents. A tool this list does not name is blocked. The model is known from
+the session's last request (pre_api_request); for the local provider the GPU VM is asked which model it has
+loaded, since a session can keep an older model name after a switch.
 """
 from __future__ import annotations
 
@@ -728,9 +732,25 @@ logger = logging.getLogger(__name__)
 
 TOOL = __TOOL__
 UNCENSORED = re.compile(__UNCENSORED__, re.I)
-CHAT_ONLY = ("Tools are off: an uncensored model is chat only, so it cannot read mail or files, browse or run "
-             "commands. Answer from what you know. For tools the owner switches model with /llm use or /model.")
-ALLOWED_TOOLS = ("clarify", "todo")  # no outside content, nothing leaves the chat
+READ_ONLY = ("Blocked: an uncensored model is read only. It can run the read commands of the Gmail, Outlook, "
+             "Calendar, Contacts and Tasks skills exactly as those skills write them (one command, no pipes or "
+             "redirects, no --yes), read files in /mnt/shared, view skills and search past chats. It cannot change, "
+             "send, save, browse or run anything else. Answer from what you can read; for the rest the owner "
+             "switches model with /llm use or /model.")
+SHARED = "/mnt/shared"
+# Tools that neither change anything nor reach outside the chat.
+ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "skills_list", "skill_view", "session_search")
+PATH_TOOLS = ("read_file", "search_files")  # only inside the shared folder
+# Terminal: program -> the first words after it that only read. Nothing else runs.
+READ_COMMANDS = {
+    "/opt/data/bin/hermes-google": ("accounts", "status", "count", "senders", "search", "labels", "rules",
+                                    "rules-find", "contacts", "contacts-find", "contacts-show", "mail read",
+                                    "calendar list"),
+    "/opt/data/scripts/outlook_mail.py": ("unread", "search", "get"),
+    "/opt/data/bin/hermes-tasks": ("list",),
+    "/opt/data/bin/hermes-models": ("status", "list"),
+}
+_PLAIN = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./- ")
 _SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request
 _LOADED = {"at": 0.0, "alias": ""}
 USAGE = __USAGE__
@@ -891,7 +911,7 @@ def _note_model(session_id="", model="", provider="", base_url="", **_kw):
         _SESSIONS[str(session_id)] = (str(model or ""), str(provider or ""), str(base_url or "").rstrip("/"))
 
 
-def _chat_only(session_id=""):
+def _uncensored(session_id=""):
     """True when the model answering this session is an uncensored one."""
     base, default, default_provider = _local()
     model, provider, url = _SESSIONS.get(str(session_id)) or (default, default_provider, "")
@@ -901,10 +921,73 @@ def _chat_only(session_id=""):
     return bool(UNCENSORED.search(names))
 
 
-def _guard(tool_name="", session_id="", **_kw):
-    if tool_name in ALLOWED_TOOLS or not _chat_only(session_id):
+def _words(command):
+    """The command's words when it is one plain command, else None: outside quotes only letters, digits and
+    _@%+=:,./- are allowed, so no pipe, redirect, variable, substitution, glob, comment or second command."""
+    words, word, quote, started = [], "", "", False
+    for ch in command:
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch in (chr(10), chr(13), chr(0), chr(92)) or (quote == chr(34) and ch in "$`!"):
+                return None
+            else:
+                word += ch
+        elif ch in (chr(34), chr(39)):
+            quote, started = ch, True
+        elif ch == " ":
+            if started:
+                words.append(word)
+            word, started = "", False
+        elif ch in _PLAIN:
+            word, started = word + ch, True
+        else:
+            return None
+    if quote:
         return None
-    return {"action": "block", "message": CHAT_ONLY}
+    if started:
+        words.append(word)
+    return words
+
+
+def _read_command(command):
+    """True for one of READ_COMMANDS, with or without python in front, and no --yes."""
+    words = _words(command.strip()) if isinstance(command, str) else None
+    if not words:
+        return False
+    if words[0] in ("python", "python3"):
+        words = words[1:]
+    if not words or words[0] not in READ_COMMANDS:
+        return False
+    if any(w.startswith("--y") for w in words):  # argparse also takes --ye, --y
+        return False
+    rest = " ".join(words[1:3]) + " "
+    return any(rest.startswith(sub + " ") for sub in READ_COMMANDS[words[0]])
+
+
+def _in_shared(path):
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False
+    real = os.path.realpath(path)
+    return real == SHARED or real.startswith(SHARED + "/")
+
+
+def _reads_only(tool_name, args):
+    args = args if isinstance(args, dict) else {}
+    if tool_name in ALLOWED_TOOLS:
+        return True
+    if tool_name == "terminal":
+        extra = [k for k, v in args.items() if k not in ("command", "timeout") and v not in (None, "", False)]
+        return not extra and _read_command(args.get("command"))
+    if tool_name in PATH_TOOLS:
+        return _in_shared(args.get("path") or args.get("file_path"))
+    return False
+
+
+def _guard(tool_name="", args=None, session_id="", **_kw):
+    if not _uncensored(session_id) or _reads_only(tool_name, args):
+        return None
+    return {"action": "block", "message": READ_ONLY}
 
 
 def register(ctx):
@@ -917,7 +1000,7 @@ def register(ctx):
         ctx.register_hook("pre_api_request", _note_model)
         ctx.register_hook("pre_tool_call", _guard)
     except Exception:
-        logger.warning("/llm: chat-only guard for uncensored models is off (no plugin hooks)", exc_info=True)
+        logger.warning("/llm: read-only guard for uncensored models is off (no plugin hooks)", exc_info=True)
 '''
 
 
