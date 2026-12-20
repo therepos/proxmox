@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run by setup-hermes.sh, menu option "Local model". Not run directly.
 # Name: Hermes LLM
-# Purpose: Local and fallback models for Hermes Agent: install, switch or repair llama.cpp in the GPU VM, then connect Hermes
+# Purpose: Main, local and fallback models for Hermes Agent: install, switch or repair llama.cpp in the GPU VM, then connect Hermes
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
@@ -11,12 +11,12 @@
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
 #   hermes-llm.sh summary        "<running model>\t<models downloaded>", or nothing
+#   hermes-llm.sh main           Models > Main: the local model or a cloud provider
 #   hermes-llm.sh fallback       Fallback model menu (provider, key, model)
-#   hermes-llm.sh fallback       Fallback model menu
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.7"
+SCRIPT_VERSION="2026.12.20.8"
 
 set -euo pipefail
 
@@ -942,14 +942,16 @@ local_model_menu() {
 }
 
 # hermes-llm.sh summary: the running local model and how many are downloaded, for the Models screen.
+# Sets S_VM, S_LABEL and S_N; S_VM stays empty when no running GPU VM has a local model.
 llm_summary() {
-    local id label n
+    local id
+    S_VM=""; S_LABEL=""; S_N=0
     while read -r id; do
         [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' || continue
         qm status "$id" 2>/dev/null | grep -q running && vm_agent_up "$id" || continue
-        label="$(vm_exec "$id" bash -c '[ -f /etc/llama/env ] || exit 1; . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}"')" || continue
-        n="$(llm_vm_cmd "$id" downloaded 2>/dev/null | grep -c '|' || true)"
-        printf '%s\t%s\n' "$label" "$n"
+        S_LABEL="$(vm_exec "$id" bash -c '[ -f /etc/llama/env ] || exit 1; . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}"')" || continue
+        S_N="$(llm_vm_cmd "$id" downloaded 2>/dev/null | grep -c '|' || true)"
+        S_VM="$id"
         return 0
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
 }
@@ -1308,10 +1310,20 @@ llm_point_hermes() {
     fi
     ok "Local model is online (${model})."
 
-    local ctid="$EXISTING_CTID" pid pname prev
+    local ctid="$EXISTING_CTID" pid pname prev asmain=1 had=0 c oldp oldb
     # Provider and /model shortcut stay "local"; the model name and display name follow the loaded model.
     pid="local"; pname="$(llm_val MODEL_LABEL)"; pname="${pname:-$model}"
     prev="$(cfg_model "$ctid")"
+    IFS=$'\t' read -r oldp _ oldb <<<"$prev"
+    cfg_has_provider "$ctid" "$pid" && had=1
+    # A cloud main model stays main unless asked (Models > Main > Local); a first local install asks.
+    if [[ "${LLM_MAIN:-}" != 1 && -n "$oldp" && "$oldp" != "$pid" && "$oldb" != "$base" ]]; then
+        asmain=0
+        if (( ! had )) && [[ -r /dev/tty ]]; then
+            read -rp "  Use the local model as the main model? [Y/n]: " c </dev/tty || c="n"
+            [[ "$c" =~ ^[Nn] ]] || asmain=1
+        fi
+    fi
     info "Pointing Hermes at it..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
     # A named provider shows by name in /model instead of "Custom endpoint".
@@ -1320,13 +1332,13 @@ llm_point_hermes() {
     hx "$ctid" config set "providers.${pid}.key_env" LLAMA_API_KEY >/dev/null 2>&1
     hx "$ctid" config set "providers.${pid}.default_model" "$model" >/dev/null 2>&1
     hx "$ctid" config set "providers.${pid}.context_length" "${ctx:-65536}" >/dev/null 2>&1
-    hx "$ctid" config set model.provider "$pid" >/dev/null 2>&1
-    hx "$ctid" config set model.default "$model" >/dev/null 2>&1
-    hx "$ctid" config set model.context_length "${ctx:-65536}" >/dev/null 2>&1
-    # model.base_url overrides the named provider; older installs set it.
-    cfg_model_unset "$ctid" base_url key_env
-    local oldp oldb
-    IFS=$'\t' read -r oldp _ oldb <<<"$prev"
+    if (( asmain )); then
+        hx "$ctid" config set model.provider "$pid" >/dev/null 2>&1
+        hx "$ctid" config set model.default "$model" >/dev/null 2>&1
+        hx "$ctid" config set model.context_length "${ctx:-65536}" >/dev/null 2>&1
+        # model.base_url overrides the named provider; older installs set it.
+        cfg_model_unset "$ctid" base_url key_env
+    fi
     if [[ -n "$oldp" && "$oldp" != "$pid" && "$oldb" == "$base" ]]; then
         cfg_drop_entry "$ctid" providers "$oldp"; cfg_drop_entry "$ctid" model_aliases "$oldp"
     fi
@@ -1339,10 +1351,11 @@ llm_point_hermes() {
         cfg_has_provider "$ctid" "$pid" \
             || fail "Could not add the ${pname} provider to Hermes. See Logs, then retry."
     fi
-    ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
+    if (( asmain )); then ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
+    else ok "Local model: ${pname} (/model ${pid}). Main stays $(provider_name "$oldp")."; fi
     llm_effort "$ctid" "$base" "$key" "$model" "$(llm_val THINKING)"
     # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
-    case "$(llm_val VISION)" in
+    (( asmain )) && case "$(llm_val VISION)" in
         gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
                      && ok "Images go straight to the local model." \
                      || warn "Could not turn on image reading in Hermes." ;;
@@ -1370,11 +1383,12 @@ llm_point_hermes() {
     if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main"
     fi
-    local_fallback "$ctid" "$pid" "$prev"
+    (( asmain )) && local_fallback "$ctid" "$pid" "$prev"
 
     llm_tools later || true
     hermes_restart "$ctid"
     smoke_test "$ctid" || return 1
+    (( asmain )) || return 0
     echo ""
     echo "  Done. Hermes works on your own GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
@@ -1463,7 +1477,7 @@ pick_fallback_model() {
         seen["$id"]=1; [[ "$name" == "$id" ]] && name=""
         opts+=("${id}${name:+|${name}}")
     done <<<"$list"
-    [[ "$cur" == *" (${p})" ]] && cur="Fallback now: ${cur%% (*}" || cur="${#opts[@]} models"
+    [[ "$cur" == *" (${p})" ]] && cur="${4:-Fallback} now: ${cur%% (*}" || cur="${#opts[@]} models"
     choose_long "$cur" "${opts[@]}"
     [[ "$CHOICE" == Back ]] && return 1
     FB_MODEL="$CHOICE"
@@ -1497,6 +1511,92 @@ openrouter_check() {
     esac
 }
 
+# Sets PK_KEY (the saved key, or one pasted and checked), PK_NEW (1 when pasted) and PK_LIST (its models).
+# Returns 1 when no usable key was given.
+provider_key() {
+    local ctid="$1" p="$2" label="$3" var="$4" where="$5" rc=0
+    PK_KEY="$(fb_key_get "$ctid" "$var")"; PK_NEW=0; PK_LIST=""
+    if [[ -n "$PK_KEY" ]]; then
+        info "Reading ${label} models..."
+        PK_LIST=$(fb_list_models "$p" "$PK_KEY") || rc=$?
+        if (( rc == 1 )); then warn "${label} rejected the saved key. Paste a new one."; PK_KEY=""; fi
+    fi
+    if [[ -z "$PK_KEY" ]]; then
+        echo "  Get a key: ${where}"
+        read -rsp "  Paste your ${label} API key (typing is hidden): " PK_KEY </dev/tty || PK_KEY=""; echo ""
+        PK_KEY="${PK_KEY//[[:space:]]/}"
+        [[ -n "$PK_KEY" ]] || { warn "No API key entered. Nothing changed."; return 1; }
+        PK_NEW=1; rc=0
+        info "Checking the key with ${label}..."
+        PK_LIST=$(fb_list_models "$p" "$PK_KEY") || rc=$?
+        (( rc == 1 )) && { warn "${label} rejected that key. Copy it again. Nothing changed."; return 1; }
+    fi
+    (( rc == 2 )) && warn "Could not reach ${label} to list models; showing recommended."
+    return 0
+}
+
+# Models > Main: the local model, or a cloud provider and its model; a provider without a saved key asks for one.
+main_menu() {
+    local ctid="$EXISTING_CTID" prov cur name key list rc p label var where m e newkey opts=()
+    while true; do
+        banner "Main model"
+        busy "Checking the GPU VM..."
+        IFS=$'\t' read -r prov cur _ <<<"$(cfg_model "$ctid")"
+        llm_summary
+        busy_done
+        if [[ "$prov" == local ]]; then
+            name="$(pct exec "$ctid" -- awk '/^[^[:space:]#]/ { t = $1 } t == "providers:" && /^  local:/ { l = 1; next }
+                l && /^  [^[:space:]]/ { exit } l && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' \
+                "${DATA_DIR}/data/config.yaml" 2>/dev/null || true)"
+            ok "Main: Local (${S_LABEL:-${name:-local model}})"
+        elif [[ -n "$prov" ]]; then ok "Main: ${cur} (${prov})"
+        else warn "No main model: Hermes cannot reply"; fi
+        opts=()
+        if [[ -n "$S_VM" ]]; then opts+=("Local|running in VM ${S_VM}")
+        elif cfg_has_provider "$ctid" local; then opts+=("Local|VM not answering"); fi
+        for e in "${FB_PROVIDERS[@]}"; do
+            IFS='|' read -r p label var where <<<"$e"
+            if [[ -n "$(fb_key_get "$ctid" "$var")" ]]; then opts+=("${label}|saved key"); else opts+=("${label}|needs key"); fi
+        done
+        menu "${opts[@]}" "Back"
+        case "$CHOICE" in
+            Back) menu_leave ;;  # setup-hermes.sh shows Models again
+            Local)
+                if [[ "$prov" == local ]]; then info "The local model is already the main model."; continue; fi
+                LLM_MAIN=1 action_local_llm || true
+                continue ;;
+        esac
+        for e in "${FB_PROVIDERS[@]}"; do IFS='|' read -r p label var where <<<"$e"; [[ "$label" == "$CHOICE" ]] && break; done
+        [[ "$label" == "$CHOICE" ]] || continue
+
+        provider_key "$ctid" "$p" "$label" "$var" "$where" || { menu_pause; continue; }
+        key="$PK_KEY"; newkey="$PK_NEW"; list="$PK_LIST"
+        pick_fallback_model "$p" "$list" "${cur} (${prov})" Main || continue
+        m="$FB_MODEL"
+        if [[ "$p" == openrouter ]]; then
+            rc=0; openrouter_check "$key" "$m" || rc=$?
+            (( rc == 1 )) && { info "Nothing changed."; menu_pause; continue; }
+            (( rc == 2 )) && warn "Saving it anyway; the test below shows whether it works."
+        fi
+        if (( ! newkey )) && [[ "$prov" == "$p" && "$cur" == "$m" ]]; then
+            ok "Main already ${m}. Nothing to change."; menu_pause; continue
+        fi
+        if (( newkey )); then fb_key_save "$ctid" "$var" "$key" || fail "Could not save the key."; ok "Key saved."; fi
+        pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
+        hx "$ctid" config set model.provider "$p" >/dev/null 2>&1 || fail "Could not set the main model (old config: config.yaml.bak)."
+        hx "$ctid" config set model.default "$m" >/dev/null 2>&1 || fail "Could not set the main model (old config: config.yaml.bak)."
+        # The local model's context size, address and image setting do not suit a cloud model.
+        cfg_model_unset "$ctid" context_length base_url key_env
+        hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
+        info "Restarting Hermes..."
+        hermes_restart "$ctid"
+        smoke_test "$ctid" || true
+        ok "Main: ${m} via ${label}"
+        [[ "$prov" == local ]] && echo "       The local model stays one command away: /model local"
+        menu_pause
+    done
+}
+
 fallback_menu() {
     local ctid="$EXISTING_CTID" cur key c rc p label var where m e list newkey opts=()
     while true; do
@@ -1527,23 +1627,8 @@ fallback_menu() {
         for e in "${FB_PROVIDERS[@]}"; do IFS='|' read -r p label var where <<<"$e"; [[ "$label" == "$CHOICE" ]] && break; done
         [[ "$label" == "$CHOICE" ]] || continue
 
-        key="$(fb_key_get "$ctid" "$var")"; newkey=0; rc=0
-        if [[ -n "$key" ]]; then
-            info "Reading ${label} models..."
-            list=$(fb_list_models "$p" "$key") || rc=$?
-            if (( rc == 1 )); then warn "${label} rejected the saved key. Paste a new one."; key=""; fi
-        fi
-        if [[ -z "$key" ]]; then
-            echo "  Get a key: ${where}"
-            read -rsp "  Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
-            key="${key//[[:space:]]/}"
-            [[ -n "$key" ]] || { warn "No API key entered. Nothing changed."; menu_pause; continue; }
-            newkey=1; rc=0
-            info "Checking the key with ${label}..."
-            list=$(fb_list_models "$p" "$key") || rc=$?
-            (( rc == 1 )) && { warn "${label} rejected that key. Copy it again. Nothing changed."; menu_pause; continue; }
-        fi
-        (( rc == 2 )) && warn "Could not reach ${label} to list models; showing recommended."
+        provider_key "$ctid" "$p" "$label" "$var" "$where" || { menu_pause; continue; }
+        key="$PK_KEY"; newkey="$PK_NEW"; list="$PK_LIST"
 
         pick_fallback_model "$p" "$list" "$cur" || continue
         m="$FB_MODEL"
@@ -1574,7 +1659,8 @@ case "${1:-}" in
     toggle) ensure_host_deps; llm_toggle "${2:-}" ;;
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
-    summary) ensure_host_deps; llm_summary ;;
+    summary) ensure_host_deps; llm_summary; [[ -z "$S_VM" ]] || printf '%s\t%s\n' "$S_LABEL" "$S_N" ;;
+    main)   ensure_host_deps; main_menu ;;
     fallback) ensure_host_deps; fallback_menu ;;
     *)      local_model_menu ;;
 esac
