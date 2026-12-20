@@ -67,6 +67,11 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
+- Say each thing once. An action on several items ends with one line and a count (`9 commands added`), not a line per
+  item, unless items can fail one by one; then only those that failed get their own line. Leave out what the title or
+  status line already says (where the commands show). No closing lines that repeat the steps above them: a last
+  `... ready` line is itself a step that checks it. Before adding a message, ask what the user would do differently
+  after reading it; if nothing, drop it.
 - Colours are the 16 standard terminal colours, the same as therepos/windows: banner Cyan, `[INFO]` Gray, `[WARN]`
   Yellow, `[FAIL]` Red, `[ OK ]` Green, rules and dimmed options DarkGray.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
