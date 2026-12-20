@@ -13,7 +13,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -1037,32 +1037,54 @@ chat_plugin_sum() {
 
 tg_connected() { pct exec "$EXISTING_CTID" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; }
 
+# The last step of llm_tools: llama-remote runs in VM $1 (empty: no VM to connect) and Hermes reaches it; with
+# $2 set, Hermes has also loaded the uncensored rules. Says what is wrong in the step's log.
+llm_tools_ready() {
+    local i ip port
+    if [[ -n "$1" ]]; then
+        llm_vm_cmd "$1" remote on || return 1
+        ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"; port=$(( ${port:-8080} + 1 ))
+        pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port}/health" >/dev/null 2>&1 \
+            || { echo "Hermes cannot reach VM $1 on port ${port}; check the VM's firewall"; return 1; }
+    fi
+    [[ -n "$2" ]] || return 0
+    for (( i = 0; i < 15; i++ )); do
+        [[ "$(hmodels guard 2>/dev/null || true)" != on ]] || return 0
+        sleep 2
+    done
+    echo "Hermes has not loaded the uncensored rules; choose Update to retry"
+    return 1
+}
+
 # hermes-llm.sh tools: run by Install, Update, Connect bot and after a local model is installed or repaired.
 llm_tools() {
-    local flag rc=0 only=() what="uncensored rules and /load" n=2
-    if ! tg_connected; then only=(--guard-only); what="uncensored rules"; fi
+    local flag rc=0 only=() what="Uncensored rules and /load" vm="" n=3
+    if ! tg_connected; then only=(--guard-only); what="Uncensored rules"; fi
     busy "Checking the GPU VM..."
     llm_state || rc=$?
     busy_done
-    if (( rc == 0 )) && (( ${#only[@]} == 0 )); then n=3; fi
+    if (( rc == 0 && ${#only[@]} == 0 )); then vm="$LLM_VM"; fi
+    if [[ "${1:-}" == later ]]; then n=1; [[ -z "$vm" ]] || n=2; fi
     flag="$(mktemp)"
     steps "$n" "$STEPS_LOG"
-    if ! CHAT_FLAG="$flag" step "Adding ${what}" llm_chat_tools "${only[@]}"; then
+    if ! CHAT_FLAG="$flag" step "Adding ${what/U/u}" llm_chat_tools "${only[@]}"; then
         rm -f "$flag"
         warn "Uncensored models are not limited yet; choose Update to retry"
         return 1
     fi
-    if (( n == 3 )); then step "Connecting /load to VM ${LLM_VM}" llm_vm_cmd "$LLM_VM" remote on || rc=1; fi
-    if [[ -s "$flag" && "${1:-}" != later ]]; then
-        step "Restarting Hermes" hermes_restart_step "$EXISTING_CTID" || true
+    if [[ "${1:-}" == later ]]; then  # the caller restarts Hermes, so the rules are not loaded yet
+        [[ -z "$vm" ]] || step "Connecting /load to VM ${vm}" llm_tools_ready "$vm" "" || true
+    else
+        [[ ! -s "$flag" ]] || step "Restarting Hermes" hermes_restart_step "$EXISTING_CTID" || true
+        [[ -n "$vm" ]] || what="Uncensored rules"
+        step "${what} ready" llm_tools_ready "$vm" 1 || true
     fi
     rm -f "$flag"
-    ok "Uncensored models: research only"
     (( ${#only[@]} == 0 )) || return 0
     case "$rc" in
-        0) ok "/load ready: send it in a private chat with Hermes" ;;
-        3) info "/load added; it needs a model: Models > Local model" ;;
-        *) warn "/load added, but VM ${LLM_VM} is not answering; start it, then Update" ;;
+        0) ;;
+        3) info "/load needs a model: Models > Local model" ;;
+        *) warn "/load: VM ${LLM_VM} is not answering; start it, then Update" ;;
     esac
 }
 
