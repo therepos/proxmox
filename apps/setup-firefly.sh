@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -697,19 +697,34 @@ action_install() {
     if have_tty; then
         read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
+            # One setting at a time; a wrong entry warns and comes back here.
             while true; do
-                read -rp "  Statements folder [${st}]: " c </dev/tty || c=""
-                c="${c%/}"; [[ -n "$c" ]] && st="$c"
-                check_folder "$st" && break
-                st="$DEF_STATEMENTS"
+                banner "Install Firefly > Settings"
+                info "Choose a setting to change it. Enter installs"
+                MENU_DEFAULT=Install
+                menu "Install" "Statements folder|${st}" "Data folder|${DATA_DIR}" "Port|${port}" "Back"
+                case "$CHOICE" in
+                    Install) break ;;
+                    Back)    return 0 ;;
+                    "Statements folder")
+                        read -rp "  Statements folder [${st}]: " c </dev/tty || c=""
+                        c="${c%/}"
+                        if [[ -z "$c" ]]; then menu_back
+                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then st="$c"; menu_back
+                        else warn "Use a full path, like ${DEF_STATEMENTS}."; fi ;;
+                    "Data folder")
+                        read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        c="${c%/}"
+                        if [[ -z "$c" ]]; then menu_back
+                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then DATA_DIR="$c"; set_paths; menu_back
+                        else warn "Use a full path, like /mnt/sec/apps/firefly."; fi ;;
+                    Port)
+                        read -rp "  Port [${port}]: " c </dev/tty || c=""
+                        if [[ -z "$c" ]]; then menu_back
+                        elif [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )); then port="$c"; menu_back
+                        else warn "The port is a number from 1 to 65535."; fi ;;
+                esac
             done
-            read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
-            if [[ -n "$c" ]]; then
-                [[ "$c" == /* && "$c" != *"'"* ]] || fail "The data folder must be a full path, like /mnt/sec/apps/firefly."
-                DATA_DIR="${c%/}"; set_paths
-            fi
-            read -rp "  Port [${port}]: " c </dev/tty || c=""
-            [[ -z "$c" ]] || { [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )) || fail "The port must be a number."; port="$c"; }
         fi
     fi
     check_folder "$st" || fail "Choose another statements folder."

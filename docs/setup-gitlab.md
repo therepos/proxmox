@@ -30,7 +30,8 @@ GitLab
 1. **Install:** sets up GitLab with a ready CI runner, a Container Registry and Pages. It offers to install
    Docker first when it is missing, warns when the VM has less than 4 GB of memory or `/mnt/sec` is not
    mounted, and stops when another app uses one of its ports. It shows the address, data folder and version
-   with one `Use these? [Y/n]`. The address is built into GitLab's links, so reserve it for this VM in your
+   with one `Use these? [Y/n]` (`n` lists them to change one at a time). The address is built into GitLab's
+   links, so reserve it for this VM in your
    router.
    Docker restarts once during the install, and other apps on this VM restart with it. The download is about
    1.5 GB and the first start takes 5 to 10 minutes.

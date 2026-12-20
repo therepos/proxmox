@@ -29,7 +29,8 @@ Firefly
    last statement imported.
 2. **Install:** sets up Firefly III with its bank statement import from
    [therepos/firefly](https://github.com/therepos/firefly). It shows the statements folder, data folder and port
-   with one `Use these? [Y/n]`, then asks whether to send a Telegram message after each import (bot token and
+   with one `Use these? [Y/n]` (`n` lists them to change one at a time), then asks whether to send a Telegram
+   message after each import (bot token and
    chat ID, checked with a test message). With no data yet it asks Start fresh or Restore from backup. Then it
    starts Firefly and waits while you register in the browser: the first account is the owner, and the import
    connects to it by itself within a minute. Enter skips the wait. With data already in the data folder, it

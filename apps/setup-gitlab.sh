@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -674,16 +674,32 @@ action_install() {
     if have_tty; then
         read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
-            read -rp "  Address (IP or name) [${host}]: " c </dev/tty || c=""
-            host="${c:-$host}"
-            [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || fail "Use an IP address or a host name, without http:// or a port."
-            read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
-            if [[ -n "$c" ]]; then
-                [[ "$c" == /* ]] || fail "The data folder must be a full path, like /mnt/sec/apps/gitlab."
-                DATA_DIR="${c%/}"
-                COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
-                RUNNER_CONF="${DATA_DIR}/runner/config/config.toml"
-            fi
+            # One setting at a time; a wrong entry warns and comes back here.
+            while true; do
+                banner "Install GitLab > Settings"
+                info "Choose a setting to change it. Enter installs"
+                MENU_DEFAULT=Install
+                menu "Install" "Address|${host}" "Data folder|${DATA_DIR}" "Back"
+                case "$CHOICE" in
+                    Install) break ;;
+                    Back)    return 0 ;;
+                    Address)
+                        read -rp "  Address (IP or name) [${host}]: " c </dev/tty || c=""
+                        if [[ -z "$c" ]]; then menu_back
+                        elif [[ "$c" =~ ^[A-Za-z0-9.-]+$ ]]; then host="$c"; menu_back
+                        else warn "Use an IP address or a host name, without http:// or a port."; fi ;;
+                    "Data folder")
+                        read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        c="${c%/}"
+                        if [[ -z "$c" ]]; then menu_back
+                        elif [[ "$c" == /?* ]]; then
+                            DATA_DIR="$c"
+                            COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
+                            RUNNER_CONF="${DATA_DIR}/runner/config/config.toml"
+                            menu_back
+                        else warn "Use a full path, like /mnt/sec/apps/gitlab."; fi ;;
+                esac
+            done
         fi
     fi
     echo ""
@@ -922,12 +938,31 @@ apply_address() {  # apply_address [web url] [pages url]; none = home network on
     wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
 }
 
-ask_name() {  # ask_name <label> <default>: prints a valid host name
+# ask_name <label> <default>: a valid host name into NAME (the default on Enter); 1 on a wrong entry.
+ask_name() {
     local v
     read -rp "  $1 [$2]: " v </dev/tty || v=""
     v=$(tr 'A-Z' 'a-z' <<<"${v:-$2}" | sed -E 's|^https?://||; s|/.*$||')
-    [[ "$v" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || fail "'$v' is not a name like gitlab.example.com."
-    printf '%s' "$v"
+    [[ "$v" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$v' is not a name like gitlab.example.com."; return 1; }
+    NAME="$v"
+}
+
+# The two addresses, one at a time, in WEB and PAGES; 1 on Back.
+domain_names() {
+    while true; do
+        banner "Domain > Addresses"
+        info "Choose an address to change it. Enter sets the domain"
+        MENU_DEFAULT="Set domain"
+        menu "Set domain" "GitLab address|${WEB}" "Pages address|${PAGES}" "Back"
+        case "$CHOICE" in
+            "Set domain")
+                [[ "$WEB" != "$PAGES" ]] && return 0
+                warn "GitLab and Pages need two different addresses." ;;
+            Back) return 1 ;;
+            "GitLab address") ask_name "GitLab address" "$WEB" && { WEB="$NAME"; menu_back; } ;;
+            "Pages address")  ask_name "Pages address" "$PAGES" && { PAGES="$NAME"; menu_back; } ;;
+        esac
+    done
 }
 
 domain_menu() {
@@ -956,9 +991,9 @@ domain_menu() {
                 echo ""
                 read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
                 if [[ "$c" =~ ^[Nn] ]]; then
-                    web=$(ask_name "GitLab address" "$web")
-                    pages=$(ask_name "Pages address" "$pages")
-                    [[ "$web" != "$pages" ]] || { warn "GitLab and Pages need two different addresses."; continue; }
+                    WEB="$web"; PAGES="$pages"
+                    domain_names || continue
+                    web="$WEB"; pages="$PAGES"
                 fi
                 apply_address "https://${web}" "https://${pages}"
                 ok "GitLab now uses https://${web}."
