@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.12"
+SCRIPT_VERSION="2026.12.20.13"
 
 set -euo pipefail
 
@@ -994,49 +994,49 @@ llm_summary() {
     llm_cache_save
 }
 
-# Remove models: a checklist of the downloaded models that are not running; files go after a [y/N].
+# Remove models: the downloaded models that are not running; a key removes one, Remove all every one, each after a [y/N].
 llm_remove() {
-    local id="$1" list="$2" name mlabel state gb o on=0 total=0 c opts=() keep=()
-    local -A sel=()
+    local id="$1" list="$2" name mlabel state gb c n total opts=() pick=() fail=0
+    local -A gone=()
     while true; do
-        menu_back; banner "Models > Local > Remove models"
-        opts=(); on=0; total=0
+        opts=(); total=0
         while IFS='|' read -r name mlabel state gb; do
-            [[ -n "$name" && "$state" != running ]] || continue
-            if (( ${sel[$mlabel]:-0} )); then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB"); on=$((on + 1)); total=$((total + gb))
-            else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); fi
+            [[ -n "$name" && "$state" != running && -z "${gone[$name]:-}" ]] || continue
+            opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb))
         done <<<"$list"
-        if (( on )); then info "${on} on, ${total} GB. Enter removes them"
-        else info "Space or a key turns a model on or off. Enter is done"; fi
-        MENU_DEFAULT=Done; MENU_MULTI=1
-        menu "${opts[@]}" "All on" "All off" "Done" "Back"
+        n=${#opts[@]}
+        if (( n == 0 )); then (( ${#gone[@]} == 0 )) || menu_pause; return 0; fi
+        banner "Models > Local > Remove models"
+        c="models"; (( n == 1 )) && c="model"
+        info "${n} ${c} not in use, ${total} GB"
+        (( n > 1 )) && opts+=("Remove all")
+        menu "${opts[@]}" "Back"
+        pick=()
         case "$CHOICE" in
-            Back)      return 0 ;;
-            "All on")  for o in "${opts[@]}"; do sel[${o%%|*}]=1; done ;;
-            "All off") sel=() ;;
-            "__RANGE__")  # Shift+arrows: all on, or all off when all were on
-                c=0
-                for o in "${MENU_RANGE[@]}"; do case "$o" in "All on"|"All off"|Done|Back) ;; *) (( ${sel[$o]:-0} )) || c=1 ;; esac; done
-                for o in "${MENU_RANGE[@]}"; do case "$o" in "All on"|"All off"|Done|Back) ;; *) sel[$o]=$c ;; esac; done ;;
-            Done)
-                (( on )) || continue
-                o="models"; (( on == 1 )) && o="model"
-                read -rp "  Delete ${on} ${o}, ${total} GB? [y/N]: " c </dev/tty || c="n"
-                [[ "$c" =~ ^[Yy] ]] || { info "Nothing removed."; menu_pause; return 0; }
-                keep=()
+            Back) return 0 ;;
+            "Remove all")
+                read -rp "  Remove all ${n} models, ${total} GB? [y/N]: " c </dev/tty || c="n"
+                [[ "$c" =~ ^[Yy] ]] || { info "Nothing removed."; continue; }
                 while IFS='|' read -r name mlabel state gb; do
-                    [[ -n "$name" && "$state" != running ]] && (( ${sel[$mlabel]:-0} )) || continue
-                    busy "Removing ${mlabel}..."
-                    if ! llm_vm_cmd "$id" remove "$name" >/dev/null; then
-                        busy_done; warn "Could not remove ${mlabel} in VM ${id}"; keep+=("$mlabel")
-                    fi
-                done <<<"$list"
-                busy_done
-                if (( ${#keep[@]} == 0 )); then ok "${on} ${o} removed, ${total} GB freed"
-                elif (( ${#keep[@]} < on )); then ok "$(( on - ${#keep[@]} )) of ${on} models removed"; fi
-                menu_pause; return 0 ;;
-            *) if (( ${sel[$CHOICE]:-0} )); then sel[$CHOICE]=0; else sel[$CHOICE]=1; fi ;;
+                    [[ -n "$name" && "$state" != running && -z "${gone[$name]:-}" ]] && pick+=("${name}|${mlabel}|${gb}")
+                done <<<"$list" ;;
+            *)
+                while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
+                read -rp "  Remove ${mlabel}, ${gb} GB? [y/N]: " c </dev/tty || c="n"
+                [[ "$c" =~ ^[Yy] ]] || { info "Nothing removed."; continue; }
+                pick=("${name}|${mlabel}|${gb}") ;;
         esac
+        total=0; fail=0
+        for c in "${pick[@]}"; do
+            IFS='|' read -r name mlabel gb <<<"$c"
+            busy "Removing ${mlabel}..."
+            if llm_vm_cmd "$id" remove "$name" >/dev/null; then gone[$name]=1; total=$((total + gb))
+            else busy_done; warn "Could not remove ${mlabel} in VM ${id}"; fail=$((fail + 1)); fi
+        done
+        busy_done
+        n=$(( ${#pick[@]} - fail ))
+        if (( n == 1 && ${#pick[@]} == 1 )); then ok "${mlabel} removed, ${total} GB freed"
+        elif (( n )); then ok "${n} models removed, ${total} GB freed"; fi
     done
 }
 
