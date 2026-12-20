@@ -19,6 +19,7 @@
 #   resume           load the model again
 #   retune           redo the GPU/RAM split search for this model (drops its saved or pinned split)
 #   split <n>|auto   pin this model's split at n MoE layers on the CPU, or let the tuner choose
+#   extra [<flags>]  show, or set for this model, extra llama-server flags (allowed ones only; "off" clears)
 #   remote on|off    Hermes can list and switch models from chat (/llm), on port 8081 with the same key
 #   uninstall        remove server + settings; asks separately about the model file
 #
@@ -458,6 +459,12 @@ CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
 KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
 TUNING_FILE="$CONF_DIR/tuning"          # per model: "file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for"
+EXTRA_FILE="$CONF_DIR/extra"            # per model: "file|extra llama-server flags" (LLM_EXTRA sets them on a switch)
+# Flags a model may add (a fix from chat included): only these, values without spaces, quotes, $, % or globs.
+EXTRA_FLAGS=" -ot --override-tensor -ngl --n-gpu-layers -ctk --cache-type-k -ctv --cache-type-v -fa --flash-attn
+ --no-mmproj --no-mmproj-offload -ub --ubatch-size -b --batch-size -nkvo --no-kv-offload --swa-full --override-kv
+ --rope-scaling --rope-freq-base --rope-freq-scale --reasoning-format --chat-template --no-warmup --no-mmap --mlock
+ -t --threads -tb --threads-batch --jinja --no-jinja --reasoning-budget "
 REMOTE_PY="$APP_DIR/llama-remote.py"    # chat switching for Hermes (remote on)
 REMOTE_SERVICE="llama-remote"
 REMOTE_UNIT="/etc/systemd/system/${REMOTE_SERVICE}.service"
@@ -524,6 +531,7 @@ usage() {
     resume            load the model again
     retune            redo the GPU/RAM split search for this model
     split <n>|auto    pin this model's GPU/RAM split, or let the tuner choose
+    extra [<flags>]   extra llama-server flags for this model ("off" clears)
     remote on|off     Hermes can list and switch models from chat
     uninstall         remove server and settings (asks about the model file)
 EOF
@@ -568,10 +576,12 @@ backup_env() {
     mkdir -p "$STATE_DIR" && cp -f "$ENV_FILE" "$STATE_DIR/env" && chmod 600 "$STATE_DIR/env" || true
     [[ -f "$KNOWN_FILE" ]] && cp -f "$KNOWN_FILE" "$STATE_DIR/models" || true
     [[ -f "$TUNING_FILE" ]] && cp -f "$TUNING_FILE" "$STATE_DIR/tuning" || true
+    [[ -f "$EXTRA_FILE" ]] && cp -f "$EXTRA_FILE" "$STATE_DIR/extra" || true
 }
 restore_env() {
     [[ -f "$KNOWN_FILE" || ! -f "$STATE_DIR/models" ]] || { mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/models" "$KNOWN_FILE"; }
     [[ -f "$TUNING_FILE" || ! -f "$STATE_DIR/tuning" ]] || { mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/tuning" "$TUNING_FILE"; }
+    [[ -f "$EXTRA_FILE" || ! -f "$STATE_DIR/extra" ]] || { mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/extra" "$EXTRA_FILE"; }
     [[ -f "$ENV_FILE" ]] && return 0
     [[ -f "$STATE_DIR/env" ]] || return 0
     mkdir -p "$CONF_DIR"; cp -f "$STATE_DIR/env" "$ENV_FILE"; chmod 600 "$ENV_FILE"
@@ -691,7 +701,35 @@ server_args() {
         has_image_cap && printf '%s ' --image-max-tokens "$IMAGE_MAX_TOKENS"
         [[ "$vision" == cpu ]] && printf '%s ' --no-mmproj-offload
     fi
+    # Last, so a model's own flags win over the defaults above.
+    [[ -n "${MODEL_EXTRA:-}" ]] && printf '%s ' "$MODEL_EXTRA"
     return 0
+}
+
+# 0 when every flag in $1 is in EXTRA_FLAGS and every value is plain (safe unquoted in a unit and a command).
+extra_ok() {
+    local w -
+    set -f  # the flags are split below, never globbed
+    [[ "$1" =~ ^[][A-Za-z0-9_.,:=+()|^\ -]+$ ]] || return 1
+    for w in $1; do
+        if [[ "$w" == -* ]]; then [[ "$EXTRA_FLAGS" == *" $w "* || "$EXTRA_FLAGS" == *" $w"$'\n'* ]] || return 1
+        else [[ "$w" =~ ^[][A-Za-z0-9_.,:=+()|^-]+$ ]] || return 1; fi
+    done
+    return 0
+}
+# This model's extra flags: LLM_EXTRA when given (a fix being tried), else the saved ones.
+model_extra() {
+    local e="${LLM_EXTRA:-}"
+    [[ -n "$e" ]] || e="$(awk -F'|' -v k="$MODEL_FILE_NAME" '$1 == k { print $2; exit }' "$EXTRA_FILE" 2>/dev/null || true)"
+    [[ "$e" == off ]] && e=""
+    if [[ -n "$e" ]] && ! extra_ok "$e"; then warn "Ignoring extra flags that are not allowed: ${e:0:40}"; e=""; fi
+    echo "$e"
+}
+extra_save() { # extra_save flags (empty clears)
+    mkdir -p "$CONF_DIR"
+    { awk -F'|' -v k="$MODEL_FILE_NAME" '$1 != k' "$EXTRA_FILE" 2>/dev/null || true
+      [[ -n "$1" ]] && echo "${MODEL_FILE_NAME}|$1"; } > "$EXTRA_FILE.tmp"
+    mv -f "$EXTRA_FILE.tmp" "$EXTRA_FILE"; chmod 600 "$EXTRA_FILE"; backup_env
 }
 # Older llama.cpp builds lack --image-max-tokens; they then use the model's own limit.
 has_image_cap() {
@@ -1029,10 +1067,11 @@ measure_tps3() { # measure_tps3 port [api-key]
 try_split() {
     local n="$1" pid tps
     echo "=== --n-cpu-moe $n ===" >> "$TUNE_LOG"
+    set -f  # extra flags may hold [ ] in a tensor pattern
     # shellcheck disable=SC2046
     LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" \
         $(server_args "$n" 127.0.0.1 "$TEST_PORT" cpu) $(thinking_args) >>"$TUNE_LOG" 2>&1 &
-    pid=$!
+    pid=$!; set +f
     if wait_health "$TEST_PORT" "$pid" 400; then
         tps="$(measure_tps3 "$TEST_PORT")"
         # A server that loaded but died on the first reply ran out of GPU memory: it does not fit.
@@ -1171,10 +1210,11 @@ vision_ask() {
 try_vision_gpu() {
     local n="$1" pid reply free rc=1
     echo "=== vision on the GPU, --n-cpu-moe $n ===" >> "$TUNE_LOG"
+    set -f  # extra flags may hold [ ] in a tensor pattern
     # shellcheck disable=SC2046
     LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" \
         $(server_args "$n" 127.0.0.1 "$TEST_PORT" gpu) $(thinking_args) >>"$TUNE_LOG" 2>&1 &
-    pid=$!
+    pid=$!; set +f
     if wait_health "$TEST_PORT" "$pid" 400; then
         reply="$(vision_ask "$TEST_PORT" "" "$TEST_IMAGE_PX" 255 255 255 "Describe this image in one word.")"
         free="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)"
@@ -1351,11 +1391,14 @@ action_install() {
     # A repair or model switch keeps the saved thinking setting unless LLM_THINKING is given.
     [[ -n "${LLM_THINKING:-}" ]] || THINKING="$(get_env THINKING)"; THINKING="${THINKING:-off}"
     info "Step 3/7  llama.cpp";            step_llama
-    info "Step 4/7  Model download";       step_model; step_mmproj; MODEL_OT="$(model_ot)"
+    info "Step 4/7  Model download";       step_model; step_mmproj; MODEL_OT="$(model_ot)"; MODEL_EXTRA="$(model_extra)"
+    # New flags change what fits, so a model tried with a fix is tuned again.
+    [[ -n "${LLM_EXTRA:-}" ]] && { tune_drop "${MODEL_FILE_NAME}:${CTX}"; set_env TUNED_FOR ""; set_env VISION_FOR ""; }
     info "Step 5/7  GPU/RAM split";        step_tune; step_vision
     info "Step 6/7  Service";              write_service
     info "Step 7/7  Test";                 run_test
     remember_model
+    [[ -n "${LLM_EXTRA:-}" ]] && extra_save "$MODEL_EXTRA"
     [[ -f "$REMOTE_UNIT" ]] && { remote_install >/dev/null || warn "Could not update chat switching; run: remote on"; }
     webmin_buttons || true
     echo ""
@@ -1624,6 +1667,7 @@ model_menu() {
 action_split() {
     require_root; load_env || fail "Not installed yet."
     load_model_choice; MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
+    MODEL_EXTRA="$(model_extra)"
     local key="${MODEL_FILE_NAME}:${CTX}"
     case "${1:-}" in
         auto) tune_drop "$key"; set_env TUNED_FOR ""; set_env VISION_FOR ""; NO_SEED=1 step_tune ;;
@@ -1631,6 +1675,20 @@ action_split() {
               use_split "$1" "pinned" || { tune_drop "$key"; step_tune; } ;;
     esac
     step_vision; write_service; run_test
+}
+
+# Shows, or sets for the running model, extra llama-server flags, then restarts and tests the server.
+action_extra() {
+    require_root; load_env || fail "Not installed yet."
+    load_model_choice
+    if [[ -z "${1:-}" ]]; then MODEL_EXTRA="$(model_extra)"; info "Extra flags: ${MODEL_EXTRA:-none}"; return 0; fi
+    LLM_EXTRA="$*"
+    [[ "$LLM_EXTRA" == off ]] || extra_ok "$LLM_EXTRA" || fail "Only these flags are allowed:${EXTRA_FLAGS//$'\n'/}"
+    MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
+    MODEL_EXTRA="$(model_extra)"
+    tune_drop "${MODEL_FILE_NAME}:${CTX}"; set_env TUNED_FOR ""; set_env VISION_FOR ""
+    step_tune; step_vision; write_service; run_test
+    extra_save "$MODEL_EXTRA"
 }
 
 split_menu() {
@@ -1865,10 +1923,11 @@ case "${1:-}" in
     thinking)   action_thinking "${2:-}" ;;
     new-key)    action_new_key ;;
     retune)     load_env || fail "Not installed yet."
-                load_model_choice; MODEL_OT="$(model_ot)"
+                load_model_choice; MODEL_OT="$(model_ot)"; MODEL_EXTRA="$(model_extra)"
                 tune_drop "${MODEL_FILE_NAME}:${CTX}"
                 set_env TUNED_FOR ""; set_env VISION_FOR ""; NO_SEED=1 step_tune; step_vision; write_service; run_test ;;
     split)      action_split "${2:-}" ;;
+    extra)      shift; action_extra "$@" ;;
     uninstall)  action_uninstall ;;
     -h|--help)  usage ;;
     *)          echo ""; usage; fail "Unknown command '${1}'." ;;

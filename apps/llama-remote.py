@@ -10,6 +10,8 @@
 #   GET  /fits?repo=o/n    GGUF files of a Hugging Face repo that fit this VM (setup-llama.sh fits)
 #   POST /switch           {"model": "<name from /models>"}: runs setup-llama.sh switch <name> in the background
 #   POST /switch           {"repo": "o/n", "file": "<file from /fits>"}: adds that model (download, tune), then switches
+#                          either may add "extra": "<llama-server flags>" (setup-llama.sh checks them), to try a fix
+#   GET  /diag             what the last switch printed and what llama-server said, for a diagnosis
 # Note:
 #   Every call but /health needs "Authorization: Bearer <LLAMA_API_KEY>" from /etc/llama/env.
 # =============================================================================
@@ -39,6 +41,8 @@ echo "$rc" > /var/lib/hermes-llama/rc
 """
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}/[A-Za-z0-9._-]{1,96}$")
+EXTRA_RE = re.compile(r"^[][A-Za-z0-9_.,:=+()|^ -]{1,300}$")
+TUNE_LOG = "/var/log/llama-setup-tune.log"
 FILE_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.gguf$")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -92,7 +96,7 @@ def models():
     return rows
 
 
-def start_switch(args):
+def start_switch(args, extra=""):
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, "run.sh"), "w", encoding="utf-8") as f:
         f.write(RUNNER)
@@ -105,9 +109,43 @@ def start_switch(args):
            "-E", f"LLM_ARGS=switch {args}"]
     user = subprocess.run(["id", "-nu", "1000"], capture_output=True, text=True).stdout.strip()
     if user:
-        cmd += ["-E", f"SUDO_USER={user}"]  # the model service runs as the share's owner, as from the menu
+        cmd += ["-E", f"SUDO_USER={user}"]
+    if extra:
+        cmd += ["-E", f"LLM_EXTRA={extra}"]  # the model service runs as the share's owner, as from the menu
     cmd += ["bash", os.path.join(STATE_DIR, "run.sh"), LLAMA_URL]
     return subprocess.run(cmd, capture_output=True, timeout=30).returncode == 0
+
+
+def _tail(path, lines):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 200000))
+            text = ANSI.sub("", f.read().decode("utf-8", "replace"))
+    except OSError:
+        return ""
+    rows = [ln.rsplit("\r", 1)[-1].rstrip() for ln in text.split("\n")]
+    return "\n".join([r for r in rows if r.strip()][-lines:])
+
+
+def diag():
+    """The last switch's own output, llama-server's log of the last trial and this VM's hardware; no keys."""
+    e = env()
+    def run(*cmd):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    gpu = run("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader").strip()
+    ram = run("free", "-g").split("\n")[1:2]
+    llama = os.path.realpath("/opt/llama/current")
+    out = {"switch_log": _tail(LOG, 80), "server_log": _tail(TUNE_LOG, 120), "gpu": gpu,
+           "ram": " ".join(ram).split()[1:2], "llama_cpp": os.path.basename(llama),
+           "running": {k.lower(): e.get(k, "") for k in ("MODEL_LABEL", "N_CPU_MOE", "MODEL_OT", "CTX", "VISION")}}
+    key = e.get("LLAMA_API_KEY", "")
+    if key:
+        out = json.loads(json.dumps(out).replace(key, "<key>"))
+    return out
 
 
 def status():
@@ -168,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"models": models(), "busy": busy()})
             if self.path == "/status":
                 return self._send(200, status())
+            if self.path == "/diag":
+                return self._send(200, diag())
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/fits":
                 repo = (urllib.parse.parse_qs(url.query).get("repo") or [""])[0]
@@ -187,11 +227,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(min(size, 4096)) or b"{}")
-            name, repo, file = (str(body.get(k, "")) for k in ("model", "repo", "file"))
+            name, repo, file, extra = (str(body.get(k, "")) for k in ("model", "repo", "file", "extra"))
         except (ValueError, AttributeError):
             return self._send(400, {"error": "bad request"})
         if busy():
             return self._send(409, {"error": "busy"})
+        if extra and not EXTRA_RE.match(extra):
+            return self._send(400, {"error": "bad extra flags"})
         if repo or file:
             if not REPO_RE.match(repo) or not FILE_RE.match(file):
                 return self._send(400, {"error": "bad repo or file"})
@@ -201,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(502, {"error": type(exc).__name__})
             if not res or not any(f["file"] == file for f in res["files"]):
                 return self._send(404, {"error": "file does not fit or is not in the repo"})
-            if not start_switch(f"{repo} {file}"):
+            if not start_switch(f"{repo} {file}", extra):
                 return self._send(500, {"error": "could not start"})
             return self._send(202, {"started": True, "downloaded": False})
         try:
@@ -210,9 +252,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(502, {"error": type(exc).__name__})
         if not found:
             return self._send(404, {"error": "unknown model"})
-        if found["state"] == "running":
+        if found["state"] == "running" and not extra:
             return self._send(200, {"started": False, "running": True})
-        if not start_switch(found["name"]):
+        if not start_switch(found["name"], extra):
             return self._send(500, {"error": "could not start"})
         return self._send(202, {"started": True, "downloaded": found["state"] == "downloaded"})
 

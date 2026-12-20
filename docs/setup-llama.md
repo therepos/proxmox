@@ -14,7 +14,8 @@ the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/
 6. **Hermes:** the Hermes installer on the Proxmox host runs these commands for you.
 7. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and
    `uninstall` do the same as the menu options. `retune` searches for the running model's GPU/RAM split
-   again, and `split <n>` or `split auto` does what Settings > GPU/RAM split does.
+   again, and `split <n>` or `split auto` does what Settings > GPU/RAM split does. `extra <flags>` adds
+   llama-server flags for the running model (only a fixed list of flags; `extra off` clears them, `extra` shows them).
 
 ## Setup
 
@@ -90,7 +91,8 @@ VM
 ├── /etc/llama
 │   ├── env
 │   ├── models
-│   └── tuning
+│   ├── tuning
+│   └── extra
 ├── /etc/systemd/system
 │   ├── llama.service
 │   └── llama-remote.service
@@ -102,7 +104,8 @@ VM
     └── apps/llama
         ├── env
         ├── models
-        └── tuning
+        ├── tuning
+        └── extra
 ```
 
 1. **`/opt/llama`:** the llama.cpp program. Without the host's drive, the model goes in `/opt/llama/models`
@@ -117,19 +120,21 @@ VM
 7. **`models` (in `/etc/llama`):** the models other than the tested ones that this VM switched to, so they can
    be picked again by name.
 8. **`tuning`:** each model's GPU/RAM split, speed and image setting, and whether the split is pinned.
-9. **`llama.service`:** the service `llama` that runs the model on port 8080. It starts with the VM and restarts
-   when it fails. It runs as the user who ran sudo, else root.
-10. **`llama-remote.service`:** only with `remote on`: runs `llama-remote.py` on port 8081 as root, so it can
+9. **`extra`:** extra llama-server flags for a model, set by `extra` or by a fix tried from Hermes. A fix is
+   saved only when the model then passes its test.
+10. **`llama.service`:** the service `llama` that runs the model on port 8080. It starts with the VM and restarts
+    when it fails. It runs as the user who ran sudo, else root.
+11. **`llama-remote.service`:** only with `remote on`: runs `llama-remote.py` on port 8081 as root, so it can
     start a switch.
-11. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
+12. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
     in the VM.
-12. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
-13. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
-14. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
+13. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
+14. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
+15. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
     rebuild.
-15. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
+16. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
     its own image-reading file when it has one. Large, and can
     be downloaded again; delete one with Model > Delete a model.
-16. **`apps/llama`:** copies of `env`, `models` and `tuning` from `/etc/llama`, updated on every change. A rebuilt VM
+17. **`apps/llama`:** copies of `env`, `models`, `tuning` and `extra` from `/etc/llama`, updated on every change. A rebuilt VM
     gets the same API key, settings and remembered models back, so Hermes keeps working. Private file (mode 600), but anyone with access to the shared
     drive can read it.
