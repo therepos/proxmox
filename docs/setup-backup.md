@@ -64,7 +64,8 @@ Backup
    left out), then lists everything backed up there. A key opens one item; Space marks several and Enter
    goes on with the marked ones.
 4. **Restore latest / Restore historical:** the newest copy, or one from a list of older copies (for several
-   items, a list of days). Then choose where: Original folder overwrites the live folder after `[y/N]`,
+   items, a list of days). Then choose where: Where it runs now (shown when the app now runs from another
+   folder, and picked by Enter) restores into that folder. Original folder overwrites the live folder after `[y/N]`,
    stopping its apps meanwhile and starting them again. Another folder leaves the live folder alone and saves
    each item in a folder you choose (`/mnt/sec/restored` by default) as `<name>-<date>-<time>`.
 5. **Test this backup:** reads the copy back in full to prove it can be restored. Nothing changes.

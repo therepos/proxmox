@@ -257,7 +257,10 @@ several `N items: a, b`; both offer `Restore latest`, `Restore historical` and `
 in full, `restic dump` to nowhere). Historical lists one item's copies by time, or for several items the days with
 copies (`2026-12-01  1 of 2 items`, engine `versions <dest> <path>...`, one read): each item restores its newest copy
 of that day and one without a copy is left out and named. The restore then shows `Restore <item> <time>` (`Restore 2
-items, latest`, `Restore paperless 2026-12-01, photoprism has none`) and asks where: `Original folder  <path>`
+items, latest`, `Restore paperless 2026-12-01, photoprism has none`) and asks where: `Where it runs now  <path>`
+(`Where they run now`), first and picked by Enter, only when this machine's running containers use the app from another
+folder than it was backed up from (engine `live-dir`: the bind source up to `/<name>`; guests' paths are left out),
+puts the copy there; `Original folder  <path>`
 (`Original folders` for several) overwrites the live folder (asks `[y/N]`, stops and starts its apps); `Another folder`
 asks for a folder (default `/mnt/sec/restored`), refuses one inside an original folder, and saves each whole item there
 as `<name>-<copy time yyyymmdd-HHMM>` (asks before replacing that folder). Restores show one live percentage line
@@ -486,7 +489,10 @@ brings no usable database folder, loads the newest dump into a new database befo
 `immich`, or `postgres` for an older dump of every database); a failed load removes the new database and the compose
 file, so Install can run again. With no dump it warns and installs fresh. Update (and `install` on an existing
 install) does the same load when the compose files exist but no database does, which is the state after a restore
-from setup-backup's own menu; `db_load` never loads over a database that already has accounts.
+from setup-backup's own menu; `db_load` never loads over a database that already has accounts. A copy restored into
+the folder Immich runs from names another `IMMICH_DATA` (`moved_copy`): the main screen says Restored from backup,
+and Update sets `IMMICH_DATA` (and a `no-photos` `PHOTOS_DIR`) to the folder, moves a database outside it (the install's
+own) to `<db>.pre-restore-<time>` and loads the copy.
 
 `vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
 runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with

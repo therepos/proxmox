@@ -86,7 +86,7 @@ VM
    Linux disk, or in `/var/lib/immich` when the data folder is on a shared or Windows drive, which would
    corrupt it. Immich saves a copy of it in `library/backups` every night, so your app backups still hold it.
    Install > Restore from backup loads the newest copy by itself, also into another data folder. After a
-   restore from the backup tool's own menu, Update loads it.
+   restore from the backup tool's own menu, also into the folder Immich runs from now, Update loads it.
 6. **`model-cache`:** the analysis models. They download again by themselves, so backups skip this folder.
 7. **`stopped.json`:** the services paused for a batch, so they are started again even after a crash.
 8. **`history.json`:** the last 20 GPU batches, shown on the status page.

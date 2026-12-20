@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -694,6 +694,7 @@ load_copy() {
 # Folders restic must skip (re-downloadable), and the empty stand-in for "no photo folder".
 # The database image refuses shared and Windows drives (they corrupt a database).
 db_dir() { local d; d=$(env_get DB_DATA); printf '%s' "${d:-${DATA_DIR}/postgres}"; }
+moved_copy() { local d; d=$(env_get IMMICH_DATA); [[ -n "$d" && "$d" != "$DATA_DIR" ]]; }
 has_db() { local d; d=$(db_dir); [[ -d "$d" && -n "$(ls -A "$d" 2>/dev/null)" ]]; }
 db_place() {
     local fs
@@ -1012,6 +1013,17 @@ action_update() {
     installed || fail "Immich is not installed. Choose Install."
     banner "Update Immich"
     before=$(versions)
+    # A copy restored into this install's folder names the folder it was backed up from.
+    if moved_copy; then
+        [[ "$(env_get PHOTOS_DIR)" != "$(env_get IMMICH_DATA)/no-photos" ]] || env_set PHOTOS_DIR "$NO_PHOTOS"
+        env_set IMMICH_DATA "$DATA_DIR"
+        # A database outside the data folder is the one this install made, not the backup's.
+        if has_db && [[ -n "$(db_copy)" && "$(db_dir)/" != "$DATA_DIR/"* ]]; then
+            dc down >>"$LOG" 2>&1 || true
+            mv "$(db_dir)" "$(db_dir).pre-restore-$(date +%Y%m%d-%H%M)"
+            info "This install's own database kept as $(basename "$(db_dir)").pre-restore-*"
+        fi
+    fi
     prepare_folders
     # Data put back by the backup tool's own Restore: load its database copy before the start.
     has_db || dump=$(db_copy)
@@ -1173,8 +1185,8 @@ while true; do
         # Main menu
         menu "Install" "Guide"
     else
-        if web_up; then ok "Running at $(web_url) · $(versions)"
-        elif ! has_db && [[ -n "$(db_copy)" ]]; then info "Restored from backup. Choose Update to start it."
+        if { ! has_db || moved_copy; } && [[ -n "$(db_copy)" ]]; then info "Restored from backup. Choose Update to start it."
+        elif web_up; then ok "Running at $(web_url) · $(versions)"
         else warn "Installed but not running. Choose Update to start it."; fi
         mod_line
         # Main menu
