@@ -13,7 +13,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -527,7 +527,7 @@ smoke_test() {
     else
         warn "The test reply did not come back as expected:"
         echo "$out" | tail -12 | sed 's/^/    /'
-        warn "Fix the provider: run this again and choose Models > Main model, or:"
+        warn "Fix the provider: run this again and choose Models > Main, or:"
         warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
@@ -578,7 +578,7 @@ llm_pick_vm() {
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     if (( ${#vms[@]} == 0 )); then
         warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
-        echo "       Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local model."
+        echo "       Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local."
         return 1
     fi
     if (( ${#vms[@]} == 1 )); then LLM_VM="${vms[0]}"; return 0; fi
@@ -613,7 +613,7 @@ llm_vm_ready() {
         warn "VM $id does not answer: its guest agent is not installed or running"
         echo "       In the Proxmox UI open VM $id > Console, log in and run:"
         echo "         sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
-        echo "       Then run this again and choose Models > Local model."
+        echo "       Then run this again and choose Models > Local."
         return 3
     fi
 }
@@ -650,7 +650,7 @@ llm_follow() {
     while true; do
         if ! out=$(vm_exec "$id" bash -c "$LLM_POLL" _ "$n"); then
             miss=$((miss + 1))
-            (( miss > 60 )) && { warn "Lost contact with VM $id. To follow the install: Models > Local model"; return 1; }
+            (( miss > 60 )) && { warn "Lost contact with VM $id. To follow the install: Models > Local"; return 1; }
             sleep 5; continue
         fi
         miss=0; meta=""
@@ -668,7 +668,7 @@ llm_follow() {
             final=1; continue
         fi
         if [[ "$st" != "active" && "$st" != "activating" ]]; then
-            (( final )) && { warn "The install in VM $id stopped early. To retry: Models > Local model"; return 1; }
+            (( final )) && { warn "The install in VM $id stopped early. To retry: Models > Local"; return 1; }
             final=1; continue
         fi
         sleep 5
@@ -690,11 +690,11 @@ llm_run() {
                 (( boots > 2 )) && { warn "VM $id still needs a reboot after two restarts; check its NVIDIA driver"; return 1; }
                 info "Restarting VM $id to load the NVIDIA driver..."
                 qm reboot "$id" --timeout 300 >/dev/null 2>&1 \
-                    || { warn "Could not restart VM $id. Restart it, then: Models > Local model"; return 1; }
+                    || { warn "Could not restart VM $id. Restart it, then: Models > Local"; return 1; }
                 sleep 10
                 llm_wait_agent "$id" 300 || { warn "VM $id did not come back. Check it in the Proxmox UI."; return 1; } ;;
             *)  warn "The local LLM install stopped (exit $LLM_RC); see the messages above"
-                echo "       Run this again and choose Models > Local model; finished steps are skipped."
+                echo "       Run this again and choose Models > Local; finished steps are skipped."
                 return 1 ;;
         esac
     done
@@ -793,13 +793,13 @@ local_fallback() {
     fi
     [[ -n "$route" ]] || route="$(head -n 1 <<<"$routes")"
     if [[ -z "$route" ]]; then
-        warn "No safety net if the VM is down; add one: Models > Fallback model"
+        warn "No safety net if the VM is down; add one: Models > Fallback"
         return 0
     fi
     IFS='|' read -r p label m <<<"$route"
     read -rp "  If the local model is down, answer with ${m} (${label})? [Y/n]: " c </dev/tty || c="y"
     if [[ "$c" =~ ^[Nn] ]]; then
-        info "No fallback set. Add one later: choose Models > Fallback model."
+        info "No fallback set. Add one later: choose Models > Fallback."
         return 0
     fi
     backup_model_set "$ctid" "$p" "$m" || { warn "Could not set the fallback model."; return 0; }
@@ -907,7 +907,7 @@ local_model_menu() {
         action_local_llm; return
     fi
     while true; do
-        banner "Models > Local model"
+        banner "Models > Local"
         label="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${MODEL_LABEL:-$MODEL_ALIAS}"' || true)"
         if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} in VM ${id}"
         else warn "Stopped: ${label} in VM ${id}. Repair starts it."; fi
@@ -967,7 +967,7 @@ llm_toggle() {
     llm_state || rc=$?
     busy_done
     if (( rc )) || [[ "$LLM_VM" != "$id" ]]; then
-        warn "No local model in VM ${id}; Models > Local model installs one"
+        warn "No local model in VM ${id}; Models > Local installs one"
         return 0
     fi
     case "$1" in
@@ -1056,7 +1056,7 @@ llm_tools_ready() {
     return 1
 }
 
-# hermes-llm.sh tools: run by Install, Update, Connect bot and after a local model is installed or repaired.
+# hermes-llm.sh tools: run by Install, Update, Telegram > Connect and after a local model is installed or repaired.
 llm_tools() {
     local flag rc=0 only=() what="Uncensored rules and /load" vm="" n=3
     if ! tg_connected; then only=(--guard-only); what="Uncensored rules"; fi
@@ -1083,7 +1083,7 @@ llm_tools() {
     (( ${#only[@]} == 0 )) || return 0
     case "$rc" in
         0) ;;
-        3) info "/load needs a model: Models > Local model" ;;
+        3) info "/load needs a model: Models > Local" ;;
         *) warn "/load: VM ${LLM_VM} is not answering; start it, then Update" ;;
     esac
 }
@@ -1102,7 +1102,7 @@ llm_repair() {
 # Switch model: built-in models or any Hugging Face GGUF that fits; setup-llama.sh does the work in the VM.
 llm_switch() {
     local id="$1" list name label state opts=() args="" repo out rc=0 vram ram file gb rec fb c
-    banner "Models > Local model > Switch model"
+    banner "Models > Local > Switch model"
     list="$(llm_vm_cmd "$id" presets || true)"
     while IFS='|' read -r name label state; do
         [[ -n "$name" ]] && opts+=("${name}|${label}${state:+   ${state}}")
@@ -1259,7 +1259,7 @@ llm_point_hermes() {
         echo "       /model astra --once (hard analysis)"
     fi
     if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main model"
+        info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main"
     fi
     local_fallback "$ctid" "$pid" "$prev"
 
@@ -1274,12 +1274,12 @@ llm_point_hermes() {
     if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         echo "  In any chat, put /model sol --once or /model astra --once before a question that needs OpenAI."
     fi
-    echo "  /model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main model."
+    echo "  /model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main."
     echo ""
 }
 
 # --- Main --------------------------------------------------------------------
-[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Models > Local model."
+[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Models > Local."
 case "${1:-}" in
     state)  ensure_host_deps; llm_state_line ;;
     toggle) ensure_host_deps; llm_toggle "${2:-}" ;;

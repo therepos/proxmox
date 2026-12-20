@@ -169,7 +169,7 @@ document.getElementById('q').addEventListener('input',function(e){
 def section(title, rows):
     return '<section><h2>{}</h2><div class="list">\n{}\n</div></section>'.format(title, rows) if rows else ''
 
-# Step page for setup-hermes.sh > GitHub > Connect app: posts a GitHub App manifest
+# Step page for setup-hermes.sh > GitHub > Connect: posts a GitHub App manifest
 # (GitHub only accepts it from a form) and shows the returned code to paste back.
 GITHUB_APP_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -201,7 +201,7 @@ code{display:block;font-size:20px;letter-spacing:.04em;word-break:break-all;padd
 <ul><li>Read and write code, pull requests, issues and workflow files</li>
 <li>Read CI results</li>
 <li>No admin rights: it cannot change repository rules or settings</li></ul>
-<p class="muted">You choose which repositories it can reach in the next step. With the "protect main" rule it can open pull requests but not merge them.</p></div>
+<p class="muted">You choose which repositories it can reach in the next step.</p></div>
 <form id="f" method="post"><input type="hidden" name="manifest" id="manifest">
 <button type="submit">Create on GitHub</button></form>
 <p class="muted">GitHub shows the app name; change it if it is taken, then click Create GitHub App.</p>

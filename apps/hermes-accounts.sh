@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -532,7 +532,7 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
 # Every sign-in and its state, one per line: "<name> CONNECTED|EXPIRED|APP_DEAD|NOT_CONNECTED|ERROR ...".
 google_app_check() { hgo "$1" app-check 2>/dev/null || true; }
 
-# Connect account: New account first, then every account (yours is "you"), each with its state.
+# Connect: New account first, then every account (yours is "you"), each with its state.
 google_connect() {
     local id="$EXISTING_CTID" line name st label checks
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
@@ -583,7 +583,7 @@ google_connect() {
     esac
 }
 
-# Connect account for someone else: same steps as the owner's sign-in, saved under their name.
+# Connect for someone else: same steps as the owner's sign-in, saved under their name.
 action_google_other() {  # action_google_other <name>
     local id="$EXISTING_CTID" name="$1" st url code out c
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
@@ -839,8 +839,7 @@ action_github_connect() {
         echo ""
         echo "https://github.com/apps/${slug}/installations/new"
         echo ""
-        echo "  Pick Only select repositories and add your public ones. A private repo"
-        echo "  on the free plan cannot get the protect-main rule, so leave it out."
+        echo "  Pick Only select repositories and add the ones Hermes may work on."
         echo ""
         read -r -p "  Press Enter once it is installed: " _ </dev/tty
         st="$(github_status "$id")"
@@ -851,39 +850,6 @@ action_github_connect() {
     hgh "$id" install-gh >>"$LOG_FILE" 2>&1 || fail "Could not install the gh CLI in Hermes. See $LOG_FILE"
     hgh "$id" setup-git >>"$LOG_FILE" 2>&1 || fail "Could not set up git in Hermes. See $LOG_FILE"
     ok "Hermes works on GitHub as ${st#CONNECTED: }"
-    info "Next: choose Protect repos so it cannot merge or push to main."
-}
-
-action_github_protect() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    local id="$EXISTING_CTID" st t out line
-    github_ready "$id"
-    st="$(github_status "$id")"
-    [[ "$st" == CONNECTED* ]] || fail "Connect the app first (GitHub: $st)."
-
-    echo "  Adds a 'protect main' rule to every repo the app can reach: changes to main"
-    echo "  need a pull request with one approval; you (repo admin) can bypass it."
-    echo ""
-    echo "  The app has no admin rights, so this needs a short-lived token of yours:"
-    echo "    1. https://github.com/settings/personal-access-tokens/new"
-    echo "    2. Expiration: 1 day. Repository access: All repositories."
-    echo "    3. Permissions: Administration -> Read and write. Generate token."
-    echo "  It is used once and never saved."
-    echo ""
-    read -r -s -p "  Paste the token (hidden): " t </dev/tty; echo ""
-    [[ -n "$t" ]] || fail "No token given."
-    out="$(printf '%s\n' "$t" | hgh "$id" protect 2>&1 || true)"
-    unset t
-    while IFS= read -r line; do
-        case "$line" in
-            "ADDED "*)   ok "Protected now: ${line#ADDED }" ;;
-            "ALREADY "*) ok "Already protected: ${line#ALREADY }" ;;
-            "PROBLEM "*) warn "${line#PROBLEM }" ;;
-            "") ;;
-            *)           warn "$line" ;;
-        esac
-    done <<<"$out"
-    info "Delete the token now: https://github.com/settings/personal-access-tokens"
 }
 
 action_github_disconnect() {
@@ -1052,7 +1018,7 @@ EOSH
     echo "       Terms           https://${host}/terms.html"
     echo "       Authorised domain: the root domain of ${host}"
     echo ""
-    echo "  4. Audience -> Publish app, then reconnect Google (choose Google > Connect account)."
+    echo "  4. Audience -> Publish app, then reconnect Google (choose Google > Connect)."
     echo ""
     echo "  Note: the container uses DHCP, so if its IP changes you must"
     echo "  update the Cloudflare route."
@@ -1190,7 +1156,7 @@ google_menu() {
         who+=("${others[@]}")
         if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null \
                 && grep -q ' APP_DEAD' <<<"$(google_app_check "$EXISTING_CTID")"; then
-            warn "Google app was deleted or its secret changed: choose Connect account"
+            warn "Google app was deleted or its secret changed: choose Connect"
         elif (( ${#who[@]} )); then
             ok "Connected: $(plural "${#who[@]}" account)"
         elif [[ "$st" == NOT_AUTHENTICATED* || -z "$st" ]]; then
@@ -1198,11 +1164,11 @@ google_menu() {
         else
             info "Google: ${st}"
         fi
-        if (( ${#others[@]} )); then menu "Status" "Connect account" "Remove account" "Consent pages" "Update tools" "Back"
-        else menu "Status" "Connect account" "Consent pages" "Update tools" "Back"; fi
+        if (( ${#others[@]} )); then menu "Status" "Connect" "Remove account" "Consent pages" "Update tools" "Back"
+        else menu "Status" "Connect" "Consent pages" "Update tools" "Back"; fi
         case "$CHOICE" in
             Status)            google_status_screen "${who[@]}" ;;
-            "Connect account") google_connect ;;
+            Connect)           google_connect ;;
             "Remove account")  google_remove "${others[@]}" ;;
             "Consent pages")   action_consent_pages ;;
             "Update tools")    google_update_tools "$EXISTING_CTID" || true ;;
@@ -1224,9 +1190,9 @@ outlook_menu() {
         else
             info "Not set up in this Hermes"
         fi
-        menu "Connect account" "Back"
+        menu "Connect" "Back"
         case "$CHOICE" in
-            "Connect account") action_outlook ;;
+            Connect)           action_outlook ;;
             Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
@@ -1244,12 +1210,11 @@ github_menu() {
             "")         info "Not connected" ;;
             *)          info "${st#*: }" ;;
         esac
-        menu "Connect app" "Protect repos" "Disconnect" "Back"
+        menu "Connect" "Disconnect" "Back"
         case "$CHOICE" in
-            "Connect app")   action_github_connect ;;
-            "Protect repos") action_github_protect ;;
-            Disconnect)      action_github_disconnect ;;
-            Back)            menu_leave ;;  # setup-hermes.sh shows its menu again
+            Connect)    action_github_connect ;;
+            Disconnect) action_github_disconnect ;;
+            Back)       menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
 }

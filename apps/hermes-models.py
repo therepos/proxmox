@@ -34,7 +34,7 @@ import urllib.request
 HOME = os.environ.get("HERMES_HOME") or "/opt/data"
 VENV_PY = "/opt/hermes/.venv/bin/python"
 WATCH_LIMIT_S = 3 * 60 * 60  # a new model: download, llama.cpp update and tuning
-FIX = "on the Proxmox host run setup-hermes.sh > Models > Local model"
+FIX = "on the Proxmox host run setup-hermes.sh > Models > Local"
 STATE = os.path.join(HOME, "state")
 FIX_FILE = os.path.join(STATE, "llm_fix.json")
 # The llama-server flags a fix may add; setup-llama.sh (EXTRA_FLAGS) checks the same list again.
@@ -131,7 +131,7 @@ def _base(cfg):
     """The local model's /v1 address (providers.local), from config.yaml."""
     base = _dig(cfg, "providers", "local", "base_url") or ""
     if not base:
-        raise Fail("No local model yet. On the Proxmox host: setup-hermes.sh > Models > Local model.", 1)
+        raise Fail("No local model yet. On the Proxmox host: setup-hermes.sh > Models > Local.", 1)
     return base.rstrip("/")
 
 

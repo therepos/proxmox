@@ -10,30 +10,29 @@ Hermes Agent
 ├── Logs
 ├── Update
 ├── Models
-│   ├── Main model
-│   ├── Local model
+│   ├── Main
+│   ├── Local
 │   │   ├── Switch model
 │   │   └── Repair
-│   └── Fallback model
+│   └── Fallback
 ├── Telegram
-│   └── Connect bot
+│   └── Connect
 ├── Google
 │   ├── Status
-│   ├── Connect account
+│   ├── Connect
 │   ├── Remove account
 │   ├── Consent pages
 │   └── Update tools
 ├── Outlook
-│   └── Connect account
+│   └── Connect
 ├── GitHub
-│   ├── Connect app
-│   ├── Protect repos
+│   ├── Connect
 │   └── Disconnect
 ├── Browser
 ├── Backups
-│   ├── Move data to host
-│   ├── Fix permissions
-│   └── Delete old copy
+│   ├── Move to host
+│   ├── Permissions
+│   └── Delete old
 ├── Settings
 │   ├── Thinking
 │   ├── Shared folder
@@ -53,7 +52,7 @@ Hermes Agent
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
    and a fallback model Hermes switches to when the main one fails. Repair and Switch model keep the local
    model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
-   not medium), Local model sets one it takes for that model only.
+   not medium), Local sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
    off, and turning one off asks first. Thinking shows only when a GPU VM runs a local model, and makes it
    think before it answers (smarter, slower replies). Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page
@@ -69,7 +68,7 @@ Hermes Agent
 6. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, so a backup of the host's
    app folders covers it. That is everything under `/opt/data` below, including keys, sign-ins and chat
    history. Only `logs` and `cache` are skipped.
-   This menu shows only the options that apply to your install. Move data to host and Delete old copy are
+   This menu shows only the options that apply to your install. Move to host and Delete old are
    one-time steps for older installs that still keep their data inside the container.
 7. **Install:** when Hermes data is already on the host, you choose Keep data or Start fresh. Start fresh
    moves the old data aside and never deletes it.

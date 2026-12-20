@@ -40,7 +40,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -1443,7 +1443,7 @@ print_connect() {
     echo ""
     banner "Connect Hermes"
     echo "  On the Proxmox host:"
-    echo "    - setup-hermes.sh, choose Models > Local model"
+    echo "    - setup-hermes.sh, choose Models > Local"
     echo ""
     echo "  Other clients:"
     echo "    - URL      http://${ip:-<VM-IP>}:${PORT}/v1"
@@ -1557,7 +1557,7 @@ action_uninstall() {
     fi
     rmdir "$APP_DIR" 2>/dev/null || true
     echo ""
-    info "Hermes: pick another model in setup-hermes.sh > Models > Main model"
+    info "Hermes: pick another model in setup-hermes.sh > Models > Main"
 }
 
 # Replace the API key. The server restarts with the new key; Hermes keeps the old
@@ -1604,7 +1604,7 @@ switch_model() { # switch_model repo file label
         rm -f "$ENV_FILE.prev"
         ok "Switched to ${label}."
         if [[ "${LLM_CALLER:-}" != "hermes" ]]; then
-            info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local model,"
+            info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local,"
             echo "       so Hermes shows the new name and matches its image setting."
         fi
     else
@@ -1783,7 +1783,7 @@ split_menu() {
 
 # --- Chat switching ----------------------------------------------------------
 # llama-remote.py lets Hermes list the models and switch them from chat (/load). It listens on PORT + 1,
-# takes the same API key and runs the same switch as setup-hermes.sh > Models > Local model.
+# takes the same API key and runs the same switch as setup-hermes.sh > Models > Local.
 remote_install() { # 0 when running; prints one status line
     local src old port i
     src="$(wget -qLO- "${GITHUB_BASE}/llama-remote.py?$(date +%s)")" || { warn "Could not download llama-remote.py."; return 1; }

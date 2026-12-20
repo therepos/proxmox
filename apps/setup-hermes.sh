@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -743,7 +743,7 @@ run_sandbox() {
     MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") "$@"
 }
 
-# Models > Local model and its switches (Settings, Status) live in hermes-llm.sh; downloaded once per run.
+# Models > Local and its switches (Settings, Status) live in hermes-llm.sh; downloaded once per run.
 LLM_SRC=""
 run_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
@@ -929,7 +929,7 @@ smoke_test() {
     else
         warn "The test reply did not come back as expected:"
         echo "$out" | tail -12 | sed 's/^/    /'
-        warn "Fix the provider: run this again and choose Models > Main model, or:"
+        warn "Fix the provider: run this again and choose Models > Main, or:"
         warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
@@ -954,7 +954,7 @@ action_install() {
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
             echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now and choose Backups > Move data to host first."
+            echo "  To keep them, quit now and choose Backups > Move to host first."
         fi
         echo ""
         local c
@@ -1060,7 +1060,7 @@ YAML
         set_model "$ctid"
         chat_defaults "$ctid"
     fi
-    run_data fix "$ctid" quiet || warn "Could not fix permissions: Backups > Fix permissions"
+    run_data fix "$ctid" quiet || warn "Could not fix permissions: Backups > Permissions"
 
     info "Restarting to apply settings..."
     pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
@@ -1131,13 +1131,13 @@ telegram_menu() {
         bot="$(tg_bot_name "$id")"
         user=$(pct exec "$id" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
         if [[ -n "$bot" && -n "$user" ]]; then ok "Connected: @${bot}, only Telegram ID ${user} can use it"
-        elif [[ -n "$bot" ]]; then warn "Connected: @${bot}, not paired: nobody can use it. Connect bot pairs it."
+        elif [[ -n "$bot" ]]; then warn "Connected: @${bot}, not paired: nobody can use it. Connect pairs it."
         elif pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            warn "Telegram rejects the saved bot token. Connect bot replaces it."
+            warn "Telegram rejects the saved bot token. Connect replaces it."
         else info "Not connected. Telegram is how you talk to Hermes from any device."; fi
-        menu "Connect bot" "Back"
+        menu "Connect" "Back"
         case "$CHOICE" in
-            "Connect bot") action_add_telegram "$bot" ;;
+            Connect)       action_add_telegram "$bot" ;;
             Back)          return ;;
         esac
     done
@@ -1218,7 +1218,7 @@ action_update() {
             || fail "Update stopped before any change was made."
     fi
     pct exec "$EXISTING_CTID" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null \
-        || warn "Data on the container's disk, not backed up: Backups > Move data to host"
+        || warn "Data on the container's disk, not backed up: Backups > Move to host"
     ghb_remove "$EXISTING_CTID"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
@@ -1705,17 +1705,17 @@ action_status() {
                 host="${base#*://}"; st_ok "Main model answers (${model}, local at ${host%%[:/]*})"
             elif [[ -n "$fb" ]]; then
                 st_warn "Main model not answering (${model}, local); replies use the fallback" \
-                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
+                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local."
             else
                 st_fail "Main model not answering (${model}, local)" \
-                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local model."
+                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local."
             fi
         else
             pname="$(provider_name "$prov")"
             line="${apis[${pname,,}]:-}"
             if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
             elif [[ "$line" == x\|* ]]; then
-                st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main model."
+                st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main."
             else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
             [[ -n "$pname" ]] && unset "apis[${pname,,}]"
         fi
@@ -1724,27 +1724,27 @@ action_status() {
             fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
             line="${apis[${fbname,,}]:-}"
             if [[ "$line" == x\|* ]]; then
-                st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback model."
+                st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback."
             else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
             unset "apis[${fbname,,}]"
         elif [[ -n "$base" ]]; then
-            st_warn "No fallback model" "Fallback model: add one in Models > Fallback model, so replies work while the local model is off."
+            st_warn "No fallback model" "Fallback model: add one in Models > Fallback, so replies work while the local model is off."
         fi
 
         for api in "${!apis[@]}"; do
             line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
             text="${line#x|}"; pname="${text%% API*}"
             st_fail "${pname} API key rejected" \
-                "${pname} API key: replace it in Models > Main model"$'\n'"(skip if you no longer use ${pname} directly)."
+                "${pname} API key: replace it in Models > Main"$'\n'"(skip if you no longer use ${pname} directly)."
         done
 
         line="$(google_status "$id")"
         if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
         elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
             if grep -q ' APP_DEAD' <<<"$(google_app_check "$id")"; then
-                st_fail "Google app deleted or secret changed" "Google: choose Connect account and give it the new JSON."
+                st_fail "Google app deleted or secret changed" "Google: choose Connect and give it the new JSON."
             else
-                st_fail "Google sign-in expired" "Google: sign in again in Google > Connect account."
+                st_fail "Google sign-in expired" "Google: sign in again in Google > Connect."
             fi
         fi
 
@@ -1763,20 +1763,20 @@ action_status() {
         size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data/" 2>/dev/null | awk '{print $1}' || true)"
         cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$doc" | cut -f3 | head -n 1 || true)"
         if [[ -n "$cfgbad" ]]; then
-            st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Full health report; Update often repairs it."
+            st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Report; Update often repairs it."
         else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
         if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
             st_ok "Data in ${HOST_DATA}"
-        else st_warn "Data on the container's disk" "Data: Backups > Move data to host, so setup-recovery has it."; fi
+        else st_warn "Data on the container's disk" "Data: Backups > Move to host, so setup-recovery has it."; fi
 
         ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
         status_switches "$id" "$ip" "$fb" "$base"
         status_summary
 
-        menu "Full health report" "Back"
+        menu "Report" "Back"
         case "$CHOICE" in
-            "Full health report") hx "$id" doctor 2>&1 | sed 's/^/  /' || true ;;
+            Report) hx "$id" doctor 2>&1 | sed 's/^/  /' || true ;;
             Back)                 return ;;
         esac
     done
@@ -1809,7 +1809,7 @@ status_switches() {
         # Without a fallback model a failed /load says only what to check (a local main model warns already).
         if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
             st_note "No fallback model to explain failed loads" \
-                "Fallback model: add one in Models > Fallback model, so a failed /load is explained."
+                "Fallback model: add one in Models > Fallback, so a failed /load is explained."
         fi
     fi
 
@@ -2004,17 +2004,31 @@ sed -i '/^OPENROUTER_API_KEY=/d' \"\$f\"; IFS= read -r k; echo \"OPENROUTER_API_
 }
 
 # --- Menu --------------------------------------------------------------------
+# Prints the local server's display name (providers.local.name), or nothing.
+local_model_get() {
+    pct exec "$1" -- awk '
+        /^[^[:space:]#]/ { t = $1; s = "" }
+        t == "providers:" && /^  [^[:space:]#]/ { s = $1; sub(/:$/, "", s) }
+        t == "providers:" && s == "local" && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' \
+        "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+}
+
 models_menu() {
+    local prov main loc fb
     while true; do
         banner "Models"
-        local fb; fb="$(backup_model_get "$EXISTING_CTID")"
-        if [[ -n "$fb" ]]; then ok "Fallback: ${fb}"; else info "No fallback model"; fi
-        menu "Main model" "Local model" "Fallback model" "Back"
+        IFS=$'\t' read -r prov main _ <<<"$(cfg_model "$EXISTING_CTID")"
+        loc="$(local_model_get "$EXISTING_CTID")"
+        fb="$(backup_model_get "$EXISTING_CTID")"
+        if [[ -n "$fb" ]]; then ok "Fallback answers when the main model fails"
+        else info "No fallback: replies stop when the main model fails"; fi
+        [[ "$prov" == local && -n "$loc" ]] && main="$loc"
+        menu "Main|${main:-not set}" "Local|${loc:-none}" "Fallback|${fb:-none}" "Back"
         case "$CHOICE" in
-            "Main model")     action_change_provider ;;
-            "Local model")    run_llm ;;
-            "Fallback model") action_backup_model ;;
-            Back)             return ;;
+            Main)     action_change_provider ;;
+            Local)    run_llm ;;
+            Fallback) action_backup_model ;;
+            Back)     return ;;
         esac
     done
 }
