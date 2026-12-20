@@ -142,7 +142,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Read input with `</dev/tty`; with no tty, take the safe default.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password). Show the recommended settings with one
-  `Use these? [Y/n]`; only on `n` prompt per field, Enter keeping the default. Do recommended steps without asking.
+  `Use these? [Y/n]`; `n` opens a menu of those settings (`"Data folder|<value>"`, the action itself first and
+  `MENU_DEFAULT` on it, `Back`), never a run of prompts: choosing one asks for that value, Enter keeps it, and a
+  wrong entry warns and comes back to the menu instead of ending the script (`setup-immich.sh` > Install; older
+  installers still prompt per field). Do recommended steps without asking.
   What to back up or share (the user's own data) is never preselected: show the checklist empty and let them choose.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.

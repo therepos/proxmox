@@ -27,7 +27,8 @@ Immich
 
 1. **Main screen:** whether Immich runs, its address and version, and where photo analysis runs now.
 2. **Install:** sets up Immich with GPU sharing from [therepos/immich-mod](https://github.com/therepos/immich-mod).
-   It shows the photo folder, data folder, port and GPU use with one `Use these? [Y/n]`. With no data yet it
+   It shows the photo folder, data folder, port and GPU use with one `Use these? [Y/n]`; `n` lists them
+   to change one at a time. With no data yet it
    asks Start fresh or Restore from backup, then for your email and a password (Enter makes one and saves
    it). It makes that account as the owner, adds the photo folder as a read-only library and starts the first
    scan, so nothing is left to register in the browser.
