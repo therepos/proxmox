@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -1919,7 +1919,7 @@ main_menu() {
     while true; do
         banner "Local LLM"
         if ! is_installed; then
-            info "Not installed. Runs a tested model for Hermes (20-40 min, 22 GB)"
+            info "Not installed"
             # Main menu
             menu "Install"
             case "$CHOICE" in
