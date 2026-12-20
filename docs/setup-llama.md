@@ -13,7 +13,8 @@ the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/
    on port 8081 that takes the same API key.
 6. **Hermes:** the Hermes installer on the Proxmox host runs these commands for you.
 7. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and
-   `uninstall` do the same as the menu options. `retune` searches for the GPU/RAM split again.
+   `uninstall` do the same as the menu options. `retune` searches for the running model's GPU/RAM split
+   again, and `split <n>` or `split auto` does what Settings > GPU/RAM split does.
 
 ## Setup
 
@@ -28,6 +29,7 @@ Local LLM
 │   └── Delete a model
 ├── Settings
 │   ├── Turn thinking on
+│   ├── GPU/RAM split
 │   ├── New API key
 │   └── Webmin buttons
 ├── Update
@@ -38,11 +40,15 @@ Local LLM
 1. **Install:** seven steps, each skipped once done: NVIDIA driver, model storage, llama.cpp, model download,
    GPU/RAM split, service and test. Takes 20-40 minutes and downloads about 22 GB. When the new driver needs a
    reboot, it offers to reboot; run it again afterwards and it carries on. When the host's drive is not shared
-   into the VM, it asks before putting the model on the VM's own disk.
+   into the VM, it asks before putting the model on the VM's own disk. Each downloaded file is checked against
+   Hugging Face's size and checksum.
 2. **GPU/RAM split:** the install tries settings until the model fits the GPU with the full context, steps
-   back to the lowest setting that still fits, and keeps the fastest. Large lookup tables some models have
-   (Qwen4's per-layer embeddings) stay in RAM. It also checks whether image reading fits on the GPU; if not, images are read on the CPU, a few
-   seconds slower.
+   back to the lowest setting that still fits, and keeps the fastest, each judged on the middle of three speed
+   readings. Large lookup tables some models have (Qwen4's per-layer embeddings) stay in RAM. It also checks
+   whether image reading fits on the GPU; if not, images are read on the CPU, a few seconds slower. The split
+   and the image setting are saved for each model, so switching back to a model reuses them. Qwen4 starts
+   pinned at 11. When llama.cpp does not know a new model's type, the install updates llama.cpp once and tries
+   again, then stops and says so.
 3. **Status:** also shows the address, model name and API key for other apps that use the model.
 4. **Pause:** unloads the model to free the GPU for other apps. The option then reads Resume, which loads it
    again; a VM reboot also loads it. Hermes uses its fallback model meanwhile, if one is set.
@@ -55,18 +61,21 @@ Local LLM
 8. **Delete a model:** deletes a downloaded model other than the running one.
 9. **Turn thinking on:** the model thinks before it answers: smarter, but slower. Off is the default. When on,
    the option reads Turn thinking off. Repair and Switch model keep the setting.
-10. **New API key:** replaces the key, and the old one stops working at once. It prints the commands that give
+10. **GPU/RAM split:** shows the running model's split. A number pins it (layers kept on the CPU: more use less
+    GPU memory but run slower), so the tuner never changes it; `a` hands it back to the tuner. The server
+    restarts and is tested.
+11. **New API key:** replaces the key, and the old one stops working at once. It prints the commands that give
     Hermes the new key on the Proxmox host; Hermes is offline until you run them.
-11. **Webmin buttons:** adds Local LLM: pause, resume and status buttons under Tools > Custom Commands, when
+12. **Webmin buttons:** adds Local LLM: pause, resume and status buttons under Tools > Custom Commands, when
     Webmin is in the VM. Install adds them too.
-12. **Update:** installs the newest llama.cpp release, keeping the model and settings, then tests it.
-13. **Repair:** runs Install again; finished steps are skipped.
-14. **Uninstall:** removes the server, its settings and the API key. It asks separately whether to delete the
+13. **Update:** installs the newest llama.cpp release, keeping the model and settings, then tests it.
+14. **Repair:** runs Install again; finished steps are skipped.
+15. **Uninstall:** removes the server, its settings and the API key. It asks separately whether to delete the
     settings copy on the host's drive and the model file. Keep both and a reinstall reconnects to Hermes with no
     changes and no new download.
-15. **pve-gpu (supporting script in `apps/`):** installs the NVIDIA driver in step 1. setup-llama runs it for
+16. **pve-gpu (supporting script in `apps/`):** installs the NVIDIA driver in step 1. setup-llama runs it for
     you.
-16. **vm-share (supporting script in `apps/`):** mounts the host's drive at `/mnt/sec` in step 2. setup-llama
+17. **vm-share (supporting script in `apps/`):** mounts the host's drive at `/mnt/sec` in step 2. setup-llama
     runs it for you.
 
 ## App
@@ -80,7 +89,8 @@ VM
 │   └── llama-remote.py
 ├── /etc/llama
 │   ├── env
-│   └── models
+│   ├── models
+│   └── tuning
 ├── /etc/systemd/system
 │   ├── llama.service
 │   └── llama-remote.service
@@ -91,7 +101,8 @@ VM
     ├── models
     └── apps/llama
         ├── env
-        └── models
+        ├── models
+        └── tuning
 ```
 
 1. **`/opt/llama`:** the llama.cpp program. Without the host's drive, the model goes in `/opt/llama/models`
@@ -105,19 +116,20 @@ VM
    reading. Private file (mode 600).
 7. **`models` (in `/etc/llama`):** the models other than the tested ones that this VM switched to, so they can
    be picked again by name.
-8. **`llama.service`:** the service `llama` that runs the model on port 8080. It starts with the VM and restarts
+8. **`tuning`:** each model's GPU/RAM split, speed and image setting, and whether the split is pinned.
+9. **`llama.service`:** the service `llama` that runs the model on port 8080. It starts with the VM and restarts
    when it fails. It runs as the user who ran sudo, else root.
-9. **`llama-remote.service`:** only with `remote on`: runs `llama-remote.py` on port 8081 as root, so it can
-   start a switch.
-10. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
+10. **`llama-remote.service`:** only with `remote on`: runs `llama-remote.py` on port 8081 as root, so it can
+    start a switch.
+11. **`/etc/webmin/custom`:** the three Webmin buttons, `1790100001.cmd` to `1790100003.cmd`, only when Webmin is
     in the VM.
-11. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
-12. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
-13. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
+12. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
+13. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
+14. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
     rebuild.
-14. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
+15. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
     its own image-reading file when it has one. Large, and can
     be downloaded again; delete one with Model > Delete a model.
-15. **`apps/llama`:** copies of `/etc/llama/env` and `/etc/llama/models`, updated on every change. A rebuilt VM
+16. **`apps/llama`:** copies of `env`, `models` and `tuning` from `/etc/llama`, updated on every change. A rebuilt VM
     gets the same API key, settings and remembered models back, so Hermes keeps working. Private file (mode 600), but anyone with access to the shared
     drive can read it.

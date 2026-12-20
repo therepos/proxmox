@@ -7,7 +7,9 @@
 #   hermes-models list                               local models, numbered, with which one runs
 #   hermes-models choices                            the same as JSON, for the command's buttons
 #   hermes-models status                             the loaded model, or how far a switch has got
-#   hermes-models use <name|number> [--to TARGET]    start a switch; with --to, message TARGET when it ends
+#   hermes-models use <name|number> [--to TARGET]    start a switch; with --to, message TARGET as it goes and when it ends
+#   hermes-models fits <repo>                        GGUF files of a Hugging Face repo that fit the VM, as JSON
+#   hermes-models add <repo> [file|number] [--to T]  add a new model (download, tune, switch); no file: the list
 #   hermes-models point                              point Hermes at the model the VM runs (name, effort, images)
 #   hermes-models install [--home DIR] [--no-enable] write the /llm plugin and enable it
 #   hermes-models uninstall                          turn off and delete the /llm plugin
@@ -27,7 +29,7 @@ import urllib.request
 
 HOME = os.environ.get("HERMES_HOME") or "/opt/data"
 VENV_PY = "/opt/hermes/.venv/bin/python"
-WATCH_LIMIT_S = 90 * 60
+WATCH_LIMIT_S = 3 * 60 * 60  # a new model: download, llama.cpp update and tuning
 FIX = "on the Proxmox host run setup-hermes.sh > Models > Local model"
 MSG_OFF = f"Can't reach the model switcher in the GPU VM. Is the VM on? If it is, {FIX} > Telegram switching."
 
@@ -163,16 +165,98 @@ def cmd_choices(_args):
     return 0
 
 
+def _repo(text):
+    """owner/name from a Hugging Face name or link."""
+    r = text.strip().strip("\"'<>")
+    r = re.sub(r"^https?://(www\.)?huggingface\.co/", "", r)
+    r = r.split("/tree/")[0].split("/blob/")[0].strip("/")
+    if not re.match(r"^[A-Za-z0-9._-]{1,96}/[A-Za-z0-9._-]{1,96}$", r):
+        raise Fail('Give the Hugging Face name as owner/name, e.g. "/llm add unsloth/gpt-oss-20b-GGUF".', 2)
+    return r
+
+
+def _fits(cfg, repo):
+    code, out = _api(cfg, "GET", "/fits?" + urllib.parse.urlencode({"repo": repo}), timeout=150)
+    if code == 404:
+        raise Fail(f"No model files (GGUF) in {repo}, or it is private or misspelt.", 4)
+    if code != 200:
+        raise Fail("The GPU VM couldn't look at that repo just now; try again in a minute.", 1)
+    if not out.get("files"):
+        raise Fail(f'Nothing in {repo} fits the VM ({out.get("gpu") or "?"} GB GPU + {out.get("ram") or "?"} GB RAM).', 4)
+    return out["files"]
+
+
+def _file_label(f):
+    return f'{f["file"].rsplit("/", 1)[-1]} · {f["gb"]} GB{" (recommended)" if f.get("rec") else ""}'
+
+
+def cmd_fits(args):
+    if not args:
+        raise Fail("hermes-models fits: give a repo.", 2)
+    files = _fits(_config(), _repo(args[0]))
+    print(json.dumps([{"value": f["file"], "label": _file_label(f)} for f in files]))
+    return 0
+
+
+def _target_of(rest):
+    if "--to" in rest:
+        i = rest.index("--to")
+        target = rest[i + 1] if i + 1 < len(rest) else ""
+        del rest[i:i + 2]
+        return target
+    return ""
+
+
+def _started(cfg, label, downloaded, target):
+    how = "It's downloaded, so this takes a few minutes." if downloaded else \
+        "It needs a download first, so this can take 20 to 40 minutes."
+    who = "Your fallback model answers until then." if _has_fallback(cfg) else \
+        "I can't reply until then (no fallback model)."
+    tell = " I'll message you as it goes and when it's ready." if target else ""
+    print(f"Switching to {label}. {how} {who}{tell}")
+    if target:
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "watch", "--to", target],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+
+
+def cmd_add(args):
+    rest = list(args)
+    target = _target_of(rest)
+    if not rest:
+        raise Fail('Say which Hugging Face model, e.g. "/llm add unsloth/gpt-oss-20b-GGUF".', 2)
+    cfg = _config()
+    repo = _repo(rest[0])
+    files = _fits(cfg, repo)
+    want = " ".join(rest[1:]).strip()
+    if not want:
+        lines = [f"Files in {repo} that fit:"] + [f"{i}. {_file_label(f)}" for i, f in enumerate(files, 1)]
+        lines.append(f"Add one: /llm add {repo} <number>")
+        print("\n".join(lines))
+        return 0
+    pick = files[int(want) - 1] if want.isdigit() and 1 <= int(want) <= len(files) else \
+        next((f for f in files if want in (f["file"], f["file"].rsplit("/", 1)[-1])), None)
+    if not pick:
+        raise Fail(f'{want} is not a file in {repo} that fits. Send "/llm add {repo}" to see them.', 4)
+    _models_busy = _models(cfg)[1]
+    if _models_busy:
+        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+    code, out = _api(cfg, "POST", "/switch", {"repo": repo, "file": pick["file"]}, timeout=150)
+    if code == 409:
+        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+    if code != 202:
+        raise Fail(f'The GPU VM didn\'t start it ({out.get("error") or code}).', 1)
+    _started(cfg, pick["file"].rsplit("/", 1)[-1].replace(".gguf", ""), False, target)
+    return 0
+
+
 def _has_fallback(cfg):
     return bool(cfg.get("fallback_providers") or cfg.get("fallback_model"))
 
 
 def cmd_use(args):
-    rest, target = list(args), ""
-    if "--to" in rest:
-        i = rest.index("--to")
-        target = rest[i + 1] if i + 1 < len(rest) else ""
-        del rest[i:i + 2]
+    rest = list(args)
+    target = _target_of(rest)
     if not rest:
         raise Fail('Say which model, e.g. "/llm use 2". Send "/llm list" to see them.', 2)
     cfg = _config()
@@ -190,16 +274,7 @@ def cmd_use(args):
         raise Fail("A switch is already running: /llm status shows how far it is.", 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start the switch ({out.get("error") or code}).', 1)
-    how = "It's downloaded, so this takes a few minutes." if out.get("downloaded") else \
-        "It needs a download first, so this can take 20 to 40 minutes."
-    who = "Your fallback model answers until then." if _has_fallback(cfg) else \
-        "I can't reply until then (no fallback model)."
-    tell = " I'll message you when it's ready." if target else ""
-    print(f'Switching to {m["label"]}. {how} {who}{tell}')
-    if target:
-        subprocess.Popen([sys.executable, os.path.realpath(__file__), "watch", "--to", target],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, close_fds=True)
+    _started(cfg, m["label"], out.get("downloaded"), target)
     return 0
 
 
@@ -313,10 +388,35 @@ def _send(target, text):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
 
 
+# Steps worth a message once they have run a while (setup-llama.sh "Step n/7  <name>"), and what to say.
+SLOW_STEPS = {"Model download": "Downloading the model", "GPU/RAM split": "Finding the fastest GPU/RAM split",
+              "llama.cpp": "Updating llama.cpp", "NVIDIA driver": "Checking the NVIDIA driver"}
+
+
+def _progress(st, seen, said, target):
+    """Messages a slow step once it has run 30 s, and the download at each quarter."""
+    step = st.get("step") or ""
+    if step not in seen:
+        seen.clear()
+        seen[step] = time.time()
+    if step in SLOW_STEPS and step not in said and time.time() - seen[step] >= 30:
+        said[step] = 0
+        _send(target, f"{SLOW_STEPS[step]}…")
+    if step == "Model download" and step in said:
+        try:
+            pct = int(float((st.get("progress") or "0").rstrip("%")))
+        except ValueError:
+            pct = 0
+        quarter = pct // 25 * 25
+        if 25 <= quarter < 100 and quarter > said[step]:
+            said[step] = quarter
+            _send(target, f"Download {quarter}% done.")
+
+
 def cmd_watch(args):
-    """Waits for the switch to end, points Hermes at the result and messages the chat that asked."""
+    """Waits for the switch to end, points Hermes at the result and messages the chat as it goes."""
     target = args[args.index("--to") + 1] if "--to" in args and args.index("--to") + 1 < len(args) else ""
-    end, misses = time.time() + WATCH_LIMIT_S, 0
+    end, misses, seen, said = time.time() + WATCH_LIMIT_S, 0, {}, {}
     time.sleep(5)
     while time.time() < end:
         try:
@@ -330,6 +430,8 @@ def cmd_watch(args):
                 return 3
             time.sleep(10)
             continue
+        if code == 200 and st.get("busy"):
+            _progress(st, seen, said, target)
         if code == 200 and not st.get("busy"):
             label = st["model"].get("model_label") or st["model"].get("model_alias") or "the model"
             if st.get("rc") == 0 and st.get("server") == "running":
@@ -362,6 +464,8 @@ Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); 
     /llm status          -> hermes-models status
     /llm use             -> buttons with the models (numbered list where the chat has no buttons)
     /llm use <model>     -> hermes-models use <model> --to <this chat>: switches, then messages the chat
+    /llm add <repo>      -> buttons with the files that fit (the list where the chat has no buttons), then
+                            hermes-models add <repo> <file> --to <this chat>: downloads, tunes, switches
     /llm, or an unknown action -> the usage reply (nothing changes)
 The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
 """
@@ -377,7 +481,7 @@ logger = logging.getLogger(__name__)
 
 TOOL = __TOOL__
 USAGE = __USAGE__
-TIMEOUT_S = 90
+TIMEOUT_S = 180  # add looks the repo up on Hugging Face from the VM
 _TRAIL = ".,!?;:~ \\t"
 _PRIVATE = ("dm", "private", "direct")
 GROUP_REPLY = "/llm works in a private chat with me."
@@ -423,12 +527,12 @@ def _target(source, platform) -> str:
     return f"{plat}:{chat}{':' + thread if thread else ''}" if plat and chat else ""
 
 
-def _choose():
+def _choose(question="Which local model?", *args):
     """A model picked on buttons, or None where the chat has none (older Hermes, no answer)."""
     ask = getattr(CTX, "ask_choice", None)
     if not callable(ask):
         return None
-    rc, out = _run("choices")
+    rc, out = _run(*(args or ("choices",)))
     try:
         choices = json.loads(out) if rc == 0 else []
     except ValueError:
@@ -436,7 +540,7 @@ def _choose():
     if not choices:
         return None
     try:
-        return ask("Which local model?", choices)
+        return ask(question, choices)
     except Exception:
         logger.warning("/llm buttons failed", exc_info=True)
         return None
@@ -459,14 +563,24 @@ def _llm(raw_args: str = "", source=None, platform: str = "", **_kw):
                 return _run("list")[1]
         target = _target(source, platform)
         return _run("use", item, *(["--to", target] if target else []))[1]
-    return f'Not sure what to do with "{rest}". Start with list, use or status:\\n' + USAGE
+    if action == "add":
+        repo, _, file = item.partition(" ")
+        if not repo:
+            return 'Say which Hugging Face model, e.g. "/llm add unsloth/gpt-oss-20b-GGUF".'
+        if not file.strip():
+            file = _choose("Which file?", "fits", repo) or ""
+            if not file:
+                return _run("add", repo)[1]
+        target = _target(source, platform)
+        return _run("add", repo, file.strip(), *(["--to", target] if target else []))[1]
+    return f'Not sure what to do with "{rest}". Start with list, use, add or status:\\n' + USAGE
 
 
 def register(ctx):
     global CTX
     CTX = ctx
-    ctx.register_command("llm", _llm, description="Local model: list, use, status",
-                         args_hint="list | use <model> | status")
+    ctx.register_command("llm", _llm, description="Local model: list, use, add, status",
+                         args_hint="list | use <model> | add <repo> | status")
 '''
 
 
@@ -496,7 +610,7 @@ def _help_usage():
             loader = importlib.machinery.SourceFileLoader("hermes_help", path)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
-            return mod.usage("llm", "<action> <model>", ["list", "use", "status"])
+            return mod.usage("llm", "<action> <model>", ["list", "use", "add", "status"])
     raise Fail("hermes-help is missing; turn Telegram switching off and on again in setup-hermes.", 2)
 
 
@@ -580,6 +694,7 @@ def _help():
 
 
 COMMANDS = {"list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
+            "fits": cmd_fits, "add": cmd_add,
             "watch": cmd_watch, "install": cmd_install, "uninstall": cmd_uninstall}
 
 
@@ -589,7 +704,7 @@ def main(argv):
         return 0 if argv else 2
     func = COMMANDS.get(argv[0])
     if not func:
-        raise Fail(f"hermes-models: say list, use, status or point (not {argv[0]}). "
+        raise Fail(f"hermes-models: say list, use, add, status or point (not {argv[0]}). "
                    "Run 'hermes-models --help' for usage.", 2)
     return func(argv[1:])
 
