@@ -12,7 +12,7 @@
 #   hermes-models add <repo> [file|number] [--to T]  add a new model (download, tune, switch); no file: the list
 #   hermes-models point                              point Hermes at the model the VM runs (name, effort, images)
 #   hermes-models fix [yes|no] [--to TARGET]         the fix waiting for a yes; yes tries it, no drops it
-#   hermes-models install [--home DIR] [--no-enable] write the /llm plugin and enable it
+#   hermes-models install [--home DIR] [--no-enable] write the /llm plugin and local-model skill; enable it
 #   hermes-models uninstall                          turn off and delete the /llm plugin
 # Exit codes:
 #   0  done   1  failed   2  usage error   3  not reachable   4  refused (wrong key, busy, unknown model)
@@ -320,12 +320,37 @@ def cmd_status(_args):
     if st.get("rc") not in (None, 0) and st.get("last"):
         line += f' The last switch failed: {st["last"]}'
     print(line)
+    detail = _detail(st["model"])
+    if detail:
+        print(detail)
     if _dig(cfg, "providers", "local", "default_model") != st["model"].get("model_alias"):
         try:
             _point(cfg, st)  # catches up when a switch ended while Hermes was restarting
         except Fail:
             pass
     return 0
+
+
+def _detail(m):
+    """One line on how the model runs on the GPU VM: split, speed, context, thinking, images."""
+    parts = []
+    n = str(m.get("n_cpu_moe") or "")
+    if n.isdigit():
+        parts.append("all layers on the GPU" if n == "0" else
+                     f'{n} MoE layer{"s" if n != "1" else ""} on the CPU, the rest on the GPU'
+                     + (" (pinned)" if m.get("pinned") else ""))
+    tps = str(m.get("tokens_per_sec") or "")
+    if tps.isdigit() and tps != "0":
+        parts.append(f"about {tps} tokens/sec")
+    ctx = str(m.get("ctx") or "")
+    if ctx.isdigit():
+        parts.append(f"{int(ctx) // 1024}K context")
+    if m.get("thinking") in ("on", "off"):
+        parts.append(f'thinking {m["thinking"]}')
+    vision = {"gpu": "images on the GPU", "cpu": "images on the CPU", "off": "no images"}.get(m.get("vision") or "")
+    if vision:
+        parts.append(vision)
+    return ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
 
 
 def _effort_ok(base, key, model, effort):
@@ -469,7 +494,9 @@ def cmd_watch(args):
                 except Fail as f:
                     _send(target, f"Switched to {label}, but {f.msg}")
                     return 1
-                _send(target, f'Now running {label}{" (" + note + ")" if note else ""}.')
+                detail = _detail(st["model"])
+                _send(target, f'Now running {label}{" (" + note + ")" if note else ""}.'
+                              + (f"\n{detail}" if detail else ""))
                 return 0
             why = st.get("last") or "see setup-llama.sh > Status in the VM"
             _send(target, f"Couldn't switch: {why} Now running {label}.")
@@ -621,6 +648,35 @@ def cmd_fix(args):
 
 
 # --- install -----------------------------------------------------------------
+SKILL_TEXT = """---
+name: local-model
+description: "Use for questions about the local model: which one runs, its GPU/RAM split, speed, context, thinking or images."
+version: 1.0.0
+author: therepos/proxmox (hermes-models install)
+license: MIT
+platforms: [linux]
+metadata:
+  hermes:
+    tags: [Local model, GPU, llama.cpp]
+---
+
+# Local model
+
+The local model runs in llama.cpp on a separate GPU VM, not in this container: this container has no GPU, so
+nvidia-smi, free or ps here say nothing about it. For any question about the local model, run
+`/opt/data/bin/hermes-models status` and answer from its output. It prints the running model, then one line
+with its GPU/RAM split (MoE layers kept on the CPU), speed, context, thinking and image reading, or how far a
+switch has got. `/opt/data/bin/hermes-models list` lists the models the VM has.
+
+Never switch, add or fix a model yourself: the owner does that with /llm use, /llm add and /llm fix.
+
+## Changing the tool
+
+`hermes-models install` writes this skill and the llm plugin from apps/hermes-models.py in
+github.com/therepos/proxmox; local edits are overwritten. Change it by PR.
+"""
+SKILL_DIR = ("skills", "productivity", "local-model")
+
 PLUGIN_YAML = """name: llm
 version: 1.0.0
 description: "/llm command: list and switch the GPU VM's local model through hermes-models (no model)."
@@ -831,6 +887,7 @@ def cmd_install(args):
     _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
     _write(os.path.join(plugin, "__init__.py"),
            PLUGIN_PY.replace("__TOOL__", repr(tool)).replace("__USAGE__", repr(_help_usage()), 1))
+    _write(os.path.join(home, *SKILL_DIR, "SKILL.md"), SKILL_TEXT)
     hint = "To turn on /llm: hermes plugins enable llm, then restart the gateway."
     cli = _hermes_cli() if enable else None
     if not cli:
@@ -866,6 +923,7 @@ def cmd_uninstall(_args):
         except (OSError, subprocess.TimeoutExpired):
             pass
     shutil.rmtree(plugin, ignore_errors=True)
+    shutil.rmtree(os.path.join(HOME, *SKILL_DIR), ignore_errors=True)
     print("Removed the /llm command.")
     return 0
 

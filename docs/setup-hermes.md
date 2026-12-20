@@ -137,7 +137,9 @@ proxmox
 14. **`hermes-help`:** builds the help that `/gtasks` and `/gcontacts` show when sent on their own, so every
     command lists its actions in the same layout, and adds `/menu`.
 15. **`hermes-models`:** answers `/llm`: lists the local models, asks the GPU VM to add or switch, and once the
-    switch ends points Hermes at the new model, with a reasoning effort it takes. Only with Telegram switching on.
+    switch ends points Hermes at the new model, with a reasoning effort it takes. Its `local-model` skill has
+    Hermes answer questions about the local model from `/llm status`, not from its own container, which has no
+    GPU. Only with Telegram switching on.
 16. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
 17. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
@@ -187,7 +189,8 @@ Telegram
    shows the models and which one runs. `use` alone shows them as buttons; `use 2` or `use qwen4` switches. Your
    fallback model answers while it switches, and Hermes messages you when the new model is ready. `add` takes a
    Hugging Face name (`/llm add unsloth/gpt-oss-20b-GGUF`), shows the files that fit as buttons, then downloads,
-   tunes and switches, with a message at each slow step. `status` shows how far a switch has got. When a
+   tunes and switches, with a message at each slow step. `status` shows how far a switch has got, or the running
+   model with its GPU/RAM split, speed and context; the message after a switch shows the same. When a
    switch fails, your previous model runs again. With a fallback model that has an API key, it reads the VM's
    logs and says why, and when extra llama-server flags may help, `fix` shows them with Try it and Not now
    buttons. Nothing changes until you tap Try it. Each diagnosis is one call to the fallback model, so it uses
