@@ -45,7 +45,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 - Script page: title `Proxmox Scripts`, one row per script (name with its version below, purpose, icon buttons: copy command and
   download; hover text `Copy command` / `Download .sh`), GitHub icon link in the footer.
   The row name is the script's own `# Name:` line (lint checks): Title Case words, acronyms and product
-  names as spelled (`LM Sensors`, `GitLab`); as in `Report PVE`, `VM Create`.
+  names as spelled (`LM Sensors`, `GitLab`); as in `Report System`, `VM Create`.
   A supporting script has no bootstrap; line 2 is `# Run by setup-<app>.sh, menu option "<option>". Not run directly.`
   and it is left off the page.
 
@@ -168,7 +168,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   (1790300001 Portainer Update, 17901000xx Local LLM), so those buttons stay the same ones. Its menu option and
   screen are `Custom Commands`, as Webmin calls them. An app's buttons are listed only where that app is installed
   (or the button is already on, so it can be turned off). Titles are `<What> <Action>`
-  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`), except a button that reports, which is `Report <What>` (`Report PVE`, `Report GPU`, `Report Network`, `Report Storage`). Each command is one `sh` line;
+  in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`), except a button that reports, which is `Report <What>` (`Report System`, named for what it covers, the machine it runs on and on the host its guests, not for
+  `report-pve.sh`, whose file name stays; `Report GPU`, `Report Network`, `Report Storage`). Each command is one `sh` line;
   a button that needs a choice gets Webmin dropdowns (type 9, options from a shell command that holds no `:`), never a
   prompt (USB Attach: drive and VM, `webmin-usb.sh`); a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks
   something runs a script fetched on each click (`report-pve.sh`, or a supporting `webmin-<what>.sh` such as
