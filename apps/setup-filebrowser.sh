@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # --- Variables ---------------------------------------------------------------
-PORT="3001"
+PORT="3105"
 FB_ADDRESS="0.0.0.0"
 FB_ROOT="/"
 FB_CONFIG_DIR="/etc/filebrowser"
@@ -79,6 +79,13 @@ uninstall_filebrowser() {
 
 # --- Precheck ----------------------------------------------------------------
 if command -v filebrowser &> /dev/null; then
+    # Older installs listened on 3001; move them to the current port
+    if [[ -f "$FB_DB" ]] && ! grep -qE "Port:[[:space:]]*${PORT}\b" < <(filebrowser config cat -d "$FB_DB" 2>/dev/null); then
+        systemctl stop filebrowser 2>/dev/null || true
+        filebrowser config set -d "$FB_DB" -p "$PORT" >/dev/null
+        systemctl start filebrowser 2>/dev/null || true
+        ok "FileBrowser moved to port ${PORT}"
+    fi
     echo "FileBrowser is already installed."
     read -p "Do you want to uninstall it? [y/N]: " uninstall_response
     if [[ "$uninstall_response" =~ ^[Yy]$ ]]; then

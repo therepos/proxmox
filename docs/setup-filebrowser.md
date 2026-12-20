@@ -11,7 +11,7 @@ File Browser
 └── Uninstall
 ```
 
-1. **Install:** the first run installs FileBrowser and starts it at `http://<host-ip>:3001`. Log in as
+1. **Install:** the first run installs FileBrowser and starts it at `http://<host-ip>:3105`. Log in as
    `admin` with the random password shown once at the end of the install. It is also saved in
    `/etc/filebrowser/admin.pw`. An existing install keeps its password.
 2. **What it shows:** every file on the machine, starting at `/`. FileBrowser runs as root, so it can open,
