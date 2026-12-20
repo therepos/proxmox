@@ -4,12 +4,13 @@ Run `setup-llama.sh` inside the GPU VM (Ubuntu or Debian with the NVIDIA GPU pas
 the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
 1. **`install -y`:** installs or repairs everything with no questions. Exits 10 when the VM needs a reboot first.
-2. **`presets`:** prints the list of tested models, recommended first, and which one is running or downloaded.
+2. **`presets`:** prints the tested models, recommended first, and any other model in the models
+   folder, with which one is running or downloaded.
 3. **`fits <repo>`:** lists the model files in a Hugging Face repository that fit this VM's GPU and memory.
 4. **`switch <name>`:** switches to a tested model by name, or `switch <repo> <file>` to any model file, with
    no questions. If the switch fails, the previous model runs again. Any other model switched to before is
    remembered, so `presets` lists it and `switch` takes its name.
-5. **`remote on|off`:** lets Hermes list the models and switch them from chat (`/llm`), through a small service
+5. **`remote on|off`:** lets Hermes list the models and switch them from chat (`/load llm`), through a small service
    on port 8081 that takes the same API key.
 6. **Hermes:** the Hermes installer on the Proxmox host runs these commands for you.
 7. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and

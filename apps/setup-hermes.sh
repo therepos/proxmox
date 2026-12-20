@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -1068,6 +1068,7 @@ YAML
 
     smoke_test "$ctid" || true
     google_deps "$ctid" || true
+    EXISTING_CTID="$ctid" run_llm tools
     [[ -z "$keep_share" ]] || share_on "$ctid" "$keep_share" || true
 
     local ip; ip="$(ct_ip "$ctid")"
@@ -1156,6 +1157,7 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     PROVIDER_ENVVAR="_UNUSED_"; PROVIDER_KEY=""
     write_env "$EXISTING_CTID"
     enable_telegram_platform "$EXISTING_CTID"
+    run_llm tools later
     pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
     if hx "$EXISTING_CTID" send --to telegram \
          "Hermes is online and ready." >/dev/null 2>&1; then
@@ -1238,6 +1240,7 @@ action_update() {
     if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
         run_accounts google-update
     fi
+    run_llm tools
 }
 
 action_logs() {
@@ -1596,25 +1599,24 @@ dash_toggle() {
 action_settings() {
     while true; do
         [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-        local id="$EXISTING_CTID" vm think chat share=off dash=off opts=() on=0 o
+        local id="$EXISTING_CTID" vm think share=off dash=off opts=() on=0 o
         banner "Settings"
         busy "Checking switches..."
-        read -r vm think chat <<<"$(run_llm state 2>/dev/null)"
+        read -r vm think _ <<<"$(run_llm state 2>/dev/null)"
         [[ -n "$(share_path "$id")" ]] && share=on
         [[ -n "$(dash_user "$id")" ]] && dash=on
         if [[ -n "$vm" && "$think" != unreachable ]]; then
-            opts+=("Thinking|[${think}]" "Telegram switching|[${chat/down/on}]")
+            opts+=("Thinking|[${think}]")
         fi
         opts+=("Shared folder|[${share}]" "Dashboard|[${dash}]")
         for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
         busy_done
-        if [[ "$think" == unreachable ]]; then info "VM ${vm} not answering, so its model switches are hidden"
+        if [[ "$think" == unreachable ]]; then info "VM ${vm} not answering, so Thinking is hidden"
         else info "${on} of ${#opts[@]} switches on"; fi
         [[ "$dash" == on ]] && opts+=("Dashboard login")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
             Thinking)             busy "Checking the GPU VM..."; run_llm toggle thinking ;;
-            "Telegram switching") busy "Checking the GPU VM..."; run_llm toggle chat ;;
             "Shared folder")      share_toggle "$id" ;;
             Dashboard)            dash_toggle "$id" ;;
             "Dashboard login")    DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
@@ -1782,25 +1784,32 @@ action_status() {
 
 # One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
 status_switches() {
-    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat path code url u prefs=()
+    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat guard path code url u prefs=()
     busy "Checking switches..."
     read -r vm think chat <<<"$(run_llm state 2>/dev/null)"
+    guard="$(run_llm guard 2>/dev/null)"
     busy_done
+    case "$guard" in
+        on)      st_ok "Uncensored models: research only" ;;
+        waiting) st_warn "Uncensored rules not loaded by Hermes yet" "Uncensored rules: choose Update, then check Status again." ;;
+        *)       st_warn "Uncensored rules missing or outdated" "Uncensored rules: choose Update to add them." ;;
+    esac
     if [[ "$think" == unreachable ]]; then
-        st_note "Local model switches not checked: VM ${vm} not answering" \
-            "Local model: start VM ${vm} to check Thinking and Telegram switching."
+        st_note "Local model not checked: VM ${vm} not answering" \
+            "Local model: start VM ${vm} to check Thinking and /load."
     elif [[ -n "$vm" ]]; then
         prefs+=("Thinking ${think}")
         case "$chat" in
-            on)   st_ok "Telegram switching: /llm ready" ;;
-            down) st_fail "Telegram switching: Hermes cannot reach VM ${vm}" \
-                      "Telegram switching: check VM ${vm}'s firewall, then turn it off and on in Settings." ;;
-            *)    st_note "Telegram switching off" "Telegram switching: off. Turn on in Settings to switch models from chat." ;;
+            on)   st_ok "/load reaches the local model" ;;
+            down) st_fail "/load: Hermes cannot reach VM ${vm}" "/load: check VM ${vm}'s firewall, then choose Update." ;;
+            *)    if pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+                      st_warn "/load not set up" "/load: choose Update to add it."
+                  fi ;;
         esac
-        # Without a fallback model a failed /llm switch says only what to check (a local main model warns already).
+        # Without a fallback model a failed /load says only what to check (a local main model warns already).
         if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
-            st_note "No fallback model to explain failed switches" \
-                "Fallback model: add one in Models > Fallback model, so a failed /llm switch is explained."
+            st_note "No fallback model to explain failed loads" \
+                "Fallback model: add one in Models > Fallback model, so a failed /load is explained."
         fi
     fi
 

@@ -36,7 +36,6 @@ Hermes Agent
 │   └── Delete old copy
 ├── Settings
 │   ├── Thinking
-│   ├── Telegram switching
 │   ├── Shared folder
 │   ├── Dashboard
 │   └── Dashboard login
@@ -44,7 +43,8 @@ Hermes Agent
 └── Uninstall
 ```
 
-1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. It also updates
+1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. It also refreshes
+   the rules for uncensored models and `/load`, and updates
    the Google tools, the `/gcontacts`, `/gtasks` and `/menu` commands and the Google skills, and restarts Hermes when they
    changed; Google > Update tools does the same on its own. Opening GitHub in the menu refreshes the
    hermes-github tool. Update also removes the old nightly GitHub backup that earlier versions set up.
@@ -55,15 +55,14 @@ Hermes Agent
    model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
    not medium), Local model sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
-   off, and turning one off asks first. Thinking and Telegram switching show only when a GPU VM runs a local
-   model. Thinking makes the local model think before it answers (smarter, slower replies). Telegram switching
-   adds the `/llm` command, which switches the local model from a chat (see Commands below). Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page
+   off, and turning one off asks first. Thinking shows only when a GPU VM runs a local model, and makes it
+   think before it answers (smarter, slower replies). Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page
    on your home network, `http://<host-ip>:9119`, with logs, skills, memory and settings, behind the login
    you choose (Dashboard login changes it); Update moves older installs to the Hermes Webapp, same address
    and login.
 4. **Status:** one line per check, then a count and `To fix:` steps for real problems. Each switch that is on
-   gets a check that it works (`/llm` reaches the GPU VM, Hermes can write the shared folder, the dashboard
-   answers). A switch left off is an `[INFO]` line under `Notes:`, not a warning. Thinking, the dashboard
+   gets a check that it works (Hermes can write the shared folder, the dashboard answers), and so do the
+   uncensored rules and `/load`. A switch left off is an `[INFO]` line under `Notes:`, not a warning. Thinking, the dashboard
    when off, and the browser sandbox share one `[INFO]` line.
 5. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
    network.
@@ -136,10 +135,10 @@ proxmox
     a preview first.
 14. **`hermes-help`:** builds the help that `/gtasks` and `/gcontacts` show when sent on their own, so every
     command lists its actions in the same layout, and adds `/menu`.
-15. **`hermes-models`:** answers `/llm`: lists the local models, asks the GPU VM to add or switch, and once the
-    switch ends points Hermes at the new model, with a reasoning effort it takes. Its `local-model` skill has
-    Hermes answer questions about the local model from `/llm status`, not from its own container, which has no
-    GPU. Only with Telegram switching on.
+15. **`hermes-models`:** answers `/load llm`: lists the downloaded local models, asks the GPU VM to load or add
+    one, and once that ends points Hermes at the new model, with a reasoning effort it takes. Its `local-model`
+    skill has Hermes answer questions about the local model from there, not from its own container, which has no
+    GPU. It also adds the uncensored rules (see Commands below).
 16. **`hermes-github`:** lets Hermes work on GitHub under its own bot account, so it can open pull requests
     without your personal token.
 17. **`google_accounts`:** the saved sign-in and mail-sorting rules for each extra Google account. Don't edit
@@ -155,12 +154,12 @@ proxmox
 ```
 Telegram
 ├── /menu
-├── /llm
-│   ├── list
-│   ├── use <model>
-│   ├── add <repo>
-│   ├── fix
-│   └── status
+├── /load
+│   └── llm
+│       ├── <number>
+│       ├── status
+│       ├── add <repo>
+│       └── fix
 ├── /gtasks
 │   ├── add <item>
 │   ├── list
@@ -185,28 +184,31 @@ Telegram
    on its own (`/gtasks`, `/gcontacts`) to see how to use it.
 2. **`/menu`:** lists the commands and skills this setup adds, then the skills Hermes made for itself. Hermes'
    own commands and skills are in `/help`.
-3. **`/llm`:** the local model on your GPU VM, only with Settings > Telegram switching on. `list`
-   shows the models and which one runs. `use` alone shows them as buttons; `use 2` or `use qwen4` switches. Your
-   fallback model answers while it switches, and Hermes messages you when the new model is ready. `add` takes a
-   Hugging Face name (`/llm add unsloth/gpt-oss-20b-GGUF`), shows the files that fit as buttons, then downloads,
-   tunes and switches, with a message at each slow step. `status` shows how far a switch has got, or the running
-   model with its GPU/RAM split (`11 of 40 MoE layers on the CPU, 29 on the GPU`), speed and context; the
-   message after a switch shows the same. An uncensored model (its name says uncensored, abliterated or heretic)
-   is for research only: it can search and read the web, and read files you put in `@apphub/hermes` in the
-   shared folder (PDF, Word and Excel included). Mail, calendar, the rest of the shared folder, the terminal,
-   browser, memory, past chats and every change are blocked while it answers, because such models follow
-   instructions hidden in pages and files far more often, and with the web open whatever it reads could leak.
-   often. When a switch fails, your previous model runs again. With a fallback
-   model that has an API key, it reads the VM's logs and says why, and when extra llama-server flags may help,
-   `fix` shows them with Try it and Not now buttons. Nothing changes until you tap Try it. Each diagnosis is
-   one call to the fallback model, so it uses API credit. Without one, Hermes says where to look
-   (setup-llama.sh > Status in the GPU VM).
-4. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
-5. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
+3. **`/load llm`:** changes the model loaded on your own GPU, which holds one at a time. Connecting Telegram adds
+   it and Update refreshes it. It shows the loaded model and buttons with the others already downloaded, also
+   ones you copied into the models folder yourself; `/load llm 2` picks by number, and `/load` alone does the
+   same. Your fallback model answers while it loads. Hermes messages you when it is ready, with its GPU/RAM
+   split (`11 of 40 MoE layers on the CPU, 29 on the GPU`), speed, context and reasoning effort; `status` shows
+   the same, or how far a load has got.
+4. **`/load llm add`:** takes a Hugging Face name (`/load llm add unsloth/gpt-oss-20b-GGUF`), shows the files
+   that fit as buttons, then downloads, tunes and loads, with a message at each slow step.
+5. **`/load llm fix`:** when a load fails, your previous model runs again. With a fallback model that has an API
+   key, Hermes reads the VM's logs and says why, and when extra llama-server flags may help, `fix` shows them
+   with Try it and Not now buttons. Nothing changes until you tap Try it. Each diagnosis is one call to the
+   fallback model, so it uses API credit. Without one, Hermes says where to look (setup-llama.sh > Status in the
+   GPU VM).
+6. **Uncensored models:** research only, however you picked the model (`/load`, `/model` or the Models menu) and
+   in every chat. Install adds this rule and Update checks it. Such a model can search and read the web, and read
+   files you put in `@apphub/hermes` in the shared folder. Mail, calendar, other files, the terminal, browser,
+   memory, past chats and every change are blocked while it answers, because such models follow instructions
+   hidden in pages and files far more often, and with the web open whatever it reads could leak. The rule knows
+   the model by its name (uncensored, abliterated, heretic and similar), so one with a plain name is not caught.
+7. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
+8. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.
-6. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
+9. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
-7. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
+10. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
    `from primary` or `from secondary`.
-8. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
+11. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
    `/gcontacts ok`, `/gcontacts no`, or the number of the person you mean (`/gcontacts 2`).

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "Telegram switching" (Settings). Not run directly.
+# Run by setup-hermes.sh, menu options "Install", "Update" and "Telegram". Not run directly.
 # Name: Hermes Models
-# Purpose: Switch the GPU VM's local model from chat: the /llm command, through llama-remote in the VM.
+# Purpose: Load the GPU VM's local model from chat (/load llm) and keep uncensored models to research.
 # =============================================================================
 # Usage:
-#   hermes-models list                               local models, numbered, with which one runs
+#   hermes-models list                               downloaded local models, numbered, and how the loaded one runs
 #   hermes-models choices                            the same as JSON, for the command's buttons
 #   hermes-models status                             the loaded model, or how far a switch has got
 #   hermes-models use <name|number> [--to TARGET]    start a switch; with --to, message TARGET as it goes and when it ends
@@ -12,11 +12,14 @@
 #   hermes-models add <repo> [file|number] [--to T]  add a new model (download, tune, switch); no file: the list
 #   hermes-models point                              point Hermes at the model the VM runs (name, effort, images)
 #   hermes-models fix [yes|no] [--to TARGET]         the fix waiting for a yes; yes tries it, no drops it
-#   hermes-models install [--home DIR] [--no-enable] write the /llm plugin and local-model skill; enable it
-#   hermes-models uninstall                          turn off and delete the /llm plugin
+#   hermes-models install [--home DIR] [--no-enable] [--guard-only]
+#                                                    write and enable the uncensored-guard plugin, then the /load
+#                                                    plugin and local-model skill (--guard-only: the guard alone)
+#   hermes-models guard                              on, waiting (Hermes has not loaded it) or off
 # Exit codes:
 #   0  done   1  failed   2  usage error   3  not reachable   4  refused (wrong key, busy, unknown model)
 # =============================================================================
+import hashlib
 import json
 import os
 import re
@@ -49,12 +52,14 @@ APIS = {
                ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openai"),
 }
 # A model with its refusals removed obeys instructions planted in web pages and files far more often, so it
-# is a research model only: the /llm plugin lets it search and read the web and read files in one drop folder
-# of the shared folder, and blocks every other tool call while such a model answers. With the web open,
-# whatever it can read could leak, so it reads nothing of the owner's but that folder.
+# is a research model only: the uncensored-guard plugin lets it search and read the web and read files in one
+# drop folder of the shared folder, and blocks every other tool call while such a model answers. With the web
+# open, whatever it can read could leak, so it reads nothing of the owner's but that folder.
+# The same words are in setup-llama.sh (UNCENSORED_RE), which puts them in the server name.
 UNCENSORED = r"uncensored|abliterat|heretic|obliterat|unbound|dealign"
 DROP_DIR = "/mnt/shared/@apphub/hermes"  # inside Hermes; the owner drops files for such a model here
-MSG_OFF = "Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run setup-hermes.sh > Settings > Telegram switching."
+MSG_OFF = ("Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run "
+           "setup-hermes.sh > Update.")
 
 
 class Fail(Exception):
@@ -126,7 +131,7 @@ def _base(cfg):
     """The local model's /v1 address (providers.local), from config.yaml."""
     base = _dig(cfg, "providers", "local", "base_url") or ""
     if not base:
-        raise Fail(f"Hermes has no local model set up: {FIX}.", 1)
+        raise Fail("No local model yet. On the Proxmox host: setup-hermes.sh > Models > Local model.", 1)
     return base.rstrip("/")
 
 
@@ -175,22 +180,52 @@ def _pick(models, want):
     return hits[0] if len(hits) == 1 else None
 
 
-def _state(m):
-    return {"running": "running", "downloaded": "downloaded"}.get(m.get("state"), "needs a download")
+def _downloaded(models):
+    """What /load offers: only models already on the VM's disk, so no tap starts a big download."""
+    return [m for m in models if m.get("state") in ("running", "downloaded")]
+
+
+def _note(m):
+    return " (research only)" if re.search(UNCENSORED, f'{m["name"]} {m["label"]}', re.I) else ""
+
+
+def _loaded_lines(cfg):
+    """The loaded model and how it runs, or how far a switch has got."""
+    code, st = _api(cfg, "GET", "/status")
+    if code != 200:
+        raise Fail("The GPU VM couldn't say how it is just now; try again in a minute.", 1)
+    label = st["model"].get("model_label") or st["model"].get("model_alias") or "?"
+    if st.get("busy"):
+        how = st.get("step") or "starting"
+        return st, [f'Switching: {how}{" " + st["progress"] if st.get("progress") else ""}. Now loaded: {label}.']
+    if st.get("server") != "running":
+        return st, [f"Stopped: {label}. {FIX} > Repair."]
+    detail = _detail(st["model"], _effort_name(cfg, st["model"].get("model_alias") or ""))
+    return st, [f"Loaded now: {label}"] + ([detail] if detail else [])
 
 
 def cmd_list(_args):
-    models, busy = _models(_config())
-    lines = ["Local models:"] + [f'{i}. {m["label"]}: {_state(m)}' for i, m in enumerate(models, 1)]
-    lines.append("A switch is running: /llm status" if busy else "Switch: /llm use <number>")
+    cfg = _config()
+    models, busy = _models(cfg)
+    lines = _loaded_lines(cfg)[1]
+    if busy:
+        print("\n".join(lines))
+        return 0
+    rows = _downloaded(models)
+    lines += [""] + [f'{i}. {m["label"]}{_note(m)}{" - loaded" if m["state"] == "running" else ""}'
+                     for i, m in enumerate(rows, 1)]
+    lines.append("Load one: /load llm <number>" if len(rows) > 1 else "Get another: /load llm add <repo>")
     print("\n".join(lines))
     return 0
 
 
 def cmd_choices(_args):
-    models, _busy = _models(_config())
-    print(json.dumps([{"value": m["name"], "label": m["label"] if m.get("state") == "downloaded"
-                       else f'{m["label"]} ({_state(m)})'} for m in models if m.get("state") != "running"]))
+    cfg = _config()
+    models, busy = _models(cfg)
+    rows = [] if busy else [{"value": m["name"], "label": m["label"] + _note(m)}
+                            for m in _downloaded(models) if m["state"] != "running"]
+    head = "\n".join(_loaded_lines(cfg)[1]) if rows else ""
+    print(json.dumps({"head": head, "choices": rows}))
     return 0
 
 
@@ -200,7 +235,7 @@ def _repo(text):
     r = re.sub(r"^https?://(www\.)?huggingface\.co/", "", r)
     r = r.split("/tree/")[0].split("/blob/")[0].strip("/")
     if not re.match(r"^[A-Za-z0-9._-]{1,96}/[A-Za-z0-9._-]{1,96}$", r):
-        raise Fail('Give the Hugging Face name as owner/name, e.g. "/llm add unsloth/gpt-oss-20b-GGUF".', 2)
+        raise Fail('Give the Hugging Face name as owner/name, e.g. "/load llm add unsloth/gpt-oss-20b-GGUF".', 2)
     return r
 
 
@@ -254,26 +289,26 @@ def cmd_add(args):
     rest = list(args)
     target = _target_of(rest)
     if not rest:
-        raise Fail('Say which Hugging Face model, e.g. "/llm add unsloth/gpt-oss-20b-GGUF".', 2)
+        raise Fail('Say which Hugging Face model, e.g. "/load llm add unsloth/gpt-oss-20b-GGUF".', 2)
     cfg = _config()
     repo = _repo(rest[0])
     files = _fits(cfg, repo)
     want = " ".join(rest[1:]).strip()
     if not want:
         lines = [f"Files in {repo} that fit:"] + [f"{i}. {_file_label(f)}" for i, f in enumerate(files, 1)]
-        lines.append(f"Add one: /llm add {repo} <number>")
+        lines.append(f"Add one: /load llm add {repo} <number>")
         print("\n".join(lines))
         return 0
     pick = files[int(want) - 1] if want.isdigit() and 1 <= int(want) <= len(files) else \
         next((f for f in files if want in (f["file"], f["file"].rsplit("/", 1)[-1])), None)
     if not pick:
-        raise Fail(f'{want} is not a file in {repo} that fits. Send "/llm add {repo}" to see them.', 4)
+        raise Fail(f'{want} is not a file in {repo} that fits. Send "/load llm add {repo}" to see them.', 4)
     _models_busy = _models(cfg)[1]
     if _models_busy:
-        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
     code, out = _api(cfg, "POST", "/switch", {"repo": repo, "file": pick["file"]}, timeout=150)
     if code == 409:
-        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start it ({out.get("error") or code}).', 1)
     _started(cfg, pick["file"].rsplit("/", 1)[-1].replace(".gguf", ""), False, target,
@@ -289,20 +324,20 @@ def cmd_use(args):
     rest = list(args)
     target = _target_of(rest)
     if not rest:
-        raise Fail('Say which model, e.g. "/llm use 2". Send "/llm list" to see them.', 2)
+        raise Fail('Say which model, e.g. "/load llm 2". Send "/load llm" to see them.', 2)
     cfg = _config()
     models, busy = _models(cfg)
     if busy:
-        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
-    m = _pick(models, " ".join(rest))
+        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
+    m = _pick(_downloaded(models), " ".join(rest))
     if not m:
-        raise Fail(f'No local model called "{" ".join(rest)}". Send "/llm list" to see them.', 4)
+        raise Fail(f'No downloaded model called "{" ".join(rest)}". Send "/load llm" to see them.', 4)
     code, out = _api(cfg, "POST", "/switch", {"model": m["name"]})
     if code == 200 and out.get("running"):
         print(f'{m["label"]} is already running.')
         return 0
     if code == 409:
-        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start the switch ({out.get("error") or code}).', 1)
     _started(cfg, m["label"], out.get("downloaded"), target, {"model": m["name"]})
@@ -311,34 +346,21 @@ def cmd_use(args):
 
 def cmd_status(_args):
     cfg = _config()
-    code, st = _api(cfg, "GET", "/status")
-    if code != 200:
-        raise Fail("The GPU VM couldn't say how it is just now; try again in a minute.", 1)
-    label = st["model"].get("model_label") or st["model"].get("model_alias") or "?"
-    if st.get("busy"):
-        how = st.get("step") or "starting"
-        print(f'Switching: {how}{" " + st["progress"] if st.get("progress") else ""}. Now loaded: {label}.')
-        return 0
-    if st.get("server") != "running":
-        print(f"Stopped: {label}. {FIX} > Repair.")
-        return 0
-    line = f"Running: {label}."
-    if st.get("rc") not in (None, 0) and st.get("last"):
-        line += f' The last switch failed: {st["last"]}'
-    print(line)
-    detail = _detail(st["model"])
-    if detail:
-        print(detail)
-    if _dig(cfg, "providers", "local", "default_model") != st["model"].get("model_alias"):
-        try:
-            _point(cfg, st)  # catches up when a switch ended while Hermes was restarting
-        except Fail:
-            pass
+    st, lines = _loaded_lines(cfg)
+    if not st.get("busy") and st.get("server") == "running":
+        if st.get("rc") not in (None, 0) and st.get("last"):
+            lines.append(f'The last switch failed: {st["last"]}')
+        if _dig(cfg, "providers", "local", "default_model") != st["model"].get("model_alias"):
+            try:
+                _point(cfg, st)  # catches up when a switch ended while Hermes was restarting
+            except Fail:
+                pass
+    print("\n".join(lines))
     return 0
 
 
-def _detail(m):
-    """One line on how the model runs on the GPU VM: split, speed, context, thinking, images."""
+def _detail(m, effort=""):
+    """One line on how the model runs on the GPU VM: split, speed, context, thinking, reasoning effort, images."""
     parts = []
     n = str(m.get("n_cpu_moe") or "")
     if n.isdigit():
@@ -359,12 +381,29 @@ def _detail(m):
         parts.append(f"{int(ctx) // 1024}K context")
     if m.get("thinking") in ("on", "off"):
         parts.append(f'thinking {m["thinking"]}')
+    if effort:
+        parts.append(f"reasoning effort {effort}")
     vision = {"gpu": "images on the GPU", "cpu": "images on the CPU", "off": "no images"}.get(m.get("vision") or "")
     if vision:
         parts.append(vision)
+    text = ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
     if re.search(UNCENSORED, str(m.get("model_alias") or ""), re.I):
-        parts.append("research only (uncensored: web and the drop folder)")
-    return ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
+        text += ("\n" if text else "") + "Research only: the web, and files in @apphub/hermes of the shared folder."
+    return text
+
+
+def _effort_name(cfg, model):
+    """The reasoning effort Hermes sends this model: off, low, medium, high ...; empty when none or unreadable."""
+    try:
+        from hermes_constants import parse_reasoning_effort
+        try:
+            from hermes_constants import resolve_reasoning_config
+            v = resolve_reasoning_config(cfg, model)
+        except ImportError:
+            v = parse_reasoning_effort(_dig(cfg, "agent", "reasoning_effort") or "")
+    except Exception:
+        return ""
+    return "" if v is None else "off" if v.get("enabled") is False else (v.get("effort") or "")
 
 
 def _effort_ok(base, key, model, effort):
@@ -380,7 +419,7 @@ def _effort_ok(base, key, model, effort):
 
 
 def _effort(cfg, model, think):
-    """The reasoning effort the model takes, for this model only (as hermes-llm.sh llm_effort); a short note."""
+    """The reasoning effort the model takes, for this model only (as hermes-llm.sh llm_effort); a note when none works."""
     try:
         from hermes_constants import parse_reasoning_effort
         glob = parse_reasoning_effort(_dig(cfg, "agent", "reasoning_effort") or "")
@@ -404,12 +443,12 @@ def _effort(cfg, model, think):
             pick = e
             break
     if pick == cur:
-        return f"reasoning {cur.replace('none', 'off')}" if cur else ""
+        return ""
     if not pick:
         return f"it refuses reasoning {cur}, so replies may fail"
     key = f'agent.reasoning_overrides.{model.replace(".", "-")}' if per else "agent.reasoning_effort"
     _set(cfg, key, pick)
-    return f"reasoning {pick.replace('none', 'off')}"
+    return ""
 
 
 def _point(cfg, st):
@@ -508,9 +547,9 @@ def cmd_watch(args):
                 except Fail as f:
                     _send(target, f"Switched to {label}, but {f.msg}")
                     return 1
-                detail = _detail(st["model"])
-                _send(target, f'Now running {label}{" (" + note + ")" if note else ""}.'
-                              + (f"\n{detail}" if detail else ""))
+                detail = _detail(st["model"], _effort_name(_config(), st["model"].get("model_alias") or ""))
+                _send(target, f"{label} is ready." + (f"\n{detail}" if detail else "")
+                              + (f"\nNote: {note}." if note else "") + "\nChange it any time: /load llm")
                 return 0
             why = st.get("last") or "see setup-llama.sh > Status in the VM"
             _send(target, f"Couldn't switch: {why} Now running {label}.")
@@ -523,7 +562,7 @@ def cmd_watch(args):
                     _send(target, f"AI fix: {f.msg}")
             return 1
         time.sleep(10)
-    _send(target, "The switch is taking unusually long: /llm status shows how far it is.")
+    _send(target, "The switch is taking unusually long: /load llm status shows how far it is.")
     return 1
 
 
@@ -616,7 +655,7 @@ def _diagnose(cfg, want):
         os.makedirs(STATE, exist_ok=True)
         with open(FIX_FILE, "w", encoding="utf-8") as f:
             json.dump({"want": want, "flags": flags, "cause": cause, "at": int(time.time())}, f)
-        return f"{who}: {cause} It suggests trying again with: {flags}\nSend /llm fix to try it."
+        return f"{who}: {cause} It suggests trying again with: {flags}\nSend /load llm fix to try it."
     return f"{who}: {cause}{' ' + advice if advice else ''}"
 
 
@@ -645,15 +684,15 @@ def cmd_fix(args):
         print("Fix dropped; nothing changed.")
         return 0
     if what != "yes":
-        print(f'Waiting: {name} with {fix["flags"]}\n{fix["cause"]}\nReply /llm fix yes to try it, or /llm fix no.')
+        print(f'Waiting: {name} with {fix["flags"]}\n{fix["cause"]}\nReply /load llm fix yes to try it, or /load llm fix no.')
         return 0
     cfg = _config()
     if _models(cfg)[1]:
-        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
     code, out = _api(cfg, "POST", "/switch", {**{k: want[k] for k in ("model", "repo", "file") if want.get(k)},
                                               "extra": fix["flags"]}, timeout=150)
     if code == 409:
-        raise Fail("A switch is already running: /llm status shows how far it is.", 4)
+        raise Fail("A switch is already running: /load llm status shows how far it is.", 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start it ({out.get("error") or code}).', 1)
     os.remove(FIX_FILE)
@@ -682,179 +721,57 @@ nvidia-smi, free or ps here say nothing about it. For any question about the loc
 with its GPU/RAM split (MoE layers kept on the CPU), speed, context, thinking and image reading, or how far a
 switch has got. `/opt/data/bin/hermes-models list` lists the models the VM has.
 
-Never switch, add or fix a model yourself: the owner does that with /llm use, /llm add and /llm fix.
+Never switch, add or fix a model yourself: the owner does that with /load llm.
 
 ## Changing the tool
 
-`hermes-models install` writes this skill and the llm plugin from apps/hermes-models.py in
+`hermes-models install` writes this skill and the load plugin from apps/hermes-models.py in
 github.com/therepos/proxmox; local edits are overwritten. Change it by PR.
 """
 SKILL_DIR = ("skills", "productivity", "local-model")
 
-PLUGIN_YAML = """name: llm
+GUARD = "uncensored-guard"
+GUARD_YAML = f"""name: {GUARD}
 version: 1.0.0
-description: "/llm command: list and switch the GPU VM's local model through hermes-models (no model)."
+description: "Keeps uncensored models to research: the web and one drop folder, nothing else."
 author: therepos/proxmox (hermes-models install)
 """
 
-PLUGIN_PY = '''"""llm: the /llm command, listing and switching the local model in the GPU VM, answered by hermes-models.
+GUARD_PY = '''"""uncensored-guard: an uncensored model may only do research, however it was chosen.
 
 Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
-    /llm list            -> hermes-models list
-    /llm status          -> hermes-models status
-    /llm use             -> buttons with the models (numbered list where the chat has no buttons)
-    /llm use <model>     -> hermes-models use <model> --to <this chat>: switches, then messages the chat
-    /llm fix             -> the fix the fallback model suggested after a failed switch, with Try it / Not now buttons
-    /llm add <repo>      -> buttons with the files that fit (the list where the chat has no buttons), then
-                            hermes-models add <repo> <file> --to <this chat>: downloads, tunes, switches
-    /llm, or an unknown action -> the usage reply (nothing changes)
-The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
-
-Read only for uncensored models: a model with its refusals removed obeys instructions planted in pages, mail
-and files far more often. While such a model answers a session, a tool call runs only when it reads the
-owner's own data: the read commands of hermes-google, outlook_mail, hermes-tasks and hermes-models in the
-terminal (exactly those, no shell syntax, no --yes), files under the shared folder, skills and past chats.
-Everything else is blocked before it runs (pre_tool_call): changes, the web and browser, other commands and
-files, code, memory, schedules, sub-agents. A tool this list does not name is blocked. The model is known from
-the session's last request (pre_api_request); for the local provider the GPU VM is asked which model it has
-loaded, since a session can keep an older model name after a switch.
+A model with its refusals removed obeys instructions planted in pages and files far more often. While such a
+model answers a session, a tool call runs only when it searches or reads the web, or reads a file in the drop
+folder. Everything else is blocked before it runs (pre_tool_call), also any tool this list does not name. The
+model is known from the session's last request (pre_api_request); for the local provider the GPU VM is asked
+which model it has loaded, since a session can keep an older model name after a switch.
+Once its hooks are in place it writes its own checksum to state/uncensored_guard, which `hermes-models guard`
+compares, so Status can tell a guard that runs from one that is only installed.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
-import subprocess
-import sys
 import time
 import urllib.request
 
 logger = logging.getLogger(__name__)
 
-TOOL = __TOOL__
 UNCENSORED = re.compile(__UNCENSORED__, re.I)
-READ_ONLY = ("Blocked: an uncensored model is for research only. It can search the web (web_search), read web "
-             "pages (web_extract) and read files in __DROP__ (read_file, search_files; give the full path). It "
-             "cannot use the terminal, browser, mail, calendar, skills, memory, past chats or any other file, and "
-             "cannot change, send or save anything. Answer from what you can read; for the rest the owner "
-             "switches model with /llm use or /model.")
 DROP = "__DROP__"  # the only folder an uncensored model reads
+BLOCKED = ("Blocked: an uncensored model is for research only. It can search the web (web_search), read web "
+           "pages (web_extract) and read files in __DROP__ (read_file, search_files; give the full path). It "
+           "cannot use the terminal, browser, mail, calendar, skills, memory, past chats or any other file, and "
+           "cannot change, send or save anything. Answer from what you can read; for the rest the owner "
+           "changes model with /load llm or /model.")
 # Tools that change nothing and read nothing of the owner's.
 ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "web_search", "web_extract")
 PATH_TOOLS = ("read_file", "search_files")  # only inside DROP
 _SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request
 _LOADED = {"at": 0.0, "alias": ""}
-USAGE = __USAGE__
-TIMEOUT_S = 180  # add looks the repo up on Hugging Face from the VM
-_TRAIL = ".,!?;:~ \\t"
-_PRIVATE = ("dm", "private", "direct")
-GROUP_REPLY = "/llm works in a private chat with me."
-CTX = None
-
-
-def _tool():
-    home = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "bin", "hermes-models")
-    return TOOL if os.path.isfile(TOOL) else home
-
-
-def _run(*args):
-    try:
-        r = subprocess.run([sys.executable, _tool(), *args], stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return 1, "The GPU VM is slow to answer; try again."
-    except Exception:
-        logger.warning("/llm failed", exc_info=True)
-        return 1, "Couldn't run the model switcher just now; try again."
-    return r.returncode, (r.stdout or r.stderr).strip() or "Done."
-
-
-def _get(source, key, default=""):
-    if isinstance(source, dict):
-        return source.get(key, default)
-    return getattr(source, key, default)
-
-
-def _private(source) -> bool:
-    if source is None:
-        return True  # CLI / desktop: the owner's own session
-    return str(_get(source, "chat_type", "dm") or "dm").lower() in _PRIVATE
-
-
-def _target(source, platform) -> str:
-    """platform:chat_id[:thread_id] of the chat that asked, for the message when the switch ends."""
-    if source is None:
-        return ""  # CLI / desktop: no chat to message
-    plat = platform or _get(source, "platform", "")
-    plat = str(getattr(plat, "value", plat) or "").lower()
-    chat, thread = str(_get(source, "chat_id", "") or ""), str(_get(source, "thread_id", "") or "")
-    return f"{plat}:{chat}{':' + thread if thread else ''}" if plat and chat else ""
-
-
-def _choose(question="Which local model?", *args):
-    """A model picked on buttons, or None where the chat has none (older Hermes, no answer)."""
-    ask = getattr(CTX, "ask_choice", None)
-    if not callable(ask):
-        return None
-    rc, out = _run(*(args or ("choices",)))
-    try:
-        choices = json.loads(out) if rc == 0 else []
-    except ValueError:
-        choices = []
-    if not choices:
-        return None
-    try:
-        return ask(question, choices)
-    except Exception:
-        logger.warning("/llm buttons failed", exc_info=True)
-        return None
-
-
-def _llm(raw_args: str = "", source=None, platform: str = "", **_kw):
-    if not _private(source):
-        return GROUP_REPLY
-    rest = (raw_args or "").strip()
-    if not rest:
-        return USAGE
-    action, _, item = rest.partition(" ")
-    action, item = action.rstrip(_TRAIL).lower(), item.strip().rstrip(_TRAIL).strip()
-    if action in ("list", "status") and not item:
-        return _run(action)[1]
-    if action == "use":
-        if not item:
-            item = _choose() or ""
-            if not item:
-                return _run("list")[1]
-        target = _target(source, platform)
-        return _run("use", item, *(["--to", target] if target else []))[1]
-    if action == "fix":
-        target = _target(source, platform)
-        to = ["--to", target] if target else []
-        if item.lower() in ("yes", "no"):
-            return _run("fix", item.lower(), *to)[1]
-        rc, out = _run("fix")
-        ask = getattr(CTX, "ask_choice", None)
-        if rc != 0 or not callable(ask):
-            return out
-        try:
-            pick = ask(out.split("\\nReply")[0] + "\\nTry it?",
-                       [{"value": "yes", "label": "Try it"}, {"value": "no", "label": "Not now"}])
-        except Exception:
-            logger.warning("/llm fix buttons failed", exc_info=True)
-            pick = None
-        return _run("fix", pick, *to)[1] if pick in ("yes", "no") else out
-    if action == "add":
-        repo, _, file = item.partition(" ")
-        if not repo:
-            return 'Say which Hugging Face model, e.g. "/llm add unsloth/gpt-oss-20b-GGUF".'
-        if not file.strip():
-            file = _choose("Which file?", "fits", repo) or ""
-            if not file:
-                return _run("add", repo)[1]
-        target = _target(source, platform)
-        return _run("add", repo, file.strip(), *(["--to", target] if target else []))[1]
-    return f'Not sure what to do with "{rest}". Start with list, use, add, fix or status:\\n' + USAGE
 
 
 def _local():
@@ -932,20 +849,180 @@ def _reads_only(tool_name, args):
 def _guard(tool_name="", args=None, session_id="", **_kw):
     if not _uncensored(session_id) or _reads_only(tool_name, args):
         return None
-    return {"action": "block", "message": READ_ONLY}
+    return {"action": "block", "message": BLOCKED}
+
+
+def _mark():
+    path = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "state", "uncensored_guard")
+    try:
+        with open(__file__, "rb") as f:
+            mine = hashlib.sha256(f.read()).hexdigest()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(mine)
+    except OSError:
+        logger.warning("uncensored-guard: could not note that it runs", exc_info=True)
+
+
+def register(ctx):
+    ctx.register_hook("pre_api_request", _note_model)
+    ctx.register_hook("pre_tool_call", _guard)
+    _mark()
+'''
+
+
+PLUGIN_YAML = """name: load
+version: 1.0.0
+description: "/load command: load another model on your own GPU, picked from the downloaded ones (no model)."
+author: therepos/proxmox (hermes-models install)
+"""
+
+PLUGIN_PY = '''"""load: the /load command, loading another model on the owner's own GPU, answered by hermes-models.
+
+Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
+    /load, /load llm       -> the loaded LLM and buttons with the other downloaded ones (a numbered list where
+                              the chat has no buttons)
+    /load llm <number>     -> hermes-models use <number> --to <this chat>: switches, then messages the chat
+    /load llm status       -> hermes-models status
+    /load llm fix          -> the fix the fallback model suggested after a failed switch, with Try it / Not now buttons
+    /load llm add <repo>   -> buttons with the files that fit (the list where the chat has no buttons), then
+                              hermes-models add <repo> <file> --to <this chat>: downloads, tunes, switches
+    an unknown type        -> the usage reply (nothing changes)
+A new type (image models, say) gets its own handler in TYPES; with more than one, /load alone asks which.
+The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+
+logger = logging.getLogger(__name__)
+
+TOOL = __TOOL__
+USAGE = __USAGE__
+TIMEOUT_S = 180  # add looks the repo up on Hugging Face from the VM
+_TRAIL = ".,!?;:~ \\t"
+_PRIVATE = ("dm", "private", "direct")
+GROUP_REPLY = "/load works in a private chat with me."
+CTX = None
+
+
+def _tool():
+    home = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "bin", "hermes-models")
+    return TOOL if os.path.isfile(TOOL) else home
+
+
+def _run(*args):
+    try:
+        r = subprocess.run([sys.executable, _tool(), *args], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return 1, "The GPU VM is slow to answer; try again."
+    except Exception:
+        logger.warning("/load failed", exc_info=True)
+        return 1, "Couldn't run the model switcher just now; try again."
+    return r.returncode, (r.stdout or r.stderr).strip() or "Done."
+
+
+def _get(source, key, default=""):
+    if isinstance(source, dict):
+        return source.get(key, default)
+    return getattr(source, key, default)
+
+
+def _private(source) -> bool:
+    if source is None:
+        return True  # CLI / desktop: the owner's own session
+    return str(_get(source, "chat_type", "dm") or "dm").lower() in _PRIVATE
+
+
+def _target(source, platform) -> str:
+    """platform:chat_id[:thread_id] of the chat that asked, for the message when the switch ends."""
+    if source is None:
+        return ""  # CLI / desktop: no chat to message
+    plat = platform or _get(source, "platform", "")
+    plat = str(getattr(plat, "value", plat) or "").lower()
+    chat, thread = str(_get(source, "chat_id", "") or ""), str(_get(source, "thread_id", "") or "")
+    return f"{plat}:{chat}{':' + thread if thread else ''}" if plat and chat else ""
+
+
+def _ask(question, choices):
+    """The option picked on buttons, or None where the chat has none (older Hermes, no answer)."""
+    ask = getattr(CTX, "ask_choice", None)
+    if not callable(ask) or not choices:
+        return None
+    try:
+        return ask(question, choices)
+    except Exception:
+        logger.warning("/load buttons failed", exc_info=True)
+        return None
+
+
+def _json(*args):
+    rc, out = _run(*args)
+    try:
+        return json.loads(out) if rc == 0 else None
+    except ValueError:
+        return None
+
+
+def _llm(rest, to):
+    """/load llm ...: to is ["--to", <this chat>] or []."""
+    action, _, item = rest.partition(" ")
+    action, item = action.lower(), item.strip()
+    if action in ("", "list", "use") and not item:
+        got = _json("choices") or {}
+        rows = got.get("choices") or []
+        pick = _ask((got.get("head") or "") + "\\n\\nPick one to load:",
+                    rows + [{"value": "cancel", "label": "Cancel"}]) if rows else None
+        if pick == "cancel":
+            return "Nothing changed."
+        return _run("use", pick, *to)[1] if pick else _run("list")[1]
+    if action == "status" and not item:
+        return _run("status")[1]
+    if action == "fix":
+        if item.lower() in ("yes", "no"):
+            return _run("fix", item.lower(), *to)[1]
+        rc, out = _run("fix")
+        if rc != 0:
+            return out
+        pick = _ask(out.split("\\nReply")[0] + "\\nTry it?",
+                    [{"value": "yes", "label": "Try it"}, {"value": "no", "label": "Not now"}])
+        return _run("fix", pick, *to)[1] if pick in ("yes", "no") else out
+    if action == "add":
+        repo, _, file = item.partition(" ")
+        if not repo:
+            return 'Say which Hugging Face model, e.g. "/load llm add unsloth/gpt-oss-20b-GGUF".'
+        file = file.strip() or _ask("Which file?", _json("fits", repo) or []) or ""
+        return _run("add", repo, file, *to)[1] if file else _run("add", repo)[1]
+    return _run("use", item if action == "use" else rest, *to)[1]
+
+
+TYPES = {"llm": ("LLM", _llm)}
+
+
+def _load(raw_args: str = "", source=None, platform: str = "", **_kw):
+    if not _private(source):
+        return GROUP_REPLY
+    kind, _, rest = (raw_args or "").strip().rstrip(_TRAIL).partition(" ")
+    kind = kind.lower()
+    if not kind:
+        kind = next(iter(TYPES)) if len(TYPES) == 1 else \\
+            _ask("What do you want to load?", [{"value": k, "label": v[0]} for k, v in TYPES.items()])
+    if kind not in TYPES:
+        return USAGE
+    target = _target(source, platform)
+    return TYPES[kind][1](rest.strip(), ["--to", target] if target else [])
 
 
 def register(ctx):
     global CTX
     CTX = ctx
-    ctx.register_command("llm", _llm, description="Local model: list, use, add, fix, status",
-                         args_hint="list | use <model> | add <repo> | fix | status")
-    # Older Hermes without these hooks keeps /llm; Status in setup-hermes shows whether the guard is on.
-    try:
-        ctx.register_hook("pre_api_request", _note_model)
-        ctx.register_hook("pre_tool_call", _guard)
-    except Exception:
-        logger.warning("/llm: read-only guard for uncensored models is off (no plugin hooks)", exc_info=True)
+    ctx.register_command("load", _load, description="Load a model on your GPU: llm",
+                         args_hint="llm [number | status | add <repo> | fix]")
 '''
 
 
@@ -966,7 +1043,7 @@ def _write(path, text):
 
 
 def _help_usage():
-    """/llm's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
+    """/load's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
     import importlib.machinery
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
@@ -975,8 +1052,8 @@ def _help_usage():
             loader = importlib.machinery.SourceFileLoader("hermes_help", path)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
-            return mod.usage("llm", "<action> <model>", ["list", "use", "add", "fix", "status"])
-    raise Fail("hermes-help is missing; turn Telegram switching off and on again in setup-hermes.", 2)
+            return mod.usage("load", "<type> <number>", ["llm", "llm status", "llm add <repo>", "llm fix"])
+    raise Fail("hermes-help is missing; run setup-hermes.sh > Update.", 2)
 
 
 def _plugins(cli, home, *args):
@@ -985,8 +1062,47 @@ def _plugins(cli, home, *args):
     return r.returncode, r.stdout
 
 
+def _guard_py():
+    return GUARD_PY.replace("__UNCENSORED__", repr(UNCENSORED), 1).replace("__DROP__", DROP_DIR)
+
+
+def _enable(cli, home, name):
+    """Turns a plugin on; False when it could not."""
+    if not cli:
+        print(f"To turn it on: hermes plugins enable {name}, then restart the gateway.")
+        return True
+    try:
+        rc, out = _plugins(cli, home, "enable", "--no-allow-tool-override", name)
+    except (OSError, subprocess.TimeoutExpired):
+        rc, out = 1, ""
+    if rc:
+        print(f"Couldn't enable the plugin {name}.")
+        return False
+    print(f"Plugin {name} already enabled." if "already enabled" in out else f"Plugin {name} enabled; restart the gateway.")
+    return True
+
+
+def _remove(cli, home, name):
+    """Turns off and deletes one of our plugins; False when it is not there or not ours."""
+    plugin = os.path.join(home, "plugins", name)
+    try:
+        with open(os.path.join(plugin, "plugin.yaml"), encoding="utf-8") as f:
+            if "therepos/proxmox" not in f.read():
+                return False
+    except OSError:
+        return False
+    if cli:
+        try:
+            _plugins(cli, home, "disable", name)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    shutil.rmtree(plugin, ignore_errors=True)
+    print(f"REMOVED {plugin}")
+    return True
+
+
 def cmd_install(args):
-    home, enable = HOME, True
+    home, enable, guard_only = HOME, True, False
     rest = list(args)
     while rest:
         a = rest.pop(0)
@@ -996,60 +1112,54 @@ def cmd_install(args):
             home = a.split("=", 1)[1]
         elif a == "--no-enable":
             enable = False
+        elif a == "--guard-only":
+            guard_only = True
         else:
             raise Fail(f"hermes-models install: unknown option {a}.", 2)
     home = os.path.abspath(home)
+    cli = _hermes_cli() if enable else None
+    # The guard goes first: the old llm plugin, which held it, leaves only once this one is on.
+    plugin = os.path.join(home, "plugins", GUARD)
+    _write(os.path.join(plugin, "plugin.yaml"), GUARD_YAML)
+    _write(os.path.join(plugin, "__init__.py"), _guard_py())
+    if not _enable(cli, home, GUARD):
+        return 1
+    if not guard_only:
+        installed = os.path.join(home, "bin", "hermes-models")
+        tool = installed if os.path.isfile(installed) else os.path.realpath(__file__)
+        plugin = os.path.join(home, "plugins", "load")
+        _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
+        _write(os.path.join(plugin, "__init__.py"),
+               PLUGIN_PY.replace("__TOOL__", repr(tool), 1).replace("__USAGE__", repr(_help_usage()), 1))
+        _write(os.path.join(home, *SKILL_DIR, "SKILL.md"), SKILL_TEXT)
+        if not _enable(cli, home, "load"):
+            return 1
+    _remove(cli, home, "llm")  # /llm before it became /load llm
     try:
         os.remove(os.path.join(home, "state", "llm_aifix"))
     except OSError:
         pass
-    installed = os.path.join(home, "bin", "hermes-models")
-    tool = installed if os.path.isfile(installed) else os.path.realpath(__file__)
-    plugin = os.path.join(home, "plugins", "llm")
-    _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
-    _write(os.path.join(plugin, "__init__.py"),
-           PLUGIN_PY.replace("__TOOL__", repr(tool)).replace("__UNCENSORED__", repr(UNCENSORED), 1)
-           .replace("__DROP__", DROP_DIR)
-           .replace("__USAGE__", repr(_help_usage()), 1))
-    _write(os.path.join(home, *SKILL_DIR, "SKILL.md"), SKILL_TEXT)
-    hint = "To turn on /llm: hermes plugins enable llm, then restart the gateway."
-    cli = _hermes_cli() if enable else None
-    if not cli:
-        print(hint)
-        return 0
-    try:
-        rc, out = _plugins(cli, home, "enable", "--no-allow-tool-override", "llm")
-    except (OSError, subprocess.TimeoutExpired):
-        print(hint)
-        return 0
-    if rc == 0 and "already enabled" in out:
-        print("Plugin llm already enabled.")
-    elif rc == 0:
-        print("Plugin llm enabled; restart the gateway to load /llm.")
-    else:
-        print(f"Couldn't enable the plugin. {hint}")
     return 0
 
 
-def cmd_uninstall(_args):
-    plugin = os.path.join(HOME, "plugins", "llm")
+def cmd_guard(_args):
+    """on: this version is enabled and Hermes has loaded it; waiting: not loaded yet; off: missing, old or disabled."""
+    want = _guard_py()
     try:
-        with open(os.path.join(plugin, "plugin.yaml"), encoding="utf-8") as f:
-            if "therepos/proxmox" not in f.read():
-                raise Fail("The llm plugin here isn't ours; left as it is.", 4)
+        with open(os.path.join(HOME, "plugins", GUARD, "__init__.py"), encoding="utf-8") as f:
+            same = f.read() == want
     except OSError:
-        print("No /llm command to remove.")
-        return 0
-    cli = _hermes_cli()
-    if cli:
-        try:
-            _plugins(cli, HOME, "disable", "llm")
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    shutil.rmtree(plugin, ignore_errors=True)
-    shutil.rmtree(os.path.join(HOME, *SKILL_DIR), ignore_errors=True)
-    print("Removed the /llm command.")
-    return 0
+        same = False
+    if not same or GUARD not in (_dig(_config(), "plugins", "enabled") or []):
+        print("off")
+        return 1
+    try:
+        with open(os.path.join(HOME, "state", "uncensored_guard"), encoding="utf-8") as f:
+            runs = f.read().strip() == hashlib.sha256(want.encode()).hexdigest()
+    except OSError:
+        runs = False
+    print("on" if runs else "waiting")
+    return 0 if runs else 1
 
 
 # --- main --------------------------------------------------------------------
@@ -1068,7 +1178,7 @@ def _help():
 
 COMMANDS = {"list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
             "fits": cmd_fits, "add": cmd_add, "fix": cmd_fix,
-            "watch": cmd_watch, "install": cmd_install, "uninstall": cmd_uninstall}
+            "watch": cmd_watch, "install": cmd_install, "guard": cmd_guard}
 
 
 def main(argv):
