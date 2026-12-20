@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -441,7 +441,7 @@ TIMEZONE="$(cat /etc/timezone 2>/dev/null || echo UTC)"
 
 IMAGE="nousresearch/hermes-agent:latest"
 DATA_DIR="/opt/hermes"
-# Hermes data: a host folder setup-backup backs up, mounted at the same path ($DATA_DIR/data links to it).
+# Hermes data: a host folder setup-recovery backs up, mounted at the same path ($DATA_DIR/data links to it).
 HOST_DATA="${HERMES_HOST_DATA:-${APPS_DIR:-/mnt/sec/apps}/hermes}"
 DASH_PORT=9119
 GW_PORT=8642
@@ -1251,7 +1251,7 @@ action_logs() {
 }
 
 # --- Old GitHub backup -------------------------------------------------------
-# The nightly GitHub copy was replaced by setup-backup; Update removes its job, Uninstall names its key.
+# The nightly GitHub copy was replaced by setup-recovery; Update removes its job, Uninstall names its key.
 GHB_CONF="/etc/hermes-backup.conf"
 GHB_CRON="/etc/cron.d/hermes-backup"
 
@@ -1270,7 +1270,7 @@ ghb_remove() {  # ghb_remove <ctid>: delete the old job, its settings and deploy
         /etc/cron.d/backup-hermes /etc/backup-hermes.conf /root/backup-hermes-repo \
         /root/.ssh/backup_hermes /root/.ssh/backup_hermes.pub /usr/local/bin/backup-hermes.sh \
         || { warn "Could not remove the old GitHub backup."; return 0; }
-    ok "Old nightly GitHub backup removed; setup-backup covers Hermes."
+    ok "Old nightly GitHub backup removed; setup-recovery covers Hermes."
     [[ -z "$repo" ]] || info "Delete its 'hermes-backup' key: https://github.com/${repo}/settings/keys"
 }
 
@@ -1767,7 +1767,7 @@ action_status() {
         else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
         if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
             st_ok "Data in ${HOST_DATA}"
-        else st_warn "Data on the container's disk" "Data: Backups > Move data to host, so setup-backup has it."; fi
+        else st_warn "Data on the container's disk" "Data: Backups > Move data to host, so setup-recovery has it."; fi
 
         ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 

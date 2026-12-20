@@ -57,7 +57,7 @@ sync-blocks.sh
 
 ## References
 
-- [setup-backup](docs/setup-backup.md)
+- [setup-recovery](docs/setup-recovery.md)
 - [setup-claudeubuntu](docs/setup-claudeubuntu.md)
 - [setup-cloudflared](docs/setup-cloudflared.md)
 - [setup-docker](docs/setup-docker.md)

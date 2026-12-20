@@ -160,6 +160,8 @@ for f in "${APPS[@]}"; do
     # bash -c "<script>" passes the whole script as one argument, which Linux caps at 131072 bytes.
     grep -qE '^[^#]*bash -c "\$\(wget' "$f" \
         && bad "$f" "runs a downloaded script as bash -c \"\$(wget ...)\": use src=\$(wget ...); bash <(printf '%s' \"\$src\")"
+    grep -qF 'bash -c \"\$\$src\"' "$f" \
+        && bad "$f" "a unit runs a downloaded script as bash -c \"\$\$src\": use bash <(printf %s \"\$\$src\")"
     grep -q 'set -euo pipefail' "$f"   || bad "$f" "missing 'set -euo pipefail'"
     grep -qx '# >>> admonition' "$f" || bad "$f" "missing admonition block"
     [[ "$(sed -n 3p "$f")" =~ ^#\ Name:\ [^\ ] ]] || bad "$f" "line 3 must be '# Name: <display name>'"

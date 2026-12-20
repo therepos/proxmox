@@ -81,6 +81,9 @@ def html_rows(folder, installers):
         cmd = extract_bootstrap(filepath)
         if not cmd:
             continue  # installed by another script, nothing to copy
+        with open(filepath) as fh:
+            if any(l.startswith('# Moved: ') for l in fh.read().splitlines()[:12]):
+                continue  # an old name that runs its new script
         purpose = extract_purpose(filepath) or ''
         ver = extract_version(filepath)
         name = html.escape(extract_name(filepath) or filename)

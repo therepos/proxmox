@@ -1,13 +1,13 @@
 ## Usage
 
-Run `setup-backup.sh` as root on the machine that holds the data: the Proxmox host, or a VM. Visit
+Run `setup-recovery.sh` as root on the machine that holds the data: the Proxmox host, or a VM. Visit
 [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
-1. **`setup-backup run`:** backs up to every destination now. `run usb` or `run onedrive` backs up to one.
+1. **`setup-recovery run`:** backs up to every destination now. `run usb` or `run onedrive` backs up to one.
    Schedules and plugging in the USB drive run this for you.
-2. **`setup-backup restore <app>`:** puts back one app's folder. It lists the USB drive and OneDrive with each
+2. **`setup-recovery restore <app>`:** puts back one app's folder. It lists the USB drive and OneDrive with each
    one's newest copy; Enter takes the newest, and choosing one not connected yet connects it first.
-3. **`setup-backup`:** the command that Settings > Shortcut adds. Without it, use the command from the script
+3. **`setup-recovery`:** the command that Settings > Shortcut adds. Without it, use the command from the script
    page and add `run` or `restore <app>` at the end.
 
 ## Setup
@@ -104,7 +104,7 @@ Backup
     own, so they are backed up like an app. Turn off stops the copying and keeps the copies.
 18. **USB drive for a VM:** on the Proxmox host only. Hands the USB drive to a VM that runs the backups
     instead of the host. Then choose USB in this menu inside that VM.
-19. **Shortcut:** adds a `setup-backup` command that runs the newest version from GitHub.
+19. **Shortcut:** adds a `setup-recovery` command that runs the newest version from GitHub.
 20. **Uninstall:** stops all backups and removes their settings and history. The backups themselves and the
     alert email settings are kept.
 
@@ -121,18 +121,18 @@ proxmox
 │   └── proxmox
 ├── OneDrive
 │   └── proxmox
-├── /etc/setup-backup
+├── /etc/setup-recovery
 │   ├── backup.env
 │   └── rclone.conf
 ├── /etc/homelab/mail.env
-├── /var/lib/setup-backup
+├── /var/lib/setup-recovery
 │   ├── history.jsonl
 │   └── state.json
 ├── /etc/systemd/system
-│   ├── setup-backup-usb-schedule.timer
-│   ├── setup-backup-onedrive-schedule.timer
-│   └── setup-backup-usb.service
-└── /etc/udev/rules.d/99-setup-backup.rules
+│   ├── setup-recovery-usb-schedule.timer
+│   ├── setup-recovery-onedrive-schedule.timer
+│   └── setup-recovery-usb.service
+└── /etc/udev/rules.d/99-setup-recovery.rules
 ```
 
 1. **Where it runs:** run in a VM, the same paths are on the VM instead of the host, and the `proxmox`
@@ -162,7 +162,7 @@ proxmox
     installers use it too, so Uninstall keeps it.
 12. **`history.jsonl`:** the last 200 results that History shows. `state.json` holds the last backup times.
     Uninstall deletes both.
-13. **`setup-backup-usb-schedule.timer` / `setup-backup-onedrive-schedule.timer`:** the Every day and Every
+13. **`setup-recovery-usb-schedule.timer` / `setup-recovery-onedrive-schedule.timer`:** the Every day and Every
     week schedules. Each run downloads the newest version of the script from GitHub.
-14. **`setup-backup-usb.service` / `99-setup-backup.rules`:** start a backup when the USB drive is plugged
+14. **`setup-recovery-usb.service` / `99-setup-recovery.rules`:** start a backup when the USB drive is plugged
     in. They exist only while the USB Schedule is not Off.

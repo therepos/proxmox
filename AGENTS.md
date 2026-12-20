@@ -25,6 +25,10 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 - A script in `apps/` should stay at or under 100000 bytes (lint warns): move a large feature or embedded file out
   instead, e.g. `hermes-llm.sh`, `hermes-accounts.sh`, or `hermes-github.py`, the Python
   helper setup-hermes downloads into the container (line 2 `# Run by setup-hermes.sh, ...`; lint checks only `.sh`).
+- A renamed main script keeps its old file as a stub (`# Moved: <new>.sh` in the header; the script page leaves it off)
+  that runs the new one with the same arguments, as timers, shortcuts and older installers fetch the old address; the
+  new script moves an old install on its first run (`setup-backup.sh` became `setup-recovery.sh`: `migrate_name`
+  moves `/etc` and `/var/lib` folders, units, the udev rule and the shortcut).
 - A script is a main script only when users start it themselves. Host-only features belong to `setup-pve.sh`
   (`pve-*.sh`), anything that exists to serve a VM to `setup-vm.sh` (`vm-*.sh`); a script with a host side and
   a VM side detects where it runs and is offered in the menu of each side.
@@ -101,7 +105,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   1, 2, 3 ... skipping them, so the range leaves them out (`Choose 0-2`). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All on`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
-  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-backup.sh`); there the highlight starts on row 1 when there is
+  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on row 1 when there is
   no last choice, so Space works at once. `MENU_MULTI=1` on the line before `menu` lets Shift+Up/Down extend the
   highlight to a range (every row in it highlighted, `>` on each without colours); Space on a range sets
   `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
@@ -136,7 +140,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `Esc Main menu` and `0 Exit` (always all three), drawn like a menu with Back highlighted, so Enter, Left or `<`
   show the menu again (`1` too, from habit) and Esc goes to the main menu,
   so the result is the last thing on screen. An action that returns to a screen with another title (Remove
-  destination in `setup-backup.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
+  destination in `setup-recovery.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
   A banner inside an action is a plain heading.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
@@ -149,7 +153,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Read input with `</dev/tty`; with no tty, take the safe default.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
-  (`Alerts go to <address>.`, not `(settings shared with setup-backup)`). Show the recommended settings with one
+  (`Alerts go to <address>.`, not `(settings shared with setup-recovery)`). Show the recommended settings with one
   `Use these? [Y/n]`; `n` opens a menu of those settings (`"Data folder|<value>"`, the action itself first and
   `MENU_DEFAULT` on it, `Back`), never a run of prompts: choosing one asks for that value, Enter keeps it, and a
   wrong entry warns and comes back to the menu instead of ending the script (Install in `setup-immich.sh`,
@@ -168,7 +172,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash <(printf '%s' "$src") <args>`: `bash <(wget ...)` succeeds on a
   failed download, and `bash -c "$src"` passes the script as one argument, which Linux caps at 131072 bytes (lint
-  rejects `bash -c "$(wget`). In a Webmin `sh` line, wrap it: `bash -c 'if src=$(wget -qLO- "$0?..."); then bash <(printf %s "$src") <args>; else echo ...; fi' <url>`.
+  rejects `bash -c "$(wget`); systemd units that fetch a script run it the same way. In a Webmin `sh` line, wrap it: `bash -c 'if src=$(wget -qLO- "$0?..."); then bash <(printf %s "$src") <args>; else echo ...; fi' <url>`.
   `sudo bash <(...)` cannot work (sudo closes the pipe before bash reads it), so users never type sudo: a main
   script that is not root runs its latest copy again through `sudo` with the same arguments (`root` block, lint
   checks), and docs and messages never ask for `sudo` or `sudo -i`.
@@ -196,17 +200,17 @@ through `sed 's/\x1b\[[0-9;]*m//g'`; keep logs outside dirs cleaned at the end.
 
 Backups go to the private repo `therepos/backups`, one folder per app, overwritten each run (git keeps history).
 A restore confirms first, stops the app, restores, always starts it again, and says what is not restored (secrets).
-App data (`/mnt/sec/apps`) belongs to `setup-backup.sh` (restic, to a USB drive and/or OneDrive; too large for git):
-`setup-backup.sh restore <app>` exits 0 when restored, 3 when it has no backup for that app, anything else on failure
+App data (`/mnt/sec/apps`) belongs to `setup-recovery.sh` (restic, to a USB drive and/or OneDrive; too large for git):
+`setup-recovery.sh restore <app>` exits 0 when restored, 3 when it has no backup for that app, anything else on failure
 (including "backups unreachable", so callers never start an app empty by mistake); with `RESTORE_TO=<folder>` the
 copy goes into that folder, for an app installed somewhere else than it was backed up from. On a terminal it first
 shows `Restore <app>` with one row per destination (`USB  <newest copy>`, or `no copy`, `not plugged in`, `not
 connected`), the newest copy named on the status line and picked by Enter; choosing one not connected connects it, and
-Back exits 20 for the caller's `menu_sub`. The pick goes to `/var/lib/setup-backup/restore-from`; `RESTORE_FROM=<d>`
+Back exits 20 for the caller's `menu_sub`. The pick goes to `/var/lib/setup-recovery/restore-from`; `RESTORE_FROM=<d>`
 skips the question, so `setup-portainer.sh` restores its stacks' data from where Portainer's came. Snapshots use the fixed host
 `proxmox` so a rebuilt VM finds them; an empty folder is never backed up, so it can never become the latest copy.
 Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in place by a restore.
-`setup-backup.sh` runs on the machine that holds the data (the PVE host, or a VM) with the same menu. On a host it
+`setup-recovery.sh` runs on the machine that holds the data (the PVE host, or a VM) with the same menu. On a host it
 freezes containers inside guests through `qm guest exec`/`pct exec` (matched by the `/apps/<name>` tail of their bind
 mounts), and copies host settings without keys into `/mnt/sec/apps/proxmox`. Containers of an app are paused for the
 copy, or stopped when one runs a database image.
@@ -232,9 +236,9 @@ anything. Browse looks inside that destination's copies like a file manager (sna
 copies. Browse only looks (no single file or folder is taken out of a copy); a busy (locked) or
 unreachable destination is one warning.
 Schedule is Every day or Every week (Sunday) at a time, When plugged in (USB drive only) or Off; a daily or weekly one
-is the timer `setup-backup-<d>-schedule.timer` running `setup-backup.sh run <d>`. The first schedule asks for the alert
+is the timer `setup-recovery-<d>-schedule.timer` running `setup-recovery.sh run <d>`. The first schedule asks for the alert
 email and warns when a VM of the host also runs scheduled backups. The USB drive is meant to stay unplugged: unless its
-schedule is Off, a udev rule on its filesystem UUID starts `setup-backup-usb.service` (`run usb`, `PLUGGED=1`) when it
+schedule is Off, a udev rule on its filesystem UUID starts `setup-recovery-usb.service` (`run usb`, `PLUGGED=1`) when it
 is plugged in, which backs up when one is due (last good backup over 1 hour old for When plugged in, 20 hours for daily,
 6.5 days for weekly, so it makes up for a timer run missed while unplugged), unmounts and emails "safe to unplug". A
 timer run or Backup skips a missing drive without failing; scheduled runs remind by email after 30 days.
@@ -247,11 +251,11 @@ with none left the main menu shows Not set up again. Uninstall is the full remov
 Every run, plug-in runs included, copies the host settings and updates the GitHub mirror first; scheduled runs do the
 Sunday self-update and the weekly OK email at most once a week, and a destination is pruned when its last prune is over
 6.5 days old. Every result of a run (scheduled, plug-in or from the menu) is appended to
-`/var/lib/setup-backup/history.jsonl` (last 200) with its items: `+` saved with its new MB, `-` empty and skipped,
+`/var/lib/setup-recovery/history.jsonl` (last 200) with its items: `+` saved with its new MB, `-` empty and skipped,
 `!` failed with the reason. History lists the last 20 results, newest last, as a menu (`<time>  Saved  <MB>
 <destination>: N items`); choosing one shows that line and its items. Sizes in a column align right, so `MB` lines up; the
 destination is padded and its count aligned right too (`USB drive:  32 items`, `GitHub:     14 repos`). Runs older than the file, and email problems,
-come from `journalctl -u 'setup-backup*'` and have no item list. Settings holds Backup password, Alert email, GitHub
+come from `journalctl -u 'setup-recovery*'` and have no item list. Settings holds Backup password, Alert email, GitHub
 repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
 Long lists (Restore's items and copies) go through `choose_long` (status line `32 items on the USB drive. Page 1 of
@@ -276,7 +280,7 @@ asks for a folder (default `/mnt/sec/restored`), refuses one inside an original 
 as `<name>-<copy time yyyymmdd-HHMM>` (asks before replacing that folder). Restores show one live percentage line
 (engine `unpack`, `restic restore --json`).
 Every 30 days a successful backup is followed by `restic check` on a 2% sample; a `flock` keeps runs from overlapping.
-Settings > GitHub repositories (`setup-backup.sh`) keeps a mirror clone of every repository the owner's read-only token
+Settings > GitHub repositories (`setup-recovery.sh`) keeps a mirror clone of every repository the owner's read-only token
 lists in `/mnt/sec/apps/github/<owner>/<name>.git`, updated at the start of each run, so it is backed up and restored
 like an app. A repository missing from a complete list moves to `deleted/` (and back when it returns); a failed list
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
@@ -303,12 +307,12 @@ older installs once (`dash_migrate`: Webapp settings, then the `HERMES_DASHBOARD
 login line.
 
 `setup-hermes.sh` keeps Hermes data in the host folder `/mnt/sec/apps/hermes` (`HERMES_HOST_DATA`, or `APPS_DIR`/hermes),
-so `setup-backup.sh` backs it up like any app: an `mpN` mount at the same path in the LXC (setup-backup links a container
+so `setup-recovery.sh` backs it up like any app: an `mpN` mount at the same path in the LXC (setup-recovery links a container
 to an app by the `/apps/<name>/` part of its bind source), the compose volume `- /mnt/sec/apps/hermes:/opt/data`, and
 `/opt/hermes/data` a link to it, so every `${DATA_DIR}/data` caller (and `hermes-llm.sh`, `hermes-sandbox.sh`,
 `report-pve.sh`) works unchanged; read its owner with `stat -L`. The folder belongs to host uid
 100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
-lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. setup-backup is Hermes' only backup; Update removes the nightly
+lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. setup-recovery is Hermes' only backup; Update removes the nightly
 GitHub job of older installs (`ghb_remove`). The data folder lives in the supporting
 script `hermes-data.sh` (Backups menu: Move data to host while the data is still on
 the LXC's disk, or Fix permissions once it is on the host, and Delete old copy while a `data.pre-host-*` copy exists).
@@ -317,7 +321,7 @@ themselves), compares item count and bytes, keeps the old folder as `/opt/hermes
 compose volume, checks Hermes runs and can write, and on any failure puts everything back. Install with data in the folder
 (`config.yaml`) shows its size and last change and asks Keep data (settings, model and sign-ins kept; only the
 dashboard is asked) or Start fresh (the folder moves to `/mnt/sec/apps/.hermes-old-<time>`; the dot keeps it out of
-setup-backup; never deleted). Reinstall of a container whose data is still on its disk offers the move first; Uninstall
+setup-recovery; never deleted). Reinstall of a container whose data is still on its disk offers the move first; Uninstall
 takes the mount off before `pct destroy` and never deletes the folder. Fix permissions (also after Install and a move)
 chowns to Hermes, strips ACLs, sets `go-rwx`, keeps `#!` files in `bin/` executable, turns CRLF into LF in text scripts
 under `bin/` and `scripts/` (binaries untouched), and registers the owner rule `/etc/smb-share-autofix.d/hermes.rule`.
@@ -499,7 +503,7 @@ brings no usable database folder, loads the newest dump into a new database befo
 `immich`, or `postgres` for an older dump of every database); a failed load removes the new database and the compose
 file, so Install can run again. With no dump it warns and installs fresh. Update (and `install` on an existing
 install) does the same load when the compose files exist but no database does, which is the state after a restore
-from setup-backup's own menu; `db_load` never loads over a database that already has accounts. A copy restored into
+from setup-recovery's own menu; `db_load` never loads over a database that already has accounts. A copy restored into
 the folder Immich runs from names another `IMMICH_DATA` (`moved_copy`): the main screen says Restored from backup,
 and Update sets `IMMICH_DATA` (and a `no-photos` `PHOTOS_DIR`) to the folder, moves a database outside it (the install's
 own) to `<db>.pre-restore-<time>` and loads the copy.
