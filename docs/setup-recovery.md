@@ -13,32 +13,33 @@ Run `setup-recovery.sh` as root on the machine that holds the data: the Proxmox 
 ## Setup
 
 ```
-Backup
+Recovery
 ├── Backup
+│   ├── Back up now
+│   ├── USB
+│   │   ├── Browse
+│   │   ├── Source
+│   │   │   └── Add a folder
+│   │   ├── Schedule
+│   │   │   ├── Every day
+│   │   │   ├── Every week
+│   │   │   ├── When plugged in
+│   │   │   └── Off
+│   │   ├── Retention
+│   │   ├── Backup
+│   │   └── Remove destination
+│   └── OneDrive
+│       ├── Browse
+│       ├── Source
+│       ├── Schedule
+│       ├── Retention
+│       ├── Backup
+│       ├── Reconnect
+│       └── Remove destination
 ├── Restore
 │   ├── Restore latest
 │   ├── Restore historical
 │   └── Test this backup
-├── USB
-│   ├── Browse
-│   ├── Source
-│   │   └── Add a folder
-│   ├── Schedule
-│   │   ├── Every day
-│   │   ├── Every week
-│   │   ├── When plugged in
-│   │   └── Off
-│   ├── Retention
-│   ├── Backup
-│   └── Remove destination
-├── OneDrive
-│   ├── Browse
-│   ├── Source
-│   ├── Schedule
-│   ├── Retention
-│   ├── Backup
-│   ├── Reconnect
-│   └── Remove destination
 ├── History
 ├── Settings
 │   ├── Backup password
@@ -54,12 +55,12 @@ Backup
 └── Uninstall
 ```
 
-1. **First run:** the menu offers Restore, USB, OneDrive and Guide. Restore asks where your backups are,
+1. **First run:** the menu offers Backup, Restore and Guide. Restore asks where your backups are,
    connects that drive or OneDrive with its password and goes straight to the list of what it holds.
-   Choosing USB or OneDrive connects it and asks for the
+   Backup > USB or OneDrive connects it and asks for the
    backup password, or for the existing one when that drive or OneDrive already holds backups. Nothing is
    backed up or scheduled until you choose its Source and Schedule.
-2. **Backup:** backs up now to every destination. A USB drive that is not plugged in is skipped. Apps are
+2. **Back up now:** backs up to every destination. A USB drive that is not plugged in is skipped. Apps are
    paused while their folder is copied, or stopped when one of them runs a database, then started again.
    Every 30 days a small sample of the backup is read back to prove it works; you get an email if it fails.
 3. **Restore:** asks which destination to restore from when both are connected (an unplugged USB drive is
