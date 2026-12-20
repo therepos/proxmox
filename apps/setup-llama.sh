@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.6"
+SCRIPT_VERSION="2026.12.20.7"
 
 set -euo pipefail
 
@@ -45,6 +45,10 @@ ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+# Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
+is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
+need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
+need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -520,32 +524,17 @@ SVC_USER="${SUDO_USER:-root}"
 id "$SVC_USER" &>/dev/null || SVC_USER="root"
 
 # --- Environment checks ------------------------------------------------------
-is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null; }
 is_container()    { systemd-detect-virt -c &>/dev/null; }
 has_cmd()         { command -v "$1" &>/dev/null; }
 
 require_root() { [[ $EUID -eq 0 ]] || fail "Run as root."; }
 
 require_gpu_vm() {
-    if is_proxmox_host; then
-        echo ""
-        warn "This runs inside the GPU VM (VM 200), not on the Proxmox host."
-        echo "  On the host: pct list / qm list to find it, then SSH into the VM and run the same one-liner."
-        exit 1
-    fi
-    if is_container; then
-        echo ""
-        warn "Run this in the GPU VM, not a container: the Hermes LXC has no GPU"
-        exit 1
-    fi
+    need_vm GPU
+    ! is_container || fail "Run this on the GPU VM, not a container."
     has_cmd apt-get || fail "This script needs Ubuntu or Debian (apt-get not found)."
-    if ! lspci 2>/dev/null | grep -qi nvidia; then
-        echo ""
-        warn "No NVIDIA GPU is visible in this VM."
-        echo "  On the Proxmox host, pass the GPU through first: run setup-pve.sh, choose GPU passthrough, then Bind."
-        echo "  then start the VM again and re-run this."
-        exit 1
-    fi
+    lspci 2>/dev/null | grep -qi nvidia \
+        || fail "No NVIDIA GPU in this VM. On the host: setup-pve.sh > GPU passthrough"
 }
 
 usage() {
@@ -1965,7 +1954,7 @@ done
 set -- "${ARGS[@]+"${ARGS[@]}"}"
 
 case "${1:-}" in
-    "")         main_menu ;;
+    "")         need_vm GPU; main_menu ;;
     model)      model_menu ;;
     presets)    list_presets ;;
     downloaded) list_presets sizes ;;

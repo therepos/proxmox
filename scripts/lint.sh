@@ -219,6 +219,9 @@ for f in "${APPS[@]}"; do
         && bad "$f" "hand-written menu: use the menu helper (one keypress, no Enter)"
     grep -qE '^\s*step "' "$f" && ! grep -qx '# >>> steps' "$f" \
         && bad "$f" "calls step but has no steps block (scripts/lint.sh --fix)"
+    # the admonition block holds the one host test; a wrong machine is refused by need_host / need_vm
+    (( $(grep -c '/etc/pve/\.version' "$f") <= 1 )) \
+        || bad "$f" "own Proxmox host test: use is_pve_host, and need_host / need_vm \"Docker\" to refuse the wrong machine"
 done
 
 # --- Messages and questions: one line of at most 72 characters, no lists of names ---

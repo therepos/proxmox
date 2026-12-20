@@ -63,7 +63,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail and banner, `menu` = the menu helper, `shortcut` = below,
+  `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail, banner and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
   `steps` = progress of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
@@ -188,7 +188,11 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   Never save a local copy of a script; remove an old one on the next run. Next-step hints name the menu option
   ("run this again and choose Bind"), not a command that may not exist.
 - Idempotent: detect existing state and skip; "nothing to do" exits 0. Restart a service only when its config changed.
-- Prechecks: on the wrong machine say where to run it; offer to install a missing prerequisite with its
+- Prechecks: the wrong machine is refused with one `[FAIL]` line that says where to run it, never a `[WARN]` (which
+  means take care) and never a paragraph: `need_host` (`Run this on the Proxmox host, not a VM or container.`) in a
+  host-only script, `need_vm "Docker"` (`Run this on the Docker VM, not the Proxmox host.`; also `GPU`, `Ubuntu`) in a
+  VM one, both in the `admonition` block with `is_pve_host`, the one host test (lint rejects a script's own). A check
+  that stops the script is `fail`, not `warn` plus `exit`. Offer to install a missing prerequisite with its
   `setup-<subject>.sh` instead of only failing. Pass third-party installers their yes/force flag.
 - Section dividers: `# --- Title ---` padded to 79 columns.
 - Secrets go to files with mode 600 under `/root` or `/etc/<app>`; never echo them to logs.
@@ -199,7 +203,7 @@ Scripts run by `setup-vm.sh` (`vm-disk.sh`, `vm-share.sh`, `pve-gpu.sh`, docker,
 - exit 0 on success, 10 when a reboot is needed (never reboot themselves), anything else on failure.
 
 Scripts that act differently on host vs VM detect with
-`[[ -f /etc/pve/.version ]] || command -v pveversion` and expose a subcommand per side; they never ask the
+`is_pve_host` (admonition block) and expose a subcommand per side; they never ask the
 user which side they are on.
 
 Orchestrators that log their run: `[[ -t 1 ]] && export FORCE_COLOR=1`, then tee to the log
@@ -452,9 +456,15 @@ Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while o
 provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
 reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
 last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
-setup-hermes sets `HERMES_LLM_CACHE` (a temp file, removed on exit): `llm_summary`/`llm_scan` read the GPU VM once per run
-(VM, running model, server state, `downloaded` list) and `state` its Settings line; Local's actions, Thinking and
-`action_local_llm` drop it; Status reads `state fresh`. Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
+The GPU VM is checked once per run, as setup-hermes starts, and never by a screen: `llm_prefetch` runs
+`hermes-llm.sh summary` and `state` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
+into `HERMES_LLM_CACHE` (a temp file, removed on exit; its `.state` file holds the Settings line, `none` without a
+local model): VM, running model, server state and `downloaded` list, plus Server llama.cpp's line and Download's `presets`
+list, each read the first time its screen shows. Every later screen reads that file (setup-hermes directly, without
+starting hermes-llm.sh). Only an action changes it, and only what it changed: a switch, Repair or Update reads the VM
+again as its last step (`llm_refresh`), Remove takes the model off the kept list, Running and Thinking set their one
+value. A screen never drops it; a first install or a VM that stopped answering does. Status is the one live check
+(`state fresh`). Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
 sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
