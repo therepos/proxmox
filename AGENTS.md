@@ -58,7 +58,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   line 4 `# Purpose: <one line>` (the docs generator reads both), then a `# ===` fence. Optional terse `# Usage:` / `# Note:` lines below.
 - Version: the first line after the header is `SCRIPT_VERSION="yyyy.mm.dd.n"` (every script in `apps/`, UTC date).
   `scripts/lint.sh --fix` adds it and gives a new one to every script that changed since the base (`n` counts up within
-  a day); lint fails a changed script that kept its old version. The banner of the main menu shows it dimmed after the
+  a day); lint fails a changed script that kept its old version. A change to a supporting script (`apps/<app>-*.sh|py`)
+  counts as a change to its `setup-<app>.sh` too, so that banner shows whether this run fetched the latest of every part. The banner of the main menu shows it dimmed after the
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
