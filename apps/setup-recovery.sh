@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -916,7 +916,7 @@ def a_run(only=""):
                 if "token" in msg: hints.append("Run setup-recovery → Settings → GitHub repositories → Change token.")
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
-                hints.append("Run setup-recovery → OneDrive → Reconnect.")
+                hints.append("Run setup-recovery → Backup → OneDrive → Reconnect.")
             elif "monthly check" in msg: hints += ["Run setup-recovery → Backup.",
                                                    "Failing again means it is damaged: replace it and set it up again."]
             elif "password" in msg.lower(): hints.append("Run setup-recovery → Settings → Backup password.")
@@ -1639,7 +1639,7 @@ pick_items(){ # pick_items <dest>
   local d="$1" items=() rows=() opts=() sel=() it name p g v on bytes per dir=top page=0 pages=0 base title
   local -A n=() k=() b=() hl=() keep=()
   per=$(menu_per 4)                           # More, All on, All off, Back
-  base="Backup > $(mlabel "$d") > Source"
+  base="Recovery > Backup > $(mlabel "$d") > Source"
   while true; do
     mapfile -t items < <(all_items "${!keep[@]}"); rows=(); opts=(); on=0; bytes=0; n=(); k=(); b=()
     measure_items "${items[@]}"
@@ -1842,7 +1842,7 @@ set_schedule(){ # set_schedule <dest> off|plugged|daily HH:MM|weekly HH:MM
 schedule_menu(){ # schedule_menu <dest>
   local d="$1" opts=()
   while true; do
-    banner "Backup > $(mlabel "$d") > Schedule"
+    banner "Recovery > Backup > $(mlabel "$d") > Schedule"
     info "Now: $(sched_text "$(sched_of "$d")")"
     opts=("Every day" "Every week"); [[ "$d" == usb ]] && opts+=("When plugged in")
     menu "${opts[@]}" "Off" "Back"
@@ -1905,7 +1905,7 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
 view_log(){ # History: the last 20 results, newest last; choosing one shows its items
   local rows=() i
   while true; do
-    banner "Backup > History"
+    banner "Recovery > History"
     mapfile -t rows < <(engine history)
     if (( ! ${#rows[@]} )); then info "No backups logged yet"; return 0; fi
     info "$(nof "${#rows[@]}" result), newest last. Choose one for its items"
@@ -1914,7 +1914,7 @@ view_log(){ # History: the last 20 results, newest last; choosing one shows its 
       "Back") return 0 ;;
       *)
         for i in "${!rows[@]}"; do if [[ "${rows[i]}" == "$CHOICE" ]]; then break; fi; done
-        banner "Backup > History > ${CHOICE:0:16}"
+        banner "Recovery > History > ${CHOICE:0:16}"
         engine history "$i" || true ;;
     esac
   done
@@ -1965,7 +1965,7 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
     if ! configured; then DESTS=""; fi
     if prepare_dest "$d" restore; then
       first_dest "$d"; save_conf
-      info "Not scheduled: setup-recovery → $(mlabel "$d") → Schedule"
+      info "Not scheduled: setup-recovery → Backup → $(mlabel "$d") → Schedule"
     fi
   done
 }
@@ -1982,7 +1982,7 @@ restore_connect(){ # Restore before anything is set up: connect where the backup
   need_restic; DESTS=""
   if ! prepare_dest "$d" restore; then menu_pause; return 1; fi
   first_dest "$d"; save_conf
-  info "Not scheduled: setup-recovery → $(mlabel "$d") → Schedule"
+  info "Not scheduled: setup-recovery → Backup → $(mlabel "$d") → Schedule"
 }
 
 setup_dest(){ # setup_dest <dest>: connect it (password), then its screen; nothing is backed up or scheduled
@@ -2003,7 +2003,7 @@ setup_dest(){ # setup_dest <dest>: connect it (password), then its screen; nothi
   fi
   save_conf; schedule_apply "$d"
   if [[ "$how" == copy && "$d" == onedrive ]]; then room "$d"; fi  # before its screen, which warns when it may not fit
-  it="Backup > $(mlabel "$d")"; unset '_MENU_LAST[$it]'             # its screen starts with nothing highlighted
+  it="Recovery > Backup > $(mlabel "$d")"; unset '_MENU_LAST[$it]'             # its screen starts with nothing highlighted
   menu_back
   dest_menu "$d" "$how"
 }
@@ -2035,7 +2035,7 @@ dest_remove(){ # dest_remove <dest>: stop backing up there; its settings stay fo
 dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it was just connected (setup_dest)
   local d="$1" how="${2:-}" items=() it n b t r x first opts=()
   while has_dest "$d"; do
-    banner "Backup > $(mlabel "$d")"
+    banner "Recovery > Backup > $(mlabel "$d")"
     mapfile -t items < <(all_items); measure_items -q "${items[@]}"; n=0; b=0
     for it in "${items[@]}"; do
       is_on "$d" "${it%%|*}" "${it#*|}" || continue
@@ -2095,7 +2095,7 @@ browse(){ # browse <dest>: look only
   local title page pages per nd nf tot=0 known=0 opts=() list=() paths=()
   local -A newest=() nid=() nsize=() hist=() pg=() hl=() lsc=() gn=()
   per=$(menu_per 3)                                   # More, Older copies, Back
-  base="Backup > $(mlabel "$d") > Browse"
+  base="Recovery > Backup > $(mlabel "$d") > Browse"
   info "Reading the copies on $(the_label "$d")…"
   out="$(engine copies "$d")" || return 1
   while IFS=$'\t' read -r id when p b; do               # newest first, so the first row of a path is its newest copy
@@ -2354,7 +2354,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
 
 menu_settings(){
   while true; do
-    banner "Backup > Settings"
+    banner "Recovery > Settings"
     local opts=("Backup password" "Alert email" "GitHub repositories|[$(github_state)]")
     is_pve && opts+=("USB drive for a VM")
     menu "${opts[@]}" "Shortcut|[$(shortcut_state)]" "Back"
@@ -2379,12 +2379,12 @@ menu_settings(){
 }
 
 guide(){
-  banner "Backup: guide"
+  banner "Recovery: guide"
   cat <<EOT
   Where      USB drive: $USB_MNT/$REPO_NAME, OneDrive: /$REPO_NAME
              Encrypted: unreadable without the password.
-  Each       USB drive and OneDrive have their own settings in the main
-             menu. Choosing one connects it; nothing is backed up until
+  Each       USB drive and OneDrive have their own settings under
+             Backup. Choosing one connects it; nothing is backed up until
              you choose its Source.
   History    Every backup, newest last; choose one to see its items.
   Browse     Look inside a destination's copies; it changes nothing.
@@ -2494,7 +2494,7 @@ host_pass(){
   for n in $(seq 0 13); do grep -qx "$n" <<<"$used" || break; done
   qm set "$VMID" -"usb$n" "host=$id,usb3=1" >/dev/null || fail "Could not pass the drive to VM $VMID"
   ok "$name passed to VM $VMID (usb$n)"
-  info "Next, in the VM: setup-recovery → USB"
+  info "Next, in the VM: setup-recovery → Backup → USB"
   info "Not found there? Restart the VM once."
 }
 host_unpass(){
@@ -2604,16 +2604,46 @@ fi
 if (( ${#args[@]} )); then run_action "${args[@]}"; exit 0; fi
 have_tty || fail "No terminal for the menu; pass an action (run, restore <app>)."
 
+backup_menu(){ # Backup: back up now, and each destination's own screen
+  local d t r opts=()
+  local -A last=()
+  while true; do
+    banner "Recovery > Backup"
+    last=()
+    while IFS='|' read -r d t r; do
+      if [[ "$r" == failed ]]; then last[$d]="failed"; else last[$d]="${t:-never}"; fi
+    done < <(engine status 2>/dev/null || true)
+    opts=()
+    if configured; then info "Back up now goes to every destination set up"; opts+=("Back up now")
+    else info "Not set up. Choose where backups go"; fi
+    for d in usb onedrive; do
+      if configured && has_dest "$d"; then opts+=("$(mlabel "$d")|${last[$d]:-never}")
+      else opts+=("$(mlabel "$d")|not set up"); fi
+    done
+    menu "${opts[@]}" "Back"
+    case "$CHOICE" in
+      "Back")        return 0 ;;
+      "Back up now") need_restic; run_backup || true; continue ;;
+      "USB")         d=usb ;;
+      "OneDrive")    d=onedrive ;;
+    esac
+    if configured && has_dest "$d"; then dest_menu "$d"
+    else
+      if ! configured; then DESTS=""; fi
+      setup_dest "$d"
+    fi
+  done
+}
+
 main_menu(){
-  banner "Backup"
+  banner "Recovery"
   if ! configured; then
     info "Not set up"
     # Main menu
-    menu "Restore" "USB" "OneDrive" "Guide"
+    menu "Backup" "Restore" "Guide"
     case "$CHOICE" in
+      "Backup")    backup_menu ;;
       "Restore")   if restore_connect; then pick_restore; if [[ "$CHOICE" != Back ]]; then menu_pause; fi; fi ;;
-      "USB")       DESTS=""; setup_dest usb ;;
-      "OneDrive")  DESTS=""; setup_dest onedrive ;;
       "Guide")     guide ;;
     esac
     return
@@ -2628,12 +2658,10 @@ main_menu(){
   done < <(engine status 2>/dev/null || true)
   (( n )) || info "Status unknown"
   # Main menu
-  menu "Backup" "Restore" "USB" "OneDrive" "History" "Settings" "Guide" "Uninstall"
+  menu "Backup" "Restore" "History" "Settings" "Guide" "Uninstall"
   case "$CHOICE" in
-    "Backup")          need_restic; run_backup || true ;;
+    "Backup")          backup_menu ;;
     "Restore")         need_restic; pick_restore; if [[ "$CHOICE" != Back ]]; then menu_pause; fi ;;
-    "USB")             if has_dest usb; then dest_menu usb; else setup_dest usb; fi ;;
-    "OneDrive")        if has_dest onedrive; then dest_menu onedrive; else setup_dest onedrive; fi ;;
     "History")         view_log ;;
     "Settings")        menu_settings ;;
     "Guide")           guide ;;

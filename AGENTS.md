@@ -126,8 +126,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   or off when all of it was on.
   Changes save as they are made. A second property of the items gets its own short checklist.
 - Menus loop: the main menu until `0 Exit`, a submenu until `Back` (or Esc), so changing several things never needs another
-  run. What users change often (each backup destination and what it backs up) sits in the main menu, not under
-  Settings.
+  run. What users change often (each backup destination and what it backs up) sits one step from the main menu
+  (Backup > USB), not under Settings.
 - One title per screen. A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own
   first banner replaces it (only blank lines may come before it), so an action has at most that one title banner.
   Never draw a title by hand (`echo` plus a `====` line; lint checks).
@@ -217,16 +217,17 @@ Re-downloadable data (models, caches) is excluded via `EXCLUDES` and left in pla
 freezes containers inside guests through `qm guest exec`/`pct exec` (matched by the `/apps/<name>` tail of their bind
 mounts), and copies host settings without keys into `/mnt/sec/apps/proxmox`. Containers of an app are paused for the
 copy, or stopped when one runs a database image.
-The main menu is `Backup`, `Restore`, `USB`, `OneDrive`, `History`, `Settings`, `Guide`, `Uninstall`, under one status
+The main menu (title `Recovery`) is `Backup`, `Restore`, `History`, `Settings`, `Guide`, `Uninstall`, under one status
 line per destination (`[ OK ] Last backup: USB drive 2026-12-09 05:44`; `never`, or `failed, last good <time>`).
 Menu options and screen titles name a destination `USB` or `OneDrive` (`mlabel`); messages call the device `USB drive`.
-Each destination is its own backup job, opened from the main menu (`USB`, `OneDrive`, always both) with Browse, Source,
+Each destination is its own backup job, opened from Backup (`Back up now` to every destination, then `USB  <last
+backup>` and `OneDrive  <last backup>` or `not set up`, always both) with Browse, Source,
 Schedule, Retention, Backup (OneDrive also Reconnect) and Remove
 destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
-the main menu offers Restore, USB, OneDrive and Guide; Restore there asks `Where are your backups?` (USB, OneDrive),
+the main menu offers Backup, Restore and Guide; Restore there asks `Where are your backups?` (USB, OneDrive),
 connects that one (its password; one without backups is refused, never created: `prepare_dest <d> restore`) with
 nothing chosen or scheduled, and goes straight to the Restore list. Choosing a destination that is not set up connects it
-(password; a drive with backups asks for theirs) and opens its screen, whose first status line says what happened:
+(from Backup; password; a drive with backups asks for theirs) and opens its screen, whose first status line says what happened:
 nothing is chosen (no recommended selection), backed up or scheduled until the user does it, a destination set up
 before gets its own settings back, and a second destination copies the other one's Source and Retention (Schedule off).
 Backup with nothing chosen points to Source; Browse with no copies says so.
