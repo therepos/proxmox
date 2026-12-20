@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.4"
+SCRIPT_VERSION="2026.12.20.5"
 
 set -euo pipefail
 
@@ -1518,7 +1518,7 @@ del_dest(){ DESTS="$(tr ' ' '\n' <<<"${DESTS:-}" | grep -vx "$1" | xargs || true
 dval(){ local v="$1_$2"; printf '%s' "${!v:-}"; }
 dset(){ printf -v "$1_$2" '%s' "$3"; export "$1_$2"; }
 
-prepare_dest(){ # prepare_dest usb|onedrive: connect, then open or create its repository
+prepare_dest(){ # prepare_dest usb|onedrive [restore]: connect, then open its repository (or create it, unless restore)
   case "$1" in
     usb)      setup_usb || return 1 ;;
     onedrive) setup_onedrive || return 1 ;;
@@ -1537,6 +1537,8 @@ prepare_dest(){ # prepare_dest usb|onedrive: connect, then open or create its re
     fi
     BACKUP_PASSWORD="$pw"; export BACKUP_PASSWORD
     ok "Password accepted"
+  elif [[ "${2:-}" == restore ]]; then
+    warn "No backups on $(the_label "$1")"; return 1
   else
     need_password
     engine init "$1" >/dev/null || fail "Could not create the backup on $(label "$1")"
@@ -1961,11 +1963,26 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
       continue
     fi
     if ! configured; then DESTS=""; fi
-    if prepare_dest "$d"; then
+    if prepare_dest "$d" restore; then
       first_dest "$d"; save_conf
       info "Not scheduled: setup-backup → $(mlabel "$d") → Schedule"
-    else warn "$(label "$d") not connected"; fi
+    fi
   done
+}
+
+restore_connect(){ # Restore before anything is set up: connect where the backups are; 1 on Back or failure
+  local d
+  info "Where are your backups?"
+  menu "USB" "OneDrive" "Back"
+  case "$CHOICE" in
+    "Back")     return 1 ;;
+    "USB")      d=usb ;;
+    "OneDrive") d=onedrive ;;
+  esac
+  need_restic; DESTS=""
+  if ! prepare_dest "$d" restore; then menu_pause; return 1; fi
+  first_dest "$d"; save_conf
+  info "Not scheduled: setup-backup → $(mlabel "$d") → Schedule"
 }
 
 setup_dest(){ # setup_dest <dest>: connect it (password), then its screen; nothing is backed up or scheduled
@@ -2570,8 +2587,9 @@ main_menu(){
   if ! configured; then
     info "Not set up"
     # Main menu
-    menu "USB" "OneDrive" "Guide"
+    menu "Restore" "USB" "OneDrive" "Guide"
     case "$CHOICE" in
+      "Restore")   if restore_connect; then pick_restore; if [[ "$CHOICE" != Back ]]; then menu_pause; fi; fi ;;
       "USB")       DESTS=""; setup_dest usb ;;
       "OneDrive")  DESTS=""; setup_dest onedrive ;;
       "Guide")     guide ;;
