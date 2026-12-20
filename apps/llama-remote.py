@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-llama.sh, command "remote on" (setup-hermes.sh > Models > Local model > Telegram switching). Not run directly.
+# Run by setup-llama.sh, command "remote on" (setup-hermes.sh > Settings > Telegram switching). Not run directly.
 # Name: Llama Remote
 # Purpose: Small web service in the GPU VM that lets Hermes list the local models and switch between them.
 # =============================================================================

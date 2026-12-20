@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "Telegram switching" (Models > Local model). Not run directly.
+# Run by setup-hermes.sh, menu option "Telegram switching" (Settings). Not run directly.
 # Name: Hermes Models
 # Purpose: Switch the GPU VM's local model from chat: the /llm command, through llama-remote in the VM.
 # =============================================================================
@@ -50,7 +50,7 @@ APIS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openai"),
 }
-MSG_OFF = f"Can't reach the model switcher in the GPU VM. Is the VM on? If it is, {FIX} > Telegram switching."
+MSG_OFF = "Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run setup-hermes.sh > Settings > Telegram switching."
 
 
 class Fail(Exception):

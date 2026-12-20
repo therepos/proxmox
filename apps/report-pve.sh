@@ -753,7 +753,7 @@ _hermes_py() { # python inside the Hermes container, as the Hermes user; code on
     timeout 25 docker exec -i -u "$(_hermes_uid)" hermes sh -c \
         'p=/opt/hermes/.venv/bin/python; [ -x "$p" ] || p=python3; exec "$p" - "$@"' _ "$@" 2>&1
 }
-_hermes_shared() { # rw / ro / off: setup-hermes > Shared folder, as Hermes sees it
+_hermes_shared() { # rw / ro / off: setup-hermes > Settings > Shared folder, as Hermes sees it
     mountpoint -q /mnt/shared 2>/dev/null || { echo off; return 0; }
     timeout 10 docker exec -u "$(_hermes_uid)" hermes sh -c \
         'test -w /mnt/shared && echo rw || { test -r /mnt/shared && echo ro || echo "not in container"; }' 2>/dev/null || echo "?"
@@ -1219,7 +1219,7 @@ guest_hermes() {
     echo "---- Shared folder ----"
     d=$(_hermes_shared)
     case "$d" in
-        off) echo "off (setup-hermes > Shared folder)" ;;
+        off) echo "off (setup-hermes > Settings > Shared folder)" ;;
         *)   echo "$(findmnt -rn -o SOURCE /mnt/shared 2>/dev/null | head -1) -> /mnt/shared, Hermes: $d" ;;
     esac
     [[ -f "$HERMES_DATA/skills/productivity/shared-folder/SKILL.md" ]] && echo "skill: shared-folder present"

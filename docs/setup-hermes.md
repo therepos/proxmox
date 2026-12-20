@@ -13,9 +13,6 @@ Hermes Agent
 │   ├── Main model
 │   ├── Local model
 │   │   ├── Switch model
-│   │   ├── Thinking
-│   │   ├── Telegram switching
-│   │   ├── AI fix
 │   │   └── Repair
 │   └── Fallback model
 ├── Telegram
@@ -32,13 +29,18 @@ Hermes Agent
 │   ├── Connect app
 │   ├── Protect repos
 │   └── Disconnect
-├── Dashboard
 ├── Browser
-├── Shared folder
 ├── Backups
 │   ├── Move data to host
 │   ├── Fix permissions
 │   └── Delete old copy
+├── Settings
+│   ├── Thinking
+│   ├── Telegram switching
+│   ├── AI fix
+│   ├── Shared folder
+│   ├── Dashboard
+│   └── Dashboard login
 ├── Reinstall
 └── Uninstall
 ```
@@ -50,18 +52,24 @@ Hermes Agent
    Opening Google installs the Google tools only when they are missing. Its Status lists the commands, skills
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
-   and a fallback model Hermes switches to when the main one fails. Local model > Thinking turns the local
-   model's thinking on (smarter, slower replies) or off (faster); Repair and Switch model keep it. When the
-   local model refuses Hermes's reasoning effort (Qwen4 takes low and high, not medium), Local model sets one
-   it takes for that model only. Local model > Telegram switching adds the `/llm` command, which switches the
-   local model from a chat (see Commands below); turning it off removes the command. AI fix (needs Telegram
-   switching and a fallback model with an API key) asks the fallback model why a failed switch failed.
-3. **Dashboard:** a web page on your home network, `http://<host-ip>:9119`, with logs, skills, memory and
-   settings, behind the username and password you choose. Update moves older installs to the new Hermes
-   Webapp at the same address and login.
-4. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
+   and a fallback model Hermes switches to when the main one fails. Repair and Switch model keep the local
+   model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
+   not medium), Local model sets one it takes for that model only.
+3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
+   off, and turning one off asks first. Thinking, Telegram switching and AI fix show only when a GPU VM runs a
+   local model. Thinking makes the local model think before it answers (smarter, slower replies). Telegram
+   switching adds the `/llm` command, which switches the local model from a chat (see Commands below). AI fix
+   (needs Telegram switching and a fallback model with an API key) asks the fallback model why a failed switch
+   failed. Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page
+   on your home network, `http://<host-ip>:9119`, with logs, skills, memory and settings, behind the login
+   you choose (Dashboard login changes it); Update moves older installs to the Hermes Webapp, same address
+   and login.
+4. **Status:** one line per check, then a count and `To fix:` steps for real problems. Each switch that is on
+   gets a check that it works (`/llm` reaches the GPU VM, Hermes can write the shared folder, the dashboard
+   answers). A switch left off is an `[INFO]` line under `Notes:`, not a warning. Thinking, the dashboard
+   when off, and the browser sandbox share one `[INFO]` line.
+5. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
    network.
-5. **Shared folder:** a folder on the host that you and Hermes both use to pass files to each other.
 6. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, so a backup of the host's
    app folders covers it. That is everything under `/opt/data` below, including keys, sign-ins and chat
    history. Only `logs` and `cache` are skipped.
@@ -178,7 +186,7 @@ Telegram
    on its own (`/gtasks`, `/gcontacts`) to see how to use it.
 2. **`/menu`:** lists the commands and skills this setup adds, then the skills Hermes made for itself. Hermes'
    own commands and skills are in `/help`.
-3. **`/llm`:** the local model on your GPU VM, only with Models > Local model > Telegram switching on. `list`
+3. **`/llm`:** the local model on your GPU VM, only with Settings > Telegram switching on. `list`
    shows the models and which one runs. `use` alone shows them as buttons; `use 2` or `use qwen4` switches. Your
    fallback model answers while it switches, and Hermes messages you when the new model is ready. `add` takes a
    Hugging Face name (`/llm add unsloth/gpt-oss-20b-GGUF`), shows the files that fit as buttons, then downloads,

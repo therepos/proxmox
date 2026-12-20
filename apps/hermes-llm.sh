@@ -5,6 +5,8 @@
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
+#   hermes-llm.sh state          "<vm> <thinking> <chat> <aifix>", "<vm> unreachable" or nothing
+#   hermes-llm.sh toggle <name>  flips thinking, chat (Telegram switching) or aifix
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
@@ -763,27 +765,75 @@ local_model_menu() {
     if (( rc )) || ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         action_local_llm; return
     fi
-    local think chat aifix
     while true; do
         banner "Models > Local model"
         label="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${MODEL_LABEL:-$MODEL_ALIAS}"' || true)"
-        think="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${THINKING:-off}"' || true)"
-        [[ "$think" == on ]] || think=off
-        chat="$(llm_chat_state "$id")"
-        aifix=off; [[ "$chat" == on ]] && aifix="$(hmodels aifix status 2>/dev/null || true)"
-        [[ "$aifix" == on ]] || aifix=off
         if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} in VM ${id}"
         else warn "Stopped: ${label} in VM ${id}. Repair starts it."; fi
-        menu "Switch model" "Thinking|[${think}]" "Telegram switching|[${chat}]" "AI fix|[${aifix}]" "Repair" "Back"
+        menu "Switch model" "Repair" "Back"
         case "$CHOICE" in
             "Switch model") llm_switch "$id" ;;
-            Thinking)       llm_thinking "$id" "$think" ;;
-            "Telegram switching") llm_chat "$id" "$chat" ;;
-            "AI fix")       llm_aifix "$chat" "$aifix" ;;
             Repair)         llm_repair "$id" ;;
             Back)           exit 20 ;;  # setup-hermes.sh shows Models again
         esac
     done
+}
+
+# Thinking, Telegram switching and AI fix of the VM's local model, read live; never asks.
+# Sets LLM_VM, L_THINK (on|off), L_CHAT (on|off|down: on, but Hermes cannot reach the VM) and L_AIFIX.
+# Returns 3 when there is no local model, 4 when its VM does not answer (LLM_VM set).
+llm_state() {
+    local id ip port vms=() down=()
+    while read -r id; do
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' && vms+=("$id")
+    done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
+    for id in "${vms[@]}"; do
+        qm status "$id" 2>/dev/null | grep -q running && vm_agent_up "$id" || { down+=("$id"); continue; }
+        LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || continue
+        LLM_VM="$id"
+        L_THINK="$(llm_val THINKING)"; [[ "$L_THINK" == on ]] || L_THINK=off
+        L_CHAT="$(llm_chat_state "$id")"
+        if [[ "$L_CHAT" == on ]]; then
+            ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"; port=$(( ${port:-8080} + 1 ))
+            pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port}/health" \
+                >/dev/null 2>&1 || L_CHAT=down
+        fi
+        L_AIFIX=off; [[ "$L_CHAT" != off ]] && L_AIFIX="$(hmodels aifix status 2>/dev/null || true)"
+        [[ "$L_AIFIX" == on ]] || L_AIFIX=off
+        return 0
+    done
+    [[ -f "$LLM_ENV" && ${#down[@]} -gt 0 ]] || return 3
+    LLM_VM="${down[0]}"
+    return 4
+}
+
+# hermes-llm.sh state: one line for setup-hermes.sh (Settings and Status).
+llm_state_line() {
+    local rc=0
+    llm_state || rc=$?
+    case "$rc" in
+        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT} ${L_AIFIX}" ;;
+        4) echo "${LLM_VM} unreachable" ;;
+    esac
+    return 0
+}
+
+# hermes-llm.sh toggle thinking|chat|aifix: flips one switch (setup-hermes.sh > Settings).
+llm_toggle() {
+    local id rc=0
+    llm_pick_vm || return 0
+    id="$LLM_VM"
+    llm_vm_ready "$id" || return 0
+    llm_state || rc=$?
+    if (( rc )) || [[ "$LLM_VM" != "$id" ]]; then
+        warn "No local model in VM ${id}; Models > Local model installs one"
+        return 0
+    fi
+    case "$1" in
+        thinking) llm_thinking "$id" "$L_THINK" ;;
+        chat)     llm_chat "$id" "${L_CHAT/down/on}" ;;
+        aifix)    llm_aifix "${L_CHAT/down/on}" "$L_AIFIX" ;;
+    esac
 }
 
 # Thinking: the model reasons before it answers (smarter, slower replies); setup-llama.sh restarts the server,
@@ -1065,4 +1115,8 @@ llm_point_hermes() {
 
 # --- Main --------------------------------------------------------------------
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Models > Local model."
-local_model_menu
+case "${1:-}" in
+    state)  ensure_host_deps; llm_state_line ;;
+    toggle) ensure_host_deps; llm_toggle "${2:-}" ;;
+    *)      local_model_menu ;;
+esac
