@@ -317,8 +317,10 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
+  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
+    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
+  fi
   printf '  %s %sExit%s' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  if (( _MENU_HASBACK )); then printf '   %s %sMain menu%s' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"; fi
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
 }

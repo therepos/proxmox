@@ -53,7 +53,7 @@ BLOCK
 # Keys 1-9 then a-z, "0 Exit" and the prompt are generated. Keys are DarkGray blocks; the highlighted row's key is
 # White (">" without colours). Back, More and Exit are dimmed. The same keys everywhere: < or Left is Back,
 # > or Right is More (both drawn last, More above Back), 0 exits the script, Esc goes to the main menu (the menu
-# without Back; a menu with Back shows "Esc Main menu" beside "0 Exit"). Up/Down move the highlight, which starts
+# without Back; a menu with Back shows "Esc Main menu" on the row above "0 Exit"). Up/Down move the highlight, which starts
 # on the last choice (with MENU_DEFAULT and no last choice, on row 1); Space picks the highlighted
 # row and Enter picks it too, unless MENU_DEFAULT names the option Enter picks ([n] in the prompt) while the
 # highlight is on a checklist item or nowhere.
@@ -227,8 +227,10 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
+  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
+    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
+  fi
   printf '  %s %sExit%s' "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  if (( _MENU_HASBACK )); then printf '   %s %sMain menu%s' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"; fi
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
 }
