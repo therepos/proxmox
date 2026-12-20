@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -834,7 +834,7 @@ action_upgrade() {
         || echo "              GitLab cannot jump straight to the newest version; it goes there in steps."
     echo ""
     if have_tty; then
-        read -rp "  Upgrade to ${target%-ce.0} now? GitLab is offline for about 10 minutes. [Y/n]: " c </dev/tty || c=n
+        read -rp "  Upgrade to ${target%-ce.0}? Offline about 10 minutes. [Y/n]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Nn] ]] && { info "Cancelled."; return 0; }
     fi
 
