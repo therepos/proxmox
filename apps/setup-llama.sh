@@ -39,9 +39,6 @@
 # Config (env): LLM_PORT=8080  LLM_CTX=65536  LLM_QUANT=UD-Q4_K_XL (or UD-Q3_K_XL: smaller,
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
-# 
-# Webmin (if installed in the VM): Install adds Tools > Custom Commands buttons
-#   "Local LLM Pause", "Local LLM Resume", "Local LLM Status" and "Local LLM Update".
 # =============================================================================
 
 set -euo pipefail
@@ -507,9 +504,6 @@ SERVICE="llama"
 UNIT_FILE="/etc/systemd/system/${SERVICE}.service"
 TUNE_LOG="/var/log/llama-setup-tune.log"
 TEST_PORT=18080
-WEBMIN_CUSTOM="/etc/webmin/custom"
-# Fixed IDs so re-runs update the same Webmin buttons.
-WEBMIN_IDS=(1790100001 1790100002 1790100003 1790100004)
 
 GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 LLAMA_RELEASES="https://github.com/ggml-org/llama.cpp/releases"
@@ -1441,7 +1435,6 @@ action_install() {
     remember_model
     [[ -n "${LLM_EXTRA:-}" ]] && extra_save "$MODEL_EXTRA"
     [[ -f "$REMOTE_UNIT" ]] && { remote_install >/dev/null || warn "Could not update chat switching; run: remote on"; }
-    webmin_buttons || true
     echo ""
     banner "Done. The model runs as a service and starts with the VM."
     action_status_brief
@@ -1514,7 +1507,6 @@ action_uninstall() {
     systemctl disable --now "$SERVICE" "$REMOTE_SERVICE" >/dev/null 2>&1 || true
     rm -f "$UNIT_FILE" "$REMOTE_UNIT" "$REMOTE_PY"; systemctl daemon-reload
     rm -rf "$CONF_DIR" "$APP_DIR/releases" "$APP_DIR/src" "$APP_DIR/current"
-    local id; for id in "${WEBMIN_IDS[@]}"; do rm -f "${WEBMIN_CUSTOM}/${id}.cmd"; done
     ok "Server removed."
     if [[ -f "$STATE_DIR/env" ]]; then
         echo ""
@@ -1838,47 +1830,6 @@ action_resume() {
     fail "Model did not come back. Free GPU memory, then Resume (log: Status)"
 }
 
-# Webmin custom command: <id>.cmd holds the command, the title, then "user raw su order noshow usermin timeout clear format".
-# Returns 0 when the file changed.
-write_webmin_cmd() {
-    local f="${WEBMIN_CUSTOM}/$1.cmd" new
-    new="$(printf '%s\n%s\nroot 0 0 0 0 0 0 0 -' "$3" "$2")"
-    [[ -f "$f" && "$(cat "$f")" == "$new" ]] && return 1
-    printf '%s\n' "$new" > "$f"; chmod 600 "$f"
-}
-
-# Pause / Resume / Status / Update buttons in Webmin > Tools > Custom Commands. Returns 1 without Webmin.
-webmin_buttons() {
-    [[ -d /etc/webmin ]] || return 1
-    is_installed || return 1
-    load_env
-    local gpu health changed=0
-    gpu="nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
-    health="curl -fs --max-time 3 http://127.0.0.1:${PORT:-8080}/health"
-    mkdir -p "$WEBMIN_CUSTOM"
-    # Only shell $ in these commands: Webmin substitutes $name parameters it defines.
-    write_webmin_cmd "${WEBMIN_IDS[0]}" "Local LLM Pause" \
-        "systemctl stop ${SERVICE} && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" && changed=1 || true
-    write_webmin_cmd "${WEBMIN_IDS[1]}" "Local LLM Resume" \
-        "systemctl start ${SERVICE}; timeout 180 sh -c 'until ${health} >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: click Local LLM Status in a minute.'; ${gpu}" && changed=1 || true
-    write_webmin_cmd "${WEBMIN_IDS[2]}" "Local LLM Status" \
-        "echo Service: && systemctl is-active ${SERVICE}; ${gpu}; nvidia-smi --query-compute-apps=process_name,used_memory --format=csv" && changed=1 || true
-    # shellcheck disable=SC2016  # expanded when the button runs
-    write_webmin_cmd "${WEBMIN_IDS[3]}" "Local LLM Update" \
-        "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%s)\"); then bash <(printf %s \"\$src\") update; else echo \"Could not download setup-llama.sh: check the internet connection.\"; fi' ${SCRIPT_URL}" && changed=1 || true
-    if (( changed )); then ok "Webmin buttons: Tools > Custom Commands > Local LLM"
-    else ok "Webmin buttons already set (Tools > Custom Commands)."; fi
-}
-
-action_webmin() {
-    require_root; is_installed || fail "Not installed yet. Choose Install first."
-    if [[ ! -d /etc/webmin ]]; then
-        info "Webmin is not in this VM. Install it (setup-webmin.sh), then retry."
-        return 0
-    fi
-    webmin_buttons
-}
-
 # --- Settings menu -----------------------------------------------------------
 settings_menu() {
     load_env || fail "Not installed yet. Choose Install first."
@@ -1887,17 +1838,16 @@ settings_menu() {
         banner "Local LLM > Settings"
         if [[ "${THINKING:-off}" == on ]]; then
             info "Thinking: on (smarter, slower replies)"
-            menu "Turn thinking off" "GPU/RAM split" "New API key" "Webmin buttons" "Back"
+            menu "Turn thinking off" "GPU/RAM split" "New API key" "Back"
         else
             info "Thinking: off (faster replies)"
-            menu "Turn thinking on" "GPU/RAM split" "New API key" "Webmin buttons" "Back"
+            menu "Turn thinking on" "GPU/RAM split" "New API key" "Back"
         fi
         case "$CHOICE" in
             "GPU/RAM split")     split_menu ;;
             "Turn thinking on")  action_thinking on ;;
             "Turn thinking off") action_thinking off ;;
             "New API key")       action_new_key ;;
-            "Webmin buttons")    action_webmin ;;
             Back)                return 0 ;;
         esac
     done

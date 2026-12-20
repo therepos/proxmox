@@ -141,9 +141,11 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   What to back up or share (the user's own data) is never preselected: show the checklist empty and let them choose.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.
-- Webmin buttons (Tools > Custom Commands) are `/etc/webmin/custom/<id>.cmd` files with fixed IDs per script
-  (`setup-llama.sh` 17901000xx, `setup-webmin.sh` 17902000xx and 1790300001, Portainer Update's old ID), so re-runs
-  update them. Only `setup-webmin.sh` adds buttons (`setup-llama.sh`'s Local LLM buttons are the one exception for now). Titles are `<What> <Action>`
+- Webmin buttons (Tools > Custom Commands) are `/etc/webmin/custom/<id>.cmd` files with fixed IDs, so re-runs update
+  them. Only `setup-webmin.sh` adds buttons, never another script: 17902000xx, plus the IDs older scripts gave
+  (1790300001 Portainer Update, 17901000xx Local LLM), so those buttons stay the same ones. Its menu option and
+  screen are `Custom Commands`, as Webmin calls them. An app's buttons are listed only where that app is installed
+  (or the button is already on, so it can be turned off). Titles are `<What> <Action>`
   in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`, `GPU Status`, `Storage Status`, `Sysinfo`). Each command is one `sh` line;
   a button that cannot work on that machine says why when clicked instead of being hidden.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
