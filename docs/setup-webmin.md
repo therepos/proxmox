@@ -32,8 +32,9 @@ Webmin
    them here. Each one is on or off: choosing it adds it, or removes it after asking. If you already made a
    command with the same name by hand, it asks whether to replace yours. Install keeps the commands that are on
    up to date for this machine. Portainer and Local LLM commands are listed only where that app is installed.
-3. **GPU Status:** five seconds of NVIDIA card use. On the host, when the card is passed through to a VM, it
-   names that VM, whose own Webmin shows it.
+3. **GPU Status:** runs the latest GPU checks (`webmin-gpu.sh`): temperature, power, use over five seconds,
+   memory and clock slowdown per card, the programs using it, then what to fix. On the host, when the card is
+   passed through to a VM, it names that VM, whose own Webmin shows it.
 4. **IP Status:** lists the devices on your home network and this machine's address. Adding it installs
    arp-scan, which it uses.
 5. **PVE Report:** runs the latest system report (`report-pve.sh`). On the host it covers the host and

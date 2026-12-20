@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -459,55 +459,20 @@ button_fits() {
 # The commands to list: those this machine can run, and any already on (so they can be turned off).
 shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || button_fits "$b"; then printf '%s\n' "$b"; fi; done; }
 
-# On the PVE host a GPU passed through to a VM is invisible: print "<vmid>|<vm name>|<gpu>" for the first one.
-passthrough_vm() {
-    is_proxmox_host || return 1
-    local dev addr short gpu maps conf vmid
-    for dev in /sys/bus/pci/devices/*; do
-        [[ "$(cat "$dev/class" 2>/dev/null)" == 0x03* ]] || continue
-        case "$(cat "$dev/vendor" 2>/dev/null)" in 0x10de|0x1002) ;; *) continue ;; esac
-        addr="${dev##*/}"; short="${addr#0000:}"; short="${short%.*}"
-        gpu=$(lspci -s "$addr" 2>/dev/null | sed -e 's/^[^ ]* [^:]*: //' -e 's/.*\[\(.*\)\].*/\1/' || true)
-        maps=""
-        [[ -f /etc/pve/mapping/pci.cfg ]] && maps=$(awk -v a="$short" '
-            /^[^ \t#]/ { m=$1 } /path=/ && (index($0, "path=0000:" a) || index($0, "path=" a)) { print m }' \
-            /etc/pve/mapping/pci.cfg | sort -u || true)
-        for conf in /etc/pve/qemu-server/*.conf; do
-            [[ -f "$conf" ]] || continue
-            # Only the live config: snapshot sections start at the first [name] line.
-            awk -v a="$short" -v maps="$maps" '
-                /^\[/ { exit }
-                /^hostpci[0-9]+:/ {
-                    v=$0; sub(/^hostpci[0-9]+: */, "", v)
-                    if (index(v, "0000:" a) == 1 || index(v, a) == 1) { hit=1; exit }
-                    n=split(maps, m, "\n")
-                    for (i=1; i<=n; i++) if (m[i] != "" && match(v, "(^|,)mapping=" m[i] "(,|$)")) { hit=1; exit }
-                }
-                END { exit !hit }' "$conf" || continue
-            vmid="${conf##*/}"; vmid="${vmid%.conf}"
-            printf '%s|%s|%s\n' "$vmid" "$(awk '/^\[/ { exit } /^name:/ { print $2; exit }' "$conf")" "${gpu:-GPU at $short}"
-            return 0
-        done
-    done
-    return 1
-}
-
 # Local LLM button: runs $1 where setup-llama.sh installed the model server, else says it is not here.
 llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'Local LLM is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
 
 # The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
 # filled in here; refresh_buttons rewrites them on every run.
 button_cmd() {
-    local msg pt vm name ifc url args note port gpu
+    local ifc url args note port gpu
     gpu="nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
     case "$1" in
         "GPU Status")
-            msg="No NVIDIA GPU visible on this machine."
-            if pt=$(passthrough_vm); then
-                IFS='|' read -r vm name _ <<<"$pt"
-                msg="No GPU visible here: it is passed through to VM ${vm} (${name}). Click GPU Status in the Webmin of that VM."
-            fi
-            printf "if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi dmon -s pucvmet -c 5; else echo '%s'; fi" "$msg" ;;
+            url="${GITHUB_BASE}/webmin-gpu.sh"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\"); else echo %s; fi' %s" \
+                "\"Could not download webmin-gpu.sh: check the internet connection.\"" "$url" ;;
         "IP Status")
             ifc=$(ip route show default 2>/dev/null | awk '{ print $5; exit }' || true)
             if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
