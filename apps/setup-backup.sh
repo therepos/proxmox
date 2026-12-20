@@ -1608,7 +1608,7 @@ src_item(){ # src_item <folder> <name>: the item a row of that folder's page sta
 pick_items(){ # pick_items <dest>
   local d="$1" items=() rows=() opts=() sel=() it name p g v on bytes per dir=top page=0 pages=0 base title
   local -A n=() k=() b=() hl=() keep=()
-  per=$(menu_per 4)                           # More, All, None, Back
+  per=$(menu_per 4)                           # More, All on, All off, Back
   base="Backup > $(mlabel "$d") > Source"
   while true; do
     mapfile -t items < <(all_items "${!keep[@]}"); rows=(); opts=(); on=0; bytes=0; n=(); k=(); b=()
@@ -1639,7 +1639,7 @@ pick_items(){ # pick_items <dest>
         name="${it#*|}"; opts+=("$(item_row "$d" "${it%%|*}" "$name" "${name##*/}")")
       done
       if (( page + 1 < pages )); then opts+=("More"); fi
-      opts+=("All" "None" "Back")
+      opts+=("All on" "All off" "Back")
       title="$base > $dir"
     fi
     menu_back; banner "$title"
@@ -1685,12 +1685,12 @@ pick_items(){ # pick_items <dest>
       case "$CHOICE" in
         "Back") if (( page )); then page=$((page - 1)); else dir=top; fi ;;
         "More") page=$((page + 1)) ;;
-        "All")  for it in "${rows[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" on; done ;;
-        "None") for it in "${rows[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" off; done ;;
+        "All on")  for it in "${rows[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" on; done ;;
+        "All off") for it in "${rows[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" off; done ;;
         "__RANGE__")                          # Shift+arrows marked several rows: all on, or all off when all were on
           sel=(); v=off
           for name in "${MENU_RANGE[@]}"; do
-            case "$name" in More|All|None|Back) continue ;; esac
+            case "$name" in More|"All on"|"All off"|Back) continue ;; esac
             it="$(src_item "$dir" "$name")"; sel+=("$it"); is_on "$d" "${it%%|*}" "${it#*|}" || v=on
           done
           for it in "${sel[@]}"; do set_on "$d" "${it%%|*}" "${it#*|}" "$v"; done ;;
@@ -2193,7 +2193,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
   out="$(engine backed-up "$d")" || return 0
   if [[ -z "$out" ]]; then info "No copies on $(the_label "$d") yet"; return 0; fi
   while IFS=$'\t' read -r name path when sid; do names+=("$name"); P[$name]="$path"; W[$name]="$when"; S[$name]="$sid"; done <<<"$out"
-  n=${#names[@]}; per=$(menu_per 5); pages=$(( (n + per - 1) / per ))   # More, All, None, Done, Back
+  n=${#names[@]}; per=$(menu_per 5); pages=$(( (n + per - 1) / per ))   # More, All on, All off, Done, Back
   while true; do
     while true; do                            # a key opens that item, Space marks it, Done takes the marked
       opts=(); marked=()
@@ -2210,13 +2210,13 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
       if (( pages > 1 )); then t+=". Page $((page + 1)) of $pages"; fi
       info "$t$off"
       _MENU_LAST[$title]="${hl[$page]:-}"; MENU_DEFAULT=Done; MENU_MULTI=1
-      menu "${opts[@]}" "All" "None" "Done" "Back"
+      menu "${opts[@]}" "All on" "All off" "Done" "Back"
       hl[$page]="${_MENU_LAST[$title]:-}"
       case "$CHOICE" in
         "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
         "More") page=$((page + 1)) ;;
-        "All")  for name in "${names[@]}"; do mark[$name]=1; done; hl[$page]="" ;;   # so Enter is Done again
-        "None") mark=(); hl[$page]="" ;;
+        "All on")  for name in "${names[@]}"; do mark[$name]=1; done; hl[$page]="" ;;   # so Enter is Done again
+        "All off") mark=(); hl[$page]="" ;;
         "Done") if (( ${#marked[@]} )); then sel=("${marked[@]}"); break; fi ;;
         "__RANGE__")                          # Shift+arrows: all marked, or all unmarked when all were marked
           v=""

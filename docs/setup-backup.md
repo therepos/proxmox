@@ -75,7 +75,7 @@ Backup
 7. **Browse:** looks inside the copies like a file manager: each item's newest copy, its folders and files,
    and Older copies. It only looks; nothing is taken out.
 8. **Source:** what this destination backs up. App folders and media folders each open a page where a key or
-   Space turns an item on or off, and All or None change the whole folder. Add a folder adds any other
+   Space turns an item on or off, and All on or All off change the whole folder. Add a folder adds any other
    folder. New app folders are backed up by themselves; new media folders only once you turn them on. On
    OneDrive it warns when your choice may not fit in the free space.
 9. **Schedule:** Every day or Every week (Sunday) at a time you give, When plugged in (USB only), or Off.

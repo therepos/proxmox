@@ -424,10 +424,10 @@ nosudo_checklist() {
         if (( n )); then info "$n of ${#users[@]} accounts use sudo without a password."
         else info "Space or a key turns an account on or off; Enter is done."; fi
         MENU_DEFAULT=Done
-        menu "${opts[@]}" "All" "None" "Done" "Back"
+        menu "${opts[@]}" "All on" "All off" "Done" "Back"
         case "$CHOICE" in
-            All)  for u in "${users[@]}"; do nosudo_set "$u" on || true; done ;;
-            None) for u in "${users[@]}"; do nosudo_set "$u" off; done ;;
+            "All on")  for u in "${users[@]}"; do nosudo_set "$u" on || true; done ;;
+            "All off") for u in "${users[@]}"; do nosudo_set "$u" off; done ;;
             Done|Back) menu_back; return 0 ;;
             *)    if nosudo_is_on "$CHOICE"; then nosudo_set "$CHOICE" off; else nosudo_set "$CHOICE" on || true; fi ;;
         esac

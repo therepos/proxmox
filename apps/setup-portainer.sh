@@ -10,7 +10,7 @@
 #   setup-portainer add [app ...]        Deploy apps from the docker repo (no names: pick from a list)
 #   setup-portainer uninstall            Remove Portainer (needs CONFIRM=yes when run without a terminal)
 #
-# Non-interactive (for Webmin custom commands):
+# Non-interactive:
 #   bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh?$(date +%s)) update
 #
 # Stored on this machine (root only, mode 600):
@@ -37,10 +37,6 @@ SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-portainer.sh
 OLD_SELF="${OLD_SELF:-/usr/local/sbin/portainer-setup}"   # local copy of older installs, removed on the next run
 TIMER="portainer-backup"   # nightly GitHub backup of older installs, removed on the next run
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
-WEBMIN_CUSTOM="${WEBMIN_CUSTOM:-/etc/webmin/custom}"
-# Webmin buttons; fixed IDs (same order) so re-runs update the same buttons.
-BUTTONS=("Portainer Update")
-BUTTON_IDS=(1790300001)
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
@@ -828,58 +824,6 @@ need_token(){ # ensure a working Portainer API token is stored
   write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"
 }
 
-# --- Webmin buttons ----------------------------------------------------------
-button_file(){ local i; for i in "${!BUTTONS[@]}"; do [[ "${BUTTONS[$i]}" == "$1" ]] && { printf '%s/%s.cmd' "$WEBMIN_CUSTOM" "${BUTTON_IDS[$i]}"; return 0; }; done; return 1; }
-button_on(){ [[ -f "$(button_file "$1")" ]]; }
-button_state(){ if button_on "$1"; then printf on; else printf off; fi; }
-
-button_cmd(){ # the one-line sh command Webmin runs for a button
-  case "$1" in
-    "Portainer Update")
-      # shellcheck disable=SC2016  # expanded when the button runs
-      printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s" \
-        "\"Could not download setup-portainer.sh: check the internet connection.\"" "$SCRIPT_URL" ;;
-  esac
-}
-
-# <id>.cmd: the command, the title, then "user raw su order noshow usermin timeout clear format".
-# Returns 0 when the file changed.
-write_button(){
-  local f new
-  f="$(button_file "$1")"
-  new="$(printf '%s\n%s\nroot 0 0 0 0 0 0 0 -' "$(button_cmd "$1")" "$1")"
-  [[ -f "$f" && "$(cat "$f")" == "$new" ]] && return 1
-  mkdir -p "$WEBMIN_CUSTOM"
-  printf '%s\n' "$new" > "$f"; chmod 600 "$f"
-}
-
-refresh_buttons(){ local b; for b in "${BUTTONS[@]}"; do button_on "$b" && { write_button "$b" || true; }; done; return 0; }
-
-button_toggle(){
-  if button_on "$1"; then
-    yesno "Remove the $1 button?" n || { info "Kept $1"; return 0; }
-    rm -f "$(button_file "$1")"; ok "$1 removed"
-  else
-    write_button "$1" || true; ok "$1 added: Webmin > Tools > Custom Commands"
-  fi
-}
-
-menu_buttons(){
-  local b opts
-  [[ -d /etc/webmin ]] || { info "Webmin is not on this VM. Install it (setup-webmin.sh), then retry."; return 0; }
-  refresh_buttons
-  while true; do
-    banner "Portainer > Webmin buttons"
-    info "Buttons appear in Webmin > Tools > Custom Commands"
-    opts=(); for b in "${BUTTONS[@]}"; do opts+=("$b|[$(button_state "$b")]"); done
-    menu "${opts[@]}" "Back"
-    case "$CHOICE" in
-      Back) return 0 ;;
-      *)    button_toggle "$CHOICE" ;;
-    esac
-  done
-}
-
 # --- Manage stacks -----------------------------------------------------------
 CHECK_ON=(); CHECK_DONE=0; PICKED=()
 # check_list <title> <status> <name|detail>...: a checklist a page at a time (key or Space turns a row on or off,
@@ -899,7 +843,7 @@ check_list(){
       if (( ${sel[$a]:-0} )); then opts+=("$a|[on]$d"); else opts+=("$a|[off]$d"); fi
     done
     (( page + 1 < pages )) && opts+=("More")
-    opts+=("All" "None" "Done" "Back")
+    opts+=("All on" "All off" "Done" "Back")
     menu_back; banner "$title"
     if [[ -n "$note" ]]; then warn "$note"; note=""
     else
@@ -913,14 +857,14 @@ check_list(){
     case "$CHOICE" in
       "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
       "More") page=$((page + 1)) ;;
-      "All")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
-      "None") sel=() ;;
+      "All on")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
+      "All off") sel=() ;;
       "Done") if (( ${#on[@]} || preset )); then PICKED=("${on[@]}"); CHECK_DONE=1; return 0; fi
               note="Nothing is on. Turn one on, or choose Back"; unset '_MENU_LAST[$title]' ;;
       "__RANGE__")                            # Shift+arrows: all on, or all off when all were on
         v=0
-        for a in "${MENU_RANGE[@]}"; do case "$a" in More|All|None|Done|Back) ;; *) (( ${sel[$a]:-0} )) || v=1 ;; esac; done
-        for a in "${MENU_RANGE[@]}"; do case "$a" in More|All|None|Done|Back) ;; *) sel[$a]=$v ;; esac; done ;;
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|"All on"|"All off"|Done|Back) ;; *) (( ${sel[$a]:-0} )) || v=1 ;; esac; done
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|"All on"|"All off"|Done|Back) ;; *) sel[$a]=$v ;; esac; done ;;
       *)      if (( ${sel[$CHOICE]:-0} )); then sel[$CHOICE]=0; else sel[$CHOICE]=1; fi ;;
     esac
   done
@@ -1061,7 +1005,6 @@ do_update(){
   info "Pulling ${IMAGE}…"
   docker pull "${IMAGE}" >/dev/null
   if in_volume; then move_data; else start_portainer; fi
-  refresh_buttons
 }
 
 menu_settings(){
@@ -1071,7 +1014,7 @@ menu_settings(){
     info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"
     opts=("Change GitHub PAT" "Reset Portainer admin password")
     if ! in_volume && [[ -n "$(volume_dir)" ]]; then opts+=("Delete old copy"); fi
-    menu "${opts[@]}" "Webmin buttons" "Shortcut|[$(shortcut_state)]" "Back"
+    menu "${opts[@]}" "Shortcut|[$(shortcut_state)]" "Back"
     case "$CHOICE" in
       "Change GitHub PAT") old="${GH_PAT:-}"
          while true; do
@@ -1093,7 +1036,6 @@ menu_settings(){
          if yesno "Delete the old Docker volume $OLD_VOLUME?" n; then
            docker volume rm "$OLD_VOLUME" >/dev/null && ok "Old copy deleted"
          fi ;;
-      "Webmin buttons") menu_buttons ;;
       "Shortcut") shortcut_toggle ;;
       "Back") return 0 ;;
     esac
@@ -1107,8 +1049,7 @@ do_uninstall(){
   docker volume rm "$OLD_VOLUME" >/dev/null 2>&1 || true
   docker images --format '{{.Repository}}:{{.Tag}}' | grep -i '^portainer/portainer-ce:' | xargs -r docker rmi -f >/dev/null 2>&1 || true
   rm -rf "${CONF_DIR:?}" "${STATE_DIR:?}" "${OLD_SELF:?}"
-  local b; for b in "${BUTTONS[@]}"; do rm -f "$(button_file "$b")"; done
-  ok "Uninstalled Portainer (container, images, saved secrets, Webmin buttons)"
+  ok "Uninstalled Portainer (container, images, saved secrets)"
   info "Data kept in $DATA_DIR; delete it by hand to start fresh"
 }
 
@@ -1121,7 +1062,7 @@ Usage:
   setup-portainer.sh add [app ...]     # deploy apps from the docker repo
   setup-portainer.sh uninstall         # CONFIRM=yes when no terminal
 
-Straight from GitHub (Webmin custom command):
+Straight from GitHub:
   bash <(wget -qLO- .../setup-portainer.sh?$(date +%s)) update
 EOF
 }
