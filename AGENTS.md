@@ -143,7 +143,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   or set variables the script needs, and its `ok`/`warn` lines go to the log, so wrap commands, not whole features.
 - Read input with `</dev/tty`; with no tty, take the safe default.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
-  self-evident advice (where to keep a password). Show the recommended settings with one
+  self-evident advice (where to keep a password) and without naming another script that shares a setting
+  (`Alerts go to <address>.`, not `(settings shared with setup-backup)`). Show the recommended settings with one
   `Use these? [Y/n]`; `n` opens a menu of those settings (`"Data folder|<value>"`, the action itself first and
   `MENU_DEFAULT` on it, `Back`), never a run of prompts: choosing one asks for that value, Enter keeps it, and a
   wrong entry warns and comes back to the menu instead of ending the script (Install in `setup-immich.sh`,

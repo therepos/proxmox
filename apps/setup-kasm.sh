@@ -13,7 +13,7 @@
 # Stored on this machine (root only, mode 600):
 #   /etc/setup-kasm/logins         Admin and user passwords set at install
 #   /etc/setup-kasm/watchdog.env   Component Registration Token for the watchdog
-#   /etc/homelab/mail.env          Alert email settings (shared with setup-backup.sh)
+#   /etc/homelab/mail.env          Alert email settings
 #
 # Defaults:
 #   KASM_VERSION             Target version, or "latest"        (default: latest)
@@ -28,7 +28,7 @@
 #   REMOVE_SWAP              Remove the install swap file          (default: false)
 #   FORCE                    Skip the uninstall confirmation       (default: false)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -658,7 +658,7 @@ wd_disable(){
 wd_turn_on(){
   wd_save_token || return 0
   load_env "$MAIL_CONF"
-  if mail_ready; then ok "Alerts go to ${ALERT_TO} (settings shared with setup-backup)."
+  if mail_ready; then ok "Alerts go to ${ALERT_TO}."
   else
     info "The watchdog emails you only when it cannot fix something itself."
     if askyn "Set up alert email now? (recommended)"; then setup_mail
