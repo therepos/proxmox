@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -1210,6 +1210,16 @@ def a_sizes_of(paths):
         b, _ = walk_size(p) if os.path.isdir(p) else (0, 0)
         print(f"{p}\t{b}")
 
+def a_live_dir(path):
+    """The folder this machine's running containers use for the app of path (empty when none does)."""
+    name = os.path.basename(path.rstrip("/")); seen = {}
+    for c in all_containers():
+        if c[0]: continue                    # a guest's paths are not this machine's
+        for s in c[3]:
+            i = (s.rstrip("/") + "/").find(f"/{name}/")
+            if i >= 0: d = s[:i + len(name) + 1]; seen[d] = seen.get(d, 0) + 1
+    if seen: print(max(seen, key=seen.get))
+
 def a_free(dest):
     """Free bytes on a destination (empty when unknown)|bytes its last good backup covered."""
     f = ""
@@ -1272,6 +1282,7 @@ def main():
         elif a[0] == "sizes-of": a_sizes_of(a[1:])
         elif a[0] == "retention-preview": a_retention_preview(*a[1:6])
         elif a[0] == "free": a_free(a[1])
+        elif a[0] == "live-dir": a_live_dir(a[1])
         elif a[0] == "backed-up": a_backed_up(a[1])
         elif a[0] == "sizes": a_sizes(a[1])
         elif a[0] == "check-repo": a_check_repo(a[1])
@@ -2180,11 +2191,24 @@ browse(){ # browse <dest>: look only
 }
 
 restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WHEN, over the original folders (asks first) or as new folders
-  local d="$1" n=${#R_PATH[@]} dir to t i
+  local d="$1" n=${#R_PATH[@]} dir to t i live=() moved=0 opts=()
+  for i in "${!R_PATH[@]}"; do               # an app installed elsewhere on this machine than it was backed up from
+    t="$(engine live-dir "${R_PATH[i]}" 2>/dev/null || true)"
+    if [[ -n "$t" && "$t" != "${R_PATH[i]}" ]]; then live[i]="$t"; moved=1; else live[i]=""; fi
+  done
   info "Restore $2"
-  if (( n == 1 )); then menu "Original folder|${R_PATH[0]}" "Another folder" "Back"
-  else menu "Original folders" "Another folder" "Back"; fi
+  if (( n == 1 )); then opts=("Original folder|${R_PATH[0]}"); else opts=("Original folders"); fi
+  if (( moved && n == 1 )); then opts=("Where it runs now|${live[0]}" "${opts[@]}"); MENU_DEFAULT="Where it runs now"
+  elif (( moved )); then opts=("Where they run now" "${opts[@]}"); MENU_DEFAULT="Where they run now"; fi
+  menu "${opts[@]}" "Another folder" "Back"
   case "$CHOICE" in
+    "Where it runs now"|"Where they run now")
+      if (( n == 1 )); then warn "This overwrites ${live[0]}; its apps stop while it restores"
+      else warn "This overwrites $n items where they run; their apps stop meanwhile"; fi
+      yesno "Continue?" n || { info "Cancelled."; return 0; }
+      for i in "${!R_PATH[@]}"; do
+        RESTORE_TO="${live[i]}" engine restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true
+      done ;;
     "Original folder"|"Original folders")
       t="This overwrites $(and_text "${R_NAME[@]}"); their apps stop meanwhile"
       if (( n == 1 )); then t="This overwrites ${R_NAME[0]}; its apps stop while it restores"
