@@ -440,6 +440,10 @@ it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays 
 with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
+Models > Main (`hermes-llm.sh main`) lists Local, when a GPU VM has a local model, and the Fallback providers (`saved key` or
+`needs key`, the same key and model pickers): Local makes the local model main (`LLM_MAIN=1`), a provider sets `model.provider`
+and `model.default` and drops `model.context_length`. Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
+sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.

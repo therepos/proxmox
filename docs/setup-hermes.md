@@ -11,6 +11,8 @@ Hermes Agent
 ├── Update
 ├── Models
 │   ├── Main
+│   │   ├── Local
+│   │   └── <each cloud provider>
 │   ├── Local
 │   │   ├── <each downloaded model>
 │   │   ├── Download a model
@@ -57,14 +59,20 @@ Hermes Agent
    Opening Google installs the Google tools only when they are missing. Its Status lists the commands, skills
    and each Google account.
 2. **Models:** chooses the AI model Hermes uses: a main model, a local model that runs on your own GPU VM,
-   and a fallback model Hermes switches to when the main one fails. Fallback lists Anthropic, OpenAI, Google and
-   OpenRouter; one without a key asks for it here, then you pick a model by number from the provider's own list. Main shows Local while the local model is
-   the main one; Local shows the running model and how many are downloaded. Local lists every downloaded model
-   with its size: choosing one switches to it. Remove models deletes the ones turned on, with their vision file
-   and saved settings; the running model is not listed. Server llama.cpp shows the build, port and speed:
-   Repair runs the server's installer again in the GPU VM, Update installs the newest llama.cpp release.
-   Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
-   not medium), Local sets one it takes for that model only.
+   and a fallback model Hermes switches to when the main one fails.
+   - Main lists Local (when installed) and Anthropic, OpenAI, Google and OpenRouter; choosing one makes it the
+     main model. Switching or repairing the local model leaves a cloud main model as it is; a first local
+     install asks.
+   - Fallback lists the same providers. A provider without a key asks for it, then you pick a model by number
+     from the provider's own list.
+   - The Models screen shows Main as Local while the local model is the main one, and Local as the running
+     model and how many are downloaded.
+   - Local lists every downloaded model with its size: choosing one switches to it. Remove models deletes the
+     ones turned on, with their vision file and saved settings; the running model is not listed. Server
+     llama.cpp shows the build, port and speed: Repair runs the server's installer again in the GPU VM, Update
+     installs the newest llama.cpp release.
+   - Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's
+     reasoning effort (Qwen4 takes low and high, not medium), Local sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
    off, and turning one off asks first. Thinking shows only when a GPU VM runs a local model, and makes it
    think before it answers (smarter, slower replies). Shared folder is a host folder that you and Hermes both use to pass files. Dashboard is a web page

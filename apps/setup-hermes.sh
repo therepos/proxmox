@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.8"
+SCRIPT_VERSION="2026.12.20.9"
 
 set -euo pipefail
 
@@ -750,7 +750,7 @@ run_llm() {
     local rc=0
     [[ -n "$LLM_SRC" ]] || LLM_SRC=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") || LLM_SRC=""
     [[ -n "$LLM_SRC" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
-    if (( $# )) && [[ "$1" != fallback ]]; then
+    if (( $# )) && [[ "$1" != fallback && "$1" != main ]]; then
         HERMES_CTID="$EXISTING_CTID" bash <(printf '%s' "$LLM_SRC") "$@" || true
         return 0
     fi
@@ -1165,16 +1165,6 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     else
         warn "Saved, but the test message failed. Run this again and choose Logs."
     fi
-}
-
-action_change_provider() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    ensure_host_deps
-    choose_provider || return 0
-    write_env "$EXISTING_CTID"
-    set_model "$EXISTING_CTID"
-    pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
-    smoke_test "$EXISTING_CTID" || true
 }
 
 # True when the container can resolve and reach Docker Hub.
@@ -1914,7 +1904,7 @@ models_menu() {
         [[ "$prov" == local ]] && main="Local"
         menu "Main|${main:-not set}" "Local|${loc:-none}" "Fallback|${fb:-none}" "Back"
         case "$CHOICE" in
-            Main)     action_change_provider ;;
+            Main)     run_llm main ;;
             Local)    run_llm ;;
             Fallback) run_llm fallback ;;
             Back)     return ;;
