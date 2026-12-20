@@ -46,7 +46,15 @@ if [[ -n "$BASE" ]]; then
                 scripts/*.sh)                         HELPERS+=("$f") ;;
                 scripts/*.py)                         PY+=("$f") ;;
             esac
+            # a supporting script's change gives its setup-<app>.sh a new version too
+            case "$f" in
+                apps/setup-*|apps/report-*) ;;
+                apps/*-*.sh|apps/*-*.py)
+                    o="apps/setup-$(basename "$f" | cut -d- -f1).sh"
+                    [[ -f "$o" ]] && APPS+=("$o") ;;
+            esac
         done
+        mapfile -t APPS < <(printf '%s\n' "${APPS[@]}" | sort -u | sed '/^$/d')
         echo "[INFO] Checking $(( ${#APPS[@]} + ${#HELPERS[@]} + ${#PY[@]} )) changed script(s) since $BASE"
     fi
 fi
@@ -62,13 +70,27 @@ is_bootstrap() { [[ "$1" == '# bash <(wget'* || "$1" == '# bash -c "$(wget'* ]];
 # SCRIPT_VERSION: yyyy.mm.dd.n (UTC), a new one whenever a script changes since the base
 VBASE="${BASE:-}"; [[ -n "$VBASE" ]] || { git rev-parse -q --verify origin/main >/dev/null && VBASE=origin/main; }
 ver_of() { sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -1; }
-# ver_stale <file>: 0 when the file needs a new version (none, malformed, or changed with the base's version)
+# supp_changed <apps/setup-app.sh>: 0 when one of its supporting scripts (apps/<app>-*.sh|py) differs from the base
+supp_changed() {
+    local app s
+    app="$(basename "$1" .sh)"; app="${app#setup-}"
+    for s in apps/"$app"-*.sh apps/"$app"-*.py; do
+        [[ -f "$s" ]] || continue
+        git cat-file -e "$VBASE:$s" 2>/dev/null || return 0
+        git diff --quiet "$VBASE" -- "$s" 2>/dev/null || return 0
+    done
+    return 1
+}
+# ver_stale <file>: 0 when the file needs a new version (none, malformed, or changed with the base's version);
+# a setup script counts as changed when one of its supporting scripts did, so its banner shows a new copy
 ver_stale() {
     local f="$1" cur old
     cur="$(ver_of < "$f")"
     [[ "$cur" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]] || return 0
     [[ -n "$VBASE" ]] && git cat-file -e "$VBASE:$f" 2>/dev/null || return 1
-    cmp -s <(git show "$VBASE:$f" | grep -v '^SCRIPT_VERSION=') <(grep -v '^SCRIPT_VERSION=' "$f") && return 1
+    if cmp -s <(git show "$VBASE:$f" | grep -v '^SCRIPT_VERSION=') <(grep -v '^SCRIPT_VERSION=' "$f"); then
+        [[ "$f" == apps/setup-* ]] && supp_changed "$f" || return 1
+    fi
     old="$(git show "$VBASE:$f" | ver_of)"
     [[ -n "$old" && "$(printf '%s\n%s\n' "$old" "$cur" | sort -V | tail -1)" == "$old" ]]
 }
