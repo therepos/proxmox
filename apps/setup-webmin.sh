@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh?$(date +%s))
 # Name: Webmin
-# Purpose: Installs Webmin and adds its Custom Commands buttons.
+# Purpose: Installs Webmin and adds its Custom Commands.
 # =============================================================================
 # Usage:
 #   setup-webmin.sh                 menu (with no terminal: same as install)
 #   setup-webmin.sh install [-y]    install or repair Webmin
-#   setup-webmin.sh buttons         add every button
+#   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
 
 set -euo pipefail
@@ -367,9 +367,11 @@ WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Storage Status" "Portainer Update")
-# 1790300001: the ID setup-portainer.sh gave Portainer Update, so that button stays the same one
-BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004 1790300001)
+BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Storage Status" "Portainer Update"
+         "Local LLM Pause" "Local LLM Resume" "Local LLM Status" "Local LLM Update")
+# 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
+BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004 1790300001 1790100001 1790100002 1790100003 1790100004)
+LLAMA_UNIT="/etc/systemd/system/llama.service"
 
 is_installed() { dpkg -s webmin &>/dev/null; }
 is_running() { systemctl is-active --quiet webmin 2>/dev/null; }
@@ -431,6 +433,16 @@ button_id() {
 button_file() { printf '%s/%s.cmd' "$WEBMIN_CUSTOM" "$(button_id "$1")"; }
 button_on() { [[ -f "$(button_file "$1")" ]]; }
 button_state() { if button_on "$1"; then printf on; else printf off; fi; }
+# An app's commands are offered only where that app is installed.
+button_fits() {
+    case "$1" in
+        "Portainer Update") command -v docker &>/dev/null && docker inspect portainer &>/dev/null ;;
+        "Local LLM "*)      [[ -f "$LLAMA_UNIT" ]] ;;
+        *)                  return 0 ;;
+    esac
+}
+# The commands to list: those this machine can run, and any already on (so they can be turned off).
+shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || button_fits "$b"; then printf '%s\n' "$b"; fi; done; }
 
 # On the PVE host a GPU passed through to a VM is invisible: print "<vmid>|<vm name>|<gpu>" for the first one.
 passthrough_vm() {
@@ -465,10 +477,14 @@ passthrough_vm() {
     return 1
 }
 
+# Local LLM button: runs $1 where setup-llama.sh installed the model server, else says it is not here.
+llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'Local LLM is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
+
 # The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
 # filled in here; refresh_buttons rewrites them on every run.
 button_cmd() {
-    local msg pt vm name ifc url args note
+    local msg pt vm name ifc url args note port gpu
+    gpu="nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
     case "$1" in
         "GPU Status")
             msg="No NVIDIA GPU visible on this machine."
@@ -498,6 +514,18 @@ button_cmd() {
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "if docker inspect portainer >/dev/null 2>&1; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Portainer is not on this machine.'; fi" \
                 "\"Could not download setup-portainer.sh: check the internet connection.\"" "$url" ;;
+        "Local LLM Pause")
+            llm_cmd "systemctl stop llama && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" ;;
+        "Local LLM Resume")
+            port=$(sed -n 's/^PORT=//p' /etc/llama/env 2>/dev/null | tr -d '"' || true)
+            llm_cmd "systemctl start llama; timeout 180 sh -c 'until curl -fs --max-time 3 http://127.0.0.1:${port:-8080}/health >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: click Local LLM Status in a minute.'; ${gpu}" ;;
+        "Local LLM Status")
+            llm_cmd "echo Service: && systemctl is-active llama; ${gpu}; nvidia-smi --query-compute-apps=process_name,used_memory --format=csv" ;;
+        "Local LLM Update")
+            url="${GITHUB_BASE}/setup-llama.sh"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            llm_cmd "$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s" \
+                "\"Could not download setup-llama.sh: check the internet connection.\"" "$url")" ;;
     esac
 }
 
@@ -554,13 +582,13 @@ button_add() {
     if (( ${#copies[@]} )); then
         c=n
         if { true </dev/tty; } 2>/dev/null; then
-            read -rp "  You already have a '$1' button. Replace it with this one? [Y/n]: " c </dev/tty || c=n
+            read -rp "  You already have a '$1' command. Replace it with this one? [Y/n]: " c </dev/tty || c=n
         fi
         if [[ ! "$c" =~ ^[Nn]$ ]]; then
             for f in "${copies[@]}"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done
-            ok "Your own '$1' button removed."
+            ok "Your own '$1' command removed."
         else
-            info "Kept your own '$1' button as well."
+            info "Kept your own '$1' command as well."
         fi
     fi
     ok "$1 added: Webmin > Tools > Custom Commands."
@@ -568,7 +596,7 @@ button_add() {
 
 button_remove() {
     local c="" f
-    read -rp "  Remove the $1 button? [y/N]: " c </dev/tty || c=""
+    read -rp "  Remove the $1 command? [y/N]: " c </dev/tty || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { info "Kept $1."; return 0; }
     f=$(button_file "$1")
     rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"
@@ -577,35 +605,34 @@ button_remove() {
 
 add_all() {
     local b n=0
-    for b in "${BUTTONS[@]}"; do button_on "$b" || { button_add "$b"; n=$((n + 1)); }; done
-    (( n )) || ok "All buttons already on."
+    for b in "${BUTTONS[@]}"; do button_on "$b" || ! button_fits "$b" || { button_add "$b"; n=$((n + 1)); }; done
+    (( n )) || ok "All custom commands already on."
 }
 
 rm_button_files() { local f; for f in "$@"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done; }
 
 # This script's buttons, then (separately confirmed) buttons made by hand in Webmin.
-# setup-llama.sh's buttons (17901000xx) are left to that script.
 remove_all() {
     local b c="" f id title mine=() mine_names=() own=() own_names=()
     for b in "${BUTTONS[@]}"; do button_on "$b" && { mine+=("$(button_file "$b")"); mine_names+=("$b"); }; done
     for f in "$WEBMIN_CUSTOM"/*.cmd; do
         [[ -f "$f" ]] || continue
         id="${f##*/}"; id="${id%.cmd}"
-        [[ " ${BUTTON_IDS[*]} " == *" $id "* || "$id" == 17901000?? ]] && continue
+        [[ " ${BUTTON_IDS[*]} " == *" $id "* ]] && continue
         title=$(sed -n 2p "$f"); own+=("$f"); own_names+=("${title:-$id}")
     done
-    if (( ${#mine[@]} == 0 && ${#own[@]} == 0 )); then info "No buttons to remove."; return 0; fi
+    if (( ${#mine[@]} == 0 && ${#own[@]} == 0 )); then info "No custom commands to remove."; return 0; fi
 
     if (( ${#mine[@]} )); then
-        read -rp "  Remove ${#mine[@]} button(s) added here ($(IFS=,; echo "${mine_names[*]}" | sed 's/,/, /g'))? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "Removed ${#mine[@]} button(s)."
-        else info "Kept the buttons added here."; fi
+        read -rp "  Remove ${#mine[@]} command(s) added here ($(IFS=,; echo "${mine_names[*]}" | sed 's/,/, /g'))? [y/N]: " c </dev/tty || c=""
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "Removed ${#mine[@]} command(s)."
+        else info "Kept the commands added here."; fi
     fi
     if (( ${#own[@]} )); then
         c=""
-        read -rp "  Also remove ${#own[@]} button(s) made by hand in Webmin ($(IFS='|'; echo "${own_names[*]}" | sed 's/|/, /g'))? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Removed ${#own[@]} hand-made button(s)."
-        else info "Kept the hand-made buttons."; fi
+        read -rp "  Also remove ${#own[@]} command(s) made by hand in Webmin ($(IFS='|'; echo "${own_names[*]}" | sed 's/|/, /g'))? [y/N]: " c </dev/tty || c=""
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Removed ${#own[@]} hand-made command(s)."
+        else info "Kept the hand-made commands."; fi
     fi
     return 0
 }
@@ -613,7 +640,7 @@ remove_all() {
 cmd_buttons() {
     local b
     is_installed || fail "Webmin is not installed. Run this again and choose Install."
-    for b in "${BUTTONS[@]}"; do button_on "$b" || button_add "$b"; done
+    for b in "${BUTTONS[@]}"; do button_on "$b" || ! button_fits "$b" || button_add "$b"; done
     refresh_buttons
 }
 
@@ -638,8 +665,8 @@ action_status() {
         soso "IP Status is on but arp-scan is missing" "Choose Install to install arp-scan."
     fi
 
-    for b in "${BUTTONS[@]}"; do if button_on "$b"; then on+=("$b"); else off+=("$b"); fi; done
-    info "Buttons on: $(IFS=,; echo "${on[*]:-none}" | sed 's/,/, /g')  ·  off: $(IFS=,; echo "${off[*]:-none}" | sed 's/,/, /g')"
+    while IFS= read -r b; do if button_on "$b"; then on+=("$b"); else off+=("$b"); fi; done < <(shown_buttons)
+    info "Custom commands on: $(IFS=,; echo "${on[*]:-none}" | sed 's/,/, /g')  ·  off: $(IFS=,; echo "${off[*]:-none}" | sed 's/,/, /g')"
     echo ""
     echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
     if (( ${#fixes[@]} )); then
@@ -657,7 +684,7 @@ action_guide() {
     echo "  Open        $(web_url)"
     echo "  User        root, with this machine's root password"
     echo "              A self-signed certificate warning is expected."
-    echo "  Buttons     Tools > Custom Commands. Add or remove them under Buttons here."
+    echo "  Commands    Tools > Custom Commands. Add or remove them under Custom Commands here."
     echo ""
     echo "  Behind a domain   add referer=<domain> to /etc/webmin/config"
     echo "  Terminal behind a proxy"
@@ -673,10 +700,10 @@ buttons_menu() {
     is_installed || { info "Webmin is not installed. Choose Install first."; return 0; }
     refresh_buttons
     while true; do
-        banner "Webmin > Buttons"
-        info "Buttons appear in Webmin > Tools > Custom Commands."
+        banner "Webmin > Custom Commands"
+        info "They appear in Webmin > Tools > Custom Commands."
         opts=()
-        for b in "${BUTTONS[@]}"; do opts+=("$b|[$(button_state "$b")]"); done
+        while IFS= read -r b; do opts+=("$b|[$(button_state "$b")]"); done < <(shown_buttons)
         menu "${opts[@]}" "All on" "All off" "Back"
         case "$CHOICE" in
             "All on")  add_all ;;
@@ -706,11 +733,11 @@ main_menu() {
         elif is_running; then ok "Webmin running  ·  $(web_url)"
         else warn "Webmin is installed but not running. Choose Install to repair it."; fi
         # Main menu
-        menu "Install" "Status" "Buttons" "Guide" "Settings"
+        menu "Install" "Status" "Custom Commands" "Guide" "Settings"
         case "$CHOICE" in
             Install)  do_install ;;
             Status)   action_status ;;
-            Buttons)  buttons_menu ;;
+            "Custom Commands") buttons_menu ;;
             Guide)    action_guide ;;
             Settings) settings_menu ;;
         esac

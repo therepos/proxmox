@@ -31,8 +31,7 @@ Local LLM
 ├── Settings
 │   ├── Turn thinking on
 │   ├── GPU/RAM split
-│   ├── New API key
-│   └── Webmin buttons
+│   └── New API key
 ├── Update
 ├── Repair
 └── Uninstall
@@ -67,16 +66,14 @@ Local LLM
     restarts and is tested.
 11. **New API key:** replaces the key, and the old one stops working at once. It prints the commands that give
     Hermes the new key on the Proxmox host; Hermes is offline until you run them.
-12. **Webmin buttons:** adds Local LLM Pause, Local LLM Resume, Local LLM Status and Local LLM Update under
-    Tools > Custom Commands, when Webmin is in the VM. Install adds them too. Update does the same as Update here.
-13. **Update:** installs the newest llama.cpp release, keeping the model and settings, then tests it.
-14. **Repair:** runs Install again; finished steps are skipped.
-15. **Uninstall:** removes the server, its settings and the API key. It asks separately whether to delete the
+12. **Update:** installs the newest llama.cpp release, keeping the model and settings, then tests it.
+13. **Repair:** runs Install again; finished steps are skipped.
+14. **Uninstall:** removes the server, its settings and the API key. It asks separately whether to delete the
     settings copy on the host's drive and the model file. Keep both and a reinstall reconnects to Hermes with no
     changes and no new download.
-16. **pve-gpu (supporting script in `apps/`):** installs the NVIDIA driver in step 1. setup-llama runs it for
+15. **pve-gpu (supporting script in `apps/`):** installs the NVIDIA driver in step 1. setup-llama runs it for
     you.
-17. **vm-share (supporting script in `apps/`):** mounts the host's drive at `/mnt/sec` in step 2. setup-llama
+16. **vm-share (supporting script in `apps/`):** mounts the host's drive at `/mnt/sec` in step 2. setup-llama
     runs it for you.
 
 ## App
@@ -96,7 +93,6 @@ VM
 ├── /etc/systemd/system
 │   ├── llama.service
 │   └── llama-remote.service
-├── /etc/webmin/custom
 ├── /var/log/llama-setup-tune.log
 ├── /var/log/setup-llama.log
 └── /mnt/sec
@@ -126,15 +122,13 @@ VM
     when it fails. It runs as the user who ran sudo, else root.
 11. **`llama-remote.service`:** only with `remote on`: runs `llama-remote.py` on port 8081 as root, so it can
     start a switch.
-12. **`/etc/webmin/custom`:** the four Webmin buttons, `1790100001.cmd` to `1790100004.cmd`, only when Webmin is
-    in the VM.
-13. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
-14. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
-15. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
+12. **`llama-setup-tune.log`:** what the GPU/RAM split search tried. Safe to delete.
+13. **`setup-llama.log`:** the build log, only when llama.cpp was built from source. Safe to delete.
+14. **`/mnt/sec`:** the host's big drive, shared into the VM, so the model and the settings copy survive a VM
     rebuild.
-16. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
+15. **`models`:** one folder per downloaded model, named after it (`qwen4-35b-a3b`), with all its parts and
     its own image-reading file when it has one. Large, and can
     be downloaded again; delete one with Model > Delete a model.
-17. **`apps/llama`:** copies of `env`, `models`, `tuning` and `extra` from `/etc/llama`, updated on every change. A rebuilt VM
+16. **`apps/llama`:** copies of `env`, `models`, `tuning` and `extra` from `/etc/llama`, updated on every change. A rebuilt VM
     gets the same API key, settings and remembered models back, so Hermes keeps working. Private file (mode 600), but anyone with access to the shared
     drive can read it.
