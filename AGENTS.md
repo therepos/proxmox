@@ -169,7 +169,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   screen are `Custom Commands`, as Webmin calls them. An app's buttons are listed only where that app is installed
   (or the button is already on, so it can be turned off). Titles are `<What> <Action>`
   in Title Case, with no colon or remark (`Local LLM Pause`, `Portainer Update`), except a button that reports, which is `Report <What>` (`Report PVE`, `Report GPU`, `Report Network`, `Report Storage`). Each command is one `sh` line;
-  a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks
+  a button that needs a choice gets Webmin dropdowns (type 9, options from a shell command that holds no `:`), never a
+  prompt (USB Attach: drive and VM, `webmin-usb.sh`); a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks
   something runs a script fetched on each click (`report-pve.sh`, or a supporting `webmin-<what>.sh` such as
   `webmin-gpu.sh`) whose output is a Status screen: `ok`/`warn`/fail lines, the count, then `To fix:`.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
@@ -220,8 +221,8 @@ copy, or stopped when one runs a database image.
 The main menu (title `Recovery`) is `Backup`, `Restore`, `History`, `Settings`, `Guide`, `Uninstall`, under one status
 line per destination (`[ OK ] Last backup: USB drive 2026-12-09 05:44`; `never`, or `failed, last good <time>`).
 Menu options and screen titles name a destination `USB` or `OneDrive` (`mlabel`); messages call the device `USB drive`.
-Each destination is its own backup job, opened from Backup (`Back up now` to every destination, then `USB  <last
-backup>` and `OneDrive  <last backup>` or `not set up`, always both) with Browse, Source,
+Each destination is its own backup job, opened from Backup (`USB  <last backup>` and
+`OneDrive  <last backup>` or `not set up`, always both, then `All` to back up to every destination) with Browse, Source,
 Schedule, Retention, Backup (OneDrive also Reconnect) and Remove
 destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
 the main menu offers Backup, Restore and Guide; Restore there asks `Where are your backups?` (USB, OneDrive),
@@ -259,8 +260,9 @@ Sunday self-update and the weekly OK email at most once a week, and a destinatio
 `!` failed with the reason. History lists the last 20 results, newest last, as a menu (`<time>  Saved  <MB>
 <destination>: N items`); choosing one shows that line and its items. Sizes in a column align right, so `MB` lines up; the
 destination is padded and its count aligned right too (`USB drive:  32 items`, `GitHub:     14 repos`). Runs older than the file, and email problems,
-come from `journalctl -u 'setup-recovery*'` and have no item list. Settings holds Backup password, Alert email, GitHub
-repositories, USB drive for a VM (host only) and Shortcut. An install with the old single nightly timer moves on load:
+come from `journalctl -u 'setup-recovery*'`; a journal line that names its items (`USB drive: +brave -foo`) shows as
+`N items` and lists them without sizes. Settings holds Backup password, Alert email, GitHub repositories and Shortcut;
+passing the USB drive to a VM is the host's Webmin buttons USB Attach and USB Detach (`webmin-usb.sh`). An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
 Long lists (Restore's items and copies) go through `choose_long` (status line `32 items on the USB drive. Page 1 of
 2`). Restore first asks which connected destination to restore

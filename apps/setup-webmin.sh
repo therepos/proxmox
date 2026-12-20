@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.8"
+SCRIPT_VERSION="2026.12.20.9"
 
 set -euo pipefail
 
@@ -383,9 +383,9 @@ WEBMIN_TMP="/var/tmp/.webmin"
 MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
 BUTTONS=("Report PVE" "Report GPU" "Report Network" "Report Storage" "Portainer Update"
-         "Local LLM Pause" "Local LLM Resume")
+         "Local LLM Pause" "Local LLM Resume" "USB Attach" "USB Detach")
 # 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
-BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790300001 1790100001 1790100002)
+BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790300001 1790100001 1790100002 1790200005 1790200006)
 # Buttons no longer offered (Local LLM Status and Update); refresh_buttons deletes them.
 RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
@@ -455,6 +455,7 @@ button_fits() {
     case "$1" in
         "Portainer Update") command -v docker &>/dev/null && docker inspect portainer &>/dev/null ;;
         "Local LLM "*)      [[ -f "$LLAMA_UNIT" ]] ;;
+        "USB "*)            is_proxmox_host ;;
         *)                  return 0 ;;
     esac
 }
@@ -502,6 +503,12 @@ button_cmd() {
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "if docker inspect portainer >/dev/null 2>&1; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Portainer is not on this machine.'; fi" \
                 "\"Could not download setup-portainer.sh: check the internet connection.\"" "$url" ;;
+        "USB Attach"|"USB Detach")
+            url="${GITHUB_BASE}/webmin-usb.sh"; args=" detach \"\$1\""
+            [[ "$1" == "USB Detach" ]] || args=" attach \"\$1\" \"\$2\""
+            # shellcheck disable=SC2016  # expanded when the button runs; Webmin fills in $drive and $vm
+            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s \$drive%s; else echo 'USB Attach and USB Detach work on the Proxmox host only.'; fi" \
+                "$args" "\"Could not download webmin-usb.sh: check the internet connection.\"" "$url" "$([[ "$1" == "USB Detach" ]] || echo ' $vm')" ;;
         "Local LLM Pause")
             llm_cmd "systemctl stop llama && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" ;;
         "Local LLM Resume")
@@ -510,12 +517,26 @@ button_cmd() {
     esac
 }
 
-# <id>.cmd: the command, the title, then "user raw su order noshow usermin timeout clear format".
+# Dropdowns of a button, one "name:type:options:quote,must:label" line each. Type 9 is a menu whose options are
+# the output of the command before the "|", one "<value> <label>" a line; Webmin splits these lines on ":", so
+# the commands hold none. Webmin runs them each time Custom Commands opens.
+button_params() {
+    # shellcheck disable=SC2016  # expanded by Webmin's shell
+    local drives='l=$(for d in /sys/bus/usb/devices/*; do cat $d/*/bInterfaceClass 2>/dev/null | grep -qx 08 || continue; v=$(cat $d/idVendor).$(cat $d/idProduct); m=$(grep -l "^usb[0-9]*. host=$v" /etc/pve/qemu-server/*.conf 2>/dev/null | sed "s|.*/||;s|[.]conf||" | head -1); [ -z "$m" ] || m=" (in VM $m)"; echo "${d##*/} $(cat $d/product 2>/dev/null || echo USB drive)$m"; done); [ -n "$l" ] || l="none No USB drive plugged in"; echo "$l" |'
+    # shellcheck disable=SC2016  # expanded by Webmin's shell
+    local vms='l=$(qm list 2>/dev/null | awk "NR>1 { print \$1, \$1, \$2 }"); [ -n "$l" ] || l="none No VMs on this host"; echo "$l" |'
+    case "$1" in
+        "USB Attach") printf '\ndrive:9:%s:1,1:Drive\nvm:9:%s:1,1:VM' "$drives" "$vms" ;;
+        "USB Detach") printf '\ndrive:9:%s:1,1:Drive' "$drives" ;;
+    esac
+}
+
+# <id>.cmd: the command, the title, "user raw su order noshow usermin timeout clear format", then the dropdowns.
 # Returns 0 when the file changed.
 write_button() {
     local f new
     f=$(button_file "$1")
-    new="$(printf '%s\n%s\nroot 0 0 0 0 0 0 0 -' "$(button_cmd "$1")" "$1")"
+    new="$(printf '%s\n%s\nroot 0 0 0 0 0 0 0 -%s' "$(button_cmd "$1")" "$1" "$(button_params "$1")")"
     [[ -f "$f" && "$(cat "$f")" == "$new" ]] && return 1
     mkdir -p "$WEBMIN_CUSTOM"
     printf '%s\n' "$new" > "$f"; chmod 600 "$f"

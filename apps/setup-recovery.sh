@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.6"
+SCRIPT_VERSION="2026.12.20.7"
 
 set -euo pipefail
 
@@ -960,7 +960,12 @@ def a_history(pick=""):
         m = re.match(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d)\S* \S+ [^:]+: (?:(Saved|Failed|Skipped) +([0-9.]+ MB)  )?(.*)", l)
         if not m: continue
         when = f"{m[1]} {m[2]}"
-        if m[3] and when < first: rows.append((when, m[3], m[4], m[5], None))
+        if m[3] and when < first:
+            t = re.match(r"(USB drive|OneDrive): ((?:[+!-]\S+ ?)+)$", m[5])   # old lines name each item
+            if t:
+                its = [(i[0], i[1:], "") for i in t[2].split()]
+                rows.append((when, m[3], m[4], f"{t[1]}: {len(its)} item{'s' * (len(its) != 1)}", its))
+            else: rows.append((when, m[3], m[4], m[5], None))
         elif not m[3] and "email" in m[5]: rows.append((when, "Note", "", m[5], None))
     rows = [(*x[:3], re.sub(r"repositor(y|ies)", lambda m: "repo" + "s" * (m[1] != "y"), x[3]), x[4])
             for x in sorted(rows, key=lambda x: x[0])[-20:]]
@@ -979,7 +984,7 @@ def a_history(pick=""):
         if x[1] in ("Saved", "Failed") and not x[3].startswith("GitHub"): info("Items are listed for backups made from now on")
         return
     w = max([len(i[1]) for i in x[4]] or [0]); m = max([len(i[2]) for i in x[4] if i[2].endswith(" MB")] or [0])
-    for sign, name, text in x[4]: print(f"       {sign}{name:<{w}}  {fit(text)[:60]:>{m if text.endswith(' MB') else 0}}")
+    for sign, name, text in x[4]: print(f"       {sign}{name:<{w}}  {fit(text)[:60]:>{m if text.endswith(' MB') else 0}}".rstrip())
 
 def a_retention_preview(dest, *new):
     """N|oldest copy kept now|oldest kept with the new numbers; N = copies they delete on top; exit 2 unreachable"""
@@ -1362,11 +1367,10 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
   if (( ${#rows[@]} == 0 )); then
     if is_pve; then
       warn "No USB drive found. Plug it into the server and try again."
-      info "In a VM? Settings → USB drive for a VM → Remove USB drive from VM"
+      info "Passed to a VM? In Webmin: Custom Commands > USB Detach"
     else
       warn "No USB drive found in this VM."
-      info "Plug it into the server. On the Proxmox host, run setup-recovery:"
-      echo "       Settings → USB drive for a VM → Pass USB drive to VM"
+      info "Plug it into the server. In the host's Webmin: USB Attach"
     fi
     return 1
   fi
@@ -2355,9 +2359,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
 menu_settings(){
   while true; do
     banner "Recovery > Settings"
-    local opts=("Backup password" "Alert email" "GitHub repositories|[$(github_state)]")
-    is_pve && opts+=("USB drive for a VM")
-    menu "${opts[@]}" "Shortcut|[$(shortcut_state)]" "Back"
+    menu "Backup password" "Alert email" "GitHub repositories|[$(github_state)]" "Shortcut|[$(shortcut_state)]" "Back"
     case "$CHOICE" in
       "Backup password")
          local np d; local -A old=()
@@ -2371,7 +2373,6 @@ menu_settings(){
          ok "Changed for all backups, old ones included." ;;
       "Alert email") setup_mail ;;
       "GitHub repositories") github_toggle ;;
-      "USB drive for a VM") host_menu ;;
       "Shortcut") shortcut_toggle ;;
       "Back") return 0 ;;
     esac
@@ -2434,81 +2435,16 @@ do_uninstall(){
   ok "Uninstalled. Backups and $MAIL_CONF are kept"
 }
 
-# --- Proxmox host: pass the USB drive to the VM --------------------------------------------
-usb_devices(){ # VID:PID<TAB>name for USB mass-storage devices
-  local d c
-  for d in "${SYS_USB:-/sys/bus/usb/devices}"/*; do
-    [[ -f "$d/idVendor" ]] || continue
-    for c in "$d"/*:*/bInterfaceClass; do
-      [[ -f "$c" && "$(cat "$c")" == 08 ]] || continue
-      printf '%s:%s\t%s %s\n' "$(cat "$d/idVendor")" "$(cat "$d/idProduct")" \
-        "$(cat "$d/manufacturer" 2>/dev/null || true)" "$(cat "$d/product" 2>/dev/null || echo 'USB drive')"
-      break
-    done
-  done | sort -u
-}
-host_menu(){ # only for backups that run inside a VM instead of on this host
-  banner "USB drive for a VM"
-  info "Gives the drive to a VM that runs the backups instead of this host"
-  menu "Pass USB drive to VM" "Remove USB drive from VM" "Back"
-  case "$CHOICE" in
-    "Pass USB drive to VM")     host_pass ;;
-    "Remove USB drive from VM") host_unpass ;;
-    "Back") return 0 ;;
-  esac
-}
 other_backups(){ # warn when a VM of this host also runs scheduled backups
   is_pve || return 0
-  local id
+  local id out
   for id in $(qm list 2>/dev/null | awk '$3=="running"{print $1}'); do
-    qm guest exec "$id" --timeout 15 -- sh -c "for u in $UNIT $UNIT-usb-schedule $UNIT-onedrive-schedule; do
-      systemctl is-enabled -q \$u.timer 2>/dev/null && exit 0; done; exit 1" 2>/dev/null | grep -q '"exitcode" *: *0[^0-9]' || continue
+    out=$(qm guest exec "$id" --timeout 15 -- sh -c "for u in $UNIT $UNIT-usb-schedule $UNIT-onedrive-schedule; do
+      systemctl is-enabled -q \$u.timer 2>/dev/null && exit 0; done; exit 1" 2>/dev/null || true)
+    grep -q '"exitcode" *: *0[^0-9]' <<<"$out" || continue
     warn "VM $id also schedules backups; set its Schedule to Off in setup-recovery"
   done
 }
-pick_vm(){ # sets VMID; 1 on Back
-  local opts=() r
-  mapfile -t opts < <(qm list 2>/dev/null | awk 'NR>1{print $1" "$2"|"$3}')
-  (( ${#opts[@]} )) || fail "No VMs found"
-  echo "Which VM runs the backups (your Docker VM)?"
-  menu "${opts[@]}" "Back"
-  case "$CHOICE" in
-    "Back") return 1 ;;
-    *) r="$CHOICE"; VMID="${r%% *}" ;;
-  esac
-}
-host_pass(){
-  local devs=() opts=() id name n used i
-  mapfile -t devs < <(usb_devices)
-  (( ${#devs[@]} )) || fail "No USB drive found. Plug it into the server and try again."
-  for i in "${devs[@]}"; do opts+=("${i#*$'\t'} (${i%%$'\t'*})"); done
-  echo "Which drive?"
-  menu "${opts[@]}" "Back"
-  case "$CHOICE" in
-    "Back") return 0 ;;
-    *) id="${CHOICE##*(}"; id="${id%)}"; name="${CHOICE% (*}" ;;
-  esac
-  pick_vm || return 0
-  if qm config "$VMID" | grep -qE "^usb[0-9]+: host=$id"; then ok "$name is already passed to VM $VMID"; return; fi
-  used="$(qm config "$VMID" | sed -n 's/^usb\([0-9]*\):.*/\1/p')"
-  for n in $(seq 0 13); do grep -qx "$n" <<<"$used" || break; done
-  qm set "$VMID" -"usb$n" "host=$id,usb3=1" >/dev/null || fail "Could not pass the drive to VM $VMID"
-  ok "$name passed to VM $VMID (usb$n)"
-  info "Next, in the VM: setup-recovery → Backup → USB"
-  info "Not found there? Restart the VM once."
-}
-host_unpass(){
-  local opts=() l
-  pick_vm || return 0
-  mapfile -t opts < <(qm config "$VMID" | sed -n 's/^\(usb[0-9]*\): host=\([0-9a-f:]*\).*/\1 \2/p')
-  (( ${#opts[@]} )) || { info "VM $VMID has no USB devices"; return; }
-  menu "${opts[@]}" "Back"
-  case "$CHOICE" in
-    "Back") return ;;
-    *) l="${CHOICE%% *}"; qm set "$VMID" -delete "$l" >/dev/null && ok "Removed $l from VM $VMID" ;;
-  esac
-}
-
 # --- Main --------------------------------------------------------------------------------------
 # >>> root
 if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
@@ -2604,7 +2540,7 @@ fi
 if (( ${#args[@]} )); then run_action "${args[@]}"; exit 0; fi
 have_tty || fail "No terminal for the menu; pass an action (run, restore <app>)."
 
-backup_menu(){ # Backup: back up now, and each destination's own screen
+backup_menu(){ # Backup: each destination's own screen, and All to back up now
   local d t r opts=()
   local -A last=()
   while true; do
@@ -2614,16 +2550,17 @@ backup_menu(){ # Backup: back up now, and each destination's own screen
       if [[ "$r" == failed ]]; then last[$d]="failed"; else last[$d]="${t:-never}"; fi
     done < <(engine status 2>/dev/null || true)
     opts=()
-    if configured; then info "Back up now goes to every destination set up"; opts+=("Back up now")
+    if configured; then info "A destination opens its settings. All backs up now"
     else info "Not set up. Choose where backups go"; fi
     for d in usb onedrive; do
       if configured && has_dest "$d"; then opts+=("$(mlabel "$d")|${last[$d]:-never}")
       else opts+=("$(mlabel "$d")|not set up"); fi
     done
+    if configured; then opts+=("All"); fi
     menu "${opts[@]}" "Back"
     case "$CHOICE" in
       "Back")        return 0 ;;
-      "Back up now") need_restic; run_backup || true; continue ;;
+      "All")         need_restic; run_backup || true; continue ;;
       "USB")         d=usb ;;
       "OneDrive")    d=onedrive ;;
     esac
