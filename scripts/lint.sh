@@ -207,6 +207,14 @@ for i, line in enumerate(lines):
         pat = r'(^|[\s|(])("' + re.escape(n) + r'"|' + re.escape(n) + r')\s*[|)]'
         if not re.search(pat, text, re.M):
             print(f"line {i+1}: menu option '{n}' has no case branch")
+    # Every screen but the main menu has Back (Esc walks Back to the main menu); a list built
+    # above the call counts when it adds Back
+    if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
+            and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
+        print(f"line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
+for i, line in enumerate(lines):
+    if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
+        print(f"line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")
 PY
 )
 done

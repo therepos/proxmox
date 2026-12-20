@@ -46,7 +46,8 @@ sync-blocks.sh
    and every script with that block gets the same code. `--check` only reports scripts that differ.
    `lint.sh --fix` runs it too.
 3. **`admonition`:** the `[ OK ]` `[WARN]` messages and screen titles. Every script has it.
-4. **`menu`:** the one-key menu.
+4. **`menu`:** the one-key menu. The same keys work on every screen: `<` or Left arrow goes back,
+   `>` or Right arrow shows more, Esc goes to the main menu and `0` exits.
 5. **`shortcut`:** Settings > Shortcut, a command that runs the latest version from GitHub.
 6. **`steps`:** long installs shown as named steps with one progress line.
 7. **`autofix`:** one cron job that keeps folder permissions right. pve-smb and setup-hermes each add

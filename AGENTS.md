@@ -71,13 +71,20 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
 - Menus use the helper: `menu "Install" "Status|what it shows" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
-  It shows each key as a DarkGray block (keys 1-9, then a-z) with `0 Exit` last (0 only ever exits), dims the labels of
+  Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
+  is `More`, `0` exits the script (from a supporting script too) and Esc goes to the main menu. Every screen but the
+  main menu has `Back`, a picker inside an action too (Back cancels it); the main menu is the one menu without
+  `Back`, marked by a `# Main menu` line above the call (lint checks). The helper draws `More` and `Back` last, More
+  above Back, whatever order the caller gives, then `0 Exit`, with `Esc Main menu` beside it on a screen with Back.
+  It shows each key as a DarkGray block (keys 1-9, then a-z) with `0 Exit` last, dims the labels of
   `Back`, `More` and `Exit`, and shows `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move
   a highlight (the row's key a White block, `>` without colours; the same in therepos/windows) that starts on the last
   choice and is redrawn in place; Space picks the highlighted row and
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
-  does nothing. Left arrow or Esc picks `Back` and Right arrow `More` (nothing on a menu without them; the same in
-  therepos/windows). `Back` and `More` show `<` and `>` in their key block, not a key; the other rows are keyed
+  does nothing. Left arrow picks `Back` and Right arrow `More` (nothing on a menu without them; the same in
+  therepos/windows). Esc picks `Back` and sets `_MENU_HOME`: every menu with Back then picks Back at once, without
+  drawing, until a menu without Back (the main menu) shows; so a submenu's Back must leave its loop. On the main menu
+  Esc does nothing. `Back` and `More` show `<` and `>` in their key block, not a key; the other rows are keyed
   1, 2, 3 ... skipping them, so the range leaves them out (`Choose 0-2`). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
@@ -87,7 +94,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
   a plain arrow or a key ends it. The cursor is hidden while the rows are redrawn in place (some terminals leave a
   block where it passed). Without `MENU_MULTI`, or where the terminal sends plain arrows for Shift, Shift+arrow
-  moves like an arrow. In submenus put `Back` last.
+  moves like an arrow.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
   a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
   instead, which pages it to fit the terminal (`menu_per`, at most 30 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
@@ -100,7 +107,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   before `menu` makes Enter finish. With `MENU_MULTI=1` too, Shift+Up/Down marks a range and Space turns all of it on,
   or off when all of it was on.
   Changes save as they are made. A second property of the items gets its own short checklist.
-- Menus loop: the main menu until `0 Exit`, a submenu until `Back`, so changing several things never needs another
+- Menus loop: the main menu until `0 Exit`, a submenu until `Back` (or Esc), so changing several things never needs another
   run. What users change often (each backup destination and what it backs up) sits in the main menu, not under
   Settings.
 - One title per screen. A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own
@@ -108,9 +115,12 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   Never draw a title by hand (`echo` plus a `====` line; lint checks).
   A supporting script started from a menu choice is run with `MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM"`, so its
   first banner replaces the caller's "Title > Choice" banner instead of adding a second title.
-  Its Back exits 20; the caller then runs `menu_back` (menu block) and shows its own menu, so it acts like a Back
-  choice (no `1 Menu  0 Exit` stop) (`hermes-llm.sh`, `hermes-sandbox.sh`).
-  When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`,
+  Its first menu's Back runs `menu_leave`, never `exit 20` (lint checks): exit 20 for Back, 21 when Esc is on its way
+  to the main menu; its `0` exits 22. The caller hands the exit code to `menu_sub "$rc"` (menu block), which acts on
+  it as the same key there: Back shows the caller's menu again with no `1 Menu  0 Exit` stop, Esc goes on to the main
+  menu, 0 exits; `menu_sub` returns 1 for any other code (`hermes-llm.sh`, `hermes-sandbox.sh`).
+  When the loop comes back to the same menu banner after output, the helper first shows a rule and `1 Menu  0 Exit`
+  (Left or `<` is Menu there too, Esc the main menu),
   so the result is the last thing on screen. An action that returns to a screen with another title (Remove
   destination in `setup-backup.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
