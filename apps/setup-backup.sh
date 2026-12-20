@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -2387,8 +2387,9 @@ guide(){
              GitHub stays in deleted/. To use a copy:
              git clone $MIRROR_DIR/<owner>/<name>.git
   Check      History, or the weekly "App data backups OK" email.
-  Restore    Restore latest or historical: over the original folder
-             (asks first) or as a new folder in another one, by default
+  Restore    Restore latest or historical: into the folder the app
+             runs from now, over the original folder (both ask first),
+             or as a new folder in another one, by default
              $(dirname "$APPS_DIR")/restored. Test reads a backup back in full,
              changing nothing.
              New server: setup-portainer.sh → Install → Restore from
