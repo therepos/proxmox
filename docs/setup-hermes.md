@@ -15,6 +15,7 @@ Hermes Agent
 │   │   ├── Switch model
 │   │   ├── Thinking
 │   │   ├── Telegram switching
+│   │   ├── AI fix
 │   │   └── Repair
 │   └── Fallback model
 ├── Telegram
@@ -53,7 +54,8 @@ Hermes Agent
    model's thinking on (smarter, slower replies) or off (faster); Repair and Switch model keep it. When the
    local model refuses Hermes's reasoning effort (Qwen4 takes low and high, not medium), Local model sets one
    it takes for that model only. Local model > Telegram switching adds the `/llm` command, which switches the
-   local model from a chat (see Commands below); turning it off removes the command.
+   local model from a chat (see Commands below); turning it off removes the command. AI fix (needs Telegram
+   switching and a fallback model with an API key) asks the fallback model why a failed switch failed.
 3. **Dashboard:** a web page on your home network, `http://<host-ip>:9119`, with logs, skills, memory and
    settings, behind the username and password you choose. Update moves older installs to the new Hermes
    Webapp at the same address and login.
@@ -150,6 +152,7 @@ Telegram
 │   ├── list
 │   ├── use <model>
 │   ├── add <repo>
+│   ├── fix
 │   └── status
 ├── /gtasks
 │   ├── add <item>
@@ -179,7 +182,10 @@ Telegram
    shows the models and which one runs. `use` alone shows them as buttons; `use 2` or `use qwen4` switches. Your
    fallback model answers while it switches, and Hermes messages you when the new model is ready. `add` takes a
    Hugging Face name (`/llm add unsloth/gpt-oss-20b-GGUF`), shows the files that fit as buttons, then downloads,
-   tunes and switches, with a message at each slow step. `status` shows how far a switch has got.
+   tunes and switches, with a message at each slow step. `status` shows how far a switch has got. When a
+   switch fails, your previous model runs again; with AI fix on, the fallback model reads the VM's logs and says
+   why, and when extra llama-server flags may help, `fix` shows them with Try it and Not now buttons. Nothing
+   changes until you tap Try it. Each diagnosis is one call to the fallback model, so it uses API credit.
 4. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
 5. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
    `notes` their notes, `find` everyone matching in short.

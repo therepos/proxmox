@@ -763,20 +763,23 @@ local_model_menu() {
     if (( rc )) || ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         action_local_llm; return
     fi
-    local think chat
+    local think chat aifix
     while true; do
         banner "Models > Local model"
         label="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${MODEL_LABEL:-$MODEL_ALIAS}"' || true)"
         think="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; echo "${THINKING:-off}"' || true)"
         [[ "$think" == on ]] || think=off
         chat="$(llm_chat_state "$id")"
+        aifix=off; [[ "$chat" == on ]] && aifix="$(hmodels aifix status 2>/dev/null || true)"
+        [[ "$aifix" == on ]] || aifix=off
         if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} in VM ${id}"
         else warn "Stopped: ${label} in VM ${id}. Repair starts it."; fi
-        menu "Switch model" "Thinking|[${think}]" "Telegram switching|[${chat}]" "Repair" "Back"
+        menu "Switch model" "Thinking|[${think}]" "Telegram switching|[${chat}]" "AI fix|[${aifix}]" "Repair" "Back"
         case "$CHOICE" in
             "Switch model") llm_switch "$id" ;;
             Thinking)       llm_thinking "$id" "$think" ;;
             "Telegram switching") llm_chat "$id" "$chat" ;;
+            "AI fix")       llm_aifix "$chat" "$aifix" ;;
             Repair)         llm_repair "$id" ;;
             Back)           exit 20 ;;  # setup-hermes.sh shows Models again
         esac
@@ -851,6 +854,24 @@ llm_chat() {
     llm_chat_tools || return 0
     pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
     ok "Telegram switching on: send /llm in a private chat with Hermes"
+}
+
+# AI fix: after a failed /llm switch, the fallback model reads the VM's logs and suggests llama-server flags;
+# /llm fix shows the suggestion and tries it only on the owner's yes.
+llm_aifix() {
+    local c
+    if [[ "$1" != on ]]; then warn "AI fix works with /llm: turn on Telegram switching first"; return 0; fi
+    if [[ "$2" == on ]]; then
+        read -rp "  Turn off AI fix? Failed switches get no suggestion [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy] ]] || return 0
+        hmodels aifix off >/dev/null && ok "AI fix off" || warn "Could not turn off AI fix."
+        return 0
+    fi
+    if hmodels aifix on >/dev/null; then
+        ok "AI fix on: a failed switch asks the fallback model what to change"
+    else
+        warn "AI fix needs a fallback model with an API key: Models > Fallback model"
+    fi
 }
 
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
