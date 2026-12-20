@@ -674,11 +674,21 @@ db_wait() {
 db_load() {
     local db=immich
     dc up -d immich-db && db_wait || return 1
+    # Never over a database that already has accounts.
+    [[ "$(docker exec immich-db psql -U postgres -d immich -tAc 'SELECT count(*) FROM "user"' 2>/dev/null || true)" =~ ^[1-9] ]] && return 0
     [[ "$(gunzip -c "$1" | grep -c '^\\connect ' || true)" == 0 ]] || db=postgres
     gunzip -c "$1" \
         | sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" \
         | docker exec -i immich-db psql --dbname="$db" --username=postgres >/dev/null || return 1
     [[ "$(docker exec immich-db psql -U postgres -d immich -tAc 'SELECT count(*) FROM "user"' 2>/dev/null || true)" =~ ^[1-9] ]]
+}
+# load_copy <file>: a failed load leaves no half-made database behind.
+load_copy() {
+    local dbd
+    step "Load database copy" db_load "$1" && return 0
+    dbd=$(db_dir); dc down >>"$LOG" 2>&1 || true
+    rm -rf "${dbd:?}"
+    return 1
 }
 
 # Folders restic must skip (re-downloadable), and the empty stand-in for "no photo folder".
@@ -796,14 +806,17 @@ setup_account() {  # setup_account <email> <password> <made: 1 when the password
 
 # --- Actions -----------------------------------------------------------------
 action_install() {
-    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4 restored=0 dump="" oldmail oldbatch dbd
+    local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4 restored=0 dump="" oldmail oldbatch
     ensure_docker
     locate
     if installed; then
         banner "Start Immich"
-        steps 2 "$LOG"
+        has_db || dump=$(db_copy)
+        steps $(( ${dump:+1} + 2 )) "$LOG"
+        [[ -z "$dump" ]] || load_copy "$dump" || fail "Could not load the database copy. Check: ${LOG}"
         step "Start Immich" dc up -d || fail "Could not start Immich. Check: ${LOG}"
         wait_web || return 1
+        [[ -z "$dump" ]] || ok "Accounts and albums restored from the database copy"
         return 0
     fi
 
@@ -913,12 +926,7 @@ action_install() {
     step "Download Immich stack" fetch_compose || { rm -f "$ENV_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     step "Download Immich" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     if [[ -n "$dump" ]]; then
-        if ! step "Load database copy" db_load "$dump"; then
-            # Leave nothing half-made, so Install can run again.
-            dbd=$(db_dir); dc down >>"$LOG" 2>&1 || true
-            rm -rf "${dbd:?}"; rm -f "$COMPOSE_FILE"
-            fail "Could not load the database copy. Check: ${LOG}"
-        fi
+        load_copy "$dump" || { rm -f "$COMPOSE_FILE"; fail "Could not load the database copy. Check: ${LOG}"; }
     fi
     step "Start Immich" dc up -d || fail "Could not start Immich. Check: ${LOG}"
     wait_web || return 1
@@ -984,17 +992,21 @@ action_status() {
 }
 
 action_update() {
-    local before after
+    local before after dump=""
     installed || fail "Immich is not installed. Choose Install."
     banner "Update Immich"
     before=$(versions)
     prepare_folders
-    steps 4 "$LOG"
+    # Data put back by the backup tool's own Restore: load its database copy before the start.
+    has_db || dump=$(db_copy)
+    steps $(( ${dump:+1} + 4 )) "$LOG"
     step "Download Immich stack" fetch_compose || warn "Could not download the newest stack; keeping this one."
     step "Download Immich" dc pull -q || fail "Download failed. Check this VM's internet, then Update again."
+    [[ -z "$dump" ]] || load_copy "$dump" || fail "Could not load the database copy. Check: ${LOG}"
     step "Restart Immich" dc up -d --remove-orphans || fail "Could not start Immich. Check: ${LOG}"
     docker image prune -f >/dev/null 2>&1 || true
     wait_web || return 1
+    [[ -z "$dump" ]] || ok "Accounts and albums restored from the database copy"
     after=$(versions)
     if [[ "$before" == "$after" ]]; then ok "Already the newest: ${after}"
     else ok "Updated: ${after}"; fi
@@ -1146,6 +1158,7 @@ while true; do
         menu "Install" "Guide"
     else
         if web_up; then ok "Running at $(web_url) · $(versions)"
+        elif ! has_db && [[ -n "$(db_copy)" ]]; then info "Restored from backup. Choose Update to start it."
         else warn "Installed but not running. Choose Update to start it."; fi
         mod_line
         # Main menu
