@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -25,6 +25,10 @@ ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+# Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
+is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
+need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
+need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -433,8 +437,7 @@ vmid_used() { compgen -G "/etc/pve/nodes/*/qemu-server/$1.conf" >/dev/null || co
 
 # --- Detection ---------------------------------------------------------------
 detect_host() {
-    command -v qm >/dev/null && command -v pct >/dev/null \
-        || fail "Run this on the Proxmox host, not inside a VM or LXC."
+    need_host
     local cidr
     cidr=$(ip -4 -o addr show dev "$BRIDGE" 2>/dev/null | awk '{print $4; exit}' || true)
     [[ -n "$cidr" ]] || fail "No IPv4 address on bridge $BRIDGE."
@@ -1017,8 +1020,7 @@ action_install() {
     local bad=0
     self_test || bad=$?
     if (( bad )); then
-        warn "$bad check(s) failed. Fix the cause, then Install repairs in place"
-        exit 1
+        fail "$bad check(s) failed. Fix the cause, then Install repairs in place"
     fi
     # A repaired sandbox keeps its restore point: it may already hold Hermes' work.
     if [[ -z "$existing" ]] || ! qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean; then

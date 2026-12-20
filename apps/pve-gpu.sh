@@ -38,9 +38,6 @@
 set -euo pipefail
 
 # --- Environment detection ---------------------------------------------------
-is_proxmox_host() {
-  [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null
-}
 
 # Remove the old saved copy and the .bashrc commands of earlier standalone versions
 cleanup_old_install() {
@@ -56,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -74,6 +71,10 @@ ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+# Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
+is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
+need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
+need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -506,7 +507,7 @@ apt_install_if_missing() {
 }
 
 # Host-only prereqs
-if is_proxmox_host; then
+if is_pve_host; then
   apt_install_if_missing lspci pciutils
   apt_install_if_missing update-initramfs initramfs-tools
 
@@ -527,7 +528,7 @@ fi
 STATE_DIR="/var/lib/gpu-setup"
 STATE_FILE="$STATE_DIR/state.env"
 TS="$(date +%Y%m%d-%H%M%S)"
-if is_proxmox_host; then
+if is_pve_host; then
   mkdir -p "$STATE_DIR"
   # Migrate old gpu-passthrough state if present
   if [[ -f /var/lib/gpu-passthrough/state.env ]] && [[ ! -f "$STATE_FILE" ]]; then
@@ -1598,7 +1599,7 @@ mode_revert() {
 
 # --- Interactive menu --------------------------------------------------------
 interactive_menu() {
-  if is_proxmox_host; then
+  if is_pve_host; then
     while true; do
       banner "GPU setup"
       info "Proxmox host"
@@ -1630,31 +1631,6 @@ interactive_menu() {
 # =============================================================================
 # Driver functions (run on VM only)
 # =============================================================================
-
-require_vm() {
-  if is_proxmox_host; then
-    echo ""
-    err "This command runs inside a VM, not on the Proxmox host."
-    echo ""
-    echo "  On the Proxmox host: run setup-pve.sh and choose GPU passthrough"
-    echo "  (Enable, then Bind)."
-    echo ""
-    echo "  Then inside the VM: run setup-vm.sh and choose NVIDIA driver."
-    echo ""
-    exit 1
-  fi
-}
-
-require_host() {
-  if ! is_proxmox_host; then
-    echo ""
-    err "This command runs on the Proxmox host, not inside a VM."
-    echo ""
-    echo "  Inside a VM: run setup-vm.sh and choose NVIDIA driver."
-    echo ""
-    exit 1
-  fi
-}
 
 # --- Driver profile + verification helpers -----------------------------------
 # GPU_PROFILE selects the driver stack:
@@ -1881,7 +1857,7 @@ maybe_offer_reboot() {
 }
 
 mode_driver_install() {
-  require_vm
+  need_vm GPU
 
   banner "NVIDIA GPU Driver — Install"
   echo ""
@@ -2037,7 +2013,7 @@ mode_driver_install() {
 }
 
 mode_driver_update() {
-  require_vm
+  need_vm GPU
 
   banner "NVIDIA GPU Driver — Update"
   echo ""
@@ -2127,7 +2103,7 @@ mode_driver_update() {
 }
 
 mode_driver_uninstall() {
-  require_vm
+  need_vm GPU
 
   banner "NVIDIA GPU Driver — Uninstall"
   echo ""
@@ -2223,11 +2199,11 @@ MODE="${1:-}"
 case "$MODE" in
   "")        interactive_menu ;;
   # Host commands
-  status)    require_host; mode_status ;;
-  snapshot)  require_host; mode_snapshot ;;
-  enable)    require_host; mode_enable ;;
-  bind)      require_host; mode_bind "${2:-}" ;;
-  revert)    require_host; mode_revert ;;
+  status)    need_host; mode_status ;;
+  snapshot)  need_host; mode_snapshot ;;
+  enable)    need_host; mode_enable ;;
+  bind)      need_host; mode_bind "${2:-}" ;;
+  revert)    need_host; mode_revert ;;
   # VM commands
   driver)
     case "${2:-}" in

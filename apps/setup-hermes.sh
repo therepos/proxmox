@@ -3,7 +3,7 @@
 # Name: Hermes Agent
 # Purpose: Install / Update / Uninstall Hermes Agent LXC (Docker) on Proxmox
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.12"
+SCRIPT_VERSION="2026.12.20.13"
 
 set -euo pipefail
 
@@ -25,6 +25,10 @@ ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+# Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
+is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
+need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
+need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -491,7 +495,7 @@ TG_USERID=""
 TG_BOTNAME=""
 
 # --- Preflight ---------------------------------------------------------------
-require_root() { [[ $EUID -eq 0 ]] || fail "Run as root on the Proxmox host."; }
+require_root() { [[ $EUID -eq 0 ]] || fail "Run as root."; }
 
 ensure_host_deps() {
     local missing=()
@@ -506,7 +510,7 @@ ensure_host_deps() {
 
 preflight() {
     require_root
-    command -v pct >/dev/null || fail "pct not found. Run this on the Proxmox host, not inside a VM or LXC."
+    need_host
     ensure_host_deps
 
     pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$STORAGE" \
@@ -726,8 +730,7 @@ find_ctid() {
     done
 }
 
-{ [[ -d /etc/pve/lxc ]] && command -v pct >/dev/null; } \
-    || fail "Run this on the Proxmox host, not in a VM or container (no pct here)."
+need_host
 EXISTING_CTID="$(find_ctid || true)"
 
 ct_ip() { pct exec "$1" -- ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true; }
@@ -760,11 +763,28 @@ run_sandbox() {
 }
 
 # Models > Local and its switches (Settings, Status) live in hermes-llm.sh; downloaded once per run.
-LLM_SRC=""
+LLM_SRC=""; LLM_PRE=""
+# The GPU VM is read once, in the background as the script starts (hermes-llm.sh keeps the result in
+# HERMES_LLM_CACHE), so no screen checks it later; one that opens before it is done waits for it.
+llm_prefetch() {
+    [[ -n "$EXISTING_CTID" ]] && command -v qm >/dev/null 2>&1 || return 0
+    ( LLM_PRE=""; run_llm summary; run_llm state ) >/dev/null 2>&1 </dev/null &
+    LLM_PRE=$!
+}
+llm_prefetch_wait() {
+    [[ -n "$LLM_PRE" ]] || return 0
+    if kill -0 "$LLM_PRE" 2>/dev/null; then busy "Checking the GPU VM..."; wait "$LLM_PRE" 2>/dev/null || true; busy_done; fi
+    LLM_PRE=""
+}
 run_llm() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    local rc=0
-    [[ -n "$LLM_SRC" ]] || LLM_SRC=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") || LLM_SRC=""
+    local rc=0 f="${HERMES_LLM_CACHE%/llm}/hermes-llm.sh"
+    llm_prefetch_wait
+    [[ -n "$LLM_SRC" || ! -s "$f" ]] || LLM_SRC="$(cat "$f")"  # the copy the background read downloaded
+    if [[ -z "$LLM_SRC" ]]; then
+        LLM_SRC=$(wget -qLO- "${LLM_TOOL_URL}?$(date +%s)") || LLM_SRC=""
+        [[ -z "$LLM_SRC" ]] || { printf '%s' "$LLM_SRC" > "$f.tmp" && mv "$f.tmp" "$f"; } 2>/dev/null || true
+    fi
     [[ -n "$LLM_SRC" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
     if (( $# )) && [[ "$1" != fallback && "$1" != main ]]; then
         HERMES_CTID="$EXISTING_CTID" bash <(printf '%s' "$LLM_SRC") "$@" || true
@@ -1608,7 +1628,10 @@ action_settings() {
         local id="$EXISTING_CTID" vm think share=off dash=off opts=() on=0 o
         banner "Settings"
         busy "Checking switches..."
-        read -r vm think _ <<<"$(run_llm state 2>/dev/null)"
+        llm_prefetch_wait
+        # hermes-llm.sh keeps the local model's switches for this run ("none": no local model)
+        if [[ -s "${HERMES_LLM_CACHE}.state" ]]; then read -r vm think _ <<<"$(grep -vx none "${HERMES_LLM_CACHE}.state" || true)"
+        else read -r vm think _ <<<"$(run_llm state 2>/dev/null)"; fi
         [[ -n "$(share_path "$id")" ]] && share=on
         [[ -n "$(dash_user "$id")" ]] && dash=on
         if [[ -n "$vm" && "$think" != unreachable ]]; then
@@ -1910,7 +1933,8 @@ models_menu() {
     local prov main loc fb vloc n CFG_TEXT S_VM S_LABEL S_N
     while true; do
         banner "Models"
-        # hermes-llm.sh caches the GPU VM scan for this run; it is read again only after a change drops the cache.
+        llm_prefetch_wait
+        # hermes-llm.sh keeps the GPU VM read for this run and updates it after its own actions.
         if [[ -s "$HERMES_LLM_CACHE" ]]; then
             S_VM=""; S_LABEL=""; S_N=0
             # shellcheck disable=SC1090
@@ -1983,5 +2007,6 @@ main_menu() {
 
 # The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
 HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
-trap 'busy_done; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
+trap 'busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
+llm_prefetch
 while true; do main_menu; done
