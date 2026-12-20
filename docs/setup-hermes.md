@@ -22,7 +22,7 @@ Hermes Agent
 │   │   ├── Download a model
 │   │   │   ├── <each built-in model>
 │   │   │   └── Other model
-│   │   ├── Remove models
+│   │   ├── Remove model
 │   │   └── Server llama.cpp
 │   │       ├── Repair
 │   │       └── Update
@@ -80,10 +80,10 @@ Hermes Agent
    - The GPU VM is checked once per run; switching, downloading or removing a model checks it again.
    - The Models screen shows Main as Local while the local model is the main one, and Local as the running
      model and how many are downloaded.
-   - Local lists every downloaded model with its size: choosing one switches to it. Remove models deletes the
-     ones turned on, with their vision file and saved settings; the running model is not listed. Server
-     llama.cpp shows the build, port and speed: Repair runs the server's installer again in the GPU VM, Update
-     installs the newest llama.cpp release.
+   - Local lists every downloaded model with its size: choosing one switches to it. Remove model deletes the
+     one chosen, or all of them, with its vision file and saved settings; the running model cannot be removed.
+     Server llama.cpp shows the build, port and speed: Running stops or starts the server, Repair runs the
+     server's installer again in the GPU VM, Update installs the newest llama.cpp release.
    - Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's
      reasoning effort (Qwen4 takes low and high, not medium), Local sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
