@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -382,7 +382,7 @@ WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 MEDIA="/mnt/sec/media"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("GPU Status" "IP Status" "Sysinfo" "Storage Status" "Portainer Update"
+BUTTONS=("GPU Status" "IP Status" "PVE Report" "Storage Status" "Portainer Update"
          "Local LLM Pause" "Local LLM Resume" "Local LLM Status" "Local LLM Update")
 # 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
 BUTTON_IDS=(1790200001 1790200002 1790200003 1790200004 1790300001 1790100001 1790100002 1790100003 1790100004)
@@ -513,11 +513,11 @@ button_cmd() {
             if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
             printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo 'arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
                 "$args" "$note" ;;
-        "Sysinfo")
+        "PVE Report")
             url="${GITHUB_BASE}/report-pve.sh"; args=""; note=""
             if ! is_proxmox_host; then
                 args=" guest"
-                note="echo 'Reports only this machine. Click Sysinfo on the Proxmox host to cover every guest.'; echo; "
+                note="echo 'Reports only this machine. Click PVE Report on the Proxmox host to cover every guest.'; echo; "
             fi
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \

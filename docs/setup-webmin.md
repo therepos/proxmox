@@ -11,7 +11,7 @@ Webmin
 ├── Custom Commands
 │   ├── GPU Status
 │   ├── IP Status
-│   ├── Sysinfo
+│   ├── PVE Report
 │   ├── Storage Status
 │   ├── Portainer Update
 │   ├── Local LLM Pause
@@ -36,8 +36,8 @@ Webmin
    names that VM, whose own Webmin shows it.
 4. **IP Status:** lists the devices on your home network and this machine's address. Adding it installs
    arp-scan, which it uses.
-5. **Sysinfo:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
-   every guest; in a VM, only that VM.
+5. **PVE Report:** runs the latest system report (`report-pve.sh`). On the host it covers the host and
+   every guest; in a VM, only that VM. It saves `report-<machine name>.txt` in `/mnt/sec/media/shared`.
 6. **Storage Status:** the size of each folder in `/mnt/sec/media`.
 7. **Portainer Update:** pulls the latest Portainer image and recreates its container, keeping its data. Where
    Portainer has been removed since, it says so.
@@ -76,7 +76,7 @@ proxmox
 2. **`config`:** Webmin's main settings, including where it keeps temporary files.
 3. **`miniserv.conf`:** Webmin's web server settings, including its port (10000 by default).
 4. **`custom`:** the commands from Custom Commands, one private file (mode 600) each, holding the command and
-   its title: `1790200001.cmd` GPU Status, `1790200002.cmd` IP Status, `1790200003.cmd` Sysinfo,
+   its title: `1790200001.cmd` GPU Status, `1790200002.cmd` IP Status, `1790200003.cmd` PVE Report,
    `1790200004.cmd` Storage Status, `1790300001.cmd` Portainer Update and `1790100001.cmd` to `1790100004.cmd`
    Local LLM Pause, Resume, Status and Update. Install rewrites them, so changes made by hand do not last.
    Commands you make yourself in Webmin are kept here too.

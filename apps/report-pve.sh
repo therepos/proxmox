@@ -4,10 +4,10 @@
 # Purpose: Dump a full Proxmox VE configuration/health report
 # =============================================================================
 # Usage:
-#   report-pve.sh [output-file]        # default: pve-report.txt in REPORT_DIR, host and every running guest
-#   report-pve.sh guest [output-file]  # default: guest-report.txt in REPORT_DIR, inside one VM/LXC: that guest only
+#   report-pve.sh [output-file]        # default: report-<hostname>.txt in REPORT_DIR, host and every running guest
+#   report-pve.sh guest [output-file]  # default: report-<hostname>.txt in REPORT_DIR, inside one VM/LXC: that guest only
 #
-#   find / -name pve-report.txt 2>/dev/null
+#   find / -name 'report-*.txt' 2>/dev/null
 # Environment:
 #   SECTION_TIMEOUT=90   seconds any single section may run before it is
 #                        abandoned (an unreachable NFS/CIFS storage otherwise
@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.1"
+SCRIPT_VERSION="2026.12.20.2"
 
 set -euo pipefail
 
@@ -1612,7 +1612,9 @@ fi
 
 REPORT_DIR="${REPORT_DIR:-/mnt/sec/media/shared}"
 [[ -d "$REPORT_DIR" && -w "$REPORT_DIR" ]] || REPORT_DIR=.
-if [[ "$MODE" == guest ]]; then OUT="${1:-$REPORT_DIR/guest-report.txt}"; else OUT="${1:-$REPORT_DIR/pve-report.txt}"; fi
+_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)
+_HOST=$(printf '%s' "${_HOST:-unknown}" | tr -c 'A-Za-z0-9._-' '_')
+OUT="${1:-$REPORT_DIR/report-${_HOST}.txt}"
 _OUTDIR=$(dirname -- "$OUT")
 [[ -d "$_OUTDIR" ]] || fail "Output directory does not exist: $_OUTDIR"
 [[ -w "$_OUTDIR" ]] || fail "Output directory is not writable: $_OUTDIR"
