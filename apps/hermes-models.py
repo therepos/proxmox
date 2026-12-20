@@ -48,10 +48,12 @@ APIS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openai"),
 }
-# A model with its refusals removed obeys instructions planted in pages, mail and files far more often, so it
-# is read only: the /llm plugin lets it read the owner's mail, calendar, contacts, tasks and shared folder and
-# blocks every other tool call while such a model answers (no changes, nothing sent out, nothing kept).
+# A model with its refusals removed obeys instructions planted in web pages and files far more often, so it
+# is a research model only: the /llm plugin lets it search and read the web and read files in one drop folder
+# of the shared folder, and blocks every other tool call while such a model answers. With the web open,
+# whatever it can read could leak, so it reads nothing of the owner's but that folder.
 UNCENSORED = r"uncensored|abliterat|heretic|obliterat|unbound|dealign"
+DROP_DIR = "/mnt/shared/@apphub/hermes"  # inside Hermes; the owner drops files for such a model here
 MSG_OFF = "Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run setup-hermes.sh > Settings > Telegram switching."
 
 
@@ -361,7 +363,7 @@ def _detail(m):
     if vision:
         parts.append(vision)
     if re.search(UNCENSORED, str(m.get("model_alias") or ""), re.I):
-        parts.append("read only (uncensored: no changes, no web)")
+        parts.append("research only (uncensored: web and the drop folder)")
     return ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
 
 
@@ -732,25 +734,15 @@ logger = logging.getLogger(__name__)
 
 TOOL = __TOOL__
 UNCENSORED = re.compile(__UNCENSORED__, re.I)
-READ_ONLY = ("Blocked: an uncensored model is read only. It can run the read commands of the Gmail, Outlook, "
-             "Calendar, Contacts and Tasks skills exactly as those skills write them (one command, no pipes or "
-             "redirects, no --yes), read files in /mnt/shared, view skills and search past chats. It cannot change, "
-             "send, save, browse or run anything else. Answer from what you can read; for the rest the owner "
+READ_ONLY = ("Blocked: an uncensored model is for research only. It can search the web (web_search), read web "
+             "pages (web_extract) and read files in __DROP__ (read_file, search_files; give the full path). It "
+             "cannot use the terminal, browser, mail, calendar, skills, memory, past chats or any other file, and "
+             "cannot change, send or save anything. Answer from what you can read; for the rest the owner "
              "switches model with /llm use or /model.")
-SHARED = "/mnt/shared"
-# Tools that neither change anything nor reach outside the chat.
-ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "skills_list", "skill_view", "session_search")
-PATH_TOOLS = ("read_file", "search_files")  # only inside the shared folder
-# Terminal: program -> the first words after it that only read. Nothing else runs.
-READ_COMMANDS = {
-    "/opt/data/bin/hermes-google": ("accounts", "status", "count", "senders", "search", "labels", "rules",
-                                    "rules-find", "contacts", "contacts-find", "contacts-show", "mail read",
-                                    "calendar list"),
-    "/opt/data/scripts/outlook_mail.py": ("unread", "search", "get"),
-    "/opt/data/bin/hermes-tasks": ("list",),
-    "/opt/data/bin/hermes-models": ("status", "list"),
-}
-_PLAIN = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./- ")
+DROP = "__DROP__"  # the only folder an uncensored model reads
+# Tools that change nothing and read nothing of the owner's.
+ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "web_search", "web_extract")
+PATH_TOOLS = ("read_file", "search_files")  # only inside DROP
 _SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request
 _LOADED = {"at": 0.0, "alias": ""}
 USAGE = __USAGE__
@@ -921,66 +913,19 @@ def _uncensored(session_id=""):
     return bool(UNCENSORED.search(names))
 
 
-def _words(command):
-    """The command's words when it is one plain command, else None: outside quotes only letters, digits and
-    _@%+=:,./- are allowed, so no pipe, redirect, variable, substitution, glob, comment or second command."""
-    words, word, quote, started = [], "", "", False
-    for ch in command:
-        if quote:
-            if ch == quote:
-                quote = ""
-            elif ch in (chr(10), chr(13), chr(0), chr(92)) or (quote == chr(34) and ch in "$`!"):
-                return None
-            else:
-                word += ch
-        elif ch in (chr(34), chr(39)):
-            quote, started = ch, True
-        elif ch == " ":
-            if started:
-                words.append(word)
-            word, started = "", False
-        elif ch in _PLAIN:
-            word, started = word + ch, True
-        else:
-            return None
-    if quote:
-        return None
-    if started:
-        words.append(word)
-    return words
-
-
-def _read_command(command):
-    """True for one of READ_COMMANDS, with or without python in front, and no --yes."""
-    words = _words(command.strip()) if isinstance(command, str) else None
-    if not words:
-        return False
-    if words[0] in ("python", "python3"):
-        words = words[1:]
-    if not words or words[0] not in READ_COMMANDS:
-        return False
-    if any(w.startswith("--y") for w in words):  # argparse also takes --ye, --y
-        return False
-    rest = " ".join(words[1:3]) + " "
-    return any(rest.startswith(sub + " ") for sub in READ_COMMANDS[words[0]])
-
-
-def _in_shared(path):
+def _in_drop(path):
     if not isinstance(path, str) or not path.startswith("/"):
         return False
     real = os.path.realpath(path)
-    return real == SHARED or real.startswith(SHARED + "/")
+    return real == DROP or real.startswith(DROP + "/")
 
 
 def _reads_only(tool_name, args):
     args = args if isinstance(args, dict) else {}
     if tool_name in ALLOWED_TOOLS:
         return True
-    if tool_name == "terminal":
-        extra = [k for k, v in args.items() if k not in ("command", "timeout") and v not in (None, "", False)]
-        return not extra and _read_command(args.get("command"))
     if tool_name in PATH_TOOLS:
-        return _in_shared(args.get("path") or args.get("file_path"))
+        return _in_drop(args.get("path"))
     return False
 
 
@@ -1064,6 +1009,7 @@ def cmd_install(args):
     _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
     _write(os.path.join(plugin, "__init__.py"),
            PLUGIN_PY.replace("__TOOL__", repr(tool)).replace("__UNCENSORED__", repr(UNCENSORED), 1)
+           .replace("__DROP__", DROP_DIR)
            .replace("__USAGE__", repr(_help_usage()), 1))
     _write(os.path.join(home, *SKILL_DIR, "SKILL.md"), SKILL_TEXT)
     hint = "To turn on /llm: hermes plugins enable llm, then restart the gateway."

@@ -192,9 +192,10 @@ Telegram
    tunes and switches, with a message at each slow step. `status` shows how far a switch has got, or the running
    model with its GPU/RAM split (`11 of 40 MoE layers on the CPU, 29 on the GPU`), speed and context; the
    message after a switch shows the same. An uncensored model (its name says uncensored, abliterated or heretic)
-   is read only: it can read your Gmail, Outlook mail, calendar, contacts, tasks and files in the shared
-   folder, and nothing else. Changes, the web and browser, other commands and files, code, memory and schedules
-   are blocked while it answers, because such models follow instructions hidden in pages and mail far more
+   is for research only: it can search and read the web, and read files you put in `@apphub/hermes` in the
+   shared folder (PDF, Word and Excel included). Mail, calendar, the rest of the shared folder, the terminal,
+   browser, memory, past chats and every change are blocked while it answers, because such models follow
+   instructions hidden in pages and files far more often, and with the web open whatever it reads could leak.
    often. When a switch fails, your previous model runs again. With a fallback
    model that has an API key, it reads the VM's logs and says why, and when extra llama-server flags may help,
    `fix` shows them with Try it and Not now buttons. Nothing changes until you tap Try it. Each diagnosis is
