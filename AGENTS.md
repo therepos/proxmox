@@ -30,6 +30,10 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   a VM side detects where it runs and is offered in the menu of each side.
 - Docker compose files live in the private repo `therepos/docker` as `<name>-compose.yml`;
   deploy them with `apps/setup-portainer.sh` (variables use `# hint:` comments)
+- Images we build from a modified upstream app are named `<upstream>-mod` (repo, image `ghcr.io/therepos/<upstream>-mod`,
+  container), e.g. `metube-mod`. Each keeps a `VERSION` file (CI tags `:<version>` and `v<version>`), shows
+  `<upstream>-mod v<version> · <Upstream> <version>` in its UI, and ships a generic `<upstream>-compose.yml` and
+  `<upstream>.env`; the personalised compose of the same name lives in `therepos/docker`.
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
 - The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-4 with
