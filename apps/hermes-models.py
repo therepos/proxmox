@@ -48,6 +48,9 @@ APIS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openai"),
 }
+# A model with its refusals removed obeys instructions planted in pages, mail and files far more often, so it
+# gets no tools: the /llm plugin blocks every tool call while such a model answers (chat only).
+UNCENSORED = r"uncensored|abliterat|heretic|obliterat|unbound|dealign"
 MSG_OFF = "Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run setup-hermes.sh > Settings > Telegram switching."
 
 
@@ -356,6 +359,8 @@ def _detail(m):
     vision = {"gpu": "images on the GPU", "cpu": "images on the CPU", "off": "no images"}.get(m.get("vision") or "")
     if vision:
         parts.append(vision)
+    if re.search(UNCENSORED, str(m.get("model_alias") or ""), re.I):
+        parts.append("chat only (uncensored: tools are off)")
     return ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
 
 
@@ -701,18 +706,33 @@ Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); 
                             hermes-models add <repo> <file> --to <this chat>: downloads, tunes, switches
     /llm, or an unknown action -> the usage reply (nothing changes)
 The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
+
+Chat only for uncensored models: a model with its refusals removed obeys instructions planted in pages, mail
+and files far more often. While such a model answers a session, every tool call is blocked before it runs
+(pre_tool_call), so it cannot read mail or files, browse or run commands. The model is known from the
+session's last request (pre_api_request); for the local provider the GPU VM is asked which model it has loaded,
+since a session can keep an older model name after a switch.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
+import time
+import urllib.request
 
 logger = logging.getLogger(__name__)
 
 TOOL = __TOOL__
+UNCENSORED = re.compile(__UNCENSORED__, re.I)
+CHAT_ONLY = ("Tools are off: an uncensored model is chat only, so it cannot read mail or files, browse or run "
+             "commands. Answer from what you know. For tools the owner switches model with /llm use or /model.")
+ALLOWED_TOOLS = ("clarify", "todo")  # no outside content, nothing leaves the chat
+_SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request
+_LOADED = {"at": 0.0, "alias": ""}
 USAGE = __USAGE__
 TIMEOUT_S = 180  # add looks the repo up on Hugging Face from the VM
 _TRAIL = ".,!?;:~ \\t"
@@ -825,11 +845,79 @@ def _llm(raw_args: str = "", source=None, platform: str = "", **_kw):
     return f'Not sure what to do with "{rest}". Start with list, use, add, fix or status:\\n' + USAGE
 
 
+def _local():
+    """(base_url, default model, default provider) of Hermes' own settings; empty strings when unreadable."""
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config() or {}
+    except Exception:
+        return "", "", ""
+    prov = (cfg.get("providers") or {}).get("local") or {}
+    model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    return str(prov.get("base_url") or "").rstrip("/"), str(model.get("default") or ""), str(model.get("provider") or "")
+
+
+def _key():
+    if os.environ.get("LLAMA_API_KEY"):
+        return os.environ["LLAMA_API_KEY"]
+    try:
+        with open(os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", ".env"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("LLAMA_API_KEY="):
+                    return line.split("=", 1)[1].strip().strip("'").strip('"')
+    except OSError:
+        pass
+    return ""
+
+
+def _loaded(base):
+    """The model the GPU VM has loaded, asked at most every 20 s; the last answer while it does not reply."""
+    if base and time.time() - _LOADED["at"] > 20:
+        _LOADED["at"] = time.time()
+        try:
+            req = urllib.request.Request(base + "/models", headers={"Authorization": "Bearer " + _key()})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                data = json.loads(r.read() or b"{}").get("data") or []
+            _LOADED["alias"] = " ".join(str(m.get("id") or "") for m in data if isinstance(m, dict))
+        except Exception:
+            pass
+    return _LOADED["alias"]
+
+
+def _note_model(session_id="", model="", provider="", base_url="", **_kw):
+    if session_id:
+        if len(_SESSIONS) > 1000:
+            _SESSIONS.clear()
+        _SESSIONS[str(session_id)] = (str(model or ""), str(provider or ""), str(base_url or "").rstrip("/"))
+
+
+def _chat_only(session_id=""):
+    """True when the model answering this session is an uncensored one."""
+    base, default, default_provider = _local()
+    model, provider, url = _SESSIONS.get(str(session_id)) or (default, default_provider, "")
+    names = model
+    if provider == "local" or (base and url == base):
+        names += " " + _loaded(base)
+    return bool(UNCENSORED.search(names))
+
+
+def _guard(tool_name="", session_id="", **_kw):
+    if tool_name in ALLOWED_TOOLS or not _chat_only(session_id):
+        return None
+    return {"action": "block", "message": CHAT_ONLY}
+
+
 def register(ctx):
     global CTX
     CTX = ctx
     ctx.register_command("llm", _llm, description="Local model: list, use, add, fix, status",
                          args_hint="list | use <model> | add <repo> | fix | status")
+    # Older Hermes without these hooks keeps /llm; Status in setup-hermes shows whether the guard is on.
+    try:
+        ctx.register_hook("pre_api_request", _note_model)
+        ctx.register_hook("pre_tool_call", _guard)
+    except Exception:
+        logger.warning("/llm: chat-only guard for uncensored models is off (no plugin hooks)", exc_info=True)
 '''
 
 
@@ -892,7 +980,8 @@ def cmd_install(args):
     plugin = os.path.join(home, "plugins", "llm")
     _write(os.path.join(plugin, "plugin.yaml"), PLUGIN_YAML)
     _write(os.path.join(plugin, "__init__.py"),
-           PLUGIN_PY.replace("__TOOL__", repr(tool)).replace("__USAGE__", repr(_help_usage()), 1))
+           PLUGIN_PY.replace("__TOOL__", repr(tool)).replace("__UNCENSORED__", repr(UNCENSORED), 1)
+           .replace("__USAGE__", repr(_help_usage()), 1))
     _write(os.path.join(home, *SKILL_DIR, "SKILL.md"), SKILL_TEXT)
     hint = "To turn on /llm: hermes plugins enable llm, then restart the gateway."
     cli = _hermes_cli() if enable else None

@@ -191,7 +191,9 @@ Telegram
    Hugging Face name (`/llm add unsloth/gpt-oss-20b-GGUF`), shows the files that fit as buttons, then downloads,
    tunes and switches, with a message at each slow step. `status` shows how far a switch has got, or the running
    model with its GPU/RAM split (`11 of 40 MoE layers on the CPU, 29 on the GPU`), speed and context; the
-   message after a switch shows the same. When a switch fails, your previous model runs again. With a fallback
+   message after a switch shows the same. An uncensored model (its name says uncensored, abliterated or heretic)
+   is chat only: while it answers, Hermes blocks every tool, so it cannot read mail or files, browse or run
+   commands, because such models follow instructions hidden in pages and mail far more often. When a switch fails, your previous model runs again. With a fallback
    model that has an API key, it reads the VM's logs and says why, and when extra llama-server flags may help,
    `fix` shows them with Try it and Not now buttons. Nothing changes until you tap Try it. Each diagnosis is
    one call to the fallback model, so it uses API credit. Without one, Hermes says where to look
