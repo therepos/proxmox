@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Run by setup-webmin.sh, menu option "Custom Commands" (USB Attach and USB Detach buttons). Not run directly.
+# Name: Webmin USB
+# Purpose: Passes a USB drive from the Proxmox host to a VM, or gives it back
+# =============================================================================
+# Usage:
+#   webmin-usb.sh attach <usb-port> <vmid>    pass the drive to the VM (moves it from another VM)
+#   webmin-usb.sh detach <usb-port>           give the drive back to the host
+# =============================================================================
+SCRIPT_VERSION="2026.12.20.1"
+
+set -euo pipefail
+
+# >>> admonition
+if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
+  _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+else
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+fi
+ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
+info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+_RULE='================================================='
+# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
+# first title without " > " in a script not started from a menu
+_banner() {
+  local v=''
+  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
+  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+}
+# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
+banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# Status line: value red when missing/failed, yellow while starting, green when OK.
+row() {
+  local c=''
+  case "${2,,}" in
+    not|*"not "*|*not-*|*missing*|*fail*|*error*|*inactive*|*disconnected*) c="$_CE" ;;
+    *activating*|*reconnecting*|*starting*) c="$_CW" ;;
+    *installed*|*active*|*connected*|*"logged in"*|*running*|*enabled*|*mounted*|*loaded*) c="$_CK" ;;
+  esac
+  printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
+}
+# <<< admonition
+
+SYS_USB="${SYS_USB:-/sys/bus/usb/devices}"
+QM_CONF="${QM_CONF:-/etc/pve/qemu-server}"
+
+is_proxmox_host() { [[ -f /etc/pve/.version ]] || command -v pveversion &>/dev/null; }
+vm_name() { awk '/^\[/ { exit } /^name:/ { print $2; exit }' "$QM_CONF/$1.conf" 2>/dev/null || true; }
+# "<vmid> <usbN>" for every VM whose live config passes USB device $1 (VID:PID)
+vms_with() {
+    local conf
+    for conf in "$QM_CONF"/*.conf; do
+        [[ -f "$conf" ]] || continue
+        awk -v id="$1" -v vm="$(basename "$conf" .conf)" '/^\[/ { exit }
+            /^usb[0-9]+:/ { v=$0; sub(/^usb[0-9]+: */, "", v); split(v, o, ",")
+                            if (o[1] == "host=" id) { k=$1; sub(/:$/, "", k); print vm, k } }' "$conf"
+    done
+}
+# A running VM without USB hotplug only sees the change after a restart.
+no_hotplug() {
+    local h
+    [[ "$(qm status "$1" 2>/dev/null)" == *running* ]] || return 1
+    h=$(awk '/^\[/ { exit } /^hotplug:/ { print $2; exit }' "$QM_CONF/$1.conf" 2>/dev/null || true)
+    [[ -n "$h" && "$h" != 1 && "$h" != *usb* ]]
+}
+# Unmounts the drive's partitions on the host, so it can leave the host cleanly.
+host_release() {
+    local b m
+    for b in /sys/block/*; do
+        [[ "$(readlink -f "$b")" == *"/$DEV/"* ]] || continue
+        while read -r _ m; do
+            [[ -n "$m" ]] || continue
+            umount "$m" 2>/dev/null || fail "$NAME is in use on the host (a backup?). Try again later."
+        done < <(lsblk -nrpo NAME,MOUNTPOINT "/dev/${b##*/}" 2>/dev/null || true)
+    done
+}
+
+# --- Main --------------------------------------------------------------------
+is_proxmox_host || fail "USB Attach and USB Detach work on the Proxmox host only."
+ACTION="${1:-}"; DEV="${2:-}"
+[[ -n "$DEV" && "$DEV" != none ]] || fail "No USB drive plugged into the server."
+[[ "$DEV" =~ ^[0-9]+-[0-9.]+$ && -f "$SYS_USB/$DEV/idVendor" ]] \
+    || fail "That USB drive is no longer plugged in. Reload the page."
+ID="$(cat "$SYS_USB/$DEV/idVendor"):$(cat "$SYS_USB/$DEV/idProduct")"
+NAME=$(cat "$SYS_USB/$DEV/product" 2>/dev/null || true); NAME="${NAME:-USB drive}"
+mapfile -t IN < <(vms_with "$ID")
+
+case "$ACTION" in
+    attach)
+        VM="${3:-}"
+        [[ -n "$VM" && "$VM" != none ]] || fail "No VM on this host."
+        [[ "$VM" =~ ^[0-9]+$ && -f "$QM_CONF/$VM.conf" ]] || fail "VM $VM not found. Reload the page."
+        from=""
+        for r in "${IN[@]}"; do
+            if [[ "${r%% *}" == "$VM" ]]; then ok "$NAME is already in VM $VM $(vm_name "$VM")"; exit 0; fi
+        done
+        (( ${#IN[@]} )) || host_release
+        for r in "${IN[@]}"; do
+            qm set "${r%% *}" --delete "${r#* }" >/dev/null || fail "Could not take $NAME from VM ${r%% *}"
+            from="${r%% *}"
+        done
+        used=$(awk '/^\[/ { exit } /^usb[0-9]+:/ { sub(/:$/, "", $1); print $1 }' "$QM_CONF/$VM.conf")
+        for n in $(seq 0 13); do grep -qx "usb$n" <<<"$used" || break; done
+        qm set "$VM" --"usb$n" "host=$ID,usb3=1" >/dev/null || fail "Could not attach $NAME to VM $VM"
+        if [[ -n "$from" ]]; then ok "$NAME moved from VM $from to VM $VM $(vm_name "$VM")"
+        else ok "$NAME attached to VM $VM $(vm_name "$VM")"; fi
+        if no_hotplug "$VM"; then info "Restart VM $VM to see it: USB hotplug is off"; fi ;;
+    detach)
+        (( ${#IN[@]} )) || { info "$NAME is not in a VM; the host has it"; exit 0; }
+        for r in "${IN[@]}"; do
+            qm set "${r%% *}" --delete "${r#* }" >/dev/null || fail "Could not take $NAME from VM ${r%% *}"
+        done
+        ok "$NAME is back on the host (was in VM ${IN[0]%% *} $(vm_name "${IN[0]%% *}"))"
+        if no_hotplug "${IN[0]%% *}"; then info "Restart VM ${IN[0]%% *} to release it: USB hotplug is off"; fi ;;
+    *)  fail "Unknown action '$ACTION'." ;;
+esac

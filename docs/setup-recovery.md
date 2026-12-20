@@ -15,7 +15,6 @@ Run `setup-recovery.sh` as root on the machine that holds the data: the Proxmox 
 ```
 Recovery
 ├── Backup
-│   ├── Back up now
 │   ├── USB
 │   │   ├── Browse
 │   │   ├── Source
@@ -28,14 +27,15 @@ Recovery
 │   │   ├── Retention
 │   │   ├── Backup
 │   │   └── Remove destination
-│   └── OneDrive
-│       ├── Browse
-│       ├── Source
-│       ├── Schedule
-│       ├── Retention
-│       ├── Backup
-│       ├── Reconnect
-│       └── Remove destination
+│   ├── OneDrive
+│   │   ├── Browse
+│   │   ├── Source
+│   │   ├── Schedule
+│   │   ├── Retention
+│   │   ├── Backup
+│   │   ├── Reconnect
+│   │   └── Remove destination
+│   └── All
 ├── Restore
 │   ├── Restore latest
 │   ├── Restore historical
@@ -47,9 +47,6 @@ Recovery
 │   ├── GitHub repositories
 │   │   ├── Change token
 │   │   └── Turn off
-│   ├── USB drive for a VM
-│   │   ├── Pass USB drive to VM
-│   │   └── Remove USB drive from VM
 │   └── Shortcut
 ├── Guide
 └── Uninstall
@@ -60,7 +57,7 @@ Recovery
    Backup > USB or OneDrive connects it and asks for the
    backup password, or for the existing one when that drive or OneDrive already holds backups. Nothing is
    backed up or scheduled until you choose its Source and Schedule.
-2. **Back up now:** backs up to every destination. A USB drive that is not plugged in is skipped. Apps are
+2. **All:** backs up to every destination. A USB drive that is not plugged in is skipped. Apps are
    paused while their folder is copied, or stopped when one of them runs a database, then started again.
    Every 30 days a small sample of the backup is read back to prove it works; you get an email if it fails.
 3. **Restore:** asks which destination to restore from when both are connected (an unplugged USB drive is
@@ -103,10 +100,8 @@ Recovery
     messages.
 17. **GitHub repositories:** with a read-only GitHub token, each backup first copies every repository you
     own, so they are backed up like an app. Turn off stops the copying and keeps the copies.
-18. **USB drive for a VM:** on the Proxmox host only. Hands the USB drive to a VM that runs the backups
-    instead of the host. Then choose USB in this menu inside that VM.
-19. **Shortcut:** adds a `setup-recovery` command that runs the newest version from GitHub.
-20. **Uninstall:** stops all backups and removes their settings and history. The backups themselves and the
+18. **Shortcut:** adds a `setup-recovery` command that runs the newest version from GitHub.
+19. **Uninstall:** stops all backups and removes their settings and history. The backups themselves and the
     alert email settings are kept.
 
 ## App
