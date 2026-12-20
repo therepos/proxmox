@@ -326,6 +326,20 @@ hermes_uid() {
 
 hx() { local id="$1"; shift; pct exec "$id" -- docker exec -u "$(hermes_uid "$id")" hermes hermes "$@"; }
 
+# Restarts Hermes and returns once its Telegram gateway runs again (at most 90 seconds), not after a fixed wait.
+hermes_restart() {
+    local id="$1" i
+    pct exec "$id" -- docker restart hermes >/dev/null || { warn "Could not restart Hermes."; return 0; }
+    if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
+        sleep 5; return 0
+    fi
+    for (( i = 0; i < 45; i++ )); do
+        sleep 2
+        [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]] && return 0
+    done
+    warn "Hermes is slow to start; Status shows when it runs"
+}
+
 ensure_host_deps() {
     local missing=()
     command -v curl >/dev/null || missing+=(curl)
@@ -876,16 +890,27 @@ hmodels() {
         python /opt/data/bin/hermes-models "$@"
 }
 
-# Installs the latest hermes-help and hermes-models in Hermes, then the /llm plugin.
+# Installs the latest hermes-help and hermes-models in Hermes, then the /llm plugin. CHAT_CHANGED=1 when the
+# plugin changed or was just enabled, so Hermes needs a restart; the tools themselves load on each /llm.
+CHAT_CHANGED=0
 llm_chat_tools() {
-    local ctid="$EXISTING_CTID" t src
+    local ctid="$EXISTING_CTID" t src before after out
     for t in $CHAT_TOOLS; do
         src="$(wget -qLO- "${LLAMA_URL%/*}/${t}.py?$(date +%s)")" && [[ -n "$src" ]] || { warn "Could not download ${t}.py."; return 1; }
         printf '%s\n' "$src" | pct exec "$ctid" -- docker exec -i -u "$(hermes_uid "$ctid")" hermes \
             sh -c "mkdir -p /opt/data/bin && umask 022 && cat > /opt/data/bin/$t && chmod 755 /opt/data/bin/$t" \
             || { warn "Could not install $t in Hermes."; return 1; }
     done
-    hmodels install >/dev/null || { warn "Could not add the /llm command to Hermes."; return 1; }
+    before="$(chat_plugin_sum)"
+    out="$(hmodels install)" || { warn "Could not add the /llm command to Hermes."; return 1; }
+    after="$(chat_plugin_sum)"
+    CHAT_CHANGED=0
+    if [[ "$before" != "$after" || "$out" == *"enabled; restart"* ]]; then CHAT_CHANGED=1; fi
+}
+
+chat_plugin_sum() {
+    pct exec "$EXISTING_CTID" -- sh -c \
+        "cat ${CHAT_PLUGIN} ${CHAT_PLUGIN%/*}/__init__.py 2>/dev/null | md5sum" 2>/dev/null || true
 }
 
 # Telegram switching on: llama-remote in the VM, the /llm command in Hermes. Off asks first.
@@ -897,20 +922,21 @@ llm_chat() {
         info "Turning off Telegram switching; Hermes restarts..."
         llm_vm_cmd "$id" remote off >/dev/null || warn "Could not stop chat switching in VM ${id}."
         hmodels uninstall >/dev/null || warn "Could not remove the /llm command from Hermes."
-        pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
+        hermes_restart "$EXISTING_CTID"
         ok "Telegram switching off"
         return 0
     fi
-    info "Turning on Telegram switching; Hermes restarts (about a minute)..."
+    info "Turning on Telegram switching (under a minute)..."
     llm_vm_cmd "$id" remote on >/dev/null || { warn "Could not start chat switching in VM ${id}."; return 0; }
-    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 0; }
+    [[ -n "${LLM_DATA:-}" ]] || LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" \
+        || { warn "Could not read the local LLM settings from VM $id."; return 0; }
     ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"; port=$(( ${port:-8080} + 1 ))
     if ! pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port}/health" >/dev/null 2>&1; then
         warn "Hermes cannot reach VM ${id} on port ${port}; check the VM's firewall"
         return 0
     fi
     llm_chat_tools || return 0
-    pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
+    if (( CHAT_CHANGED )); then info "Restarting Hermes to load /llm..."; hermes_restart "$EXISTING_CTID"; fi
     ok "Telegram switching on: send /llm in a private chat with Hermes"
 }
 
@@ -1089,7 +1115,7 @@ llm_point_hermes() {
     fi
     local_fallback "$ctid" "$pid" "$prev"
 
-    pct exec "$ctid" -- docker restart hermes >/dev/null; sleep 15
+    hermes_restart "$ctid"
     smoke_test "$ctid" || return 1
     echo ""
     echo "  Done. Hermes works on your own GPU for free."
