@@ -442,6 +442,7 @@ DEF_STATUS_PORT=3403
 DEF_BATCH=50
 PAUSE_UNIT="llama.service"
 PW_FILE="/etc/immich/admin.pw"
+DB_LOCAL="/var/lib/immich/postgres"   # the database, when the data folder is on a shared drive
 LOG="/var/log/setup-immich.log"
 CONTAINERS=(immich immich-mod immich-ml immich-ml-gpu immich-redis immich-db)
 TOKEN=""; USER_ID=""
@@ -640,8 +641,23 @@ backup_restore() {
 }
 
 # Folders restic must skip (re-downloadable), and the empty stand-in for "no photo folder".
+# The database image refuses shared and Windows drives (they corrupt a database).
+db_dir() { local d; d=$(env_get DB_DATA); printf '%s' "${d:-${DATA_DIR}/postgres}"; }
+has_db() { local d; d=$(db_dir); [[ -d "$d" && -n "$(ls -A "$d" 2>/dev/null)" ]]; }
+db_place() {
+    local fs
+    [[ -z "$(env_get DB_DATA)" ]] || return 0
+    has_db && return 0
+    fs=$(findmnt -no FSTYPE -T "$DATA_DIR" 2>/dev/null || true)
+    case "$fs" in ext2|ext3|ext4|xfs|btrfs|zfs|f2fs) return 0 ;; esac
+    env_set DB_DATA "$DB_LOCAL"
+    info "Database goes on this VM's disk (the data folder is a shared drive)"
+    rmdir "${DATA_DIR}/postgres" 2>/dev/null || true
+}
+
 prepare_folders() {
     mkdir -p "${DATA_DIR}/model-cache" "$NO_PHOTOS" "${DATA_DIR}/mod"
+    db_place
     [[ -f "${DATA_DIR}/model-cache/CACHEDIR.TAG" ]] \
         || printf 'Signature: 8a477f597d28d172789f06886806bc55\n' >"${DATA_DIR}/model-cache/CACHEDIR.TAG"
 }
@@ -787,7 +803,7 @@ action_install() {
     [[ -z "$ph" ]] || check_photos "$ph" || fail "Choose another photo folder."
     precheck_install "$port" "$sport"
 
-    if [[ -d "${DATA_DIR}/postgres" ]]; then
+    if has_db; then
         [[ -n "$(env_get DB_PASSWORD)" ]] \
             || fail "The data folder has a database but no compose/.env file."
         info "Using Immich's data in ${DATA_DIR}"
@@ -807,7 +823,7 @@ action_install() {
         esac
     fi
 
-    if [[ ! -d "${DATA_DIR}/postgres" ]] && have_tty; then
+    if ! has_db && have_tty; then
         echo ""
         info "The first account is the owner. Enter skips: register in the browser."
         read -rp "  Your email: " email </dev/tty || email=""
@@ -953,12 +969,13 @@ action_guide() {
 }
 
 action_uninstall() {
-    local c
+    local c dbd
     installed || { info "Immich is not installed. Nothing to do."; return 0; }
     banner "Uninstall Immich"
     warn "This stops Immich and removes its containers."
     read -rp "  Uninstall Immich? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { info "Cancelled."; return 0; }
+    dbd=$(db_dir)
     dc --profile gpu down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
     cp -p "$ENV_FILE" "${ENV_FILE}.removed" 2>/dev/null || true
     rm -f "$COMPOSE_FILE" "$ENV_FILE"
@@ -969,6 +986,7 @@ action_uninstall() {
     read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
         rm -rf "${DATA_DIR:?}"
+        [[ "$dbd" == "$DB_LOCAL" ]] && rm -rf "$DB_LOCAL"
         rm -f "$PW_FILE"
         ok "Data deleted."
     else
