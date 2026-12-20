@@ -13,7 +13,7 @@ the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/
 5. **`switch <name>`:** switches to a tested model by name, or `switch <repo> <file>` to any model file, with
    no questions. If the switch fails, the previous model runs again. Any other model switched to before is
    remembered, so `presets` lists it and `switch` takes its name.
-6. **`remote on|off`:** lets Hermes list the models and switch them from chat (`/load llm`), through a small service
+6. **`remote on|off`:** lets Hermes list the models and switch them from chat (`/local`), through a small service
    on port 8081 that takes the same API key.
 7. **Hermes:** the Hermes installer on the Proxmox host runs these commands for you.
 8. **Other commands:** `status`, `test`, `update`, `thinking on|off`, `new-key`, `model`, `pause`, `resume` and

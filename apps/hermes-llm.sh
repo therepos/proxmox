@@ -7,7 +7,7 @@
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
 #   hermes-llm.sh state [fresh]  "<vm> <thinking> <chat>", "<vm> unreachable" or nothing (fresh: not cached)
 #   hermes-llm.sh toggle <name>  flips thinking
-#   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /load when Telegram is connected;
+#   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /local when Telegram is connected;
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
 #   hermes-llm.sh summary        "<running model>\t<models downloaded>", or nothing
@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.15"
+SCRIPT_VERSION="2026.12.20.16"
 
 set -euo pipefail
 
@@ -420,7 +420,7 @@ step() {
 # --- Config ------------------------------------------------------------------
 DATA_DIR="/opt/hermes"
 LLAMA_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh"
-# Uncensored rules and /load: hermes-models in Hermes, llama-remote in the VM (setup-llama.sh remote).
+# Uncensored rules and /local: hermes-models in Hermes, llama-remote in the VM (setup-llama.sh remote).
 CHAT_TOOLS="hermes-help hermes-models"  # hermes-help first: hermes-models builds its help with it
 CHAT_PLUGINS="${DATA_DIR}/data/plugins"
 # Host copy of the VM's llama settings; used only when the VM's guest agent does not answer.
@@ -1041,7 +1041,7 @@ llm_remove() {
     done
 }
 
-# Thinking of the VM's local model and whether /load reaches it, read live; never asks.
+# Thinking of the VM's local model and whether /local reaches it, read live; never asks.
 # Sets LLM_VM, L_THINK (on|off) and L_CHAT (on|off|down: on, but Hermes cannot reach the VM).
 # Returns 3 when there is no local model, 4 when its VM does not answer (LLM_VM set).
 llm_state() {
@@ -1123,10 +1123,10 @@ llm_thinking() {
     llm_effort "$EXISTING_CTID" "${base}/v1" "$key" "$(llm_val MODEL_ALIAS)" "$want"
 }
 
-# /load: on when the VM runs llama-remote and Hermes has the plugin.
+# /local: on when the VM runs llama-remote and Hermes has the plugin.
 llm_chat_state() {
     if vm_exec "$1" systemctl is-active -q llama-remote \
-        && pct exec "$EXISTING_CTID" -- test -f "${CHAT_PLUGINS}/load/plugin.yaml"; then echo on; else echo off; fi
+        && pct exec "$EXISTING_CTID" -- test -f "${CHAT_PLUGINS}/local/plugin.yaml"; then echo on; else echo off; fi
 }
 
 # Runs hermes-models in the Hermes container.
@@ -1135,7 +1135,7 @@ hmodels() {
         python /opt/data/bin/hermes-models "$@"
 }
 
-# Installs the latest hermes-help and hermes-models in Hermes, then the uncensored rules and, with Telegram, /load.
+# Installs the latest hermes-help and hermes-models in Hermes, then the uncensored rules and, with Telegram, /local.
 # Writes 1 to the file CHAT_FLAG names when a plugin changed, so Hermes needs a restart. Run as a step (a subshell).
 llm_chat_tools() {
     local ctid="$EXISTING_CTID" t src before
@@ -1178,7 +1178,7 @@ llm_tools_ready() {
 
 # hermes-llm.sh tools: run by Install, Update, Telegram > Connect and after a local model is installed or repaired.
 llm_tools() {
-    local flag rc=0 only=() what="Uncensored rules and /load" vm="" n=3
+    local flag rc=0 only=() what="Uncensored rules and /local" vm="" n=3
     if ! tg_connected; then only=(--guard-only); what="Uncensored rules"; fi
     if [[ -n "${LLM_VM:-}" && -n "${LLM_DATA:-}" ]]; then :  # the caller has read the VM already
     else busy "Checking the GPU VM..."; llm_state || rc=$?; busy_done; fi
@@ -1194,7 +1194,7 @@ llm_tools() {
         return 1
     fi
     if [[ "${1:-}" == later ]]; then  # the caller restarts Hermes, so the rules are not loaded yet
-        [[ -z "$vm" ]] || step "Connecting /load to VM ${vm}" llm_tools_ready "$vm" "" || true
+        [[ -z "$vm" ]] || step "Connecting /local to VM ${vm}" llm_tools_ready "$vm" "" || true
     else
         [[ ! -s "$flag" ]] || step "Restarting Hermes" hermes_restart_step "$EXISTING_CTID" || true
         [[ -n "$vm" ]] || what="Uncensored rules"
@@ -1204,8 +1204,8 @@ llm_tools() {
     (( ${#only[@]} == 0 )) || return 0
     case "$rc" in
         0) ;;
-        3) info "/load needs a model: Models > Local" ;;
-        *) warn "/load: VM ${LLM_VM} is not answering; start it, then Update" ;;
+        3) info "/local needs a model: Models > Local" ;;
+        *) warn "/local: VM ${LLM_VM} is not answering; start it, then Update" ;;
     esac
 }
 
