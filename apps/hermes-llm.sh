@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.19"
+SCRIPT_VERSION="2026.12.20.20"
 
 set -euo pipefail
 
@@ -1643,6 +1643,10 @@ provider_rows() {
 }
 
 # Main and fallback as "provider<TAB>model" each, into R_MAIN_P/M and R_FB_P/M.
+# Keys and roles for the Main and Fallback screens: read from the container once, and again after a choice
+# that may have changed them (CFG_FRESH=1), never on a plain redraw or Back.
+CFG_FRESH=1
+cfg_load() { (( CFG_FRESH )) || return 0; keys_load; roles_read; CFG_FRESH=0; }
 roles_read() {
     local fb
     IFS=$'\t' read -r R_MAIN_P R_MAIN_M _ <<<"$(cfg_model "$EXISTING_CTID")"
@@ -1707,7 +1711,7 @@ provider_screen() {
     PK_LIST=""; PK_RC=0
     while true; do
         banner "${Role} model > ${label}"
-        keys_load; roles_read; key="${KEYS[$var]:-}"
+        cfg_load; key="${KEYS[$var]:-}"
         if [[ "$role" == main ]]; then cp="$R_MAIN_P"; cm="$R_MAIN_M"; else cp="$R_FB_P"; cm="$R_FB_M"; fi
         m="${PICK[$role:$p]:-}"
         [[ -n "$m" || "$cp" != "$p" ]] || m="$cm"
@@ -1730,6 +1734,7 @@ provider_screen() {
         if [[ -n "$key" ]]; then opts+=("Model|${m}" "API key|ends ${key: -4}"); else opts+=("Model|${m}" "API key|none"); fi
         [[ -n "$key" && "$R_MAIN_P" != "$p" && "$R_FB_P" != "$p" ]] && opts+=("Remove key")
         menu "${opts[@]}" "Back"
+        [[ "$CHOICE" == Back ]] || CFG_FRESH=1
         case "$CHOICE" in
             Back) return 0 ;;
             "Set as main")
@@ -1782,7 +1787,7 @@ provider_screen() {
 local_main_screen() {
     while true; do
         banner "Main model > Local"
-        llm_summary; roles_read
+        llm_summary; cfg_load
         if [[ -n "$S_VM" ]]; then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
         else warn "GPU VM not answering"; fi
         menu "Set as main" "Back"
@@ -1790,7 +1795,7 @@ local_main_screen() {
             Back) return 0 ;;
             "Set as main")
                 if [[ "$R_MAIN_P" == local ]]; then info "The local model is already the main model"; continue; fi
-                LLM_MAIN=1 action_local_llm || true; menu_pause ;;
+                CFG_FRESH=1; LLM_MAIN=1 action_local_llm || true; menu_pause ;;
         esac
     done
 }
@@ -1802,9 +1807,9 @@ main_menu() {
         banner "Main model"
         if [[ -n "$LLM_CACHE" && -s "$LLM_CACHE" ]]; then llm_summary
         else busy "Checking the GPU VM..."; llm_summary; busy_done; fi
-        keys_load; roles_read
+        cfg_load
         if [[ "$R_MAIN_P" == local ]]; then
-            name="$(pct exec "$ctid" -- awk '/^[^[:space:]#]/ { t = $1 } t == "providers:" && /^  local:/ { l = 1; next }
+            name=""; [[ -n "$S_LABEL" ]] || name="$(pct exec "$ctid" -- awk '/^[^[:space:]#]/ { t = $1 } t == "providers:" && /^  local:/ { l = 1; next }
                 l && /^  [^[:space:]]/ { exit } l && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' \
                 "${DATA_DIR}/data/config.yaml" 2>/dev/null || true)"
             ok "Main: Local (${S_LABEL:-${name:-local model}})"
@@ -1828,7 +1833,7 @@ fallback_menu() {
     local ctid="$EXISTING_CTID" c e p label var where ROWS=()
     while true; do
         banner "Fallback model"
-        keys_load; roles_read
+        cfg_load
         if [[ -n "$R_FB_P" ]]; then ok "Fallback: ${R_FB_M} (${R_FB_P})"; else info "No fallback model. If the main model fails, the reply fails."; fi
         echo ""
         echo "  When the main model fails during a reply, Hermes retries it on the"

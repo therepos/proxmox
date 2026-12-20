@@ -251,7 +251,13 @@ def _own():
     return tok
 
 
+_ACCESS = {}  # name -> (token, time): one refresh per run, not one per API call (a token lasts an hour)
+
+
 def access_token(name):
+    hit = _ACCESS.get(name)
+    if hit and time.time() - hit[1] < 2400:
+        return hit[0]
     if name == OWN:
         tok = _own()
         c = {"client_id": tok.get("client_id") or client()["client_id"],
@@ -273,6 +279,7 @@ def access_token(name):
         raise
     if not r.get("access_token"):
         raise Transient("the sign-in service gave no access token")
+    _ACCESS[name] = (r["access_token"], time.time())
     return r["access_token"]
 
 
@@ -308,12 +315,17 @@ class Gmail:
             return dict(ex.map(one, ids))
 
     def label_id(self, name, create=False):
-        for lab in self.call("GET", "labels").get("labels", []):
+        labs = getattr(self, "_labels", None)  # listed once per run
+        if labs is None:
+            labs = self._labels = self.call("GET", "labels").get("labels", [])
+        for lab in labs:
             if lab["name"].lower() == name.lower():
                 return lab["id"]
         if not create:
             raise Fail(f"no label named {name}")
-        return self.call("POST", "labels", {"name": name})["id"]
+        new = self.call("POST", "labels", {"name": name})
+        labs.append({"name": name, "id": new["id"]})
+        return new["id"]
 
     def modify(self, ids, add=(), remove=(), done=None):
         """batchModify in chunks of 1000 (the API maximum); `done` (a one-item list) counts what got through."""

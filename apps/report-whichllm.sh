@@ -13,7 +13,7 @@
 #   report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
 #   report-whichllm.sh <other>          passed straight through to whichllm
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.20.4"
 
 set -euo pipefail
 
@@ -414,7 +414,9 @@ ensure_uv() {
 }
 
 # This script replaced report-llmfit.sh: drop its shortcut (its URL is gone) and its cached package.
+RETIRED=0  # once per run
 retire_llmfit() {
+    (( ! RETIRED )) || return 0; RETIRED=1
     [[ -f "$SHORTCUT_RC" ]] && grep -q '^report-llmfit() ' "$SHORTCUT_RC" && {
         sed -i '/^report-llmfit() /d' "$SHORTCUT_RC"
         info "Removed the old 'report-llmfit' shortcut."

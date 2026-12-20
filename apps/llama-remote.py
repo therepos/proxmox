@@ -65,10 +65,15 @@ def busy():
     return subprocess.run(["systemctl", "is-active", "-q", UNIT]).returncode == 0
 
 
+_SRC = [b"", 0.0]  # setup-llama.sh and when it was downloaded: one /local action makes several calls
+
+
 def llama(*args, timeout=60):
     """Runs the latest setup-llama.sh with args: (exit code, output)."""
-    with urllib.request.urlopen(f"{LLAMA_URL}?{int(time.time())}", timeout=30) as r:
-        src = r.read()
+    if not _SRC[0] or time.time() - _SRC[1] > 60:
+        with urllib.request.urlopen(f"{LLAMA_URL}?{int(time.time())}", timeout=30) as r:
+            _SRC[0], _SRC[1] = r.read(), time.time()
+    src = _SRC[0]
     p = subprocess.run(["bash", "-s", "--", *args], input=src, capture_output=True, timeout=timeout)
     return p.returncode, p.stdout
 
