@@ -320,15 +320,15 @@ to an app by the `/apps/<name>/` part of its bind source), the compose volume `-
 100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
 lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. setup-recovery is Hermes' only backup; Update removes the nightly
 GitHub job of older installs (`ghb_remove`). The data folder lives in the supporting
-script `hermes-data.sh` (Backups menu: Move data to host while the data is still on
-the LXC's disk, or Fix permissions once it is on the host, and Delete old copy while a `data.pre-host-*` copy exists).
-Move data to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
+script `hermes-data.sh` (Backups menu: Move to host while the data is still on
+the LXC's disk, or Permissions once it is on the host, and Delete old (with its size) while a `data.pre-host-*` copy exists).
+Move to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
 themselves), compares item count and bytes, keeps the old folder as `/opt/hermes/data.pre-host-<time>`, switches the
 compose volume, checks Hermes runs and can write, and on any failure puts everything back. Install with data in the folder
-(`config.yaml`) shows its size and last change and asks Keep data (settings, model and sign-ins kept; only the
+(`config.yaml`) asks Keep data (its size and last change beside it) (settings, model and sign-ins kept; only the
 dashboard is asked) or Start fresh (the folder moves to `/mnt/sec/apps/.hermes-old-<time>`; the dot keeps it out of
 setup-recovery; never deleted). Reinstall of a container whose data is still on its disk offers the move first; Uninstall
-takes the mount off before `pct destroy` and never deletes the folder. Fix permissions (also after Install and a move)
+takes the mount off before `pct destroy` and never deletes the folder. Permissions (also after Install and a move)
 chowns to Hermes, strips ACLs, sets `go-rwx`, keeps `#!` files in `bin/` executable, turns CRLF into LF in text scripts
 under `bin/` and `scripts/` (binaries untouched), and registers the owner rule `/etc/smb-share-autofix.d/hermes.rule`.
 
@@ -353,7 +353,7 @@ names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONN
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
 waits for the sign-in (device-code flow, so nothing has to reach the container).
 
-`setup-hermes.sh` > Google > Connect account: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
+`setup-hermes.sh` > Google > Connect: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
 (one account, Gmail and Calendar); any other short name (`mum`) signs that person in through `apps/hermes-google.py`,
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
@@ -399,17 +399,15 @@ holding `therepos/proxmox` in the front matter), and skills neither bundled with
 nor from its hub (`skills/.hub/lock.json`). Every plugin or skill the repo writes carries that mark. It never takes
 over Hermes' `/help`.
 
-`setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so the `protect main`
-ruleset (pull request with one approval on the default branch, repository admin bypasses) blocks Hermes but not the
-owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`, downloaded and rewritten on each
-GitHub action; it mints installation tokens for the `gh` wrapper and git, and never prints secrets. Connect app
-links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts the app manifest
-(GitHub only takes it from a form) and shows the returned code; the helper exchanges it inside the container, so the
-private key never touches the host. The app has no Administration permission, so Protect repos asks for a short-lived
-owner token on stdin, uses it once and never saves it. Private repos on the free plan cannot have rulesets: leave them
-out of the app.
+`setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its commits and pull
+requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`,
+downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh` wrapper and git, and never
+prints secrets. Connect links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts
+the app manifest (GitHub only takes it from a form) and shows the returned code; the helper exchanges it inside the
+container, so the private key never touches the host. The app has no Administration permission and the menu sets no
+branch rules; `protect main` rulesets added by older versions stay on their repos (`hermes-github repos` still shows them).
 
-`setup-hermes.sh` > Models > Local model runs `hermes-llm.sh` (with `HERMES_CTID`; exit 20 means Back, so setup-hermes
+`setup-hermes.sh` > Models > Local runs `hermes-llm.sh` (with `HERMES_CTID`; exit 20 means Back, so setup-hermes
 shows Models again), which holds all local-model code and repeats the few Hermes helpers it needs. It runs the latest
 `setup-llama.sh` inside the GPU VM through the QEMU guest agent
 (systemd unit `hermes-llama`), so `setup-llama.sh` updates on its own. Keep its interface or change both together:
@@ -419,7 +417,7 @@ settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALI
 Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
 GGUF is chosen later, once the GPU driver can check what fits.
-Once installed, Models > Local model offers Switch model and Repair (re-runs `install -y` in the VM, then updates Hermes). Switch model lists `setup-llama.sh presets`
+Once installed, Models > Local offers Switch model and Repair (re-runs `install -y` in the VM, then updates Hermes). Switch model lists `setup-llama.sh presets`
 (`Name|label|running|downloaded`) plus Other model, where `setup-llama.sh fits <repo>` (exit 2 no GGUF, 3 nothing fits)
 lists the files that fit; both run in the VM through the guest agent (`wget` of the latest script). The switch itself is
 `setup-llama.sh switch <preset>` or `switch <repo> <file>` (no questions; exit 1 when it rolled back), run in the
@@ -434,17 +432,17 @@ it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays 
 with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
-Models > Local model registers the server as the named provider `local` under `providers:`, with a `/model local`
+Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
 which would override it; Status and `report-pve.sh` read the base URL from `providers.<id>` when `model:` has none.
 The provider's display name is `MODEL_LABEL`, refreshed on every run.
 With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an Anthropic key is saved, else the cloud
-model that was main before, else another saved key. Models > Fallback model lists every provider with a saved key, plus
+model that was main before, else another saved key. Models > Fallback lists every provider with a saved key, plus
 OpenRouter (which can take a new key).
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
 `openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
 adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
-`hermes-llm.sh tools` (run by Install, Update, Connect bot and Local model; no switch in Settings) installs two plugins
+`hermes-llm.sh tools` (run by Install, Update, Telegram > Connect and Models > Local; no switch in Settings) installs two plugins
 through `hermes-models install`. `uncensored-guard` always: while a model named as uncensored answers (`UNCENSORED` in
 `hermes-models.py`, the same words as `UNCENSORED_RE` in `setup-llama.sh`, which keeps them in the server name), it blocks
 every tool but `web_search`, `web_extract` and file reads in `/mnt/shared/@apphub/hermes`; never tie it to Telegram or

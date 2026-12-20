@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # Run by setup-hermes.sh, menu option "GitHub". Not run directly.
-"""Hermes as a GitHub App: tokens, connect, protect, disconnect. Never prints secrets.
+"""Hermes as a GitHub App: tokens, connect, disconnect. Never prints secrets.
 
   hermes-github manifest <code>     finish app creation (GitHub manifest code), save id + key
   hermes-github status              one line: CONNECTED ... / NO_APP / NOT_INSTALLED ... / ERROR ...
   hermes-github check               app, permissions, installation, repos
   hermes-github repos               repos the app can reach: name private protected
-  hermes-github protect             admin token on stdin (used once, never saved): add 'protect main' rule
   hermes-github disconnect          uninstall the app from the account and delete local files
   hermes-github install-gh          download the gh CLI and put the app-token wrapper in front of it
   hermes-github setup-git           commit as <app>[bot] and push with app tokens
@@ -30,16 +29,6 @@ export GH_TOKEN
 exec %s "$@"
 """
 RULESET = "protect main"
-RULESET_BODY = {
-    "name": RULESET, "target": "branch", "enforcement": "active",
-    "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
-    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-    "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
-              {"type": "pull_request", "parameters": {
-                  "required_approving_review_count": 1, "dismiss_stale_reviews_on_push": False,
-                  "require_code_owner_review": False, "require_last_push_approval": False,
-                  "required_review_thread_resolution": False}}],
-}
 
 
 def _write_private(path, text):
@@ -186,88 +175,6 @@ def cmd_repos():
               f"{'protected' if protected(r['full_name'], tok) else 'unprotected'}")
 
 
-def cmd_protect():
-    admin = sys.stdin.readline().strip()
-    if not admin:
-        raise SystemExit("No admin token given.")
-    tok = token()
-    done = made = 0
-    problems = []
-    for r in repos():
-        name = r["full_name"]
-        if protected(name, tok):
-            done += 1
-            continue
-        try:
-            api("POST", f"/repos/{name}/rulesets", f"token {admin}", RULESET_BODY)
-            made += 1
-        except urllib.error.HTTPError as e:
-            msg = e.read().decode(errors="replace")
-            if "Upgrade to GitHub Pro" in msg:
-                problems.append(f"{r['name']}: private, the free plan cannot protect it. Remove it from the app.")
-            elif e.code in (401, 403, 404):
-                problems.append(f"{r['name']}: the token cannot change this repo's rules ({e.code}).")
-            else:
-                problems.append(f"{r['name']}: GitHub returned {e.code}.")
-    print(f"ADDED {made}")
-    print(f"ALREADY {done}")
-    for p in problems:
-        print(f"PROBLEM {p}")
-    return 1 if problems else 0
-
-
-def cmd_disconnect():
-    slug = ""
-    if CONF.exists() and KEY.exists():
-        slug = conf().get("app_slug", "")
-        try:
-            jwt = app_jwt()
-            iid = installation_id(jwt, refresh=True)
-            if iid:
-                api("DELETE", f"/app/installations/{iid}", f"Bearer {jwt}")
-        except (urllib.error.HTTPError, OSError, subprocess.CalledProcessError):
-            pass
-    for p in (KEY, CONF, CACHE):
-        if p.exists():
-            p.unlink()
-    print(slug)
-
-
-def cmd_install_gh():
-    BIN.mkdir(parents=True, exist_ok=True)
-    real = BIN / "gh-real"
-    if not real.exists():
-        arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine(), "amd64")
-        rel = api("GET", "/repos/cli/cli/releases/latest")
-        ver = rel["tag_name"].lstrip("v")
-        url = f"https://github.com/cli/cli/releases/download/v{ver}/gh_{ver}_linux_{arch}.tar.gz"
-        with urllib.request.urlopen(url, timeout=120) as r:
-            data = r.read()
-        with tarfile.open(fileobj=io.BytesIO(data)) as t:
-            member = next(m for m in t.getmembers() if m.name.endswith("/bin/gh"))
-            real.write_bytes(t.extractfile(member).read())
-        real.chmod(0o755)
-    wrapper = BIN / "gh"
-    wrapper.write_text(WRAPPER % (SELF, real))
-    wrapper.chmod(0o755)
-    print(subprocess.run([str(real), "--version"], capture_output=True, text=True).stdout.split("\n")[0])
-
-
-def _git(*args):
-    os.makedirs(os.path.expanduser("~"), exist_ok=True)
-    subprocess.run(["git", "config", "--global", *args], check=False)
-
-
-def cmd_setup_git():
-    slug = conf()["app_slug"]
-    uid = api("GET", f"/users/{slug}%5Bbot%5D")["id"]
-    _git("user.name", f"{slug}[bot]")
-    _git("user.email", f"{uid}+{slug}[bot]@users.noreply.github.com")
-    _git("--unset-all", "credential.https://github.com.helper")
-    _git("credential.https://github.com.helper", f"!{SELF}")
-    print(f"{slug}[bot]")
-
-
 def cmd_unset_git():
     for k in ("user.name", "user.email", "credential.https://github.com.helper"):
         _git("--unset-all", k)
@@ -287,8 +194,6 @@ if __name__ == "__main__":
             cmd_check()
         elif cmd == "repos":
             cmd_repos()
-        elif cmd == "protect":
-            sys.exit(cmd_protect())
         elif cmd == "disconnect":
             cmd_disconnect()
             cmd_unset_git()

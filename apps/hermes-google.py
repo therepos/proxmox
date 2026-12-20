@@ -247,7 +247,7 @@ def _own():
     scopes = tok.get("scopes") or tok.get("scope") or []
     scopes = scopes.split() if isinstance(scopes, str) else scopes
     if scopes and not any(x in scopes for x in GMAIL_SCOPES):
-        raise Fail("your Google sign-in has no permission to change Gmail; reconnect it (Google > Connect account)")
+        raise Fail("your Google sign-in has no permission to change Gmail; reconnect it (Google > Connect)")
     return tok
 
 
@@ -331,7 +331,7 @@ class Gmail:
 # --- sign-in -----------------------------------------------------------------
 def _not_own(a):
     if a.account == OWN:
-        raise Fail("your own Google sign-in is managed in setup-hermes.sh: Google > Connect account, then Enter")
+        raise Fail("your own Google sign-in is managed in setup-hermes.sh: Google > Connect, then Enter")
 
 
 def cmd_auth_url(a):
@@ -982,7 +982,7 @@ def _people(name, method, path, data=None):
         return _http(method, PEOPLE + path, data, {"Authorization": f"Bearer {access_token(name)}"})
     except Fail as e:
         if "HTTP 403" in str(e) and "scope" in str(e).lower():
-            raise Fail(f"{name} was connected without Contacts; Connect account again and answer y to contacts")
+            raise Fail(f"{name} was connected without Contacts; Google > Connect again and answer y to contacts")
         raise
 
 
@@ -1896,7 +1896,7 @@ class Calendar:
         scopes = scopes.split() if isinstance(scopes, str) else scopes
         if scopes and not any("/auth/calendar" in x for x in scopes):
             raise Fail("Your Google sign-in has no Calendar permission. On the Proxmox host run setup-hermes.sh: "
-                       "Google > Connect account, then Enter.")
+                       "Google > Connect, then Enter.")
         self.tok = access_token(OWN)
         self.cals = None
 
@@ -2158,7 +2158,7 @@ author: therepos/proxmox (hermes-google install-skill)
 Account `you` is the owner's own Gmail. Other names are people the owner connected:
 `python /opt/data/bin/hermes-google accounts` lists them with their address. A line marked "same mailbox as you"
 is the owner's own mailbox under another name, not another person. Someone not listed: tell the owner to run
-setup-hermes.sh > Google > Connect account; that person signs in themselves.
+setup-hermes.sh > Google > Connect; that person signs in themselves.
 Calendar: use the google-calendar skill. Contacts: use the google-contacts skill.
 
 ## Reading mail (no preview needed, nothing changes)
@@ -2243,7 +2243,7 @@ author: therepos/proxmox (hermes-google install-skill)
 
 - **primary** = the owner's daily account (synced to the phone, kept short).
 - **secondary** = everyone the owner has ever met, with notes. Not synced to the phone.
-- Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect account, answer y to contacts).
+- Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect, answer y to contacts).
 - Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
   list), **show** (one person's full details: address, phones, emails, birthday; notes on request).
   To retire someone the owner says "sync X", then "delete X from primary".
@@ -2332,7 +2332,7 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Every sign-in hangs off one Desktop OAuth client (`google_client_secret.json`). Hermes uses no API key.
   Disabling an API breaks only that feature. A new client secret: Hermes needs the new JSON, sign-ins stay valid.
   A deleted client or project: new JSON, then reconnect every account. `hermes-google app-check` shows
-  `APP_DEAD` for both; setup-hermes.sh > Google > Connect account then asks for the new JSON and runs `app-sync`.
+  `APP_DEAD` for both; setup-hermes.sh > Google > Connect then asks for the new JSON and runs `app-sync`.
 
 ## Changing the tool
 
@@ -2817,7 +2817,7 @@ def main(argv):
     except Fail as e:
         e = str(e)
         who = next((x for x in (getattr(a, "account", None), getattr(a, "source", None)) if isinstance(x, str)), "")
-        fix = "On the Proxmox host run setup-hermes.sh: Google > Connect account"
+        fix = "On the Proxmox host run setup-hermes.sh: Google > Connect"
         if e == "APP_DEAD":
             print(f"Hermes' Google app was deleted or its secret changed. {fix}, and give it the new JSON.")
         elif e == "NOT_CONNECTED":

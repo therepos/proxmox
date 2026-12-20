@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.2"
+SCRIPT_VERSION="2026.12.20.3"
 
 set -euo pipefail
 
@@ -585,7 +585,7 @@ data_move() {
             ok "Hermes data moved to ${HOST_DATA}; setup-recovery can back it up."
             [[ "${1:-}" == noask ]] && return 0
             info "Old copy kept in CT ${id}: ${old}"
-            echo "       Delete it once all is well: Backups > Delete old copy"
+            echo "       Delete it once all is well: Backups > Delete old"
             return 0
         fi
         sleep 5
@@ -633,8 +633,8 @@ detect() {
     if [[ -f "$HOST_DATA/config.yaml" ]]; then
         t="$(newest "$HOST_DATA")"; t="$(date -d "@${t:-0}" '+%Y-%m-%d %H:%M')"
         sz="$(du -sh "$HOST_DATA" 2>/dev/null | cut -f1)"
-        info "Hermes data found in ${HOST_DATA}: ${sz}B, last changed ${t}"
-        menu "Keep data" "Start fresh" "Back"
+        info "Hermes data found in ${HOST_DATA}"
+        menu "Keep data|${sz}B, changed ${t}" "Start fresh" "Back"
         case "$CHOICE" in
             "Keep data")   ok "Keeping its memory, skills, settings and sign-ins."; return 10 ;;
             "Start fresh") ;;
@@ -661,7 +661,7 @@ attach() {
 
 # --- Menu --------------------------------------------------------------------
 backups_menu() {
-    local id="$EXISTING_CTID" opts host
+    local id="$EXISTING_CTID" opts host old
     while true; do
         banner "Backups"
         host=0
@@ -669,14 +669,18 @@ backups_menu() {
         if (( host )); then ok "Data in ${HOST_DATA}, backed up by setup-recovery"
         else warn "Data on the container's disk, out of setup-recovery's reach"; fi
         opts=()
-        if (( host )); then opts+=("Fix permissions"); else opts+=("Move data to host"); fi
-        [[ -z "$(old_copies "$id")" ]] || opts+=("Delete old copy")
+        if (( host )); then opts+=("Permissions"); else opts+=("Move to host"); fi
+        old="$(old_copies "$id")"
+        if [[ -n "$old" ]]; then
+            # shellcheck disable=SC2086
+            opts+=("Delete old|$(pct exec "$id" -- du -sch $old 2>/dev/null | awk 'END {print $1}')B")
+        fi
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            "Move data to host") data_move || true ;;
-            "Fix permissions")   fix_perms "$(host_uid "$id")" || true ;;
-            "Delete old copy")   drop_old || true ;;
-            Back)                menu_leave ;;
+            "Move to host") data_move || true ;;
+            Permissions)    fix_perms "$(host_uid "$id")" || true ;;
+            "Delete old")   drop_old || true ;;
+            Back)           menu_leave ;;
         esac
     done
 }
