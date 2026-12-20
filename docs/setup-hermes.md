@@ -17,7 +17,9 @@ Hermes Agent
 │   │   │   ├── <each built-in model>
 │   │   │   └── Other model
 │   │   ├── Remove models
-│   │   └── Repair llama.cpp
+│   │   └── Server llama.cpp
+│   │       ├── Repair
+│   │       └── Update
 │   └── Fallback
 ├── Telegram
 │   └── Connect
@@ -59,8 +61,9 @@ Hermes Agent
    OpenRouter; choosing one lists its models, and Other model takes any model ID. Main shows Local while the local model is
    the main one; Local shows the running model and how many are downloaded. Local lists every downloaded model
    with its size: choosing one switches to it. Remove models deletes the ones turned on, with their vision file
-   and saved settings; the running model is not listed. Repair llama.cpp runs the server's installer again in
-   the GPU VM. Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
+   and saved settings; the running model is not listed. Server llama.cpp shows the build, port and speed:
+   Repair runs the server's installer again in the GPU VM, Update installs the newest llama.cpp release.
+   Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's reasoning effort (Qwen4 takes low and high,
    not medium), Local sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
    off, and turning one off asks first. Thinking shows only when a GPU VM runs a local model, and makes it

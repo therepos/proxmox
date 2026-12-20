@@ -14,7 +14,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.5"
+SCRIPT_VERSION="2026.12.20.6"
 
 set -euo pipefail
 
@@ -921,14 +921,14 @@ local_model_menu() {
         done <<<"$list"
         busy_done
         if vm_exec "$id" systemctl is-active -q llama; then ok "Running: ${label} on llama.cpp in VM ${id}"
-        else warn "Stopped: ${label} in VM ${id}. Repair llama.cpp starts it."; fi
+        else warn "Stopped: ${label} in VM ${id}. Server llama.cpp > Repair starts it."; fi
         opts+=("Download a model")
         (( spare )) && opts+=("Remove models")
-        menu "${opts[@]}" "Repair llama.cpp" "Back"
+        menu "${opts[@]}" "Server llama.cpp" "Back"
         case "$CHOICE" in
             "Download a model") llm_download "$id" || true ;;
             "Remove models")    llm_remove "$id" "$list" ;;
-            "Repair llama.cpp") llm_repair "$id" ;;
+            "Server llama.cpp") llm_server "$id" ;;
             Back)               menu_leave ;;  # setup-hermes.sh shows Models again
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
@@ -1163,6 +1163,28 @@ llm_tools() {
         3) info "/load needs a model: Models > Local" ;;
         *) warn "/load: VM ${LLM_VM} is not answering; start it, then Update" ;;
     esac
+}
+
+# Server llama.cpp: build, port and speed, with Repair and Update.
+llm_server() {
+    local id="$1" st
+    while true; do
+        banner "Models > Local > Server llama.cpp"
+        busy "Checking VM ${id}..."
+        # shellcheck disable=SC2016
+        st="$(vm_exec "$id" bash -c '. /etc/llama/env 2>/dev/null; t=$(readlink -f /opt/llama/current | sed -n "s|.*/releases/\([^/]*\).*|\1|p")
+            echo "${t:-unknown build} in VM $1, port ${PORT:-8080}${TOKENS_PER_SEC:+, ${TOKENS_PER_SEC} tokens/s}"' _ "$id" || true)"
+        busy_done
+        if vm_exec "$id" systemctl is-active -q llama; then ok "${st}"
+        else warn "Stopped: ${st}. Repair starts it."; fi
+        menu "Repair" "Update" "Back"
+        case "$CHOICE" in
+            Repair) llm_repair "$id" || true ;;
+            Update) info "Updating llama.cpp in VM ${id}; the model and settings stay"
+                    LLM_PRESET=""; llm_run "$id" update || true ;;
+            Back)   return 0 ;;
+        esac
+    done
 }
 
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
