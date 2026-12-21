@@ -8,7 +8,7 @@
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.14"
+SCRIPT_VERSION="2026.12.21.1"
 
 set -euo pipefail
 
@@ -404,14 +404,15 @@ GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("Report System" "Report GPU" "Report Network" "Report Storage" "Disk Cleanup" "Portainer Update"
-         "Hermes Update" "llama.cpp Pause" "llama.cpp Resume" "USB Attach" "USB Detach")
+BUTTONS=("Report System" "Report GPU" "Report Network" "Report Storage" "Disk Cleanup" "Update Portainer"
+         "Update Hermes" "Update ClaudeUbuntu" "llama.cpp Pause" "llama.cpp Resume" "USB Attach" "USB Detach")
 # 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
-BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790300001 1790200008 1790100001 1790100002
+BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790300001 1790200008 1790200009 1790100001 1790100002
             1790200005 1790200006)
 # Buttons no longer offered (the old Local LLM Status and Update); refresh_buttons deletes them.
 RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
+CLAUDE_UNIT="/etc/systemd/system/claude-rc.service"
 
 is_installed() { dpkg -s webmin &>/dev/null; }
 is_running() { systemctl is-active --quiet webmin 2>/dev/null; }
@@ -475,8 +476,9 @@ button_state() { if button_on "$1"; then printf on; else printf off; fi; }
 # An app's commands are offered only where that app is installed.
 button_fits() {
     case "$1" in
-        "Portainer Update") command -v docker &>/dev/null && docker inspect portainer &>/dev/null ;;
-        "Hermes Update")    is_pve_host && grep -qsx 'hostname: hermes' /etc/pve/lxc/*.conf ;;
+        "Update Portainer") command -v docker &>/dev/null && docker inspect portainer &>/dev/null ;;
+        "Update Hermes")    is_pve_host && grep -qsx 'hostname: hermes' /etc/pve/lxc/*.conf ;;
+        "Update ClaudeUbuntu") [[ -f "$CLAUDE_UNIT" ]] ;;
         "llama.cpp "*)      [[ -f "$LLAMA_UNIT" ]] ;;
         "USB "*)            is_pve_host ;;
         *)                  return 0 ;;
@@ -526,16 +528,21 @@ button_cmd() {
             note="$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
                 "$args" "\"Could not download webmin-disk.sh: check the internet connection.\"" "$url")"
             if [[ "$1" == "Disk Cleanup" ]]; then printf '%s' "$note"; else save_cmd storage "$note"; fi ;;
-        "Portainer Update")
+        "Update Portainer")
             url="${GITHUB_BASE}/setup-portainer.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "if docker inspect portainer >/dev/null 2>&1; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Portainer is not on this machine.'; fi" \
                 "\"Could not download setup-portainer.sh: check the internet connection.\"" "$url" ;;
-        "Hermes Update")
+        "Update Hermes")
             url="${GITHUB_BASE}/setup-hermes.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
-            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Hermes Update works on the Proxmox host only.'; fi" \
+            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Update Hermes works on the Proxmox host only.'; fi" \
                 "\"Could not download setup-hermes.sh: check the internet connection.\"" "$url" ;;
+        "Update ClaudeUbuntu")
+            url="${GITHUB_BASE}/setup-claudeubuntu.sh"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            printf "if [ -f %s ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Claude is not on this machine.'; fi" \
+                "$CLAUDE_UNIT" "\"Could not download setup-claudeubuntu.sh: check the internet connection.\"" "$url" ;;
         "USB Attach"|"USB Detach")
             url="${GITHUB_BASE}/webmin-usb.sh"; args=" detach \"\$1\""
             [[ "$1" == "USB Detach" ]] || args=" attach \"\$1\" \"\$2\""
