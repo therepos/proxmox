@@ -38,8 +38,8 @@ Never prints secrets.
   hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
   hermes-google contacts-show --account A [--account B] --query Q   full details (address, phones ...); --notes adds notes,
                     --field address|phone|email|birthday prints only that one detail per match
-  hermes-google contacts-birthdays --account A [--period week|month|quarter | --month Jan..Dec]
-                                                  birthdays in the next 7/30/90 days, or in one whole month
+  hermes-google contacts-birthdays --account A [--period week|month|quarter | --month Jan..Dec | --year YYYY]
+                                                  birthdays in the next 7/30/90 days, one month or one year
   hermes-google contacts-reply --text "<owner's answer>"              answer the last contacts question
   hermes-google calendar list   --account you [--when "<day>"] [--days N] [--calendar NAME|ID|all] [--query Q]
   hermes-google calendar add    --account you --title T --when "<start>" [--for 1h | --until "<end>"] [--all-day]
@@ -1815,6 +1815,14 @@ def _next_birthday(d, start):
     return None
 
 
+def _year_arg(v):
+    """--year: a year from 1900 to 2100, else one short argparse error (not a list of 200 choices)."""
+    import argparse
+    if not re.fullmatch(r"\d{4}", v) or not 1900 <= int(v) <= 2100:
+        raise argparse.ArgumentTypeError("a year from 1900 to 2100, like 2027")
+    return int(v)
+
+
 def _month_span(mmm, today):
     """First and last day of month mmm (Jan..Dec): this year's when it is this month or later, else next year's."""
     m = MONTHS.index(mmm[:3].title()) + 1
@@ -1827,7 +1835,9 @@ def cmd_contacts_birthdays(a):
     """Everyone in the account whose birthday falls in the next week, month or quarter, or in one month (read only)."""
     _time()
     today = _dt.datetime.now(_TIME["zone"][0]).date()
-    if a.month:
+    if a.year:
+        start, end = _dt.date(a.year, 1, 1), _dt.date(a.year, 12, 31)
+    elif a.month:
         start, end = _month_span(a.month, today)
     else:
         start, end = today, today + _dt.timedelta(days=PERIODS[a.period] - 1)
@@ -1840,12 +1850,17 @@ def cmd_contacts_birthdays(a):
             name = (p.get("names") or [{}])[0].get("displayName", "") or _name(p) or "(no name)"
             age = f" ({when.year - d['year']})" if d.get("year") else ""
             hits.append((when, name.lower(), f"  {when:%a} {when.day} {when:%b}  {name}{age}"))
-    span = (f"in {start:%b %Y}" if a.month else f"{start:%a} {start.day} {start:%b} – {end:%a} {end.day} {end:%b}")
+    span = (f"in {a.year}" if a.year else f"in {start:%b %Y}" if a.month
+            else f"{start:%a} {start.day} {start:%b} – {end:%a} {end.day} {end:%b}")
     if not hits:
         print(f"No birthdays {span} ({a.account}).")
         return
-    print(f"Birthdays {span} ({a.account}):" if a.month else f"Birthdays, {span} ({a.account}):")
-    for _, _, line in sorted(hits):
+    print(f"Birthdays {span} ({a.account}):" if a.year or a.month else f"Birthdays, {span} ({a.account}):")
+    month = None
+    for when, _, line in sorted(hits):
+        if a.year and when.month != month:  # a whole year reads easier with a heading per month
+            month = when.month
+            print(f"{when:%b}")
         print(line)
 
 
@@ -2328,7 +2343,7 @@ author: therepos/proxmox (hermes-google install-skill)
 - Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect, answer y to contacts).
 - Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
   list), **show** (one person's full details: address, phones, emails, birthday; notes on request),
-  **birthdays** (everyone in secondary with a birthday in the next week, month or quarter, or in one month).
+  **birthdays** (everyone in secondary with a birthday in the next week, month or quarter, one month or one year).
   To retire someone the owner says "sync X", then "delete X from primary".
 - The owner's shortcut is `/gcontacts <action> <name>` (`/gcontacts address ann tan`). The gcontacts plugin answers it
   before any model sees it, so you only get requests asked for in words.
@@ -2377,6 +2392,7 @@ You reply with exactly that line.
 | "birthdays this month / in the next 30 days" | `python /opt/data/bin/hermes-google contacts-birthdays --account secondary --period month` |
 | "birthdays this quarter / in the next 3 months" | `python /opt/data/bin/hermes-google contacts-birthdays --account secondary --period quarter` |
 | "birthdays in <month>" (e.g. March) | `python /opt/data/bin/hermes-google contacts-birthdays --account secondary --month <Mmm>` (e.g. `--month Mar`) |
+| "birthdays in <year>" (e.g. 2027) | `python /opt/data/bin/hermes-google contacts-birthdays --account secondary --year <yyyy>` |
 | "<name>'s notes" | `python /opt/data/bin/hermes-google contacts-show --account primary --account secondary --query "<name>" --notes` |
 | either of those, with "in primary" or "in secondary" | the same command with only that one `--account` |
 
@@ -2539,7 +2555,7 @@ PLUGIN_PY = r'''"""gcontacts: the /gcontacts command, answered by hermes-google 
 Written by `hermes-google install-skill` (apps/hermes-google.py in therepos/proxmox); local edits are overwritten.
 The reply is exactly what hermes-google printed, so nothing can be summarised, reworded or invented.
     /gcontacts address|phone|email <name>            -> contacts-show --field ...  (one detail per match)
-    /gcontacts birthday [week|month|quarter|jan..dec] -> contacts-birthdays (secondary; default week)
+    /gcontacts birthday [week|month|quarter|jan..dec|yyyy] -> contacts-birthdays (secondary; default week)
     /gcontacts show <name> / notes <name>            -> contacts-show [--notes]   (the full card / the notes)
     /gcontacts find <name>                           -> contacts-find             (short masked list)
     ... in primary | in secondary                   -> only that account (default: both)
@@ -2603,8 +2619,10 @@ def _route(rest: str):
                      None)
         if month:
             return ("run", ["contacts-birthdays", "--account", "secondary", "--month", month])
-        return ("reply", 'Birthdays for a period: "/gcontacts birthday week", "month", "quarter" or a month like '
-                         '"jan". One person\'s birthday: "/gcontacts show ann tan".')
+        if re.fullmatch(r"(19|20)\d\d|2100", period):
+            return ("run", ["contacts-birthdays", "--account", "secondary", "--year", period])
+        return ("reply", 'Birthdays for a period: "/gcontacts birthday week", "month", "quarter", a month like '
+                         '"jan" or a year like "2027". One person\'s birthday: "/gcontacts show ann tan".')
     if action in FIELDS + ("show", "notes", "find", "sync", "load", "delete") and not name:
         return ("reply", f'Say who, e.g. "/gcontacts {action} ann tan".')
     if action in FIELDS + ("show", "notes", "find"):
@@ -2693,7 +2711,7 @@ def _help_usage():
             loader.exec_module(mod)
             return mod.usage("gcontacts", "<action> <contact-name>",
                              ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete",
-                              "birthday week|month|quarter|jan..dec"])
+                              "birthday week|month|quarter|jan..dec|yyyy"])
     raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.")
 
 
@@ -2860,6 +2878,8 @@ def main(argv):
                    help="week, month or quarter: the next 7, 30 or 90 days from today")
     g.add_argument("--month", type=lambda v: v[:3].title(), choices=MONTHS,
                    help="Jan..Dec: that whole month (this year's, or next year's once it has passed)")
+    g.add_argument("--year", type=_year_arg, metavar="YYYY",
+                   help="that whole calendar year, with the age each person turns in it")
     s = sub.add_parser("organize")
     s.add_argument("--account", required=True)
     s.add_argument("--max", type=int, default=300)

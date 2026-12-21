@@ -203,6 +203,7 @@ Telegram
     ├── birthday month
     ├── birthday quarter
     ├── birthday <month>
+    ├── birthday <year>
     ├── show <name>
     ├── notes <name>
     ├── find <name>
@@ -241,7 +242,8 @@ Telegram
    included), `notes` their notes, `find` everyone matching in short.
 9. **`birthday`:** everyone in secondary with a birthday in the next 7 (`week`), 30 (`month`) or 90 (`quarter`)
    days, with the age they turn when the year is saved. Plain `birthday` is the week. A month (`jan`, `march`)
-   lists that whole month: this year's, or next year's once it has passed.
+   lists that whole month: this year's, or next year's once it has passed. A year (`2027`) lists all of it by
+   month, with the age each person turns that year.
 10. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
 11. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
