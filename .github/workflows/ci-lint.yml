@@ -26,9 +26,9 @@ jobs:
     # bot pushes are skipped, except the re-run this job dispatches after a fix
     if: github.actor != 'github-actions[bot]' || github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
-          # on a PR, check out the branch itself so fixes can be pushed to it
+          # check out the branch itself (PR branch or main) so fixes can be pushed to it
           ref: ${{ github.head_ref || github.ref_name }}
           fetch-depth: 0
 
@@ -56,28 +56,39 @@ jobs:
           echo "args=$args" >> "$GITHUB_OUTPUT"
           echo "Lint scope: ${args:-every script}"
 
-      # Fixes are only applied to PR branches (never pushed to main); elsewhere this
-      # job only reports.
+      # Safe fixes are committed to the branch that was pushed: a PR branch of this
+      # repo, or main after a direct edit or a merge. Other runs only report.
       - name: Fix what can be fixed safely
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: bash scripts/lint.sh --fix ${{ steps.scope.outputs.args }} || true
-
-      - name: Commit fixes
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: |
-          if [ -n "$(git status --porcelain)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "lint: auto-fix bootstrap lines and shared blocks"
-            git pull --rebase
-            git push
-            # a push made with GITHUB_TOKEN starts no workflow, so the fixed commit
-            # would have no lint result; start one so required checks can pass
-            gh workflow run ci-lint.yml --ref "$BRANCH"
-          fi
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.head_ref }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          ARGS: ${{ steps.scope.outputs.args }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pushed=0
+          for try in 1 2 3; do
+            # shellcheck disable=SC2086
+            bash scripts/lint.sh --fix $ARGS || true
+            [ -n "$(git status --porcelain)" ] || break
+            git commit -qam "lint: auto-fix bootstrap lines and shared blocks"
+            if git push origin "HEAD:$BRANCH"; then pushed=1; break; fi
+            # the branch moved meanwhile: redo the fix on its newest commit
+            git fetch origin "$BRANCH"
+            git reset --hard "origin/$BRANCH"
+          done
+          if [ -n "$(git status --porcelain)" ] || { [ "$pushed" = 0 ] && [ -n "$(git log "origin/$BRANCH..HEAD" --oneline)" ]; }; then
+            echo "::error::could not push the lint fixes to $BRANCH"; exit 1
+          fi
+          if [ "$pushed" = 1 ]; then
+            # a push made with GITHUB_TOKEN starts no workflow, so the fixed commit would
+            # have no lint result and the script page would keep the old version
+            gh workflow run ci-lint.yml --ref "$BRANCH"
+            if [ "$GITHUB_EVENT_NAME" = push ]; then gh workflow run ci-docs.yml --ref "$BRANCH"; fi
+          fi
 
       - name: Lint
         run: bash scripts/lint.sh ${{ steps.scope.outputs.args }}

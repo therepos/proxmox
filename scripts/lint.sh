@@ -35,7 +35,7 @@ if [[ -n "$BASE" ]]; then
                              git ls-files --others --exclude-standard; } 2>/dev/null | sort -u)
     full=0
     for t in "${FULL_CHECK_TRIGGERS[@]}"; do
-        printf '%s\n' "${CHANGED[@]}" | grep -qx "$t" && { full=1; echo "[INFO] $t changed: checking every script"; }
+        grep -qx "$t" <<<"$(printf '%s\n' "${CHANGED[@]}")" && { full=1; echo "[INFO] $t changed: checking every script"; }
     done
     if (( ! full )); then
         APPS=(); HELPERS=(); PY=()
@@ -89,7 +89,9 @@ ver_stale() {
     [[ "$cur" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]] || return 0
     [[ -n "$VBASE" ]] && git cat-file -e "$VBASE:$f" 2>/dev/null || return 1
     local base; base="$(git show "$VBASE:$f"; echo x)"; base="${base%x}"
-    if cmp -s <(printf '%s' "$base" | grep -v '^SCRIPT_VERSION=') <(grep -v '^SCRIPT_VERSION=' "$f"); then
+    # cmp stops at the first difference; 2>/dev/null hides the writers' "Broken pipe"
+    if cmp -s <(printf '%s' "$base" 2>/dev/null | grep -v '^SCRIPT_VERSION=' 2>/dev/null) \
+              <(grep -v '^SCRIPT_VERSION=' "$f" 2>/dev/null); then
         [[ "$f" == apps/setup-* ]] && supp_changed "$f" || return 1
     fi
     old="$(printf '%s' "$base" | ver_of)"
