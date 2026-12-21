@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.6"
+SCRIPT_VERSION="2026.12.21.1"
 
 set -euo pipefail
 
@@ -479,7 +479,7 @@ google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavail
 }
 
 # Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
-# hermes-time (plain phrase -> exact times), hermes-tasks (Google Tasks, the /gtasks command) and hermes-help (the
+# hermes-time (plain phrase -> exact times), hermes-tasks (Google Tasks, the /gt command) and hermes-help (the
 # one help layout both commands build theirs with) come with it.
 GO_HELPER="/opt/data/bin/hermes-google"
 GO_HELPER_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-google.py"
@@ -490,7 +490,7 @@ hgo() {  # hgo <ctid> <hermes-google args...>
 }
 google_others() { hgo "$1" accounts 2>/dev/null | awk '{print $1}' || true; }  # first word = name
 
-# Installs the latest Google tools, their skills and the /gtasks, /gcontacts and /menu commands.
+# Installs the latest Google tools, their skills and the /gt, /gc and /menu commands.
 google_helper_ready() {
     local id="$1" src t
     local -a py=(pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python)
@@ -501,7 +501,7 @@ google_helper_ready() {
             || fail "Could not install $t in Hermes."
     done
     hgo "$id" install-skill >/dev/null || fail "Could not add the Google skills to Hermes."
-    "${py[@]}" /opt/data/bin/hermes-tasks install >/dev/null || fail "Could not add the /gtasks command to Hermes."
+    "${py[@]}" /opt/data/bin/hermes-tasks install >/dev/null || fail "Could not add the /gt command to Hermes."
     "${py[@]}" /opt/data/bin/hermes-help install >/dev/null || fail "Could not add the /menu command to Hermes."
 }
 
@@ -1080,12 +1080,12 @@ google_remove_own() {
 }
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
-GO_CMDS="gcontacts gtasks menu"
+GO_CMDS="gc gt menu"
 GO_FRESH=0    # 1 once the Google tools were installed in this run
 GO_RESTART="/run/hermes-google-restart"  # there while Hermes still has to load changed commands or skills
 GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"
 
-# One line per installed item with a checksum of its files: "cmd /gcontacts <sum>", "skill google-calendar <sum>".
+# One line per installed item with a checksum of its files: "cmd /gc <sum>", "skill google-calendar <sum>".
 google_installed() {  # google_installed <ctid>
     pct exec "$1" -- sh -c "d=${DATA_DIR}/data
         for c in $GO_CMDS; do [ -f \$d/plugins/\$c/__init__.py ] \

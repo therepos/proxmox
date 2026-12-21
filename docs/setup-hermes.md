@@ -62,7 +62,7 @@ Hermes Agent
 
 1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. It also refreshes
    the rules for uncensored models and `/local`, and updates
-   the Google tools, the `/gcontacts`, `/gtasks` and `/menu` commands and the Google skills, and restarts Hermes when they
+   the Google tools, the `/gc`, `/gt` and `/menu` commands and the Google skills, and restarts Hermes when they
    changed; Google > Update tools does the same on its own. Opening GitHub in the menu refreshes the
    hermes-github tool. Update also removes the old nightly GitHub backup that earlier versions set up.
    Google > Remove account also lists your own sign-in, last; removing it asks you to type yes.
@@ -156,16 +156,16 @@ proxmox
 7. **`cron`:** the jobs Hermes runs on a schedule, and when each one runs.
 8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
    menu run them.
-9. **`plugins`:** extra features added to Hermes, such as the `/gtasks`, `/gcontacts` and `/menu` commands.
+9. **`plugins`:** extra features added to Hermes, such as the `/gt`, `/gc` and `/menu` commands.
 10. **`bin`:** command-line tools Hermes can run, including the six below.
 11. **`hermes-google`:** reads and sorts Gmail by rules you approved, manages your Google Calendar with a
     preview before every change, connects Gmail and Contacts for extra accounts such as a family member's,
-    answers `/gcontacts`, and adds the skills that tell Hermes how to use it.
+    answers `/gc`, and adds the skills that tell Hermes how to use it.
 12. **`hermes-time`:** turns plain words such as "Fri 3pm for 90 minutes" into exact times in your time zone
     (Hermes' `timezone` setting, else the server's), so calendar entries land on the right day and hour.
-13. **`hermes-tasks`:** your Google Tasks, through `/gtasks` (see Commands below); a pasted shopping list gets
+13. **`hermes-tasks`:** your Google Tasks, through `/gt` (see Commands below); a pasted shopping list gets
     a preview first.
-14. **`hermes-help`:** builds the help that `/gtasks` and `/gcontacts` show when sent on their own, so every
+14. **`hermes-help`:** builds the help that `/gt` and `/gc` show when sent on their own, so every
     command lists its actions in the same layout, and adds `/menu`.
 15. **`hermes-models`:** answers `/local`: lists the downloaded local models, asks the GPU VM to load or add
     one, and once that ends points Hermes at the new model, with a reasoning effort it takes. Its `local-model`
@@ -191,11 +191,11 @@ Telegram
 │   ├── status
 │   ├── add <repo>
 │   └── fix
-├── /gtasks
+├── /gt
 │   ├── add <item>
 │   ├── list
 │   └── done <item>
-└── /gcontacts
+└── /gc
     ├── address <name>
     ├── phone <name>
     ├── email <name>
@@ -214,9 +214,9 @@ Telegram
     └── ok
 ```
 
-1. **Commands:** typed in a private chat with Hermes, e.g. `/gtasks add milk` or `/gcontacts address ann tan`. They
+1. **Commands:** typed in a private chat with Hermes, e.g. `/gt add milk` or `/gc address ann tan`. They
    run the tool directly with no AI model in between, so the answer is always the tool's own. Send the command
-   on its own (`/gtasks`, `/gcontacts`) to see how to use it.
+   on its own (`/gt`, `/gc`) to see how to use it.
 2. **`/menu`:** lists the commands and skills this setup adds, then the skills Hermes made for itself. Hermes'
    own commands and skills are in `/help`.
 3. **`/local`:** changes the model loaded on your own GPU, which holds one at a time. Connecting Telegram adds
@@ -237,16 +237,16 @@ Telegram
    memory, past chats and every change are blocked while it answers, because such models follow instructions
    hidden in pages and files far more often, and with the web open whatever it reads could leak. The rule knows
    the model by its name (uncensored, abliterated, heretic and similar), so one with a plain name is not caught.
-7. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
+7. **`/gt`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
 8. **`address`, `phone`, `email`:** only that detail. `show` is everything saved about the person (birthday
    included), `notes` their notes, `find` everyone matching in short.
 9. **`birthday`:** everyone in secondary with a birthday in the next 7 (`week`), 30 (`month`) or 90 (`quarter`)
    days, with the age they turn when the year is saved. Plain `birthday` is the week. A month (`jan`, `march`)
    lists that whole month: this year's, or next year's once it has passed. A year (`2027`) lists all of it by
    month, with the age each person turns that year.
-10. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
+10. **Accounts:** `/gc` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
 11. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
    `from primary` or `from secondary`.
 12. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
-   `/gcontacts ok`, `/gcontacts no`, or the number of the person you mean (`/gcontacts 2`).
+   `/gc ok`, `/gc no`, or the number of the person you mean (`/gc 2`).

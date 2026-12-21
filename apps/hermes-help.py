@@ -4,7 +4,7 @@
 # Purpose: The one help layout every Hermes chat command shows, and the /menu command that lists ours.
 # =============================================================================
 # Usage:
-#   usage("gtasks", "<action> <item>", ["add", "list", "done"])   help text: header, Usage, List, Reference
+#   usage("gt", "<action> <item>", ["add", "list", "done"])   help text: header, Usage, List, Reference
 #   hermes-help install [--home DIR] [--no-enable]                write the /menu plugin and enable it
 # =============================================================================
 
