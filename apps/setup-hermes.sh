@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.19"
+SCRIPT_VERSION="2026.12.21.1"
 
 set -euo pipefail
 
