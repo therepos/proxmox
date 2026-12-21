@@ -84,10 +84,6 @@ Hermes Agent
      one chosen, or all of them, with its vision file and saved settings; the running model cannot be removed.
      Server llama.cpp shows the build, port and speed: Running stops or starts the server, Repair runs the
      server's installer again in the GPU VM, Update installs the newest llama.cpp release.
-   - Pictures: when the local model reads them on the GPU, they go straight to it. When it reads them on the
-     CPU (the GPU is full) or cannot read them, the fallback model reads each picture and the local model gets
-     its description, so photos are sent to that provider. With no fallback model, the local model reads them
-     on the CPU, which takes minutes.
    - Repair and switching keep the local model's Thinking setting. When the local model refuses Hermes's
      reasoning effort (Qwen4 takes low and high, not medium), Local sets one it takes for that model only.
 3. **Settings:** every on/off switch in one list, each showing whether it is on; choosing one turns it on or
@@ -98,8 +94,8 @@ Hermes Agent
    and login.
 4. **Status:** one line per check, then a count and `To fix:` steps for real problems. Each switch that is on
    gets a check that it works (Hermes can write the shared folder, the dashboard answers), and so do the
-   uncensored rules, `/local` and where pictures go. A switch left off is an `[INFO]` line under `Notes:`, not a warning. Thinking, where pictures
-   go, the dashboard when off, and the browser sandbox share one `[INFO]` line.
+   uncensored rules and `/local`. A switch left off is an `[INFO]` line under `Notes:`, not a warning. Thinking, the dashboard
+   when off, and the browser sandbox share one `[INFO]` line.
 5. **Browser:** gives Hermes its own web browser in a separate VM, which cannot reach the rest of your home
    network.
 6. **Backups:** Hermes keeps all its data in `/mnt/sec/apps/hermes` on the host, so a backup of the host's

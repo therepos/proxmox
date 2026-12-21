@@ -10,14 +10,13 @@
 #   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /local when Telegram is connected;
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
-#   hermes-llm.sh images         "ok" or "stale", then where pictures go in short (changes nothing)
 #   hermes-llm.sh summary        "<running model>\t<models downloaded>", or nothing
 #   hermes-llm.sh main           Models > Main: the local model or a cloud provider
 #   hermes-llm.sh fallback       Fallback model menu (provider, key, model)
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.21.1"
+SCRIPT_VERSION="2026.12.21.2"
 
 set -euo pipefail
 
@@ -1180,12 +1179,6 @@ hmodels() {
         python /opt/data/bin/hermes-models "$@"
 }
 
-# Routes pictures by where the local model reads them ($1: gpu, cpu, off or empty for the last known);
-# prints where they go. Fails when hermes-models is missing or older.
-images_route() {
-    hmodels images ${1:+"$1"} 2>/dev/null
-}
-
 # Installs the latest hermes-help and hermes-models in Hermes, then the uncensored rules and, with Telegram, /local.
 # Writes 1 to the file CHAT_FLAG names when a plugin changed, so Hermes needs a restart. Run as a step (a subshell).
 llm_chat_tools() {
@@ -1252,8 +1245,6 @@ llm_tools() {
         step "${what} ready" llm_tools_ready "$vm" 1 || true
     fi
     rm -f "$flag"
-    # Install, Update and Telegram route pictures for older installs too; llm_point_hermes does it itself.
-    [[ -n "${LLM_POINTING:-}" ]] || images_route "$( (( rc == 0 )) && llm_val VISION)" >/dev/null || true
     (( ${#only[@]} == 0 )) || return 0
     case "$rc" in
         0) ;;
@@ -1484,6 +1475,14 @@ llm_point_hermes() {
     if (( asmain )); then say ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
     else say ok "Local model: ${pname} (/model ${pid}). Main stays $(provider_name "$oldp")."; fi
     llm_effort "$ctid" "$base" "$key" "$model" "$(llm_val THINKING)"
+    # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
+    (( asmain )) && case "$(llm_val VISION)" in
+        gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
+                     && say ok "Images go straight to the local model." \
+                     || warn "Could not turn on image reading in Hermes." ;;
+        off)     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
+                 say info "This model reads text only; Hermes handles images the usual way" ;;
+    esac
 
     # Claude stays one command away.
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
@@ -1507,18 +1506,7 @@ llm_point_hermes() {
     fi
     (( asmain )) && local_fallback "$ctid" "$pid" "$prev"
 
-    LLM_POINTING=1 llm_tools later || true
-    # After the fallback is known and hermes-models is current: pictures go where they are read fastest.
-    local where
-    if where="$(images_route "$(llm_val VISION)")"; then
-        [[ -z "$where" ]] || say ok "${where%.}"
-    elif (( asmain )); then  # hermes-models missing or older: the local model takes images itself
-        case "$(llm_val VISION)" in
-            gpu|cpu) hx "$ctid" config set agent.image_input_mode native >/dev/null 2>&1 \
-                         || warn "Could not turn on image reading in Hermes." ;;
-            off)     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true ;;
-        esac
-    fi
+    llm_tools later || true
     [[ "${LLM_QUIET:-}" != 1 ]] || busy "Restarting Hermes..."
     hermes_restart "$ctid"; busy_done
     smoke_test "$ctid" || return 1
@@ -1697,20 +1685,12 @@ key_enter() {
     return 0
 }
 
-# After a fallback change: routes pictures again and, while the local model is main, says where they go.
-images_say() {
-    local where
-    where="$(images_route)" || return 0
-    [[ "$R_MAIN_P" != local || -z "$where" ]] || info "${where%.}"
-}
-
 # Makes model $3 of provider $2 the main ($1 = main) or fallback model.
 role_apply() {
     local ctid="$EXISTING_CTID" role="$1" p="$2" m="$3" label="$4"
     pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
     if [[ "$role" == fallback ]]; then
         fallback_apply "$ctid" "$p" "$m"
-        images_say
         info "Restarting Hermes..."
         hermes_restart "$ctid"
         ok "Fallback: ${m} via ${label} when the main model fails"
@@ -1722,7 +1702,6 @@ role_apply() {
     # The local model's context size, address and image setting do not suit a cloud model.
     cfg_model_unset "$ctid" context_length base_url key_env
     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
-    images_route >/dev/null || true  # a cloud model reads pictures itself
     info "Restarting Hermes..."
     hermes_restart "$ctid"
     smoke_test "$ctid" || true
@@ -1772,7 +1751,6 @@ provider_screen() {
                     read -rp "  Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
                     [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; continue; }
                     backup_model_clear "$EXISTING_CTID" || fail "Could not edit config.yaml."
-                    images_say
                     hermes_restart "$EXISTING_CTID"
                     ok "Fallback off. The ${label} key stays saved"
                     continue
@@ -1891,7 +1869,6 @@ case "${1:-}" in
     toggle) ensure_host_deps; llm_toggle "${2:-}" ;;
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
-    images) hmodels images --check 2>/dev/null | tail -n 2 || true ;;
     summary) ensure_host_deps; llm_summary; [[ -z "$S_VM" ]] || printf '%s\t%s\n' "$S_LABEL" "$S_N" ;;
     main)   ensure_host_deps; main_menu ;;
     fallback) ensure_host_deps; fallback_menu ;;

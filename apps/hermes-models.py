@@ -11,8 +11,6 @@
 #   hermes-models fits <repo>                        GGUF files of a Hugging Face repo that fit the VM, as JSON
 #   hermes-models add <repo> [file|number] [--to T]  add a new model (download, tune, switch); no file: the list
 #   hermes-models point                              point Hermes at the model the VM runs (name, effort, images)
-#   hermes-models images [gpu|cpu|off]               route pictures by where the local model reads them
-#   hermes-models images --check                     ok or stale, then where pictures go in short; changes nothing
 #   hermes-models fix [yes|no] [--to TARGET]         the fix waiting for a yes; yes tries it, no drops it
 #   hermes-models install [--home DIR] [--no-enable] [--guard-only]
 #                                                    write and enable the uncensored-guard plugin, then the /local
@@ -39,9 +37,6 @@ WATCH_LIMIT_S = 3 * 60 * 60  # a new model: download, llama.cpp update and tunin
 FIX = "on the Proxmox host run setup-hermes.sh > Models > Local"
 STATE = os.path.join(HOME, "state")
 FIX_FILE = os.path.join(STATE, "llm_fix.json")
-IMAGES_FILE = os.path.join(STATE, "images.json")  # the image route _images set, so it undoes only its own
-AUX_VISION = {"provider": "auto", "model": "", "timeout": 120}  # Hermes' own auxiliary.vision defaults
-CPU_VISION_TIMEOUT = 600  # vision_analyze on a local model whose image step runs on the CPU
 # The llama-server flags a fix may add; setup-llama.sh (EXTRA_FLAGS) checks the same list again.
 EXTRA_FLAGS = set("""-ot --override-tensor -ngl --n-gpu-layers -ctk --cache-type-k -ctv --cache-type-v -fa --flash-attn
  --no-mmproj --no-mmproj-offload -ub --ubatch-size -b --batch-size -nkvo --no-kv-offload --swa-full --override-kv
@@ -386,9 +381,6 @@ def _detail(m, effort=""):
     if effort:
         parts.append(f"reasoning effort {effort}")
     vision = {"gpu": "images on the GPU", "cpu": "images on the CPU", "off": "no images"}.get(m.get("vision") or "")
-    via = _images_state().get("via")
-    if via and m.get("vision") in ("cpu", "off"):
-        vision = f"images read by {via}"
     if vision:
         parts.append(vision)
     text = ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
@@ -471,110 +463,11 @@ def _point(cfg, st):
     if on_local:
         _set(cfg, "model.default", alias)
         _set(cfg, "model.context_length", ctx)
-    _images(cfg, m.get("vision"))
+        if m.get("vision") in ("gpu", "cpu"):
+            _set(cfg, "agent.image_input_mode", "native")
+        elif m.get("vision") == "off":
+            _set(cfg, "agent.image_input_mode", "auto")
     return _effort(_config(), alias, m.get("thinking") or "off")
-
-
-def _images_state():
-    try:
-        with open(IMAGES_FILE, encoding="utf-8") as f:
-            saved = json.load(f)
-        return saved if isinstance(saved, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _vision_fallback(cfg):
-    """(provider, model) of Hermes' first fallback model with a saved key, else None."""
-    try:
-        prov, model, _url, _key, _style = _fallback(cfg)
-        return prov, model
-    except NoFallback:
-        return None
-
-
-def _images(cfg, vision=None, dry=False):
-    """Routes chat pictures while the local model is main; returns (where they go, the same in short, changed).
-    Image step on the GPU: straight to the local model. On the CPU, or none: read by the fallback model, whose
-    description the local model gets (auxiliary.vision); with no fallback, CPU images go to the local model
-    with a longer vision_analyze limit. A cloud main model gets Hermes' defaults back. auxiliary.vision
-    values set by hand are left alone. dry: only says whether something would change."""
-    saved = _images_state()
-    if vision in ("gpu", "cpu", "off"):
-        saved["vision"] = vision
-    vision = saved.get("vision") or ""
-    mine = saved.get("aux") if isinstance(saved.get("aux"), dict) else {}
-    aux = _dig(cfg, "auxiliary", "vision")
-    aux = aux if isinstance(aux, dict) else {}
-
-    def norm(k, v):
-        v = AUX_VISION[k] if v in (None, "") else v
-        if k == "timeout":
-            try:
-                return float(v)
-            except (TypeError, ValueError):
-                return v
-        return str(v)
-
-    def ours(k):  # still Hermes' default, or the value set here before
-        return norm(k, aux.get(k)) in (norm(k, AUX_VISION[k]), norm(k, mine.get(k)))
-
-    own_route = ours("provider") and ours("model") and not aux.get("base_url")
-    on_local = _dig(cfg, "model", "provider") == "local"
-    want, mode, via, note, short = {}, None, "", "", ""
-    if on_local and vision:
-        fb = _vision_fallback(cfg) if vision in ("cpu", "off") else None
-        if vision == "gpu":
-            mode, note, short = "native", "pictures go straight to the local model", "Images on the GPU"
-        elif not own_route:
-            mode, note = "auto", "pictures go to the auxiliary.vision model set by hand"
-            short = "Images via auxiliary.vision"
-        elif fb:
-            mode, via = "text", fb[1]
-            want = {"provider": fb[0], "model": fb[1]}
-            note, short = f"pictures are read by {fb[1]}, the fallback model", f"Images via {fb[1]}"
-        elif vision == "cpu":
-            mode, want = "native", {"timeout": CPU_VISION_TIMEOUT}
-            note = "pictures go to the local model (slow: no fallback model to read them)"
-            short = "Images on the CPU"
-        else:
-            mode, short = "auto", "Images: no reader"
-    elif not on_local and saved.get("mode"):
-        mode = "auto"  # a cloud model reads pictures itself
-    sets = []
-    for k in AUX_VISION:
-        if not ours(k) or (k != "timeout" and not own_route):
-            continue
-        v = want.get(k, AUX_VISION[k])
-        if norm(k, aux.get(k)) != norm(k, v):
-            sets.append((f"auxiliary.vision.{k}", v))
-    if mode and str(_dig(cfg, "agent", "image_input_mode") or "") != mode:
-        sets.append(("agent.image_input_mode", mode))
-    if dry:
-        return note, short, bool(sets)
-    for k, v in sets:
-        _set(cfg, k, v)
-    saved.update({"mode": mode if on_local else None, "aux": {k: v for k, v in want.items() if ours(k)}, "via": via})
-    os.makedirs(STATE, exist_ok=True)
-    with open(IMAGES_FILE, "w", encoding="utf-8") as f:
-        json.dump(saved, f)
-    return note, short, bool(sets)
-
-
-def cmd_images(args):
-    check = "--check" in args
-    args = [a for a in args if a != "--check"]
-    vision = args[0] if args else None
-    if vision not in (None, "gpu", "cpu", "off") or len(args) > 1:
-        raise Fail("hermes-models images: [gpu|cpu|off] or --check.", 2)
-    note, short, changed = _images(_config(), vision, dry=check)
-    if check:
-        print("stale" if changed else "ok")
-        print(short)
-        return 1 if changed else 0
-    if note:
-        print(note[0].upper() + note[1:] + ".")
-    return 0
 
 
 def cmd_point(_args):
@@ -1298,7 +1191,7 @@ def _help():
 
 
 COMMANDS = {"list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
-            "images": cmd_images, "fits": cmd_fits, "add": cmd_add, "fix": cmd_fix,
+            "fits": cmd_fits, "add": cmd_add, "fix": cmd_fix,
             "watch": cmd_watch, "install": cmd_install, "guard": cmd_guard}
 
 
