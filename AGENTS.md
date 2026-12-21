@@ -615,7 +615,10 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
   missing shared-block markers; fix the rest by hand. Options combine. `--changed` checks every script when
   `sync-blocks.sh`, `lint.sh` or `ci-lint.yml` changed.
 - CI checks changed scripts on every PR and push (every script weekly, on a manual run, or when those files
-  change) and pushes safe fixes to the PR branch, never to `main`.
+  change) and commits safe fixes to the branch that was pushed: the PR branch, or `main` after a direct edit or
+  a merge (`lint: auto-fix ...` by `github-actions[bot]`), then starts a lint run and, on `main`, a script page
+  build for that commit. A run fails, and emails, only for what `--fix` cannot repair. Pull before pushing to
+  `main` from a clone: the bot may have added a commit.
 - Work on a branch and open a PR (`gh api repos/<owner>/<repo>/pulls`, body via `-F body=@file`; GraphQL `gh pr` commands
   are blocked here); merge it yourself, without asking, as soon as lint is green. Dry-run host-changing flows with stub `qm`/`pct`/`ssh` first on `PATH`
   against a copy whose `/etc/pve` paths point to a temp dir. Run negative tests on a temp copy, never via `git checkout` (it drops uncommitted edits), and check each edit landed
