@@ -62,7 +62,7 @@ Hermes Agent
 
 1. **Update:** gets the newest version of Hermes. Your sign-ins, memories and skills are kept. It also refreshes
    the rules for uncensored models and `/local`, and updates
-   the Google tools, the `/gc`, `/gt` and `/menu` commands and the Google skills, and restarts Hermes when they
+   the Google tools, the `/gc`, `/gcal`, `/gt` and `/menu` commands and the Google skills, and restarts Hermes when they
    changed; Google > Update tools does the same on its own. Opening GitHub in the menu refreshes the
    hermes-github tool. Update also removes the old nightly GitHub backup that earlier versions set up.
    Google > Remove account also lists your own sign-in, last; removing it asks you to type yes.
@@ -156,16 +156,16 @@ proxmox
 7. **`cron`:** the jobs Hermes runs on a schedule, and when each one runs.
 8. **`scripts`:** small programs Hermes writes for itself, such as the Outlook sign-in. Scheduled jobs and the
    menu run them.
-9. **`plugins`:** extra features added to Hermes, such as the `/gt`, `/gc` and `/menu` commands.
+9. **`plugins`:** extra features added to Hermes, such as the `/gt`, `/gcal`, `/gc` and `/menu` commands.
 10. **`bin`:** command-line tools Hermes can run, including the six below.
 11. **`hermes-google`:** reads and sorts Gmail by rules you approved, manages your Google Calendar with a
     preview before every change, connects Gmail and Contacts for extra accounts such as a family member's,
-    answers `/gc`, and adds the skills that tell Hermes how to use it.
+    answers `/gc` and `/gcal`, and adds the skills that tell Hermes how to use it.
 12. **`hermes-time`:** turns plain words such as "Fri 3pm for 90 minutes" into exact times in your time zone
     (Hermes' `timezone` setting, else the server's), so calendar entries land on the right day and hour.
 13. **`hermes-tasks`:** your Google Tasks, through `/gt` (see Commands below); a pasted shopping list gets
     a preview first.
-14. **`hermes-help`:** builds the help that `/gt` and `/gc` show when sent on their own, so every
+14. **`hermes-help`:** builds the help that `/gt`, `/gcal` and `/gc` show when sent on their own, so every
     command lists its actions in the same layout, and adds `/menu`.
 15. **`hermes-models`:** answers `/local`: lists the downloaded local models, asks the GPU VM to load or add
     one, and once that ends points Hermes at the new model, with a reasoning effort it takes. Its `local-model`
@@ -195,6 +195,15 @@ Telegram
 │   ├── add <item>
 │   ├── list
 │   └── done <item>
+├── /gcal
+│   ├── list <day>
+│   ├── list week
+│   ├── list month
+│   ├── add <title> <when>
+│   ├── move <event> <when>
+│   ├── delete <event>
+│   ├── ok
+│   └── no
 └── /gc
     ├── address <name>
     ├── phone <name>
@@ -214,9 +223,9 @@ Telegram
     └── ok
 ```
 
-1. **Commands:** typed in a private chat with Hermes, e.g. `/gt add milk` or `/gc address ann tan`. They
-   run the tool directly with no AI model in between, so the answer is always the tool's own. Send the command
-   on its own (`/gt`, `/gc`) to see how to use it.
+1. **Commands:** typed in a private chat with Hermes, e.g. `/gt add milk`, `/gcal list fri` or
+   `/gc address ann tan`. They run the tool directly with no AI model in between, so the answer is always the
+   tool's own. Send the command on its own (`/gt`, `/gcal`, `/gc`) to see how to use it.
 2. **`/menu`:** lists the commands and skills this setup adds, then the skills Hermes made for itself. Hermes'
    own commands and skills are in `/help`.
 3. **`/local`:** changes the model loaded on your own GPU, which holds one at a time. Connecting Telegram adds
@@ -238,15 +247,24 @@ Telegram
    hidden in pages and files far more often, and with the web open whatever it reads could leak. The rule knows
    the model by its name (uncensored, abliterated, heretic and similar), so one with a plain name is not caught.
 7. **`/gt`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
-8. **`address`, `phone`, `email`:** only that detail. `show` is everything saved about the person (birthday
+8. **`/gcal`:** your own Google Calendar. `list` takes a day in plain words (`today`, `tomorrow`, `fri`, `18 dec`),
+   or `week` / `month` for the next 7 or 30 days, and numbers the events.
+9. **`add`:** the title, then the time at the end (`/gcal add dentist fri 3pm`); add `for 90m`, `until 5pm` or
+   `all day`. A day with no time is an all-day event. Events last an hour unless you say otherwise.
+10. **`move`, `delete`:** name the event by words from its title (`/gcal move dentist fri 4pm`) or by its number
+   from the last list (`/gcal delete 2`). When several events match, you get a numbered list to pick from. A move
+   keeps the event's length.
+11. **`/gcal ok`:** add, move and delete show a preview with the exact day and time first and change nothing until
+   you answer `/gcal ok` (or `/gcal no`).
+12. **`address`, `phone`, `email`:** only that detail. `show` is everything saved about the person (birthday
    included), `notes` their notes, `find` everyone matching in short.
-9. **`birthday`:** everyone in secondary with a birthday in the next 7 (`week`), 30 (`month`) or 90 (`quarter`)
+13. **`birthday`:** everyone in secondary with a birthday in the next 7 (`week`), 30 (`month`) or 90 (`quarter`)
    days, with the age they turn when the year is saved. Plain `birthday` is the week. A month (`jan`, `march`)
    lists that whole month: this year's, or next year's once it has passed. A year (`2027`) lists all of it by
    month, with the age each person turns that year.
-10. **Accounts:** `/gc` looks in both Google accounts connected for contacts, `primary` (the short list on
+14. **Accounts:** `/gc` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
-11. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
+15. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
    `from primary` or `from secondary`.
-12. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
+16. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
    `/gc ok`, `/gc no`, or the number of the person you mean (`/gc 2`).
