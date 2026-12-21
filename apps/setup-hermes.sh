@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.21.1"
+SCRIPT_VERSION="2026.12.21.2"
 
 set -euo pipefail
 
@@ -1832,10 +1832,11 @@ action_status() {
 
 # One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
 status_switches() {
-    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat guard path code url u prefs=()
+    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat guard imgs path code url u prefs=()
     busy "Checking switches..."
     read -r vm think chat <<<"$(run_llm state fresh 2>/dev/null)"
     guard="$(run_llm guard 2>/dev/null)"
+    imgs="$(run_llm images 2>/dev/null)"
     busy_done
     case "$guard" in
         on)      st_ok "Uncensored models: research only" ;;
@@ -1854,6 +1855,10 @@ status_switches() {
                       st_warn "/local not set up" "/local: choose Update to add it."
                   fi ;;
         esac
+        # Where pictures go: read by the fallback model when the local one reads them on the CPU.
+        [[ "${imgs%%$'\n'*}" != stale ]] \
+            || st_warn "Pictures not routed for the current model" "Pictures: choose Update to route them again."
+        [[ "$imgs" != *$'\n'?* ]] || prefs+=("${imgs#*$'\n'}")
         # Without a fallback model a failed /local says only what to check (a local main model warns already).
         if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
             st_note "No fallback model to explain failed loads" \
