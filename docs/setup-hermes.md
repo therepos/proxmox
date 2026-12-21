@@ -199,7 +199,9 @@ Telegram
     ├── address <name>
     ├── phone <name>
     ├── email <name>
-    ├── birthday <name>
+    ├── birthday week
+    ├── birthday month
+    ├── birthday quarter
     ├── show <name>
     ├── notes <name>
     ├── find <name>
@@ -234,11 +236,13 @@ Telegram
    hidden in pages and files far more often, and with the web open whatever it reads could leak. The rule knows
    the model by its name (uncensored, abliterated, heretic and similar), so one with a plain name is not caught.
 7. **`/gtasks`:** your default Google Tasks list. A pasted shopping list goes as a normal message instead.
-8. **`address`, `phone`, `email`, `birthday`:** only that detail. `show` is everything saved about the person,
-   `notes` their notes, `find` everyone matching in short.
-9. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
+8. **`address`, `phone`, `email`:** only that detail. `show` is everything saved about the person (birthday
+   included), `notes` their notes, `find` everyone matching in short.
+9. **`birthday`:** everyone in secondary with a birthday in the next 7 (`week`), 30 (`month`) or 90 (`quarter`)
+   days, with the age they turn when the year is saved. Plain `birthday` is the week.
+10. **Accounts:** `/gcontacts` looks in both Google accounts connected for contacts, `primary` (the short list on
    your phone) and `secondary` (everyone, with notes). Add `in primary` or `in secondary` to look in one only.
-10. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
+11. **`sync`:** copies a person from primary to secondary. `load` copies them back. `delete` takes
    `from primary` or `from secondary`.
-11. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
+12. **`ok`:** sync, load and delete show a preview first and change nothing until you answer. Answer with
    `/gcontacts ok`, `/gcontacts no`, or the number of the person you mean (`/gcontacts 2`).
