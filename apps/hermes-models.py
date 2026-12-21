@@ -851,7 +851,8 @@ def _chat_image(src):
     if not s.startswith("/"):
         return False
     home = os.path.realpath(os.environ.get("HERMES_HOME") or "/opt/data")
-    tops = [os.path.join(home, "cache", "images"), os.path.join(home, "image_cache")]
+    tops = [os.path.join(home, "cache", "images"), os.path.join(home, "image_cache"),
+            os.path.join(home, "cache", "documents", "native-inputs")]
     return _in_drop(s) or any(_in_dir(s, t) for t in tops)
 
 
