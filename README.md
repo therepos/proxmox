@@ -18,10 +18,10 @@ proxmox
     └── docgen-pages.py
 ```
 
-- **AGENTS.md** - the rules every script follows, for people and AI agents. `CLAUDE.md` only points to it.
+- **AGENTS.md** - the rules every script follows.
 - **workflows** - on every change, GitHub checks the scripts, rebuilds the script page and deletes merged
    branches.
-3. **`apps`:** the scripts. `setup-*` installs an app and `report-*` prints a report; you run these. The
+3. **apps:** - the scripts. `setup-*` installs an app and `report-*` prints a report; you run these. The
    others (`pve-*`, `vm-*`, `hermes-*`, `llama-*`) are supporting scripts that a setup script runs for you.
 4. **`docs`:** one readme per setup script.
 5. **`sync-blocks.sh`:** keeps the code that several scripts share identical. See Shared blocks below.
