@@ -45,14 +45,14 @@ sync-blocks.sh
 - **How** - the master copy of each block lives in `sync-blocks.sh`. Edit it there and run the script,
    and every script with that block gets the same code. `--check` only reports scripts that differ.
    `lint.sh --fix` runs it too.
-- **`admonition`** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check. Every script has it.
-- **`menu`** - the one-key menu. The same keys work on every screen: `<` or Left arrow goes back,
+- **admonition** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check. Every script has it.
+- **menu** - the one-key menu. The same keys work on every screen: `<` or Left arrow goes back,
    `>` or Right arrow shows more, Esc goes to the main menu and `0` exits.
-- **`shortcut`** - Settings > Shortcut, a command that runs the latest version from GitHub.
-- **`steps`** - long installs shown as named steps with one progress line.
-- **`autofix`** - one cron job that keeps folder permissions right. pve-smb and setup-hermes each add
+- **shortcut** - Settings > Shortcut, a command that runs the latest version from GitHub.
+- **steps** - long installs shown as named steps with one progress line.
+- **autofix** - one cron job that keeps folder permissions right. pve-smb and setup-hermes each add
    their own rule to it.
-- **`root`** - run by a user who is not root, the script asks for the sudo password and runs itself
+- **root** - run by a user who is not root, the script asks for the sudo password and runs itself
    again as root.
 
 ## References
