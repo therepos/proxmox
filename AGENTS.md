@@ -408,11 +408,11 @@ and restart Hermes when a command or skill changed, so existing installs get new
 times a clock change skips), which hermes-google loads for `calendar list|add|move|delete` (account `you` only; changes take
 `--yes CODE` like Gmail) and for the local dates of `search` and `mail read`; its `google-calendar` skill takes every calendar request.
 It also installs `apps/hermes-tasks.py` as `/opt/data/bin/hermes-tasks` (the owner's default Google Tasks list through the same
-sign-in) and runs `hermes-tasks install`, which writes the `gtasks` plugin (`/gtasks add|list|done`, private chats only, no model)
+sign-in) and runs `hermes-tasks install`, which writes the `gt` plugin (`/gt add|list|done`, private chats only, no model)
 and the `google-tasks-add` skill, and enables the plugin. Both installs turn off and delete the plugin of the old command
-name (`contacts`, `task`) when its `plugin.yaml` is ours, so it leaves Telegram's command menu.
+names (`contacts`, `gcontacts`, `task`, `gtasks`) when its `plugin.yaml` is ours, so it leaves Telegram's command menu.
 
-Hermes chat commands (`/gtasks`, `/gcontacts`) answer the bare command with one help layout: a header
+Hermes chat commands (`/gt`, `/gc`) answer the bare command with one help layout: a header
 `📖 **Command /<cmd>**` (the emoji of Hermes' own /help), `**Usage**:` and one `/<cmd> <action> <item>` line,
 `**List**:` with one `/<cmd> <action>` per line, and `**Reference**:` with
 `Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the four. Every
