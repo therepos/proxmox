@@ -42,8 +42,6 @@ sync-blocks.sh
 ```
 
 - **sync-blocks.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
-- `--check` reports scripts that differ.
-- `lint.sh --fix` runs it too.
 - **admonition** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check.
 - **menu** - the one-key menu: `<` back. `>` more. `Esc` main menu. `0` exits.
 - **shortcut** - runs the latest version from GitHub.
