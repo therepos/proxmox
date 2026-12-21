@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.21.1"
+SCRIPT_VERSION="2026.12.21.2"
 
 set -euo pipefail
 
@@ -490,7 +490,7 @@ hgo() {  # hgo <ctid> <hermes-google args...>
 }
 google_others() { hgo "$1" accounts 2>/dev/null | awk '{print $1}' || true; }  # first word = name
 
-# Installs the latest Google tools, their skills and the /gt, /gc and /menu commands.
+# Installs the latest Google tools, their skills and the /gt, /gcal, /gc and /menu commands.
 google_helper_ready() {
     local id="$1" src t
     local -a py=(pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python)
@@ -1080,7 +1080,7 @@ google_remove_own() {
 }
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
-GO_CMDS="gc gt menu"
+GO_CMDS="gc gcal gt menu"
 GO_FRESH=0    # 1 once the Google tools were installed in this run
 GO_RESTART="/run/hermes-google-restart"  # there while Hermes still has to load changed commands or skills
 GO_SKILLS="gmail-accounts google-calendar google-contacts google-tasks-add"

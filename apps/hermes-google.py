@@ -10,7 +10,7 @@ Never prints secrets.
   hermes-google exchange --account N              redirected address on stdin; saves the sign-in
   hermes-google remove   --account N --yes        forget the sign-in (the rules file is kept as a backup)
   hermes-google install-skill                     (re)write the gmail-accounts, google-contacts, google-calendar skills
-                                                  and the /gc plugin (enables it; restart the gateway after)
+                                                  and the /gc and /gcal plugins (enables them; restart the gateway after)
   hermes-google count    --account N --query Q    number of messages matching a Gmail search
   hermes-google senders  --account N [--query Q] [--max 500]   top senders (who fills the mailbox)
   hermes-google search   --account N --query Q [--max 25]      id, local date, date, sender, subject per message
@@ -46,6 +46,7 @@ Never prints secrets.
                     [--calendar NAME|ID] [--location L] [--description D] [--yes CODE]
   hermes-google calendar move   --account you ID --when "<start>" [--for 1h | --until "<end>"] [--all-day] [--yes CODE]
   hermes-google calendar delete --account you ID [--calendar NAME|ID] [--yes CODE]
+  hermes-google calendar-chat --text "<the words after /gcal>"   list|add|move|delete in plain words, ok/no
 Calendar: account you only. --when/--until take the owner's own words ("Fri 3pm", "18 Dec"); hermes-time
 (installed next to this tool) turns them into times in the owner's time zone. list prints JSON (start_local and
 end_local in that zone); move keeps the event's length unless --for/--until; move/delete find the event in any
@@ -2176,6 +2177,197 @@ def cmd_calendar(a):
     {"list": _cal_list, "add": _cal_add, "move": _cal_move, "delete": _cal_delete}[a.action](a, c)
 
 
+# --- /gcal: the owner's words -> one calendar command, no model -------------------------
+CAL_PENDING = os.path.join(ACCOUNTS, "calendar.pending")  # the last preview's command and code (1 h); not *.json
+CAL_NUMBERS = os.path.join(ACCOUNTS, "calendar.list")     # event ids behind the last numbered list (1 h)
+CAL_SPANS = {"week": 7, "month": 30}  # list week|month: that many days from today
+CAL_FIND_DAYS = 62                    # move/delete by words: events from today on, this many days ahead
+CAL_ASK = "Nothing changed yet. OK to go ahead?"
+CAL_KEEP = {"at", "on", "from", "this", "next", "in"}  # words that belong to the time, never to the title
+CAL_LINE = re.compile(r"Nothing changed yet\. Reply ok to go ahead \(code (\w+)\)\.")
+
+
+def _cal_run(argv):
+    """(exit code, printed text) of one hermes-google command."""
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main(argv)
+    return rc, buf.getvalue()
+
+
+def _cal_fresh(path):
+    q = _load(path) if os.path.exists(path) else None
+    return q if q and time.time() - q.get("at", 0) <= 3600 else None
+
+
+def _cal_drop(path):
+    if os.path.exists(path):
+        os.remove(path)
+
+
+def _cal_rows(when, days=1, query=""):
+    """(events, None) from calendar list, or (None, the tool's own error text)."""
+    rc, out = _cal_run(["calendar", "list", "--account", OWN, "--when", when, "--days", str(days)]
+                       + (["--query", query] if query else []))
+    if rc:
+        return None, out.strip()
+    return json.loads(out), None
+
+
+def _cal_numbered(rows):
+    """Print the events numbered, and keep their ids so "move 2" / "delete 2" mean that event."""
+    _save(CAL_NUMBERS, {"at": time.time(), "ids": [r["id"] for r in rows]})
+    for n, r in enumerate(rows, 1):
+        when = _span(r)
+        if r["all_day"]:  # "Fri 18 Dec 2026 – Fri 1 Jan 2027 (all day)", not "(all day)" twice
+            when = when.replace(" (all day)", "") + " (all day)"
+        print(f"{n}. {when}  {r['title']}" + (f" @ {r['location']}" if r.get("location") else ""))
+
+
+def _cal_split(words, need_title):
+    """(title words, when, --for, --until, all-day) with the time at the end of `words`; None when there is none."""
+    t = _time()
+    for_ = until = None
+    all_day = len(words) > 2 and [w.lower() for w in words[-2:]] == ["all", "day"]
+    words = words[:-2] if all_day else words
+    for k in range(len(words) - 1, 0, -1):  # a trailing "for 90 minutes" / "until 5pm"
+        key = words[k].lower()
+        if key == "for" and not all_day:
+            try:
+                t.parse_duration("".join(words[k + 1:]))
+            except t.Bad:
+                continue
+            for_, words = "".join(words[k + 1:]), words[:k]
+            break
+        if key == "until":
+            until, words = " ".join(words[k + 1:]), words[:k]
+            break
+    for i in range(1 if need_title else 0, len(words)):
+        when = " ".join(words[i:])
+        for whole_day in ((True,) if all_day else (False, True)):
+            if whole_day and for_:
+                continue
+            try:
+                got = _when("parse_event", when, for_, until, whole_day)
+            except Fail:
+                continue
+            while i < len(words) - 1 and words[i].lower() not in CAL_KEEP:  # a title word the parser let through
+                try:
+                    if _when("parse_event", " ".join(words[i + 1:]), for_, until, whole_day) != got:
+                        break
+                except Fail:
+                    break
+                i += 1
+            return words[:i], " ".join(words[i:]), for_, until, whole_day
+    return None
+
+
+def _cal_preview(argv):
+    """Run a change without --yes; keep its command and code for "ok"."""
+    rc, out = _cal_run(argv)
+    m = CAL_LINE.search(out)
+    if m:
+        _save(CAL_PENDING, {"at": time.time(), "argv": argv, "code": m.group(1)})
+        out = CAL_LINE.sub(CAL_ASK, out)
+    print(out.strip())
+    return rc
+
+
+def _cal_pick(what, action):
+    """The event id for `what` (a number from the last list, or words in its title); None after printing why not."""
+    if what.isdigit():
+        q = _cal_fresh(CAL_NUMBERS)
+        if not q:
+            print('There is no recent list to pick a number from. Send "/gcal list" (or a day) first.')
+            return None
+        if not 1 <= int(what) <= len(q["ids"]):
+            print(f"The last list has {len(q['ids'])} events, so there is no number {what}.")
+            return None
+        return q["ids"][int(what) - 1]
+    rows, err = _cal_rows("today", CAL_FIND_DAYS, what)
+    if err:
+        print(err)
+        return None
+    if not rows:
+        print(f'No event matching "{what}" from today to {CAL_FIND_DAYS} days ahead. '
+              'Send "/gcal list" with a day to see the events and use a number.')
+        return None
+    if len(rows) > 1:
+        print(f'Several events match "{what}":')
+        _cal_numbered(rows)
+        print(f'Say which by its number, e.g. "/gcal {action} 1' + (' fri 3pm".' if action == "move" else '".'))
+        return None
+    return rows[0]["id"]
+
+
+def _cal_change_args(argv, for_, until, all_day):
+    return argv + (["--for", for_] if for_ else []) + (["--until", until] if until else []) \
+        + (["--all-day"] if all_day else [])
+
+
+def cmd_calendar_chat(a):
+    """The text after /gcal: list, add, move, delete, or an answer (ok / no) to the last preview."""
+    text = " ".join((a.text or "").split()).rstrip(".,!?;:~ ")
+    action, _, rest = text.partition(" ")
+    action, rest = action.lower(), rest.strip()
+    words = rest.split()
+    if action in OK_WORDS or text.lower() in OK_WORDS:
+        q = _cal_fresh(CAL_PENDING)
+        if not q:
+            return print("Nothing is waiting for an ok, so nothing changed.")
+        rc, out = _cal_run(q["argv"] + ["--yes", q["code"]])
+        m = CAL_LINE.search(out)
+        if m:  # the event changed since the preview: show the new one, wait for a new ok
+            _save(CAL_PENDING, {"at": time.time(), "argv": q["argv"], "code": m.group(1)})
+            out = CAL_LINE.sub(CAL_ASK, out)
+        else:
+            _cal_drop(CAL_PENDING)
+        print(re.sub(r" \(event id [^)]*\)", "", out).strip())
+        return rc
+    if action in NO_WORDS or text.lower() in NO_WORDS:
+        _cal_drop(CAL_PENDING)
+        return print("OK, nothing changed.")
+    if action == "list":
+        span = rest.lower()
+        when, days = ("today", CAL_SPANS[span]) if span in CAL_SPANS else (rest or "today", 1)
+        rows, err = _cal_rows(when, days)
+        if err:
+            print(err)
+            return 1
+        show = _when("parse_day", when, days)["show"]
+        if not rows:
+            return print(f"Nothing on your calendar for {show}.")
+        print(f"{show}:")
+        return _cal_numbered(rows)
+    if action == "add":
+        whole = _cal_split(words, need_title=False)
+        if whole and not whole[0]:
+            return print('Give the event a name before the time, like "/gcal add dentist fri 3pm".')
+        split = _cal_split(words, need_title=True)
+        if not split:
+            return print('Put the time at the end, like "/gcal add dentist fri 3pm" or "/gcal add leave mon all day".')
+        title, when, for_, until, all_day = split
+        return _cal_preview(_cal_change_args(["calendar", "add", "--account", OWN, "--title", " ".join(title),
+                                              "--when", when], for_, until, all_day))
+    if action == "move":
+        split = _cal_split(words, need_title=True)
+        if not split:
+            return print('Say which event and the new time, like "/gcal move dentist fri 3pm" or "/gcal move 2 fri 3pm".')
+        what, when, for_, until, all_day = split
+        ev = _cal_pick(" ".join(what), "move")
+        return ev and _cal_preview(_cal_change_args(["calendar", "move", "--account", OWN, ev, "--when", when],
+                                                    for_, until, all_day))
+    if action == "delete":
+        if not rest:
+            return print('Say which event, like "/gcal delete dentist" or "/gcal delete 2".')
+        ev = _cal_pick(rest, "delete")
+        return ev and _cal_preview(["calendar", "delete", "--account", OWN, ev])
+    print(f'Not sure what to do with "{text}". Start with list, add, move, delete, ok or no.')
+    return None
+
+
 # --- reading one message -------------------------------------------------------
 BODY_MAX = 8000
 
@@ -2484,6 +2676,8 @@ author: therepos/proxmox (hermes-google install-skill)
 
 Every calendar request goes through these four commands, account `you` only (other people's calendars are not
 connected). Never use google-workspace's calendar commands, never write your own code to call Google.
+The owner's shortcut is `/gcal <action> ...` (`/gcal list fri`, `/gcal add dentist fri 3pm`). The gcal plugin answers
+it before any model sees it, so you only get calendar requests asked for in words.
 
 ## Times: pass the owner's words
 
@@ -2699,8 +2893,105 @@ def register(ctx):
 '''
 
 
-def _help_usage():
-    """/gc's help text from hermes-help (next to this file, or /opt/data/bin): one layout for every command."""
+GCAL_DIR = os.path.join(DATA, "plugins", "gcal")
+GCAL_YAML = """name: gcal
+version: 1.0.0
+description: "/gcal command: Google Calendar through hermes-google (no model)."
+author: therepos/proxmox (hermes-google install-skill)
+"""
+GCAL_PY = r'''"""gcal: the /gcal command, answered by hermes-google with no model in between.
+
+Written by `hermes-google install-skill` (apps/hermes-google.py in therepos/proxmox); local edits are overwritten.
+The reply is exactly what hermes-google printed, so nothing can be summarised, reworded or invented.
+    /gcal list [today|tomorrow|fri|18 dec|week|month]  -> the events, numbered
+    /gcal add <title> <when> [for 90m | until 5pm | all day]  -> preview
+    /gcal move <title words|number> <when>             -> preview (keeps the length)
+    /gcal delete <title words|number>                  -> preview
+    /gcal ok | no                                      -> apply or drop the last preview
+    /gcal, or an unknown action                        -> the usage reply (nothing changes)
+Everything after the action goes to `hermes-google calendar-chat --text`. Private chats only.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sys
+
+logger = logging.getLogger(__name__)
+
+TOOL = __TOOL__
+TIMEOUT_S = 90
+_TRAIL = ".,!?;:~ \t"
+_PRIVATE = ("dm", "private", "direct")
+ACTIONS = ("list", "add", "move", "delete", "ok", "okay", "yes", "y", "no", "n", "stop", "cancel")
+USAGE = __USAGE__
+ANSWER_HINT = 'Answer "/gcal ok" or "/gcal no".'
+GROUP_REPLY = "/gcal works in a private chat with me."
+
+
+def _tool():
+    home = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "bin", "hermes-google")
+    return TOOL if os.path.isfile(TOOL) else home
+
+
+def _route(rest: str):
+    """("run", args) or ("reply", text) for the text after /gcal."""
+    rest = " ".join((rest or "").split()).rstrip(_TRAIL)
+    if not rest:
+        return ("reply", USAGE)
+    if rest.partition(" ")[0].rstrip(_TRAIL).lower() not in ACTIONS:
+        return ("reply", f'Not sure what to do with "{rest}". Start with one of these:\n' + USAGE)
+    return ("run", ["calendar-chat", "--text", rest])
+
+
+def _get(source, key, default=""):
+    if isinstance(source, dict):
+        return source.get(key, default)
+    return getattr(source, key, default)
+
+
+def _private(source) -> bool:
+    if source is None:
+        return True  # CLI / desktop: the owner's own session
+    return str(_get(source, "chat_type", "dm") or "dm").lower() in _PRIVATE
+
+
+async def _calendar(raw_args: str = "", source=None, platform: str = "", **_kw):
+    if not _private(source):
+        return GROUP_REPLY
+    kind, val = _route(raw_args)
+    if kind == "reply":
+        return val
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, _tool(), *val, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_S)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            return "Google Calendar is slow right now; try again."
+    except Exception:
+        logger.warning("/gcal failed", exc_info=True)
+        return "Couldn't run Google Calendar just now; try again. If it keeps failing, tell me."
+    reply = out.decode("utf-8", "replace").strip() or "Done."
+    if reply.endswith("OK to go ahead?"):
+        reply += "\n\n" + ANSWER_HINT
+    return reply
+
+
+def register(ctx):
+    ctx.register_command("gcal", _calendar, description="Google Calendar: list, add, move, delete",
+                         args_hint="list fri | add <title> <when> | move <n> <when> | delete <n> | ok")
+'''
+
+
+def _help_usage(command="gc"):
+    """/gc's or /gcal's help text from hermes-help (next to this file, or /opt/data/bin): one layout for all."""
     import importlib.machinery
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
@@ -2709,6 +3000,10 @@ def _help_usage():
             loader = importlib.machinery.SourceFileLoader("hermes_help", path)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
+            if command == "gcal":
+                return mod.usage("gcal", "<action> <event> <when>",
+                                 ["list today|tomorrow|fri|week|month", "add <title> <when>",
+                                  "move <title|number> <when>", "delete <title|number>", "ok", "no"])
             return mod.usage("gc", "<action> <contact-name>",
                              ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete",
                               "birthday week|month|quarter|jan..dec|yyyy"])
@@ -2742,22 +3037,22 @@ def _drop_old_plugin():
         print(f"Removed the old {command} command.")
 
 
-def _enable_plugin():
-    """Turn the gc plugin on with the hermes CLI; one plain line either way (never fails install-skill)."""
-    hint = "To turn on /gc: hermes plugins enable gc, then restart the gateway."
+def _enable_plugin(name):
+    """Turn a plugin on with the hermes CLI; one plain line either way (never fails install-skill)."""
+    hint = f"To turn on /{name}: hermes plugins enable {name}, then restart the gateway."
     cli = _hermes_cli()
     if not cli:
         return print(hint)
     try:
-        r = subprocess.run([cli, "plugins", "enable", "--no-allow-tool-override", "gc"],
+        r = subprocess.run([cli, "plugins", "enable", "--no-allow-tool-override", name],
                            env=dict(os.environ, HERMES_HOME=DATA), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return print(hint)
     if r.returncode == 0 and "already enabled" in r.stdout:
-        print("Plugin gc already enabled.")
+        print(f"Plugin {name} already enabled.")
     elif r.returncode == 0:
-        print("Plugin gc enabled; restart the gateway to load /gc.")
+        print(f"Plugin {name} enabled; restart the gateway to load /{name}.")
     else:
         print(f"Couldn't enable the plugin. {hint}")
 
@@ -2766,17 +3061,21 @@ def cmd_install_skill(a):
     tool = os.path.join(DATA, "bin", "hermes-google")
     tool = tool if os.path.isfile(tool) else os.path.realpath(__file__)
     plugin_py = PLUGIN_PY.replace("__TOOL__", repr(tool), 1).replace("__USAGE__", repr(_help_usage()), 1)
+    gcal_py = GCAL_PY.replace("__TOOL__", repr(tool), 1).replace("__USAGE__", repr(_help_usage("gcal")), 1)
     for path, text in ((SKILL, SKILL_TEXT), (CAL_SKILL, CAL_SKILL_TEXT),
                        (os.path.join(CONTACTS_SKILL, "SKILL.md"), CONTACTS_SKILL_TEXT),
                        (os.path.join(CONTACTS_SKILL, "references", "maintaining.md"), CONTACTS_REF_TEXT),
                        (os.path.join(PLUGIN_DIR, "plugin.yaml"), PLUGIN_YAML),
-                       (os.path.join(PLUGIN_DIR, "__init__.py"), plugin_py)):
+                       (os.path.join(PLUGIN_DIR, "__init__.py"), plugin_py),
+                       (os.path.join(GCAL_DIR, "plugin.yaml"), GCAL_YAML),
+                       (os.path.join(GCAL_DIR, "__init__.py"), gcal_py)):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
-        print(f"{'PLUGIN' if path.startswith(PLUGIN_DIR) else 'SKILL'} {path}")
+        print(f"{'PLUGIN' if path.startswith((PLUGIN_DIR, GCAL_DIR)) else 'SKILL'} {path}")
     _drop_old_plugin()
-    _enable_plugin()
+    _enable_plugin("gc")
+    _enable_plugin("gcal")
 
 
 def main(argv):
@@ -2911,6 +3210,7 @@ def main(argv):
             g.add_argument("--until", help="the owner's words for the end (last day with --all-day)")
             s.add_argument("--all-day", action="store_true")
         s.add_argument("--yes", metavar="CODE", nargs="?", const="")
+    sub.add_parser("calendar-chat").add_argument("--text", required=True)
     s = sub.add_parser("mail").add_subparsers(dest="action", required=True).add_parser("read")
     s.add_argument("--account", required=True)
     s.add_argument("id", help="the message id from search")
@@ -2926,6 +3226,7 @@ def main(argv):
              "contacts-sync-all": cmd_contacts_sync_all, "contacts-delete": cmd_contacts_delete,
              "contacts-find": cmd_contacts_find, "contacts-show": cmd_contacts_show, "contacts-reply": cmd_contacts_reply,
              "contacts-birthdays": cmd_contacts_birthdays, "calendar": cmd_calendar,
+             "calendar-chat": cmd_calendar_chat,
              "mail": cmd_mail}
     try:
         if a.cmd in ("contacts-sync", "contacts-load", "contacts-delete"):
@@ -2979,7 +3280,7 @@ def main(argv):
 
 def _unreachable(a):
     cmd = str(getattr(a, "cmd", ""))
-    what = "Google Contacts" if cmd.startswith("contacts") else "Google Calendar" if cmd == "calendar" else "Gmail"
+    what = "Google Contacts" if cmd.startswith("contacts") else "Google Calendar" if cmd.startswith("calendar") else "Gmail"
     print(f"Couldn't reach {what} (connection or Google issue); try again later.")
     return 3
 
