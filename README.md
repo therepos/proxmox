@@ -40,19 +40,19 @@ sync-blocks.sh
 └── root
 ```
 
-1. **Why:** each script must run on its own straight from GitHub, so it can't load code from another
+- **Why** - each script must run on its own straight from GitHub, so it can't load code from another
    file. Code that several scripts need is pasted into each one, between `# >>> name` and `# <<< name`.
-2. **How:** the master copy of each block lives in `sync-blocks.sh`. Edit it there and run the script,
+- **How** - the master copy of each block lives in `sync-blocks.sh`. Edit it there and run the script,
    and every script with that block gets the same code. `--check` only reports scripts that differ.
    `lint.sh --fix` runs it too.
-3. **`admonition`:** the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check. Every script has it.
-4. **`menu`:** the one-key menu. The same keys work on every screen: `<` or Left arrow goes back,
+- **`admonition`** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check. Every script has it.
+- **`menu`** - the one-key menu. The same keys work on every screen: `<` or Left arrow goes back,
    `>` or Right arrow shows more, Esc goes to the main menu and `0` exits.
-5. **`shortcut`:** Settings > Shortcut, a command that runs the latest version from GitHub.
-6. **`steps`:** long installs shown as named steps with one progress line.
-7. **`autofix`:** one cron job that keeps folder permissions right. pve-smb and setup-hermes each add
+- **`shortcut`** - Settings > Shortcut, a command that runs the latest version from GitHub.
+- **`steps`** - long installs shown as named steps with one progress line.
+- **`autofix`** - one cron job that keeps folder permissions right. pve-smb and setup-hermes each add
    their own rule to it.
-8. **`root`:** run by a user who is not root, the script asks for the sudo password and runs itself
+- **`root`** - run by a user who is not root, the script asks for the sudo password and runs itself
    again as root.
 
 ## References
@@ -73,8 +73,5 @@ sync-blocks.sh
 - [setup-tailscale](docs/setup-tailscale.md)
 - [setup-vm](docs/setup-vm.md)
 - [setup-webmin](docs/setup-webmin.md)
-
-## Resources
-
 - [Proxmox community scripts](https://community-scripts.github.io/ProxmoxVE/)
 - [Proxmox helper scripts](https://github.com/tteck/Proxmox)
