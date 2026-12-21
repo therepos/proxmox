@@ -21,12 +21,12 @@ proxmox
 - **AGENTS.md** - the rules every script follows.
 - **workflows** - on every change, GitHub checks the scripts, rebuilds the script page and deletes merged
    branches.
-- **apps:** - the scripts. `setup-*` installs an app and `report-*` prints a report; you run these. The
+- **apps** - the scripts. `setup-*` installs an app and `report-*` prints a report; you run these. The
    others (`pve-*`, `vm-*`, `hermes-*`, `llama-*`) are supporting scripts that a setup script runs for you.
-- **docs:** - one readme per setup script.
-- **sync-blocks.sh:** - keeps the code that several scripts share identical. See Shared blocks below.
-- **lint.sh:** - checks every script against `AGENTS.md` and fixes what is safe to fix.
-- **docgen-pages.py:** - builds the script page from the top lines of each script.
+- **docs** - one readme per setup script.
+- **sync-blocks.sh** - keeps the code that several scripts share identical. See Shared blocks below.
+- **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
+- **docgen-pages.py** - builds the script page from the top lines of each script.
 
 ## Shared blocks
 
