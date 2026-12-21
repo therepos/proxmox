@@ -11,6 +11,8 @@ proxmox
 ├── .github
 │   └── workflows
 ├── apps
+│   └── setup-<appname>
+│       └── <appname>-<feature>
 ├── docs
 └── scripts
     ├── sync-blocks.sh
@@ -21,14 +23,13 @@ proxmox
 - **AGENTS.md** - the rules every script follows.
 - **workflows** - on every change, GitHub checks the scripts, rebuilds the script page and deletes merged
    branches.
-- **apps** - the scripts. `setup-*` installs an app and `report-*` prints a report; you run these. The
-   others (`pve-*`, `vm-*`, `hermes-*`, `llama-*`) are supporting scripts that a setup script runs for you.
+- **apps** - the scripts.
 - **docs** - one readme per setup script.
 - **sync-blocks.sh** - keeps the code that several scripts share identical. See Shared blocks below.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
 - **docgen-pages.py** - builds the script page from the top lines of each script.
 
-## Shared blocks
+## Shared
 
 ```
 sync-blocks.sh
@@ -40,20 +41,15 @@ sync-blocks.sh
 └── root
 ```
 
-- **Why** - each script must run on its own straight from GitHub, so it can't load code from another
-   file. Code that several scripts need is pasted into each one, between `# >>> name` and `# <<< name`.
-- **How** - the master copy of each block lives in `sync-blocks.sh`. Edit it there and run the script,
-   and every script with that block gets the same code. `--check` only reports scripts that differ.
-   `lint.sh --fix` runs it too.
+- **sync-blocks.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
+- `--check` reports scripts that differ.
+- `lint.sh --fix` runs it too.
 - **admonition** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check. Every script has it.
-- **menu** - the one-key menu. The same keys work on every screen: `<` or Left arrow goes back,
-   `>` or Right arrow shows more, Esc goes to the main menu and `0` exits.
-- **shortcut** - Settings > Shortcut, a command that runs the latest version from GitHub.
+- **menu** - the one-key menu: `<` back. `>` more. `Esc` main menu. `0` exits.
+- **shortcut** - runs the latest version from GitHub.
 - **steps** - long installs shown as named steps with one progress line.
-- **autofix** - one cron job that keeps folder permissions right. pve-smb and setup-hermes each add
-   their own rule to it.
-- **root** - run by a user who is not root, the script asks for the sudo password and runs itself
-   again as root.
+- **autofix** - one cron job that keeps folder permissions right.
+- **root** - asks for the sudo password and runs on root.
 
 ## References
 
