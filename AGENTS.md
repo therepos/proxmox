@@ -602,9 +602,10 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 - Explanations (how, why, what CI does) live in AGENTS.md, not in script headers.
 - Concise, standard terms (bootstrap, shared block, lint, fence); no filler words.
 - Code comments only where the reason is not obvious, one line each.
-- `log.md`: key updates to how the repo works (CI, lint, shared blocks, layout, conventions), newest first, so they
-  can be revisited. The PR that makes such a change adds `## yyyy-mm-dd · <title> (#<PR>)` with numbered points
-  **Change**, **Why** and **Watch for**. Feature work is not logged.
+- `log.md`: problems solved, newest first, so the reasoning can be revisited; it records what was wrong and how it
+  was fixed, not what the repo does. The PR that solves a problem needing a decision adds
+  `## yyyy-mm-dd · <what was solved> (#<PR>)` with numbered points **Problem**, **Fix** and **Watch for**.
+  Routine feature work is not logged.
 - Refinement: when the owner corrects a name, wording or format, apply it everywhere it occurs in the same
   PR, record the rule here, and add a lint check when it can be checked mechanically.
 
