@@ -463,9 +463,15 @@ The VM's `/etc/llama/env` is the source of truth: Local model reads it from the 
 (`/mnt/sec/apps/llama/env`) only when the VM's guest agent does not answer.
 `setup-llama.sh` installs the model's vision file (mmproj) too. Step 5 tunes the split with it on the CPU, then loads
 it on the GPU and sends a worst-case image (`--image-max-tokens` cap): it stays on the GPU only if the server survives
-with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; setup-hermes sets
-`agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
-when another provider becomes the main model.
+with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`. Pictures follow it while the local model
+is main, all set by `hermes-models images` (`_images`; one rule for `llm_point_hermes`, the `/local` watch, Fallback
+changes and Install/Update/Telegram through `llm_tools`): gpu sets `agent.image_input_mode native` (Hermes cannot detect
+vision on a custom endpoint); cpu or off with a fallback model that has a key sets `text` and `auxiliary.vision` to that
+fallback, so it reads each picture in seconds and the local model gets its description (a CPU image step outlasts
+`vision_analyze`'s 120 s); cpu without one sets `native` and `auxiliary.vision.timeout` 600. A cloud main model gets
+`auto` and Hermes' defaults back. It changes only `auxiliary.vision` values that are still Hermes' defaults or its own
+(`/opt/data/state/images.json`), so a backend set by hand stays; Status warns when the route is out of date and puts
+it on the `[INFO]` line (`Images via <model>`).
 Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
 `<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Local makes the local model main
 (`LLM_MAIN=1`). A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
