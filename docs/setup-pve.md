@@ -86,7 +86,7 @@ proxmox
 - **cpupower-powersave.service** - turns on power saving at every start.
 - **default-governor** - the CPU mode that Off brings back.
 - **/etc/modules** - the sensor and passthrough drivers.
-- **`/mnt/<name>`** - a drive from Mount a drive.
+- **mnt** - `/mnt/<name>` is a drive from Mount a drive.
 - **/etc/fstab** - mounts each drive at every start.
 - **storage.cfg** - Proxmox storage.
 - **smb.conf** - the shares. The old one is kept as `smb.conf.bak`.
@@ -94,4 +94,4 @@ proxmox
 - **media.group** - the folders Auto-fix keeps writable.
 - **/etc/modprobe.d** - keeps the host off the graphics card.
 - **state.env** - what Enable changed, for Revert.
-- **`gpu-preflight-<time>.txt`** - from Snapshot. Safe to delete.
+- **root** - `gpu-preflight-<time>.txt` is from Snapshot. Safe to delete.

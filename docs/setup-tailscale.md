@@ -30,7 +30,7 @@ proxmox
     └── tailscale
 ```
 
-- **`.tailscale-lxc-<ctid>.pw`** - the container's root password.
-- **`<ctid>.conf`** - the container's settings.
+- **root** - `.tailscale-lxc-<ctid>.pw` is the container's root password.
+- **lxc** - `<ctid>.conf` holds the container's settings.
 - **LXC** - a small Debian container named `tailscale`. Holds no data, so it can be rebuilt any time.
 - **tailscale** - the Tailscale service.

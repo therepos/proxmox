@@ -18,7 +18,7 @@ LAST = ['References', 'Resources']
 
 
 def plain(label):
-    """Bold is enough; code marks stay only where markdown would eat the text (<name>, *)."""
+    """Bold is enough; a label with <name> or * needs a plain word instead, so it is left for a person."""
     return re.sub(r'`([^`<*]*)`', r'\1', label)
 
 
@@ -67,8 +67,8 @@ def check(lines):
         b = LABEL.match(line)
         if b and not b[3].startswith(' - '):
             yield n, f'note "{b[2]}": write "- **label** - text"'
-        if b and plain(b[2]) != b[2]:
-            yield n, f'note "{b[2]}": no code marks in the label'
+        if re.match(r' *(- |\d+\. +)(`|\*\*[^*]*`)', line):
+            yield n, 'starts with code; open with a plain word, e.g. "- **root** - `<id>.pw` is the password"'
         size = len(re.sub(r'\]\(\S+?\)', ']', line))
         if size > MAX:
             yield n, f'{size} characters; keep it to {MAX}, one line to jog the memory'

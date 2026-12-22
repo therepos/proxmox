@@ -35,4 +35,4 @@ VM
 - **setup-docker-watchdog.timer** - runs the watchdog every 10 minutes.
 - **/var/lib/setup-docker** - the watchdog's restart counts. Safe to delete.
 - **mail.env** - the alert email settings. Without them the watchdog only writes to its log.
-- **`dockerhost-install-<date>.log`** - the install log. Safe to delete.
+- **log** - `dockerhost-install-<date>.log` is the install log. Safe to delete.

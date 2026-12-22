@@ -11,8 +11,9 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 - Readmes (README.md and docs/) are recall notes, not a guide: sharp, direct, plain English, one line each.
   README.md is the model for every readme here and in the owner's other repos: it starts at `## Usage`
   (no title), uses `##` headings only, and References then Resources come last. Trees show structure with no comments
-  beside the lines; notes go under each tree as `- **label** - text`, the label without code marks unless it holds
-  `<` or `*`. Usage is one line: what it does and where (`Sets up Docker with a restart watchdog on the Docker VM.`),
+  beside the lines; notes go under each tree as `- **label** - text`, never opening with code: code marks already
+  stand out, so they are never bold. A name that needs them (`<id>.pw`) goes in the text after a plain label, such as its
+  folder (`- **root** - `, then the file and what it is). Usage is one line: what it does and where (`Sets up Docker with a restart watchdog on the Docker VM.`),
   never how to fetch or run the script, which README.md says once. A note is one line, about 100 characters and
   180 at most: what the item is for, or the one thing easily forgotten (an address, a login, what is kept or lost).
   Leave out steps the script asks or shows itself, how it works inside, file modes and defaults, and any item
