@@ -1,8 +1,8 @@
 ## Usage
 
-Run `setup-cloudflared.sh` on the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
+Sets up a Cloudflare Tunnel in its own container on the Proxmox host.
 
-## Setup
+## Structure
 
 ```
 Cloudflared
@@ -13,16 +13,11 @@ Cloudflared
 └── Uninstall
 ```
 
-- **Menu** - the status line says whether the tunnel is installed and running, with the container ID. Not
-  installed, the menu offers only Install; installed, it offers the rest. It loops until `0 Exit`.
-- **Install** - asks for the tunnel token: in Cloudflare Zero Trust, Networks > Tunnels > Add a connector, copy
-  the string that starts with `eyJ`. A token in `CF_TOKEN` is used without asking. It creates a small container
-  and connects it to the tunnel. Then add public hostnames in the Cloudflare dashboard to expose your services.
-- **Reinstall** - asks `[y/N]`, deletes the container and builds a new one, asking for the token again.
-- **Update** - installs the newest cloudflared and restarts it.
-- **Status** - the container's state, the service, its version and the last log lines.
-- **Uninstall** - asks `[y/N]`, unregisters the connector and deletes the container. The tunnel itself stays in
-  Cloudflare; delete it in the dashboard if you no longer need it.
+- **Install** - asks for the tunnel token (starts with `eyJ`), from Cloudflare Zero Trust > Networks > Tunnels > Add a connector.
+- **Reinstall** - builds a new container and asks for the token again.
+- **Update** - installs the newest cloudflared.
+- **Status** - container, service, version and last log lines.
+- **Uninstall** - deletes the container. Delete the tunnel itself in the Cloudflare dashboard.
 
 ## App
 
@@ -33,9 +28,6 @@ proxmox
     └── cloudflared
 ```
 
-- **`.cloudflared-lxc-<ctid>.pw`** - the container's root password. Private file (mode 600), deleted on
-  Uninstall.
-- **LXC** - a small Debian 12 container named `cloudflared`, ID 110 or the next free one. It starts with the
-  host and holds no data of yours, so Reinstall can rebuild it at any time with the token.
-- **cloudflared** - the service that keeps the tunnel to Cloudflare open, installed from Cloudflare's own
-  package source.
+- **`.cloudflared-lxc-<ctid>.pw`** - the container's root password.
+- **LXC** - a small Debian container named `cloudflared`. Holds no data, so it can be rebuilt any time.
+- **cloudflared** - the service that keeps the tunnel open.

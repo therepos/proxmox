@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   python3 scripts/lint-readme.py README.md docs/*.md         report problems, change nothing
-#   python3 scripts/lint-readme.py --fix README.md docs/*.md   also turn notes into "- **label** - text"
+#   python3 scripts/lint-readme.py --fix README.md docs/*.md   also put notes on one line as "- **label** - text"
 # =============================================================================
 
 import re
@@ -12,6 +12,8 @@ import sys
 NUMBERED = re.compile(r'(\d+\. +)\*\*(.+?):\*\* +(.*)$')
 LABEL = re.compile(r'( *- )\*\*(.+?)\*\*(.*)$')
 FENCE = re.compile(r' *```')
+ITEM = re.compile(r' *(- |\d+\. )')
+MAX = 180  # characters: a note is a reminder, not a guide
 LAST = ['References', 'Resources']
 
 
@@ -21,33 +23,29 @@ def plain(label):
 
 
 def fix(lines):
-    out, i, fenced = [], 0, False
-    while i < len(lines):
-        line = lines[i]
-        i += 1
+    out, fenced, note = [], False, False
+    for line in lines:
         if FENCE.match(line):
-            fenced = not fenced
-        m = None if fenced else NUMBERED.match(line)
-        if not m:
-            b = None if fenced else LABEL.match(line)
-            out.append(f'{b[1]}**{plain(b[2])}**{b[3]}' if b else line)
-            continue
-        out.append(f'- **{plain(m[2])}** - {m[3]}')
-        body = []
-        while i < len(lines) and (lines[i].startswith(' ') or
-                                  (not lines[i] and i + 1 < len(lines) and lines[i + 1].startswith(' '))):
-            body.append(lines[i])
-            i += 1
-        cut = max(0, min((len(s) - len(s.lstrip()) for s in body if s), default=2) - 2)
-        out += [s[cut:] for s in body]
+            fenced, note = not fenced, False
+        elif not fenced:
+            m, b = NUMBERED.match(line), LABEL.match(line)
+            if m:
+                line = f'- **{plain(m[2])}** - {m[3]}'
+            elif b:
+                line = f'{b[1]}**{plain(b[2])}**{b[3]}'
+            elif note and line.startswith(' ') and line.strip() and not ITEM.match(line):
+                out[-1] = f'{out[-1].rstrip()} {line.strip()}'
+                continue
+            note = bool(m or b)
+        out.append(line)
     return out
 
 
 def check(lines):
-    heads, fenced, item, section = [], False, False, ''
+    heads, fenced, usage = [], False, 0
     for n, line in enumerate(lines, 1):
         if FENCE.match(line):
-            fenced, item = not fenced, item and line.startswith(' ')
+            fenced = not fenced
             continue
         if fenced:
             if re.search(r'[├└]── .*?\S {2,}\S', line):
@@ -57,7 +55,7 @@ def check(lines):
             continue
         h = re.match(r'(#+) +(.*)', line)
         if h:
-            item, section = False, h[2]
+            section = h[2]
             if h[1] != '##':
                 yield n, f'"{line}": use ## headings only'
             if section in heads:
@@ -71,13 +69,25 @@ def check(lines):
             yield n, f'note "{b[2]}": write "- **label** - text"'
         if b and plain(b[2]) != b[2]:
             yield n, f'note "{b[2]}": no code marks in the label'
-        if re.match(r' *(- |\d+\. )', line):
-            item = True
-        elif not (item and line.startswith(' ')) and section != 'Usage' and heads and not line.startswith('!['):
-            yield n, 'text outside a list; only Usage has sentences of its own'
+        size = len(re.sub(r'\]\(\S+?\)', ']', line))
+        if size > MAX:
+            yield n, f'{size} characters; keep it to {MAX}, one line to jog the memory'
+        if ITEM.match(line):
+            if line.startswith(' '):
+                yield n, 'nested list; give it a note of its own or drop it'
+        elif line.startswith(' '):
+            yield n, 'note runs over a line; keep it to one'
+        elif heads == ['Usage']:
+            usage += 1
+            if usage > 1:
+                yield n, 'Usage is one line: what it does and where'
+        elif heads and not line.startswith('!['):
+            yield n, 'text outside a list; only Usage has a line of its own'
     first = next((s for s in lines if s.strip()), '')
     if first != '## Usage':
         yield 1, 'must start with "## Usage"'
+    if len(heads) > 1 and heads[1] != 'Structure':
+        yield 1, 'the section after Usage is "## Structure"'
     tail = [h for h in heads if h in LAST]
     if tail and heads[-len(tail):] != [h for h in LAST if h in tail]:
         yield 1, 'References, then Resources, come last'

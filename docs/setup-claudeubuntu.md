@@ -1,6 +1,6 @@
 ## Usage
 
-Sets up (a) Claude Code with Remote Control and (b) Claude Desktop on a VM. 
+Sets up (a) Claude Code with Remote Control and (b) Claude Desktop on a VM.
 
 ## Structure
 
@@ -22,25 +22,16 @@ Claude Ubuntu
 ```
 
 - **Install** - `Install, sign-in` signs in with your Claude account, `Install, browser login` sets the password for the browser desktop, `Install, again` fixes Remote Control.
-- **Desktop** - open `https://<host-ip>:8444` with the VM's address and accept the certificate warning. If the
-  desktop asks for a new keyring password, leave it blank. In the app, add the working folder to a project.
-  For access from outside, point a Cloudflare tunnel at the same address with No TLS Verify, behind
-  Cloudflare Access.
-- **Update** - updates Claude Code, Claude Desktop and Firefox, and restarts Remote Control. Restart the app
-  to use the new Claude Desktop.
+- **Desktop** - open `https://<host-ip>:8444` and accept the certificate warning.
+- **Update** - updates Claude Code, Claude Desktop and Firefox.
 - **Settings** - `settings [performance|balanced|quality|ip]`
-- **Stream modes** - Improve stream performance (the default) suits tunnels, office proxies and slow links:
-  30 frames a second, and the browser's settings panel is ignored. Improve stream quality suits the home
-  network or a fast link: KasmVNC's own settings, and the panel works. Balance stream suits work networks
-  where Performance looks blocky: sharper picture and scrolling. Reload the desktop page after a change.
-- **Fix VM IP** - gives the VM a fixed address, so tunnel routes keep working after a reboot. Run it from the
-  Proxmox console, as the change cuts off SSH. Pick a high address (`.200` to `.250`). Ping it from another
-  device and press Enter to keep it; without Enter it goes back to the old settings after 120 seconds.
-- **Connect GitHub** - `connectors [github|github-off]` signs the Claude user in to GitHub with a link and a one-time code, so Claude Code here
-  can read and push your repos. Disconnect GitHub signs it out and leaves the GitHub tool installed.
-- **Logs** - the latest lines of Remote Control and the desktop, and when browsers connected and left.
-- **Uninstall** - asks step by step: Claude Desktop, then KasmVNC and the desktop, then the Remote Control
-  service, then Claude Code and its sign-in. Files in the working folder are never deleted.
+- **Improve stream performance** - for tunnels and slow links (default).
+- **Improve stream quality** - for the home network.
+- **Balance stream** - for work networks where performance looks blocky.
+- **Fix VM IP** - gives the VM a fixed address. Run it from the Proxmox console, as it cuts off SSH.
+- **Connectors** - `connectors [github|github-off]` lets Claude Code read and push your repos.
+- **Logs** - Remote Control, the desktop and browser connections.
+- **Uninstall** - asks part by part. Files in the working folder stay.
 
 ## App
 
@@ -71,30 +62,20 @@ Ubuntu VM
 └── /var/log/setup-claudeubuntu.log
 ```
 
-- **/etc/claude-rc.conf** - the saved answers: user, working folder, name in the Claude app and stream mode.
-  Status, Update and Settings read it.
-- **/mnt/sec/media/shared** - the working folder. Claude Code works only inside it, and the Claude app can
-  add it to a project.
-- **.local/bin/claude** - Claude Code, installed for the Claude user.
-- **.claude** - Claude Code's settings and your Claude sign-in. Uninstall removes it only when you choose to
-  remove Claude Code.
-- **.kasmpasswd** - the browser desktop password, in a private file (mode 600).
-- **kasmvnc.yaml** - the desktop's address, screen size and stream mode. Install and Settings rewrite it, so
-  change it from the menu.
+- **claude-rc.conf** - the saved answers from Install.
+- **/mnt/sec/media/shared** - the working folder.
+- **.local/bin/claude** - Claude Code.
+- **.claude** - Claude Code settings and sign-in.
+- **.kasmpasswd** - the browser desktop password.
+- **kasmvnc.yaml** - address, screen size and stream mode. Change it from the menu.
 - **xstartup** - starts the XFCE desktop.
-- **connections.log** - when browsers connected to the desktop and left, kept across restarts (last 500
-  lines). Safe to delete.
-- **claude-desktop.desktop** - starts Claude Desktop when the desktop starts.
-- **no-blank.desktop** - turns off screen blanking, so the desktop stays awake. Install also turns off sleep
-  and suspend for the VM.
-- **claude-rc.service** - runs Remote Control in the background from boot and restarts it when it quits. To
-  watch it live, run `sudo -u <user> tmux attach -t claude`; leave with Ctrl+B then D, never Ctrl+C.
-- **claude-desktop.service** - runs the browser desktop (KasmVNC) on port 8444 from boot.
-- **claude-desktop.list** - the source for Claude Desktop updates.
-- **mozilla.list** - the source for Firefox, which opens the links in the app. It replaces Ubuntu's snap
-  Firefox, which cannot start in this desktop.
+- **connections.log** - when browsers connected and left.
+- **claude-desktop.desktop** - starts Claude Desktop with the desktop.
+- **no-blank.desktop** - keeps the desktop awake.
+- **claude-rc.service** - runs Remote Control from boot.
+- **claude-desktop.service** - runs the browser desktop from boot.
+- **claude-desktop.list, mozilla.list** - update sources for Claude Desktop and Firefox.
 - **01-static.yaml** - the fixed address from Fix VM IP.
-- **99-disable-network-config.cfg** - stops cloud-init from replacing the fixed address at boot.
-- **`netplan-backup-<time>`** - the network settings from before Fix VM IP. Safe to delete once the new address
-  works.
-- **setup-claudeubuntu.log** - the output of the slow install steps. Safe to delete.
+- **99-disable-network-config.cfg** - keeps the fixed address after a reboot.
+- **`netplan-backup-<time>`** - the network settings from before Fix VM IP.
+- **setup-claudeubuntu.log** - the install log.
