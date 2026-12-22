@@ -27,17 +27,18 @@ Local LLM
 - **Pause** - frees the GPU. Resume or a reboot loads the model again.
 - **Test** - one tool request, one image, then the speed.
 - **Model** - switches to a tested model. If it fails, the previous one runs again.
-- **Custom GGUF** - any Hugging Face model, listing only the files that fit.
-- **Delete a model** - any but the running one.
-- **Turn thinking on** - smarter, slower. Off by default.
-- **GPU/RAM split** - a number pins the layers kept on the CPU (more is slower but uses less GPU memory), `a` is automatic.
-- **New API key** - the old one stops at once. Prints the commands that give Hermes the new one.
+  - **Custom GGUF** - any Hugging Face model, listing only the files that fit.
+  - **Delete a model** - any but the running one.
+- **Settings** - how the model runs and the key other apps use.
+  - **Turn thinking on** - smarter, slower. Off by default.
+  - **GPU/RAM split** - a number pins the layers kept on the CPU (more is slower but uses less GPU memory), `a` is automatic.
+  - **New API key** - the old one stops at once. Prints the commands that give Hermes the new one.
 - **Update** - the newest llama.cpp. Model and settings stay.
 - **Repair** - runs Install again and skips finished steps.
 - **Uninstall** - asks separately about the settings copy and the models.
-- **Commands** - `setup-llama.sh [install -y|status|test|update|pause|resume|uninstall]`
-- **Model commands** - `[presets|downloaded|model|new-key|retune]`, `fits <repo>`, `switch <name>`, `switch <repo> <file>`, `remove <name>`
-- **Tuning commands** - `thinking [on|off]`, `split [<n>|auto]`, `extra [<flags>|off]`, `remote [on|off]`
+- **Commands** - skip the menu: `setup-llama.sh [install -y|status|test|update|pause|resume|uninstall]`
+- **Model commands** - list, switch or remove models: `[presets|downloaded|model|new-key|retune]`, `fits <repo>`, `switch <name>`, `switch <repo> <file>`, `remove <name>`
+- **Tuning commands** - change how the model runs: `thinking [on|off]`, `split [<n>|auto]`, `extra [<flags>|off]`, `remote [on|off]`
 
 ## App
 

@@ -39,17 +39,17 @@ Proxmox Host
 - **CPU power saving** - cooler and quieter at idle, full speed under load.
 - **Temperature sensors** - installs lm-sensors. The CPU temperature is `Package id 0`.
 - **Mount a drive** - mounts an unused drive as `/mnt/<name>` and offers to add it as Proxmox storage.
-- **Unmount a drive** - for drives added as Proxmox storage. Files stay.
+  - **Unmount a drive** - for drives added as Proxmox storage. Files stay.
 - **File sharing** - shares `/mnt/sec` as `\\<host-ip>\sec` on Windows, `smb://<host-ip>/sec` on a Mac, login `toor`.
-- **Add a user** - a login for another person, with access to every share.
-- **Repair permissions** - makes everything in the share writable again, except app data.
-- **Auto-fix** - does the same for `/mnt/sec/media` every 5 minutes.
+  - **Add a user** - a login for another person, with access to every share.
+  - **Repair permissions** - makes everything in the share writable again, except app data.
+  - **Auto-fix** - does the same for `/mnt/sec/media` every 5 minutes.
 - **GPU passthrough** - gives an NVIDIA card to one VM.
-- **Enable** - prepares the host. Restart afterwards.
-- **Bind** - gives the card to a VM, or frees it.
-- **Snapshot** - saves a diagnostics file.
-- **Revert** - undoes what Enable changed. Restart afterwards.
-- **Shortcut** - adds the `setup-pve` command.
+  - **Enable** - prepares the host. Restart afterwards.
+  - **Bind** - gives the card to a VM, or frees it.
+  - **Snapshot** - saves a diagnostics file.
+  - **Revert** - undoes what Enable changed. Restart afterwards.
+- **Settings** - adds the `setup-pve` command.
 
 ## App
 

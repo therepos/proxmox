@@ -21,15 +21,16 @@ Firefly
 ```
 
 - **Install** - the first account you register in the browser is the owner. The import connects to it by itself.
-- **Start fresh, Restore from backup** - asked only when there is no data yet.
+  - **Start fresh, Restore from backup** - asked only when there is no data yet.
 - **Status** - checks Firefly, the database, the daily jobs and the import.
 - **Import now** - reads the statements folder at once. It also runs every hour.
 - **Update** - the newest Firefly III and import. Data stays.
-- **Statements folder** - where you drop bank statements.
-- **Telegram** - a message after each import. Needs a bot token and chat ID.
-- **Shortcut** - adds the `setup-firefly` command.
+- **Settings** - where statements are read from and messages about them.
+  - **Statements folder** - where you drop bank statements.
+  - **Telegram** - a message after each import. Needs a bot token and chat ID.
+  - **Shortcut** - adds the `setup-firefly` command.
 - **Uninstall** - removes the containers. Data stays unless you type `DELETE`.
-- **Commands** - `setup-firefly.sh [install|status|update|import]`
+- **Commands** - skip the menu: `setup-firefly.sh [install|status|update|import]`
 
 ## App
 
@@ -58,8 +59,8 @@ VM
 ```
 
 - **/mnt/sec/apps/firefly** - all of Firefly's data. `FIREFLY_DATA_DIR` changes it for a new install.
-- **docker-compose.yml** - replaced on Update, so don't edit it.
-- **.env** - statements folder, port, time zone and Telegram. Change it from the menu.
-- **secrets** - keys that open the database. Keep them with the data.
-- **firefly-token** - the import's access to Firefly.
-- **state.json** - statements already imported, so none is added twice.
+  - **docker-compose.yml** - replaced on Update, so don't edit it.
+  - **.env** - statements folder, port, time zone and Telegram. Change it from the menu.
+  - **secrets** - keys that open the database. Keep them with the data.
+  - **firefly-token** - the import's access to Firefly.
+  - **state.json** - statements already imported, so none is added twice.

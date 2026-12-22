@@ -24,12 +24,12 @@ Claude Ubuntu
 - **Install** - `Install, sign-in` signs in with your Claude account, `Install, browser login` sets the password for the browser desktop, `Install, again` fixes Remote Control.
 - **Desktop** - open `https://<host-ip>:8444` and accept the certificate warning.
 - **Update** - updates Claude Code, Claude Desktop and Firefox.
-- **Settings** - `settings [performance|balanced|quality|ip]`
-- **Improve stream performance** - for tunnels and slow links (default).
-- **Improve stream quality** - for the home network.
-- **Balance stream** - for work networks where performance looks blocky.
-- **Fix VM IP** - gives the VM a fixed address. Run it from the Proxmox console, as it cuts off SSH.
-- **Connectors** - `connectors [github|github-off]` lets Claude Code read and push your repos.
+- **Settings** - stream quality and a fixed address: `settings [performance|balanced|quality|ip]`
+  - **Improve stream performance** - for tunnels and slow links (default).
+  - **Improve stream quality** - for the home network.
+  - **Balance stream** - for work networks where performance looks blocky.
+  - **Fix VM IP** - gives the VM a fixed address. Run it from the Proxmox console, as it cuts off SSH.
+- **Connectors** - lets Claude Code read and push your repos: `connectors [github|github-off]`
 - **Logs** - Remote Control, the desktop and browser connections.
 - **Uninstall** - asks part by part. Files in the working folder stay.
 

@@ -22,11 +22,11 @@ Kasm Workspaces
 - **Install** - opens on port 443. Shows the `admin@kasm.local` and `user@kasm.local` passwords at the end.
 - **Update** - backs up the database, then installs the newest stable Kasm. Logins stay.
 - **Token watchdog** - checks the RDP gateways every 10 minutes, renews an expired login and emails you when it can't.
-- **Turn on** - needs the Component Registration Token from Kasm Admin > Settings > Global.
-- **Change token** - after you make a new token in Kasm.
+  - **Turn on** - needs the Component Registration Token from Kasm Admin > Settings > Global.
+  - **Change token** - after you make a new token in Kasm.
 - **Guide** - address, logins and how to keep users' files between sessions.
 - **Uninstall** - asks separately about user data and the swap file. Docker stays.
-- **Commands** - `setup-kasm.sh [install|upgrade|uninstall|guide|watchdog]`
+- **Commands** - skip the menu: `setup-kasm.sh [install|upgrade|uninstall|guide|watchdog]`
 - **Options** - `KASM_VERSION`, `KASM_PORT` and `KASM_SWAP_GB`, set before the command.
 
 ## App
@@ -58,7 +58,7 @@ VM
 - **kasm_proxy** - the web page.
 - **kasm_rdp_gateway, kasm_rdp_https_gateway** - the gateways the watchdog looks after.
 - **/opt/kasm** - Kasm's programs and settings.
-- **backups** - the database, saved before each update.
+  - **backups** - the database, saved before each update.
 - **kasm-profiles** - users' files kept between sessions. Turn it on per workspace, see Guide.
 - **kasm-shared** - a folder every workspace can share, see Guide.
 - **4GiB.swap** - the swap file.

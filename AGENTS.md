@@ -17,7 +17,9 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   never how to fetch or run the script, which README.md says once. A note is one line, about 100 characters and
   180 at most: what the item is for, or the one thing easily forgotten (an address, a login, what is kept or lost).
   Leave out steps the script asks or shows itself, how it works inside, file modes and defaults, and any item
-  whose name says it all. Arguments go in code marks: `settings [performance|balanced|quality|ip]`.
+  whose name says it all. Sub-notes follow the tree: an item inside
+  another that has a note is indented 2 spaces under it, and a submenu with noted options gets a note of its own. Arguments
+  come after the recap, in code marks: `**Settings** - stream quality and a fixed address: ` then `settings [performance|ip]`.
   `scripts/lint-readme.py` checks this (`--fix` joins wrapped and converts numbered notes) and lint runs it. Other repos call
   `.github/workflows/ci-readme.yml`, which runs the copy on `main`, so a stricter check reaches them at once; the
   `readme` skill in `therepos/skills` says how to write one. Change the three together.
