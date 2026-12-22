@@ -9,9 +9,14 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 
 - Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `docs/`, `.github/`.
 - Readmes (README.md and docs/): plain English, no prose paragraphs, only what a user needs to grasp
-  the design. Trees show structure with no comments beside the lines; notes go under each tree as
-  numbered points, each opening with its label in bold (`**Backups:**`).
-- README.md: Usage, Structure (repo tree), Shared blocks (sync-codes.sh), References, Resources.
+  the design. README.md is the model for every readme here and in the owner's other repos: it starts at `## Usage`
+  (no title), uses `##` headings only, and References then Resources come last. Trees show structure with no comments
+  beside the lines; notes go under each tree as `- **label** - text`, the label without code marks unless it holds
+  `<` or `*`. Only Usage has sentences outside a list; numbers are for steps done in order.
+  `scripts/lint-readme.py` checks this (`--fix` converts numbered notes) and lint runs it. Other repos call
+  `.github/workflows/ci-readme.yml`, which runs the copy on `main`, so a stricter check reaches them at once; the
+  `readme` skill in `therepos/skills` says how to write one. Change the three together.
+- README.md: Usage, Structure (repo tree), Shared (the blocks of sync-codes.sh), References.
 - `docs/`: one readme per setup script, `<setup-name>.md`: Usage, a Setup tree (the menu), an App
   tree (where things live), and a Commands tree when the app adds chat commands, linked from
   README.md > References. It explains only its own app and
