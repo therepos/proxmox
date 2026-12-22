@@ -1,7 +1,6 @@
 ## Usage
 
-Sets up (a) Claude Code with Remote Control and (b) Claude Desktop on a VM.  
-Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
+Sets up (a) Claude Code with Remote Control and (b) Claude Desktop on a VM. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
 ## Setup
 
