@@ -62,10 +62,10 @@ proxmox
     └── /etc/sudoers.d/90-nopasswd-<user>
 ```
 
-- **`<vmid>.conf`** - the VM's settings.
+- **qemu-server** - `<vmid>.conf` holds the VM's settings.
 - **/mnt/sec** - the same files on the host and in the VM. Deleting one deletes it in both.
 - **/etc/fstab** - mounts `/mnt/sec` at every start.
 - **setup-vm.log** - what the VM menu showed. Safe to delete.
 - **/var/lib/setup-vm, setup-vm-resume.service** - carry on Full setup after its restart.
 - **nvidia-container-toolkit.list** - the update source of the NVIDIA part for Docker.
-- **`90-nopasswd-<user>`** - the No sudo rule.
+- **sudoers.d** - `90-nopasswd-<user>` is the No sudo rule.

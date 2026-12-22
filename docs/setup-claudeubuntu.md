@@ -77,5 +77,5 @@ Ubuntu VM
 - **claude-desktop.list, mozilla.list** - update sources for Claude Desktop and Firefox.
 - **01-static.yaml** - the fixed address from Fix VM IP.
 - **99-disable-network-config.cfg** - keeps the fixed address after a reboot.
-- **`netplan-backup-<time>`** - the network settings from before Fix VM IP.
+- **netplan backup** - `netplan-backup-<time>` holds the network settings from before Fix VM IP.
 - **setup-claudeubuntu.log** - the install log.

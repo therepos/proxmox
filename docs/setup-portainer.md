@@ -53,4 +53,4 @@ GitHub
 - **/mnt/sec/apps** - the apps' data, same path inside Portainer.
 - **github.env** - the GitHub token.
 - **portainer.env** - the Portainer API token the menu uses.
-- **`<app>-compose.yml`** - one compose file per app. A `# hint:` comment shows when a value is asked.
+- **therepos/docker** - `<app>-compose.yml` is one compose file per app. A `# hint:` comment shows when a value is asked.
