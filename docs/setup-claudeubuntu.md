@@ -1,11 +1,7 @@
 ## Usage
 
-Run `setup-claudeubuntu.sh` inside the Ubuntu VM, not the Proxmox host, from the Proxmox
-console or SSH. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
-
-- **Actions** - add an action to the end of the command to skip the menu: `install`, `status`, `update`,
-  `settings [performance|balanced|quality|ip]`, `connectors [github|github-off]`, `logs` or `uninstall`
-  (for example `... date +%s))" install`). `-- install` works too.
+Sets up (a) Claude Code with Remote Control and (b) Claude Desktop on a VM.  
+Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
 
 ## Setup
 
@@ -26,6 +22,10 @@ Claude Ubuntu
 └── Uninstall
 ```
 
+- Run `setup-claudeubuntu.sh` inside the Ubuntu VM, not the Proxmox host, from the Proxmox console or SSH. 
+- **Actions** - add an action to the end of the command to skip the menu: `install`, `status`, `update`,
+  `settings [performance|balanced|quality|ip]`, `connectors [github|github-off]`, `logs` or `uninstall`
+  (for example `... date +%s))" install`). `-- install` works too.
 - **Install** - sets up Claude Code with Remote Control, so the Claude app can use this VM under Code >
   Devices, and Claude Desktop on a small desktop that any browser can open. It asks for the user Claude runs
   as (not root), the working folder (`/mnt/sec/media/shared`, which must already exist) and the name shown in
