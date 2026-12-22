@@ -1,8 +1,8 @@
 ## Usage
 
-Sets up (a) Claude Code with Remote Control and (b) Claude Desktop on a VM. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
+Sets up (a) Claude Code with Remote Control and (b) Claude Desktop on a VM. 
 
-## Setup
+## Structure
 
 ```
 Claude Ubuntu
@@ -21,27 +21,14 @@ Claude Ubuntu
 └── Uninstall
 ```
 
-- Run `setup-claudeubuntu.sh` inside the Ubuntu VM, not the Proxmox host, from the Proxmox console or SSH. 
-- **Actions** - add an action to the end of the command to skip the menu: `install`, `status`, `update`,
-  `settings [performance|balanced|quality|ip]`, `connectors [github|github-off]`, `logs` or `uninstall`
-  (for example `... date +%s))" install`). `-- install` works too.
-- **Install** - sets up Claude Code with Remote Control, so the Claude app can use this VM under Code >
-  Devices, and Claude Desktop on a small desktop that any browser can open. It asks for the user Claude runs
-  as (not root), the working folder (`/mnt/sec/media/shared`, which must already exist) and the name shown in
-  the Claude app.
-- **Install, sign-in** - open the link it shows on your phone or laptop, sign in with your Claude account and
-  paste the code back. Then Remote Control starts once in the window: answer `y` to trust the folder and to
-  enable Remote Control, and press Ctrl+C when it shows Connected.
-- **Install, browser login** - sets the password for the browser desktop (at least 6 characters). The user
-  name is the Linux user.
-- **Install, again** - keeps the existing sign-in unless you choose to set it up again. That is also the usual
-  fix when Remote Control stops connecting.
+- **Install** - `Install, sign-in` signs in with your Claude account, `Install, browser login` sets the password for the browser desktop, `Install, again` fixes Remote Control.
 - **Desktop** - open `https://<host-ip>:8444` with the VM's address and accept the certificate warning. If the
   desktop asks for a new keyring password, leave it blank. In the app, add the working folder to a project.
   For access from outside, point a Cloudflare tunnel at the same address with No TLS Verify, behind
   Cloudflare Access.
 - **Update** - updates Claude Code, Claude Desktop and Firefox, and restarts Remote Control. Restart the app
   to use the new Claude Desktop.
+- **Settings** - `settings [performance|balanced|quality|ip]`
 - **Stream modes** - Improve stream performance (the default) suits tunnels, office proxies and slow links:
   30 frames a second, and the browser's settings panel is ignored. Improve stream quality suits the home
   network or a fast link: KasmVNC's own settings, and the panel works. Balance stream suits work networks
@@ -49,7 +36,7 @@ Claude Ubuntu
 - **Fix VM IP** - gives the VM a fixed address, so tunnel routes keep working after a reboot. Run it from the
   Proxmox console, as the change cuts off SSH. Pick a high address (`.200` to `.250`). Ping it from another
   device and press Enter to keep it; without Enter it goes back to the old settings after 120 seconds.
-- **Connect GitHub** - signs the Claude user in to GitHub with a link and a one-time code, so Claude Code here
+- **Connect GitHub** - `connectors [github|github-off]` signs the Claude user in to GitHub with a link and a one-time code, so Claude Code here
   can read and push your repos. Disconnect GitHub signs it out and leaves the GitHub tool installed.
 - **Logs** - the latest lines of Remote Control and the desktop, and when browsers connected and left.
 - **Uninstall** - asks step by step: Claude Desktop, then KasmVNC and the desktop, then the Remote Control
