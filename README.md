@@ -25,7 +25,7 @@ proxmox
    branches.
 - **apps** - the scripts.
 - **docs** - one readme per setup script.
-- **sync-codes.sh** - keeps the code that several scripts share identical. See Shared blocks below.
+- **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
 - **docgen-pages.py** - builds the script page from the top lines of each script.
 
@@ -40,8 +40,6 @@ sync-codes.sh
 ├── autofix
 └── root
 ```
-
-- **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **admonition** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check.
 - **menu** - the one-key menu: `<` back. `>` more. `Esc` main menu. `0` exits.
 - **shortcut** - runs the latest version from GitHub.
