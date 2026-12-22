@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   scripts/lint.sh                    check all scripts, change nothing
-#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, SCRIPT_VERSION
+#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, SCRIPT_VERSION, readme notes
 #   scripts/lint.sh --changed <base>   only scripts changed since <base>
 # =============================================================================
 set -uo pipefail
@@ -320,6 +320,15 @@ for f in "${HELPERS[@]}" "${PY[@]}"; do
     awk 'NR>4 && /^# =/ {exit} NR>4 && /^#           *[^ ]/ {found=1} END {exit !found}' "$f" \
         && bad "$f" "Usage entries must be one line each (no wrapping)"
 done
+
+# --- Readmes (shared format; all of them; fast) ------------------------------
+RFIX=(); (( FIX )) && RFIX=(--fix)
+while IFS= read -r l; do
+    case "$l" in
+        "[FAIL] "*) l="${l#\[FAIL\] }"; bad "${l%%: *}" "${l#*: }" ;;
+        *)          echo "$l" ;;
+    esac
+done < <(python3 scripts/lint-readme.py "${RFIX[@]}" README.md docs/*.md 2>&1)
 
 # --- Python ------------------------------------------------------------------
 for f in "${PY[@]}"; do
