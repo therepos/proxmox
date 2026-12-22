@@ -15,7 +15,7 @@ proxmox
 │       └── <appname>-<feature>
 ├── docs
 └── scripts
-    ├── sync-blocks.sh
+    ├── sync-codes.sh
     ├── lint.sh
     └── docgen-pages.py
 ```
@@ -25,14 +25,14 @@ proxmox
    branches.
 - **apps** - the scripts.
 - **docs** - one readme per setup script.
-- **sync-blocks.sh** - keeps the code that several scripts share identical. See Shared blocks below.
+- **sync-codes.sh** - keeps the code that several scripts share identical. See Shared blocks below.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
 - **docgen-pages.py** - builds the script page from the top lines of each script.
 
 ## Shared
 
 ```
-sync-blocks.sh
+sync-codes.sh
 ├── admonition
 ├── menu
 ├── shortcut
@@ -41,7 +41,7 @@ sync-blocks.sh
 └── root
 ```
 
-- **sync-blocks.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
+- **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **admonition** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check.
 - **menu** - the one-key menu: `<` back. `>` more. `Esc` main menu. `0` exits.
 - **shortcut** - runs the latest version from GitHub.

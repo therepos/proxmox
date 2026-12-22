@@ -2,8 +2,8 @@
 # Purpose: Copy the shared blocks (admonition, menu, shortcut, steps, autofix, root) into every installer and tool
 # =============================================================================
 # Usage:
-#   scripts/sync-blocks.sh           copy each block into every script that has its markers
-#   scripts/sync-blocks.sh --check   report scripts out of sync, change nothing
+#   scripts/sync-codes.sh           copy each block into every script that has its markers
+#   scripts/sync-codes.sh --check   report scripts out of sync, change nothing
 #
 # Markers:
 #   # >>> <name>  …  # <<< <name>
@@ -601,7 +601,7 @@ for f in "$ROOT"/apps/*.sh; do
 done
 
 if [[ $CHECK -eq 1 ]]; then
-    [[ $drift -eq 0 ]] && { echo "All in sync."; exit 0; } || { echo "Out of sync — run scripts/sync-blocks.sh"; exit 1; }
+    [[ $drift -eq 0 ]] && { echo "All in sync."; exit 0; } || { echo "Out of sync — run scripts/sync-codes.sh"; exit 1; }
 fi
 [[ $changed -eq 0 ]] && echo "All in sync."
 exit 0
