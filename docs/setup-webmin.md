@@ -30,17 +30,17 @@ Webmin
 
 - **Install** - opens at `https://<host-ip>:10000`, log in as root. Run it again to repair.
 - **Custom Commands** - one-click buttons in Webmin > Tools. Off until you choose them, listed only where they apply.
-- **Report System** - the full report, on the host with every guest. Reports are saved in `/mnt/sec/media/shared`.
-- **Report GPU** - temperature, power, use and what to fix.
-- **Report Network** - the devices on your home network.
-- **Report Storage** - the largest folders and Docker images, and what to fix.
-- **Disk Cleanup** - removes unused Docker images, old logs and caches. Your apps and their data stay.
-- **Update Portainer, Update Hermes, Update ClaudeUbuntu** - the newest version. Data stays.
-- **llama.cpp Pause** - frees the GPU. Resume or a reboot loads the model again.
-- **USB Attach** - gives a USB drive to a VM, also after it is plugged in again.
-- **USB Detach** - gives it back to the host.
+  - **Report System** - the full report, on the host with every guest. Reports are saved in `/mnt/sec/media/shared`.
+  - **Report GPU** - temperature, power, use and what to fix.
+  - **Report Network** - the devices on your home network.
+  - **Report Storage** - the largest folders and Docker images, and what to fix.
+  - **Disk Cleanup** - removes unused Docker images, old logs and caches. Your apps and their data stay.
+  - **Update Portainer, Update Hermes, Update ClaudeUbuntu** - the newest version. Data stays.
+  - **llama.cpp Pause** - frees the GPU. Resume or a reboot loads the model again.
+  - **USB Attach** - gives a USB drive to a VM, also after it is plugged in again.
+  - **USB Detach** - gives it back to the host.
 - **Guide** - address, login, use behind a domain and how to remove Webmin.
-- **Shortcut** - adds the `setup-webmin` command.
+- **Settings** - adds the `setup-webmin` command.
 
 ## App
 

@@ -28,10 +28,11 @@ GitLab
 - **Upgrade** - moves to the next safe version, so the newest can take several upgrades a day apart. Offline about 10 minutes.
 - **Admin account** - the admin is `root`. Changes its email or sets a new random password.
 - **Uninstall** - removes the containers. Data stays unless you type `DELETE`.
-- **Domain** - https names for the web and Pages through a Cloudflare Tunnel. SSH, registry and runner stay local.
-- **Cloudflare settings** - the two public hostnames to add to the tunnel.
-- **Shortcut** - adds the `setup-gitlab` command.
-- **Commands** - `setup-gitlab.sh [install|status|upgrade]`
+- **Settings** - access from outside your home.
+  - **Domain** - https names for the web and Pages through a Cloudflare Tunnel. SSH, registry and runner stay local.
+    - **Cloudflare settings** - the two public hostnames to add to the tunnel.
+  - **Shortcut** - adds the `setup-gitlab` command.
+- **Commands** - skip the menu: `setup-gitlab.sh [install|status|upgrade]`
 
 ## App
 
@@ -57,13 +58,13 @@ VM
 ```
 
 - **/mnt/sec/apps/gitlab** - all of GitLab's data. `GITLAB_DATA_DIR` changes it, `GITLAB_HOST` the address.
-- **docker-compose.yml** - version, addresses and ports. Change it from the menu.
-- **config** - GitLab's own settings.
-- **gitlab-secrets.json** - the keys that protect the data. Keep them together.
-- **initial_root_password** - the first `root` password, valid for 24 hours.
-- **data** - repositories, users, registry images and Pages sites.
-- **config.toml** - the runner's registration.
-- **backups** - settings and secrets saved before each upgrade.
+  - **docker-compose.yml** - version, addresses and ports. Change it from the menu.
+  - **config** - GitLab's own settings.
+    - **gitlab-secrets.json** - the keys that protect the data. Keep them together.
+    - **initial_root_password** - the first `root` password, valid for 24 hours.
+  - **data** - repositories, users, registry images and Pages sites.
+  - **config.toml** - the runner's registration.
+  - **backups** - settings and secrets saved before each upgrade.
 - **daemon.json** - lets Docker use the registry over plain http.
 - **gitlab** - ports 3028 (web), 2224 (SSH), 5050 (registry) and 8090 (Pages).
 - **gitlab-runner** - runs each pipeline job in its own container.

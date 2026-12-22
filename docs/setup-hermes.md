@@ -62,21 +62,23 @@ Hermes Agent
 
 - **Status** - one line per check, then `To fix:` steps.
 - **Update** - the newest Hermes, its tools and chat commands. Sign-ins, memories and skills stay.
-- **Main** - the AI model Hermes uses, `[on]` beside the one in use.
-- **Local** - models on your own GPU VM. Choosing one switches to it.
-- **Download a model** - a built-in one, or any from Hugging Face that fits the GPU.
-- **Remove model** - deletes one or all of them, except the running one.
-- **Server llama.cpp** - build, port and speed, and stops or starts the server.
-- **Fallback** - the model that answers when the main one fails.
+- **Models** - which AI answers.
+  - **Main** - the AI model Hermes uses, `[on]` beside the one in use.
+  - **Local** - models on your own GPU VM. Choosing one switches to it.
+    - **Download a model** - a built-in one, or any from Hugging Face that fits the GPU.
+    - **Remove model** - deletes one or all of them, except the running one.
+    - **Server llama.cpp** - build, port and speed, and stops or starts the server.
+  - **Fallback** - the model that answers when the main one fails.
 - **Telegram** - connects the bot you chat with.
 - **Google** - Gmail, Calendar, Tasks and Contacts, for you and family members.
 - **Outlook** - signs in to Outlook mail.
 - **GitHub** - Hermes works under its own bot account, not yours.
 - **Browser** - a web browser in a separate VM, cut off from your home network.
 - **Backups** - data is already on the host. Move to host and Delete old are for older installs only.
-- **Thinking** - the local model thinks before it answers: smarter, slower.
-- **Shared folder** - a host folder to pass files between you and Hermes.
-- **Dashboard** - logs, skills, memory and settings at `http://<host-ip>:9119`.
+- **Settings** - on/off switches.
+  - **Thinking** - the local model thinks before it answers: smarter, slower.
+  - **Shared folder** - a host folder to pass files between you and Hermes.
+  - **Dashboard** - logs, skills, memory and settings at `http://<host-ip>:9119`.
 - **Reinstall** - rebuilds the container. Keep data keeps everything, Start fresh moves the old data aside.
 - **Uninstall** - removes the container. The data folder stays.
 
@@ -112,24 +114,25 @@ proxmox
 ```
 
 - **/mnt/sec/apps/hermes** - all of Hermes' data on the host, seen as `/opt/data` in the container.
-- **config.yaml** - main settings. Restart Hermes after a change.
-- **SOUL.md** - personality and standing instructions.
-- **.env** - API keys and the Telegram bot token.
-- **memories** - what Hermes remembers about you.
-- **skills** - instructions for particular tasks.
-- **cron** - scheduled jobs.
-- **scripts** - small programs Hermes writes for itself.
-- **plugins** - the chat commands below.
-- **hermes-google** - Gmail, Calendar and Contacts.
-- **hermes-time** - turns "Fri 3pm" into an exact time.
-- **hermes-tasks** - Google Tasks.
-- **hermes-help** - `/menu` and the help of each command.
-- **hermes-models** - switches the local model and limits uncensored ones.
-- **hermes-github** - GitHub access for the bot account.
-- **google_accounts** - sign-ins and mail rules of extra accounts. Don't edit by hand.
-- **secrets** - sign-ins for Google, Outlook, GitHub and the AI provider. Don't edit by hand.
-- **state.db** - chat history.
-- **logs, cache** - safe to delete, not backed up.
+  - **config.yaml** - main settings. Restart Hermes after a change.
+  - **SOUL.md** - personality and standing instructions.
+  - **.env** - API keys and the Telegram bot token.
+  - **memories** - what Hermes remembers about you.
+  - **skills** - instructions for particular tasks.
+  - **cron** - scheduled jobs.
+  - **scripts** - small programs Hermes writes for itself.
+  - **plugins** - the chat commands below.
+  - **bin** - tools Hermes can run.
+    - **hermes-google** - Gmail, Calendar and Contacts.
+    - **hermes-time** - turns "Fri 3pm" into an exact time.
+    - **hermes-tasks** - Google Tasks.
+    - **hermes-help** - `/menu` and the help of each command.
+    - **hermes-models** - switches the local model and limits uncensored ones.
+    - **hermes-github** - GitHub access for the bot account.
+  - **google_accounts** - sign-ins and mail rules of extra accounts. Don't edit by hand.
+  - **secrets** - sign-ins for Google, Outlook, GitHub and the AI provider. Don't edit by hand.
+  - **state.db** - chat history.
+  - **logs, cache** - safe to delete, not backed up.
 
 ## Commands
 
@@ -175,13 +178,13 @@ Telegram
 
 - **/menu** - lists the commands and skills added here. Hermes' own are in `/help`.
 - **/local** - loads another local model. `/local 2` picks by number.
-- **/local add** - downloads and loads a Hugging Face model, e.g. `/local add unsloth/gpt-oss-20b-GGUF`.
-- **/local fix** - after a failed load, suggests a fix to try. Needs a fallback model.
+  - **/local add** - downloads and loads a Hugging Face model, e.g. `/local add unsloth/gpt-oss-20b-GGUF`.
+  - **/local fix** - after a failed load, suggests a fix to try. Needs a fallback model.
 - **/gt** - your Google Tasks, e.g. `/gt add milk`.
 - **/gcal** - your Google Calendar, e.g. `/gcal add dentist fri 3pm for 90m`.
-- **move, delete** - name the event by its title or its number in the last list.
+  - **move, delete** - name the event by its title or its number in the last list.
 - **/gc** - your Google Contacts, e.g. `/gc phone ann tan`.
-- **birthday** - who has a birthday in that time, and the age they turn.
-- **sync, load** - copies a person from the primary to the secondary account, and back.
+  - **birthday** - who has a birthday in that time, and the age they turn.
+  - **sync, load** - copies a person from the primary to the secondary account, and back.
 - **ok, no** - answers a preview. Nothing changes until you say `ok`.
 - **Uncensored models** - can only search the web, look at pictures and read `@apphub/hermes` in the shared folder.

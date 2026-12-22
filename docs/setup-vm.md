@@ -34,17 +34,17 @@ VM Setup
 ```
 
 - **VM Setup (first tree)** - the menu on the Proxmox host.
-- **Create VM** - upload an Ubuntu ISO to `local` first. Install Ubuntu from the console, then run this inside the VM.
-- **Change VM memory** - restarts the VM. Keeps at least 4 GB for the host.
-- **Expand VM disk** - adds the GB you choose, without a restart. A disk can only grow.
-- **Share a folder** - shares the host's `/mnt/sec` with the VM and restarts it.
-- **Remove VM** - deletes the VM and its disks for good.
+  - **Create VM** - upload an Ubuntu ISO to `local` first. Install Ubuntu from the console, then run this inside the VM.
+  - **Change VM memory** - restarts the VM. Keeps at least 4 GB for the host.
+  - **Expand VM disk** - adds the GB you choose, without a restart. A disk can only grow.
+  - **Share a folder** - shares the host's `/mnt/sec` with the VM and restarts it.
+  - **Remove VM** - deletes the VM and its disks for good.
 - **VM Setup (second tree)** - the menu inside the VM.
-- **Full setup** - Webmin, disk space, Docker, NVIDIA driver and shared folder. Carries on by itself after a restart.
-- **Mount VirtIO-FS share** - mounts the shared folder at `/mnt/sec`. Share it on the host first.
-- **Disk space** - what takes up space. Expand claims space the disk has but does not use.
-- **NVIDIA driver** - also lets Docker containers use the card. Restart afterwards.
-- **No sudo** - sudo without typing a password.
+  - **Full setup** - Webmin, disk space, Docker, NVIDIA driver and shared folder. Carries on by itself after a restart.
+  - **Mount VirtIO-FS share** - mounts the shared folder at `/mnt/sec`. Share it on the host first.
+  - **Disk space** - what takes up space. Expand claims space the disk has but does not use.
+  - **NVIDIA driver** - also lets Docker containers use the card. Restart afterwards.
+  - **No sudo** - sudo without typing a password.
 
 ## App
 

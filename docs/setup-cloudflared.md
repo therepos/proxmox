@@ -30,4 +30,4 @@ proxmox
 
 - **root** - `.cloudflared-lxc-<ctid>.pw` is the container's root password.
 - **LXC** - a small Debian container named `cloudflared`. Holds no data, so it can be rebuilt any time.
-- **cloudflared** - the service that keeps the tunnel open.
+  - **cloudflared** - the service that keeps the tunnel open.

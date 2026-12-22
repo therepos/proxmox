@@ -42,7 +42,7 @@ def fix(lines):
 
 
 def check(lines):
-    heads, fenced, usage = [], False, 0
+    heads, fenced, usage, depth = [], False, 0, -1
     for n, line in enumerate(lines, 1):
         if FENCE.match(line):
             fenced = not fenced
@@ -55,7 +55,7 @@ def check(lines):
             continue
         h = re.match(r'(#+) +(.*)', line)
         if h:
-            section = h[2]
+            section, depth = h[2], -1
             if h[1] != '##':
                 yield n, f'"{line}": use ## headings only'
             if section in heads:
@@ -73,8 +73,12 @@ def check(lines):
         if size > MAX:
             yield n, f'{size} characters; keep it to {MAX}, one line to jog the memory'
         if ITEM.match(line):
-            if line.startswith(' '):
-                yield n, 'nested list; give it a note of its own or drop it'
+            level, odd = divmod(len(line) - len(line.lstrip()), 2)
+            if odd or level > depth + 1:
+                yield n, 'indent a sub-note 2 spaces under its parent'
+            depth = level
+            if b and re.fullmatch(r' - (`[^`]*`[,. ]*)+', b[3]):
+                yield n, f'note "{b[2]}" is only code; say what it is for first'
         elif line.startswith(' '):
             yield n, 'note runs over a line; keep it to one'
         elif heads == ['Usage']:
