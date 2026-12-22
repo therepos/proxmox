@@ -28,6 +28,6 @@ proxmox
     └── cloudflared
 ```
 
-- **`.cloudflared-lxc-<ctid>.pw`** - the container's root password.
+- `.cloudflared-lxc-<ctid>.pw` - the container's root password.
 - **LXC** - a small Debian container named `cloudflared`. Holds no data, so it can be rebuilt any time.
 - **cloudflared** - the service that keeps the tunnel open.
