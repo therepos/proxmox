@@ -22,8 +22,7 @@ proxmox
 ```
 
 - **AGENTS.md** - the rules every script follows.
-- **workflows** - on every change, GitHub checks the scripts, rebuilds the script page and deletes merged
-   branches.
+- **workflows** - on every change, GitHub checks the scripts, rebuilds the script page and deletes merged branches.
 - **apps** - the scripts.
 - **docs** - one readme per setup script.
 - **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.

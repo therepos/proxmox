@@ -1,9 +1,8 @@
 ## Usage
 
-Run `setup-vm.sh` as root on the Proxmox host to create the VM, then again inside the Ubuntu VM.
-Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
+Creates an Ubuntu VM on the Proxmox host, then sets it up from inside the VM.
 
-## Setup
+## Structure
 
 ```
 VM Setup
@@ -34,48 +33,18 @@ VM Setup
 └── Status
 ```
 
-- **VM Setup (first tree)** - the menu on the Proxmox host. Every option except Create VM first lists the
-  VMs and asks which one.
-- **VM Setup (second tree)** - the menu inside the VM. Both menus come back after each option until 0 Exit.
-- **Create VM** - asks for the VM ID (200 by default), name, CPU cores, memory, disk size and network, then the
-  graphics card to pass through (or none) and an ISO from the `local` storage, so upload an Ubuntu ISO
-  first. With a card it checks that the host is ready for passthrough (IOMMU on, host graphics drivers
-  blocked, card alone in its IOMMU group) and stops if not. After a review it creates the VM, set to start
-  with the host, and starts it. Install Ubuntu from the Proxmox console, then run this again inside the VM.
-- **Change VM memory** - sets the memory in GB and keeps at least 4 GB for the host. A running VM is shut
-  down (asks `[y/N]`) and started again. A VM with a graphics card is never forced off: if it has not shut
-  down after 3 minutes, shut it down from inside the VM. On such a VM it also turns off ballooning.
-- **Expand VM disk** - Status shows the disk size and the free space inside the VM. Expand adds the GB you
-  choose and grows the VM's filesystem too, without a restart. The VM's guest agent must be running. A disk
-  can only grow.
-- **Share a folder** - shares the host folder `/mnt/sec` with the VM. A running VM is shut down to attach it
-  and started again. It then offers to make user 1000 the owner of every file under `/mnt/sec`, except app
-  data in `/mnt/sec/apps` (`[y/N]`, cannot be undone). Stop sharing takes the share off the VM; the files
-  are not touched.
-- **Remove VM** - stops the VM and deletes it with its disks, for good. You type the VM ID to confirm.
-- **Full setup** - installs Webmin, claims free disk space, installs Docker, installs the NVIDIA driver and
-  mounts the shared folder, in that order. Steps that are already done are skipped, and the NVIDIA driver is
-  skipped when the VM has no NVIDIA card. A new driver restarts the VM once; setup then carries on by
-  itself. The account that ran sudo can use Docker without sudo. Without a restart, the menu comes back
-  when setup ends.
-- **Mount VirtIO-FS share** - mounts the folder the host shares at `/mnt/sec`, now and at every start. Share
-  a folder on the host comes first.
-- **Disk space** - Status shows what takes up space (folders, Docker images and containers) and whether the
-  VM's disk has space it does not use yet. Expand claims that space. To make the disk itself larger, use
-  Expand VM disk on the host.
-- **NVIDIA driver** - Install picks the desktop or the headless driver by itself and, when Docker is
-  installed, lets containers use the card. Update moves to the newest driver that works; Uninstall removes
-  the driver and the Docker part. A new driver asks to restart the VM.
-- **No sudo** - lets an account use sudo without typing its password. Run with sudo, it is your account; run
-  as root, it shows a checklist of the login accounts.
-- **vm-create (supporting script in apps/)** - creating, checking and removing the VM. setup-vm runs it
-  for you.
-- **vm-disk (supporting script in apps/)** - disk size and disk space, on the host and in the VM. setup-vm
-  runs it for you.
-- **vm-share (supporting script in apps/)** - the shared folder, on the host and in the VM. setup-vm runs
-  it for you.
-- **pve-gpu (supporting script in apps/)** - the NVIDIA driver. setup-vm runs it for you.
-- **vm-tweaks (supporting script in apps/)** - Tweaks. setup-vm runs it for you.
+- **VM Setup (first tree)** - the menu on the Proxmox host.
+- **Create VM** - upload an Ubuntu ISO to `local` first. Install Ubuntu from the console, then run this inside the VM.
+- **Change VM memory** - restarts the VM. Keeps at least 4 GB for the host.
+- **Expand VM disk** - adds the GB you choose, without a restart. A disk can only grow.
+- **Share a folder** - shares the host's `/mnt/sec` with the VM and restarts it.
+- **Remove VM** - deletes the VM and its disks for good.
+- **VM Setup (second tree)** - the menu inside the VM.
+- **Full setup** - Webmin, disk space, Docker, NVIDIA driver and shared folder. Carries on by itself after a restart.
+- **Mount VirtIO-FS share** - mounts the shared folder at `/mnt/sec`. Share it on the host first.
+- **Disk space** - what takes up space. Expand claims space the disk has but does not use.
+- **NVIDIA driver** - also lets Docker containers use the card. Restart afterwards.
+- **No sudo** - sudo without typing a password.
 
 ## App
 
@@ -93,17 +62,10 @@ proxmox
     └── /etc/sudoers.d/90-nopasswd-<user>
 ```
 
-- **`<vmid>.conf`** - the VM's settings: cores, memory, disk, graphics card and shared folder.
-- **/mnt/sec on the host** - the folder shared with the VM, under the name `sec`. It must exist before Share
-  a folder.
-- **/mnt/sec in the VM** - the same files as the host folder. Deleting a file here deletes it on the host.
-- **/etc/fstab** - the line that mounts `/mnt/sec` at every start. The VM still starts when the share is
-  missing.
-- **setup-vm.log** - everything the VM menu showed, kept after setup. Safe to delete.
-- **/var/lib/setup-vm** - the progress of Full setup, so it can carry on after the restart. Deleted when
-  setup ends or fails.
-- **setup-vm-resume.service** - runs Full setup again after its restart. It exists only during that
-  restart.
-- **nvidia-container-toolkit.list** - the package source of the NVIDIA part for Docker, added when Docker
-  is installed.
-- **`90-nopasswd-<user>`** - the No sudo rule, one file per account. Turning No sudo off deletes it.
+- **`<vmid>.conf`** - the VM's settings.
+- **/mnt/sec** - the same files on the host and in the VM. Deleting one deletes it in both.
+- **/etc/fstab** - mounts `/mnt/sec` at every start.
+- **setup-vm.log** - what the VM menu showed. Safe to delete.
+- **/var/lib/setup-vm, setup-vm-resume.service** - carry on Full setup after its restart.
+- **nvidia-container-toolkit.list** - the update source of the NVIDIA part for Docker.
+- **`90-nopasswd-<user>`** - the No sudo rule.

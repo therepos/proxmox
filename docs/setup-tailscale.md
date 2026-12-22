@@ -1,8 +1,8 @@
 ## Usage
 
-Run `setup-tailscale.sh` on the Proxmox host. Visit [therepos.github.io/proxmox](https://therepos.github.io/proxmox/) for the command.
+Sets up Tailscale in its own container on the Proxmox host, to reach your home network from anywhere.
 
-## Setup
+## Structure
 
 ```
 Tailscale
@@ -13,19 +13,12 @@ Tailscale
 └── Uninstall
 ```
 
-- **Menu** - the status line says whether Tailscale is installed and running, with the container ID. Not
-  installed, the menu offers only Install; installed, it offers the rest. It loops until `0 Exit`.
-- **Install** - creates a small container, installs Tailscale and prints a sign-in link; open it in your browser
-  to add the container to your tailnet. It offers your home network to the tailnet, so a device on Tailscale
-  reaches any device at home at its normal address.
-- **Approve the route** - once, after Install: at `login.tailscale.com/admin/machines`, find `tailscale`, open
-  Edit route settings, tick your home network and save. Status says whether this is done.
-- **Reinstall** - asks `[y/N]`, deletes the container and builds a new one, with a new sign-in.
-- **Update** - installs the newest Tailscale. Tailscale also updates itself.
-- **Status** - the container's address, Tailscale's status and version, and whether the home network route is
-  approved, with the steps when it is not.
-- **Uninstall** - asks `[y/N]`, signs the container out of Tailscale and deletes it. Then remove the device on
-  the Tailscale machines page too.
+- **Install** - open the sign-in link it prints, then approve the route.
+- **Approve the route** - once, at `login.tailscale.com/admin/machines` > `tailscale` > Edit route settings.
+- **Reinstall** - builds a new container with a new sign-in.
+- **Update** - installs the newest Tailscale.
+- **Status** - address, version and whether the route is approved.
+- **Uninstall** - deletes the container. Remove the device on the Tailscale machines page too.
 
 ## App
 
@@ -37,11 +30,7 @@ proxmox
     └── tailscale
 ```
 
-- **`.tailscale-lxc-<ctid>.pw`** - the container's root password. Private file (mode 600), deleted on
-  Uninstall.
-- **`<ctid>.conf`** - the container's settings. Install adds two lines that give the container the network
-  device Tailscale needs.
-- **LXC** - a small Debian 12 container named `tailscale`, ID 100 or the next free one. It starts with the host
-  and forwards traffic between the tailnet and your home network. It holds no data of yours, so Reinstall can
-  rebuild it at any time.
-- **tailscale** - the Tailscale service, signed in to your tailnet.
+- **`.tailscale-lxc-<ctid>.pw`** - the container's root password.
+- **`<ctid>.conf`** - the container's settings.
+- **LXC** - a small Debian container named `tailscale`. Holds no data, so it can be rebuilt any time.
+- **tailscale** - the Tailscale service.
