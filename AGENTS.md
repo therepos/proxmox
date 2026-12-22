@@ -11,7 +11,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 - Readmes (README.md and docs/): plain English, no prose paragraphs, only what a user needs to grasp
   the design. Trees show structure with no comments beside the lines; notes go under each tree as
   numbered points, each opening with its label in bold (`**Backups:**`).
-- README.md: Usage, Structure (repo tree), Shared blocks (sync-blocks.sh), References, Resources.
+- README.md: Usage, Structure (repo tree), Shared blocks (sync-codes.sh), References, Resources.
 - `docs/`: one readme per setup script, `<setup-name>.md`: Usage, a Setup tree (the menu), an App
   tree (where things live), and a Commands tree when the app adds chat commands, linked from
   README.md > References. It explains only its own app and
@@ -63,9 +63,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-blocks.sh` (`admonition` = ok/info/warn/fail, banner, the waiting line `busy`/`busy_done` and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
+  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the waiting line `busy`/`busy_done` and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
   `steps` = progress of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
-  markers; edit the block in `sync-blocks.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
+  markers; edit the block in `sync-codes.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
   `A key opens an item. Space marks several`).
@@ -615,7 +615,7 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 
 - `scripts/lint.sh --fix --changed origin/main` must pass. `--fix` repairs the bootstrap, the shared blocks and
   missing shared-block markers; fix the rest by hand. Options combine. `--changed` checks every script when
-  `sync-blocks.sh`, `lint.sh` or `ci-lint.yml` changed.
+  `sync-codes.sh`, `lint.sh` or `ci-lint.yml` changed.
 - CI checks changed scripts on every PR and push (every script weekly, on a manual run, or when those files
   change) and commits safe fixes to the branch that was pushed: the PR branch, or `main` after a direct edit or
   a merge (`lint: auto-fix ...` by `github-actions[bot]`), then starts a lint run and, on `main`, a script page

@@ -23,7 +23,7 @@ while (( $# )); do
 done
 
 # Files that change the rules for every script: when one changes, check everything.
-FULL_CHECK_TRIGGERS=(scripts/sync-blocks.sh scripts/lint.sh .github/workflows/ci-lint.yml)
+FULL_CHECK_TRIGGERS=(scripts/sync-codes.sh scripts/lint.sh .github/workflows/ci-lint.yml)
 
 ALL_APPS=(apps/*.sh)
 ALL_HELPERS=(scripts/*.sh)
@@ -138,7 +138,7 @@ if (( FIX )); then
             echo "[FIX ] $f: added steps block"
         fi
     done
-    scripts/sync-blocks.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
+    scripts/sync-codes.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
     for f in "${APPS[@]}"; do
         [[ -f "$f" ]] && ver_stale "$f" || continue
         v="$(ver_next "$f")"
@@ -247,7 +247,7 @@ PY
 )
 
 # --- Shared-block copies match the source (all scripts; fast) ----------------
-scripts/sync-blocks.sh --check >/dev/null || bad "scripts/sync-blocks.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
+scripts/sync-codes.sh --check >/dev/null || bad "scripts/sync-codes.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
 
 # --- Menu helper: every option has a case branch ------------------------------
 MENUS=()
