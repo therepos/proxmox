@@ -302,7 +302,11 @@ for f in sys.argv[1:]:
                 code += d.group(0) if d else ""
             if not re.search(r"\bmenu_(stay|back|sub)\b", code):
                 print(f"{f}|line {i+1}: on/off option '{n}' stops on its own screen: end its branch with menu_stay")
+        if names[0] == "Shortcut" and set(names) == {"Shortcut", "Back"}:
+            print(f"{f}|line {i+1}: a Settings menu with only Shortcut: put Shortcut on the main menu")
     for i, line in enumerate(lines):
+        if re.search(r'\binfo "(Cancelled|Nothing (changed|removed|deleted)|[A-Z][a-z]+ [a-z]+ unchanged)[^"]*"; *(return|continue)', line):
+            print(f"{f}|line {i+1}: a cancelled question: use cancelled, so the menu shows again at once")
         if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
             print(f"{f}|line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")
 PY

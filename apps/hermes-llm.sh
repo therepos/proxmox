@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.23.2"
 
 set -euo pipefail
 
@@ -96,6 +96,10 @@ menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
+# The user cancelled or kept the value: says so (seen when run without a menu) and shows the menu again at once.
+_CANCELLED=0
+# shellcheck disable=SC2120  # the text is optional
+cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
 # menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
 # 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
 menu_sub() {
@@ -107,7 +111,7 @@ menu_sub() {
   esac
 }
 # After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
-menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
+menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
 _menu_key() { if [[ -n "$_MK" ]]; then printf '%s%s%s' "${2:-$_MK}" "$( ((${#1} > 1)) && printf ' %s ' "$1" || printf '  %s  ' "$1")" "$_C0"; else printf '[%s]' "$1"; fi; }
@@ -124,6 +128,8 @@ _menu_row() {
   printf '\033[6n' >/dev/tty
   # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
   IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
+  # Keys typed just before the answer: kept for the next menu
+  _a="${_a%$'\033'}"; [[ ! "$_a" =~ ^[0-9a-z\ ]+$ ]] || _MENU_TYPED+="$_a"
 }
 # Echo stays off while a menu waits, so keys pressed during a redraw do not print (^[[B).
 # Ctrl+C only sets a flag: read restores its own terminal state first, then _menu_echo_on exits.
@@ -147,6 +153,7 @@ _menu_echo_on() {
 _menu_read() {
   local -n _k="$1"; local _r _s
   local _rc
+  if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
@@ -169,11 +176,16 @@ _menu_read() {
 _MENU_GL=(); _MENU_HASBACK=0
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
+# Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
+_MENU_T=0; _MENU_TYPED=""
+_menu_now() { local _n="${EPOCHREALTIME:-0}"; printf -v "$1" '%s' "${_n/[.,]/}"; }
+_menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t; (( t < _MENU_T )); }
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
   (( ! _MENU_HOME )) || return 0
   _menu_echo_off
+  _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
@@ -185,9 +197,10 @@ _menu_footer() {
   printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
+    ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_drain; _menu_echo_on; return 0 ;;
+      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
       ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
     esac
   done
@@ -256,9 +269,10 @@ _menu_draw() {
 }
 # MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
 # while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
+# MENU_QUICK=1: on/off rows flip without the short wait, for a list of switches that ask nothing (a checklist has it).
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
-  local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" _mr=() _mm=() _mb=()
+  local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -267,7 +281,7 @@ menu() {
   # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
   if (( _MENU_HOME )); then
     if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
+      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
     fi
     _MENU_HOME=0; _MENU_HOPS=0
   fi
@@ -284,7 +298,7 @@ menu() {
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
   done
-  MENU_DEFAULT=""; MENU_MULTI=""
+  MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
   # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
@@ -298,8 +312,11 @@ menu() {
   echo ""
   _menu_enter "$cur" "$dflt" "$@"
   _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"
+  (( _MENU_T )) || _MENU_TYPED=""
+  if (( _MENU_T )); then _menu_now t; (( t + 50000 < _MENU_T )) || _MENU_T=$((t + 50000)); fi  # one typed during the action
   while (( ! pick )); do
     _menu_read k
+    ! _menu_late "$k" || continue
     # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
     [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
     case "$k" in
@@ -330,16 +347,22 @@ menu() {
     esac
   done
   if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
-    echo ""; _menu_drain; _menu_echo_on
+    echo ""; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on
     MENU_RANGE=()
     for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
     o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
     CHOICE="__RANGE__"; _MENU_BACK=1; return 0
   fi
   unset '_MENU_ANCHOR[$key]'
-  _WARNED=0
+  _WARNED=0; _CANCELLED=0; _MENU_T=0
   _menu_glyph "$pick"; echo
-  _menu_drain; _menu_echo_on
+  o="${!pick}"
+  case "${o%%|*}|$_MENU_VIA" in
+    "Back|"*|"More|"*|*"|space") quick=1 ;;
+    *) [[ -n "$quick" && ( "$o" == *"|[on]"* || "$o" == *"|[off]"* ) ]] || quick="" ;;
+  esac
+  if [[ -n "$quick" ]]; then _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); else _menu_drain; fi
+  _menu_echo_on
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
   _MENU_LAST[$key]="$CHOICE"
@@ -1043,7 +1066,7 @@ llm_remove() {
             Back) return 0 ;;
             "Remove all")
                 read -rp "  Remove all ${n} models, ${total} GB? [y/N]: " c </dev/tty || c="n"
-                [[ "$c" =~ ^[Yy] ]] || { info "Nothing removed."; continue; }
+                [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 while IFS='|' read -r name mlabel state gb; do
                     [[ -n "$name" && "$state" != running && -z "${gone[$name]:-}" ]] && pick+=("${name}|${mlabel}|${gb}")
                 done <<<"$list" ;;
@@ -1051,7 +1074,7 @@ llm_remove() {
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
                 if [[ "$state" == running ]]; then info "${mlabel} is running: switch to another model to remove it"; continue; fi
                 read -rp "  Remove ${mlabel}, ${gb} GB? [y/N]: " c </dev/tty || c="n"
-                [[ "$c" =~ ^[Yy] ]] || { info "Nothing removed."; continue; }
+                [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 pick=("${name}|${mlabel}|${gb}") ;;
         esac
         total=0; fail=0
@@ -1293,7 +1316,7 @@ llm_server_toggle() {
         if [[ "$R_MAIN_P" == local && -n "$R_FB_P" ]]; then info "Hermes answers with the fallback model while it is stopped"
         elif [[ "$R_MAIN_P" == local ]]; then warn "The local model is main and there is no fallback: Hermes cannot reply"; fi
         read -rp "  Stop the local model server? [y/N]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Yy] ]] || { info "Nothing changed."; return 0; }
+        [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
         busy "Stopping llama.cpp in VM ${id}..."
         if vm_exec "$id" systemctl stop llama; then busy_done; S_ACTIVE=0; ok "Stopped. Running starts it again"
         else busy_done; warn "Could not stop llama.cpp in VM ${id}"; fi
@@ -1380,7 +1403,7 @@ llm_switch_to() {
     if [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
     else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
     read -rp "  Switch to this model? [Y/n]: " c </dev/tty || c="y"
-    [[ "$c" =~ ^[Nn] ]] && { info "Nothing changed."; return 0; }
+    [[ "$c" =~ ^[Nn] ]] && { cancelled; return 0; }
 
     info "Switching VM ${id}. This runs in the VM; you can watch it here."
     LLM_PRESET=""
@@ -1669,7 +1692,7 @@ key_enter() {
     local ctid="$EXISTING_CTID" p="$1" label="$2" var="$3" where="$4" old="${KEYS[$3]:-}" key c rc=0
     if [[ -n "$old" ]]; then
         read -rp "  Replace the saved ${label} key? [y/N]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Yy] ]] || { info "Nothing changed."; return 1; }
+        [[ "$c" =~ ^[Yy] ]] || { cancelled; return 1; }
     fi
     echo "  Get a key: ${where}"
     read -rsp "  Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
@@ -1777,7 +1800,7 @@ provider_screen() {
                     c="/^${var}=/d"; [[ "$var" == GEMINI_API_KEY ]] && c+="; /^GOOGLE_API_KEY=/d"
                     pct exec "$EXISTING_CTID" -- sed -i "$c" "${DATA_DIR}/data/.env" 2>/dev/null || fail "Could not edit the key file."
                     ok "${label} key removed"; checked=0; PK_LIST=""
-                else info "Nothing changed."; fi
+                else cancelled; fi
                 menu_pause ;;
             *)  # Set as main, Fallback on, or a new fallback model
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; key="${KEYS[$var]}"; checked=1; fi

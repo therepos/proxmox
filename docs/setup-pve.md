@@ -31,8 +31,7 @@ Proxmox Host
 │   ├── Bind
 │   ├── Snapshot
 │   └── Revert
-└── Settings
-    └── Shortcut
+└── Shortcut
 ```
 
 - **PVE Nosub** - free update source, no subscription pop-up, a full upgrade, then a restart.
@@ -49,7 +48,7 @@ Proxmox Host
   - **Bind** - gives the card to a VM, or frees it.
   - **Snapshot** - saves a diagnostics file.
   - **Revert** - undoes what Enable changed. Restart afterwards.
-- **Settings** - adds the `setup-pve` command.
+- **Shortcut** - adds the `setup-pve` command.
 
 ## App
 

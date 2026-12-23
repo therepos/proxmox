@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.23.2"
 
 set -euo pipefail
 
@@ -206,6 +206,10 @@ menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
+# The user cancelled or kept the value: says so (seen when run without a menu) and shows the menu again at once.
+_CANCELLED=0
+# shellcheck disable=SC2120  # the text is optional
+cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
 # menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
 # 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
 menu_sub() {
@@ -217,7 +221,7 @@ menu_sub() {
   esac
 }
 # After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
-menu_pause() { _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
+menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
 _menu_key() { if [[ -n "$_MK" ]]; then printf '%s%s%s' "${2:-$_MK}" "$( ((${#1} > 1)) && printf ' %s ' "$1" || printf '  %s  ' "$1")" "$_C0"; else printf '[%s]' "$1"; fi; }
@@ -234,6 +238,8 @@ _menu_row() {
   printf '\033[6n' >/dev/tty
   # shellcheck disable=SC2034  # R is the delimiter of the terminal's answer, not a variable
   IFS='[;' read -rs -t 1 -d R _a _ROW _b </dev/tty || _ROW=""
+  # Keys typed just before the answer: kept for the next menu
+  _a="${_a%$'\033'}"; [[ ! "$_a" =~ ^[0-9a-z\ ]+$ ]] || _MENU_TYPED+="$_a"
 }
 # Echo stays off while a menu waits, so keys pressed during a redraw do not print (^[[B).
 # Ctrl+C only sets a flag: read restores its own terminal state first, then _menu_echo_on exits.
@@ -257,6 +263,7 @@ _menu_echo_on() {
 _menu_read() {
   local -n _k="$1"; local _r _s
   local _rc
+  if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
@@ -279,11 +286,16 @@ _menu_read() {
 _MENU_GL=(); _MENU_HASBACK=0
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
+# Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
+_MENU_T=0; _MENU_TYPED=""
+_menu_now() { local _n="${EPOCHREALTIME:-0}"; printf -v "$1" '%s' "${_n/[.,]/}"; }
+_menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t; (( t < _MENU_T )); }
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
   (( ! _MENU_HOME )) || return 0
   _menu_echo_off
+  _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
@@ -295,9 +307,10 @@ _menu_footer() {
   printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
+    ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_drain; _menu_echo_on; return 0 ;;
+      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
       ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
     esac
   done
@@ -366,9 +379,10 @@ _menu_draw() {
 }
 # MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
 # while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
+# MENU_QUICK=1: on/off rows flip without the short wait, for a list of switches that ask nothing (a checklist has it).
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
-  local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" _mr=() _mm=() _mb=()
+  local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -377,7 +391,7 @@ menu() {
   # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
   if (( _MENU_HOME )); then
     if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
+      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
     fi
     _MENU_HOME=0; _MENU_HOPS=0
   fi
@@ -394,7 +408,7 @@ menu() {
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
   done
-  MENU_DEFAULT=""; MENU_MULTI=""
+  MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
   # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
@@ -408,8 +422,11 @@ menu() {
   echo ""
   _menu_enter "$cur" "$dflt" "$@"
   _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" "" "$@"
+  (( _MENU_T )) || _MENU_TYPED=""
+  if (( _MENU_T )); then _menu_now t; (( t + 50000 < _MENU_T )) || _MENU_T=$((t + 50000)); fi  # one typed during the action
   while (( ! pick )); do
     _menu_read k
+    ! _menu_late "$k" || continue
     # Without MENU_MULTI (or no highlight yet), Shift+arrow is a plain arrow
     [[ ( "$k" == SUP || "$k" == SDOWN ) && ( -z "$multi" || cur -eq 0 ) ]] && k="${k#S}"
     case "$k" in
@@ -440,16 +457,22 @@ menu() {
     esac
   done
   if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
-    echo ""; _menu_drain; _menu_echo_on
+    echo ""; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on
     MENU_RANGE=()
     for (( i = (anc < cur ? anc : cur); i <= (anc > cur ? anc : cur); i++ )); do o="${!i}"; MENU_RANGE+=("${o%%|*}"); done
     o="${!cur}"; _MENU_LAST[$key]="${o%%|*}"; o="${!anc}"; _MENU_ANCHOR[$key]="${o%%|*}"
     CHOICE="__RANGE__"; _MENU_BACK=1; return 0
   fi
   unset '_MENU_ANCHOR[$key]'
-  _WARNED=0
+  _WARNED=0; _CANCELLED=0; _MENU_T=0
   _menu_glyph "$pick"; echo
-  _menu_drain; _menu_echo_on
+  o="${!pick}"
+  case "${o%%|*}|$_MENU_VIA" in
+    "Back|"*|"More|"*|*"|space") quick=1 ;;
+    *) [[ -n "$quick" && ( "$o" == *"|[on]"* || "$o" == *"|[off]"* ) ]] || quick="" ;;
+  esac
+  if [[ -n "$quick" ]]; then _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); else _menu_drain; fi
+  _menu_echo_on
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
   if [[ "$CHOICE" == Back ]]; then _MENU_BACK=1; return 0; fi
   _MENU_LAST[$key]="$CHOICE"
@@ -872,7 +895,7 @@ do_static_ip() {
         fail "${new_ip} answers ping: another device uses it. Pick another."
     fi
 
-    confirm "Apply ${new_ip}/${prefix} via ${gw} on ${iface}?" "N" || { info "Cancelled."; return 0; }
+    confirm "Apply ${new_ip}/${prefix} via ${gw} on ${iface}?" "N" || { cancelled "Cancelled"; return 0; }
 
     local bak
     bak="/root/netplan-backup-$(date +%F-%H%M%S)"
@@ -1250,7 +1273,7 @@ connect_github() {
 disconnect_github() {
     local u; u="$(claude_user)"
     command -v gh >/dev/null || { info "GitHub is not connected."; return 0; }
-    confirm "Log '${u}' out of GitHub on this VM?" "N" || { info "Cancelled."; return 0; }
+    confirm "Log '${u}' out of GitHub on this VM?" "N" || { cancelled "Cancelled"; return 0; }
     as_user "$u" gh auth logout --hostname github.com >/dev/null 2>&1 || true
     ok "GitHub disconnected. (The gh tool stays installed; reconnect any time.)"
 }
@@ -1307,7 +1330,7 @@ do_uninstall() {
     if [[ -n "$(pkg_ver claude-desktop)" ]] && confirm "Remove Claude Desktop and its browser desktop?" "Y"; then
         desktop_remove
     fi
-    confirm "Remove the '${SERVICE_NAME}' boot service?" "N" || { info "Cancelled."; return 0; }
+    confirm "Remove the '${SERVICE_NAME}' boot service?" "N" || { info "Boot service kept"; return 0; }
     systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
     rm -f "$SERVICE_FILE"
     systemctl daemon-reload

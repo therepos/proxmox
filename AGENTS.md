@@ -98,7 +98,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `[off]` dimmed); choosing it flips it on the same screen: the
   row shows the result, so its branch ends with `menu_stay` (menu block; lint checks), which shows the menu again at once
   with no `< Back` stop, a cancelled question too. Only a warning (`warn`), or a result to read that the screen does not
-  show (the Dashboard's address), keeps the stop. Turning off asks `[y/N]` first only when the same key does not bring it
+  show (the Dashboard's address), keeps the stop. A cancelled question, an empty answer or a kept value
+  ends with `cancelled` (`cancelled "Batch size unchanged"`; lint checks), never `info "Cancelled."`, and a new value the
+  screen's status line shows ends with `menu_stay`: both show the menu again at once. Turning off asks `[y/N]` first only when the same key does not bring it
   straight back (a token or folder to enter again, a restart, a service that stops); never for a Webmin button or No sudo. A list where one item is in use (models,
   providers) marks it the same way: `[on]` for that item, `[off]` for the rest, never words such as `running`.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
@@ -125,7 +127,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All on`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
   `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on row 1 when there is
-  no last choice, so Space works at once. `MENU_MULTI=1` on the line before `menu` lets Shift+Up/Down extend the
+  no last choice, so Space works at once. After a pick the helper waits 0.3 s to drop an
+  Enter typed out of habit, so it never answers a prompt; `Back`, `More`, Space and the on/off rows of a checklist go on
+  at once and the next menu ignores that Enter instead (`MENU_QUICK=1` on the line before `menu` does the same for a list
+  of switches that ask nothing, as in Webmin's Custom Commands). `MENU_MULTI=1` on the line before `menu` lets Shift+Up/Down extend the
   highlight to a range (every row in it highlighted, `>` on each without colours); Space on a range sets
   `CHOICE=__RANGE__` and `MENU_RANGE` to its option names, the range stays highlighted when the menu shows again, and
   a plain arrow or a key ends it. The cursor is hidden while the rows are redrawn in place (some terminals leave a
@@ -201,7 +206,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `sudo bash <(...)` cannot work (sudo closes the pipe before bash reads it), so users never type sudo: a main
   script that is not root runs its latest copy again through `sudo` with the same arguments (`root` block, lint
   checks), and docs and messages never ask for `sudo` or `sudo -i`.
-- Main scripts run again later (like `setup-pve.sh`) offer Settings > Shortcut via the `shortcut` block: a `.bashrc`
+- Main scripts run again later (like `setup-pve.sh`) offer Settings > Shortcut via the `shortcut` block (on the main menu, as
+  `"Shortcut|[$(shortcut_state)]  $(shortcut_name)"`, when Settings would hold nothing else; lint checks): a `.bashrc`
   command named after the script that runs the latest version from GitHub (set `SCRIPT_URL` above the block).
   Never save a local copy of a script; remove an old one on the next run. Next-step hints name the menu option
   ("run this again and choose Bind"), not a command that may not exist.

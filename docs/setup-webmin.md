@@ -25,8 +25,7 @@ Webmin
 │   ├── All on
 │   └── All off
 ├── Guide
-└── Settings
-    └── Shortcut
+└── Shortcut
 ```
 
 - **Install** - opens at `https://<host-ip>:10000`, log in as root. Run it again to repair.
@@ -42,7 +41,7 @@ Webmin
   - **USB Attach** - gives a USB drive to a VM, also after it is plugged in again.
   - **USB Detach** - gives it back to the host.
 - **Guide** - address, login, use behind a domain and how to remove Webmin.
-- **Settings** - adds the `setup-webmin` command.
+- **Shortcut** - adds the `setup-webmin` command.
 
 ## App
 
