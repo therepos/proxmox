@@ -14,6 +14,7 @@ Webmin
 │   ├── Report Network
 │   ├── Report Storage
 │   ├── Disk Cleanup
+│   ├── Update Commands
 │   ├── Update Portainer
 │   ├── Update Hermes
 │   ├── Update ClaudeUbuntu
@@ -35,6 +36,7 @@ Webmin
   - **Report Network** - the devices on your home network.
   - **Report Storage** - the largest folders and Docker images, and what to fix.
   - **Disk Cleanup** - removes unused Docker images, old logs and caches. Your apps and their data stay.
+  - **Update Commands** - the newest version of the buttons that are on. New buttons are turned on here.
   - **Update Portainer, Update Hermes, Update ClaudeUbuntu** - the newest version. Data stays.
   - **llama.cpp Pause** - frees the GPU. Resume or a reboot loads the model again.
   - **USB Attach** - gives a USB drive to a VM, also after it is plugged in again.

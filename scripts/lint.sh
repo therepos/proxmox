@@ -290,6 +290,18 @@ for f in sys.argv[1:]:
         if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
                 and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
             print(f"{f}|line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
+        # An on/off row flips on the same screen: its branch, or a function it calls, ends with menu_stay
+        flips = {n.split("|")[0] for n in shlex.split(line.strip())[1:] if re.search(r"\|\[(\$|on|off)", n)}
+        for n in flips:
+            m = re.search(r'(?:^|[\s|(])"?' + re.escape(n) + r'"?\s*\)(.*?);;', text, re.S)
+            if not m or n.startswith("$"):
+                continue
+            code = m.group(1)
+            for fn in set(re.findall(r"\b[a-z]\w+\b", code)):
+                d = re.search(r"^" + fn + r"\(\) ?\{.*?^\}", src, re.S | re.M)
+                code += d.group(0) if d else ""
+            if not re.search(r"\bmenu_(stay|back|sub)\b", code):
+                print(f"{f}|line {i+1}: on/off option '{n}' stops on its own screen: end its branch with menu_stay")
     for i, line in enumerate(lines):
         if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
             print(f"{f}|line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")

@@ -95,7 +95,11 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
   column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
   turns something on or off shows its state beside its name (`"Shortcut|[on]"`, the helper draws `[on]` green and
-  `[off]` dimmed); choosing it flips it, and turning off something the user set up asks `[y/N]` first. A list where one item is in use (models,
+  `[off]` dimmed); choosing it flips it on the same screen: the
+  row shows the result, so its branch ends with `menu_stay` (menu block; lint checks), which shows the menu again at once
+  with no `< Back` stop, a cancelled question too. Only a warning (`warn`), or a result to read that the screen does not
+  show (the Dashboard's address), keeps the stop. Turning off asks `[y/N]` first only when the same key does not bring it
+  straight back (a token or folder to enter again, a restart, a service that stops); never for a Webmin button or No sudo. A list where one item is in use (models,
   providers) marks it the same way: `[on]` for that item, `[off]` for the rest, never words such as `running`.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
@@ -151,7 +155,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   to the main menu; its `0` exits 22. The caller hands the exit code to `menu_sub "$rc"` (menu block), which acts on
   it as the same key there: Back shows the caller's menu again with no `< Back` stop, Esc goes on to the main
   menu, 0 exits; `menu_sub` returns 1 for any other code (`hermes-llm.sh`, `hermes-sandbox.sh`).
-  When the loop comes back to the same menu banner after output, the helper first shows a rule and the rows `< Back`,
+  When the loop comes back to the same menu banner after output (other than an on/off row, `menu_stay`), the helper first shows a rule and the rows `< Back`,
   `Esc Main menu` and `0 Exit` (always all three), drawn like a menu with Back highlighted, so Enter, Left or `<`
   show the menu again (`1` too, from habit) and Esc goes to the main menu,
   so the result is the last thing on screen. An action that returns to a screen with another title (Remove
@@ -183,7 +187,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   screen are `Custom Commands`, as Webmin calls them. An app's buttons are listed only where that app is installed
   (or the button is already on, so it can be turned off). Titles are `<What> <Action>`
   in Title Case, with no colon or remark (`llama.cpp Pause`), except a button that updates an app, which is `Update <App>` (`Update Portainer`,
-  `Update Hermes`, `Update ClaudeUbuntu`), and one that reports, which is `Report <What>` (`Report System`, named for what it covers, the machine it runs on and on the host its guests, not for
+  `Update Hermes`, `Update ClaudeUbuntu`; `Update Commands` runs `setup-webmin.sh update`, which rewrites the buttons that are on
+  and leaves the rest off), and one that reports, which is `Report <What>` (`Report System`, named for what it covers, the machine it runs on and on the host its guests, not for
   `report-pve.sh`, whose file name stays; `Report GPU`, `Report Network`, `Report Storage`). Each command is one `sh` line;
   a button that needs a choice gets Webmin dropdowns (type 9, options from a shell command that holds no `:`), never a
   prompt (USB Attach: drive and VM, `webmin-usb.sh`); a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks

@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.21.2"
+SCRIPT_VERSION="2026.12.23.1"
 
 set -euo pipefail
 
@@ -29,7 +29,8 @@ else
 fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
-warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+_WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
+warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
@@ -93,6 +94,8 @@ _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
 menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
 # After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
+menu_stay() { (( _WARNED )) || menu_back; }
 # menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
 # 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
 menu_sub() {
@@ -334,6 +337,7 @@ menu() {
     CHOICE="__RANGE__"; _MENU_BACK=1; return 0
   fi
   unset '_MENU_ANCHOR[$key]'
+  _WARNED=0
   _menu_glyph "$pick"; echo
   _menu_drain; _menu_echo_on
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
@@ -963,7 +967,7 @@ local_model_menu() {
             Back)               menu_leave ;;  # setup-hermes.sh shows Models again
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$S_LIST"
-                if [[ "$state" == running ]]; then info "${mlabel} is already on"; continue; fi
+                if [[ "$state" == running ]]; then menu_back; continue; fi  # already on
                 llm_switch_to "$id" "switch ${name}" "$mlabel" || true ;;
         esac
     done
@@ -1159,8 +1163,8 @@ llm_thinking() {
         want=off
     fi
     steps 2 "$STEPS_LOG"
-    step "Turning thinking ${want} in VM ${id}" llm_vm_cmd "$id" thinking "$want" || return 0
-    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || return 0
+    step "Turning thinking ${want} in VM ${id}" llm_vm_cmd "$id" thinking "$want" || { warn "Thinking not changed"; return 0; }
+    LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the settings from VM ${id}"; return 0; }
     key="$(llm_val LLAMA_API_KEY)"; base="http://$(llm_val LAN_IP):$(llm_val PORT)"
     if step "Waiting for the model" llm_wait_model "$base"; then ok "Thinking ${want}; the model answers again"
     else warn "Thinking ${want}, but the model is not answering yet"; fi
@@ -1272,7 +1276,7 @@ llm_server() {
         else warn "Stopped: ${st}"; fi
         menu "Running|[${on}]" "Repair" "Update" "Back"
         case "$CHOICE" in
-            Running) llm_server_toggle "$id" "$on" ;;
+            Running) llm_server_toggle "$id" "$on"; menu_stay ;;
             Repair) llm_repair "$id" || true; llm_refresh "$id" ;;
             Update) info "Updating llama.cpp in VM ${id}; the model and settings stay"
                     LLM_PRESET=""; llm_run "$id" update || true; llm_refresh "$id" ;;
@@ -1749,10 +1753,10 @@ provider_screen() {
             Fallback)
                 if [[ "$cp" == "$p" ]]; then
                     read -rp "  Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
-                    [[ "$c" =~ ^[Yy]$ ]] || { info "Nothing changed."; continue; }
+                    [[ "$c" =~ ^[Yy]$ ]] || { menu_stay; continue; }
                     backup_model_clear "$EXISTING_CTID" || fail "Could not edit config.yaml."
                     hermes_restart "$EXISTING_CTID"
-                    ok "Fallback off. The ${label} key stays saved"
+                    ok "Fallback off. The ${label} key stays saved"; menu_stay
                     continue
                 fi
                 ;;&
@@ -1784,7 +1788,8 @@ provider_screen() {
                     (( rc == 2 )) && warn "Setting it anyway; Hermes tests it on first use."
                 fi
                 role_apply "$role" "$p" "$m" "$label"
-                menu_pause ;;
+                # the Fallback row shows the result; OpenRouter's spending note and warnings stay on screen
+                if [[ "$role" == fallback && "$p" != openrouter ]] && (( ! _WARNED )); then menu_stay; else menu_pause; fi ;;
         esac
     done
 }
@@ -1866,7 +1871,7 @@ case "${1:-}" in
                 [[ -z "$LLM_CACHE" ]] || echo "${st:-none}" > "$LLM_CACHE.state" 2>/dev/null || true
                 [[ -z "$st" ]] || echo "$st"
             fi ;;
-    toggle) ensure_host_deps; llm_toggle "${2:-}" ;;
+    toggle) ensure_host_deps; llm_toggle "${2:-}"; (( _WARNED )) || menu_leave ;;
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
     summary) ensure_host_deps; llm_summary; [[ -z "$S_VM" ]] || printf '%s\t%s\n' "$S_LABEL" "$S_N" ;;
