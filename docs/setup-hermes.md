@@ -82,6 +82,13 @@ Hermes Agent
 - **Reinstall** - rebuilds the container. Keep data keeps everything, Start fresh moves the old data aside.
 - **Uninstall** - removes the container. The data folder stays.
 
+## Parts
+
+- **Commands** - you type them in Telegram, no AI, e.g. `/gcal`.
+- **Skills** - notes that tell the AI how to do something.
+- **Tools** - programs that do the work, run by the AI or a command.
+- **Jobs** - run on a timer by themselves.
+
 ## App
 
 ```
