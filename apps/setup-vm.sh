@@ -19,7 +19,7 @@
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, SHUTDOWN_TIMEOUT, KASM_VERSION, KASM_PORT,
 #   NVIDIA_DRIVER_VERSION, VM_APPS.
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.23.1"
 
 set -euo pipefail
 
@@ -33,7 +33,8 @@ else
 fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
-warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+_WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
+warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
@@ -97,6 +98,8 @@ _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
 menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
 # After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
+menu_stay() { (( _WARNED )) || menu_back; }
 # menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
 # 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
 menu_sub() {
@@ -338,6 +341,7 @@ menu() {
     CHOICE="__RANGE__"; _MENU_BACK=1; return 0
   fi
   unset '_MENU_ANCHOR[$key]'
+  _WARNED=0
   _menu_glyph "$pick"; echo
   _menu_drain; _menu_echo_on
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"

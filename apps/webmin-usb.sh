@@ -7,7 +7,7 @@
 #   webmin-usb.sh attach <usb-port> <vmid>    pass the drive to the VM (moves it from another VM)
 #   webmin-usb.sh detach <usb-port>           give the drive back to the host
 # =============================================================================
-SCRIPT_VERSION="2026.12.20.3"
+SCRIPT_VERSION="2026.12.23.1"
 
 set -euo pipefail
 
@@ -20,7 +20,8 @@ else
 fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
-warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+_WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
+warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }

@@ -7,8 +7,9 @@
 #   setup-webmin.sh                 menu (with no terminal: same as install)
 #   setup-webmin.sh install [-y]    install or repair Webmin
 #   setup-webmin.sh buttons         add every custom command this machine can run
+#   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.21.1"
+SCRIPT_VERSION="2026.12.23.1"
 
 set -euo pipefail
 
@@ -21,7 +22,8 @@ else
 fi
 ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
 info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
-warn() { printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+_WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
+warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
@@ -86,6 +88,8 @@ _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
 menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
 # After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
+# After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
+menu_stay() { (( _WARNED )) || menu_back; }
 # menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
 # 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
 menu_sub() {
@@ -327,6 +331,7 @@ menu() {
     CHOICE="__RANGE__"; _MENU_BACK=1; return 0
   fi
   unset '_MENU_ANCHOR[$key]'
+  _WARNED=0
   _menu_glyph "$pick"; echo
   _menu_drain; _menu_echo_on
   CHOICE="${!pick}"; CHOICE="${CHOICE%%|*}"
@@ -387,6 +392,7 @@ shortcut_line() {
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_info() { info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"; }
 shortcut_toggle() {
   local was=0; shortcut_on && was=1
   [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
@@ -404,10 +410,10 @@ GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 WEBMIN_CUSTOM="/etc/webmin/custom"
 WEBMIN_TMP="/var/tmp/.webmin"
 # Fixed IDs so re-runs update the same buttons; same order as BUTTONS.
-BUTTONS=("Report System" "Report GPU" "Report Network" "Report Storage" "Disk Cleanup" "Update Portainer"
-         "Update Hermes" "Update ClaudeUbuntu" "llama.cpp Pause" "llama.cpp Resume" "USB Attach" "USB Detach")
+BUTTONS=("Report System" "Report GPU" "Report Network" "Report Storage" "Disk Cleanup" "Update Commands"
+         "Update Portainer" "Update Hermes" "Update ClaudeUbuntu" "llama.cpp Pause" "llama.cpp Resume" "USB Attach" "USB Detach")
 # 1790300001 and 17901000xx: the IDs setup-portainer.sh and setup-llama.sh gave them, so those buttons stay the same
-BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790300001 1790200008 1790200009 1790100001 1790100002
+BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790200010 1790300001 1790200008 1790200009 1790100001 1790100002
             1790200005 1790200006)
 # Buttons no longer offered (the old Local LLM Status and Update); refresh_buttons deletes them.
 RETIRED_IDS=(1790100003 1790100004)
@@ -528,6 +534,11 @@ button_cmd() {
             note="$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
                 "$args" "\"Could not download webmin-disk.sh: check the internet connection.\"" "$url")"
             if [[ "$1" == "Disk Cleanup" ]]; then printf '%s' "$note"; else save_cmd storage "$note"; fi ;;
+        "Update Commands")
+            url="${GITHUB_BASE}/setup-webmin.sh"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s" \
+                "\"Could not download setup-webmin.sh: check the internet connection.\"" "$url" ;;
         "Update Portainer")
             url="${GITHUB_BASE}/setup-portainer.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
@@ -595,13 +606,23 @@ ensure_arpscan() {
 # Keeps buttons that are on in step with this machine (and with this script's latest commands).
 refresh_buttons() {
     local b
+    N_ON=0; N_NEW=0
     [[ -d /etc/webmin ]] || return 0
     for b in "${RETIRED_IDS[@]}"; do rm_button_files "$WEBMIN_CUSTOM/$b.cmd"; done
     for b in "${BUTTONS[@]}"; do
         button_on "$b" || continue
         [[ "$b" == "Report Network" ]] && ensure_arpscan
-        write_button "$b" || true
+        N_ON=$((N_ON + 1))
+        if write_button "$b"; then N_NEW=$((N_NEW + 1)); fi
     done
+}
+
+# The Update Commands button: rewrites the commands that are on with this version's; those off stay off.
+cmd_update() {
+    is_installed || fail "Webmin is not installed. Run this again and choose Install."
+    refresh_buttons
+    if (( N_NEW )); then ok "Commands updated: ${N_NEW} of ${N_ON}"
+    else ok "Commands already up to date: ${N_ON}"; fi
 }
 
 # The user's own buttons with the same title (made by hand before this script added them).
@@ -621,6 +642,7 @@ button_add() { # button_add <name> [quiet]; quiet: the caller reports
     local c f copies=()
     [[ "$1" == "Report Network" ]] && ensure_arpscan
     write_button "$1" || true
+    button_on "$1" || { warn "$1 not added"; return 0; }
     mapfile -t copies < <(own_copies "$1")
     if (( ${#copies[@]} )); then
         c=n
@@ -638,11 +660,7 @@ button_add() { # button_add <name> [quiet]; quiet: the caller reports
 }
 
 button_remove() {
-    local c="" f
-    read -rp "  Remove the $1 command? [y/N]: " c </dev/tty || c=""
-    [[ "$c" =~ ^[Yy]$ ]] || { info "Kept $1."; return 0; }
-    f=$(button_file "$1")
-    rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"
+    rm_button_files "$(button_file "$1")"
     ok "$1 removed"
 }
 
@@ -651,7 +669,7 @@ add_all() { # add_all [place]; place: where they show, for a caller whose screen
     for b in "${BUTTONS[@]}"; do
         if button_on "$b" || ! button_fits "$b"; then continue; fi
         button_add "$b" quiet
-        if button_on "$b"; then n=$((n + 1)); else warn "$b not added"; bad=1; fi
+        if button_on "$b"; then n=$((n + 1)); else bad=1; fi
     done
     (( n != 1 )) || s=""
     if (( n )); then ok "${n} command${s} added${1:+: $1}"
@@ -756,10 +774,10 @@ buttons_menu() {
         while IFS= read -r b; do opts+=("$b|[$(button_state "$b")]"); done < <(shown_buttons)
         menu "${opts[@]}" "All on" "All off" "Back"
         case "$CHOICE" in
-            "All on")  add_all ;;
-            "All off") remove_all ;;
+            "All on")  add_all; menu_stay ;;
+            "All off") remove_all; menu_stay ;;
             Back)         return 0 ;;
-            *)            if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi ;;
+            *)            if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi; menu_stay ;;
         esac
     done
 }
@@ -767,10 +785,10 @@ buttons_menu() {
 settings_menu() {
     while true; do
         banner "Webmin > Settings"
-        info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"
+        shortcut_info
         menu "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
-            Shortcut) shortcut_toggle ;;
+            Shortcut) shortcut_toggle; menu_stay ;;
             Back)     return 0 ;;
         esac
     done
@@ -799,6 +817,7 @@ case "${1:-}" in
     "")         if { true </dev/tty; } 2>/dev/null; then main_menu; else do_install; fi ;;
     install)    do_install ;;
     buttons)    cmd_buttons ;;
-    -h|--help)  sed -n '6,9p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
+    update)     cmd_update ;;
+    -h|--help)  sed -n '6,10p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
     *)          fail "Unknown command '$1'. Run with --help to see the commands." ;;
 esac
