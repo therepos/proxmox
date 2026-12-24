@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Run by setup-hermes.sh, menu options "Install", "Update" and "Telegram". Not run directly.
 # Name: Hermes Models
-# Purpose: Load the GPU VM's local model from chat (/local) and keep uncensored models to research.
+# Purpose: Load the GPU VM's local model from chat (/local) and limit uncensored models to the web and one folder.
 # =============================================================================
 # Usage:
 #   hermes-models list                               downloaded local models, numbered, and how the loaded one runs
@@ -52,12 +52,12 @@ APIS = {
                ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openai"),
 }
 # A model with its refusals removed obeys instructions planted in web pages and files far more often, so it
-# is a research model only: the uncensored-guard plugin lets it search and read the web and read files in one
-# drop folder of the shared folder, and blocks every other tool call while such a model answers. With the web
-# open, whatever it can read could leak, so it reads nothing of the owner's but that folder.
+# is kept to the web and one folder: the uncensored-guard plugin lets it search and read the web and read and
+# write files in one folder of the shared folder, and blocks every other tool call while such a model answers.
+# With the web open, whatever it can read could leak, so it reads nothing of the owner's but that folder.
 # The same words are in setup-llama.sh (UNCENSORED_RE), which puts them in the server name.
 UNCENSORED = r"uncensored|abliterat|heretic|obliterat|unbound|dealign"
-DROP_DIR = "/mnt/shared/@apphub/hermes"  # inside Hermes; the owner drops files for such a model here
+DROP_DIR = "/mnt/shared/@apphub/hermes"  # inside Hermes; the one folder such a model reads and writes
 MSG_OFF = ("Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run "
            "setup-hermes.sh > Update.")
 
@@ -186,7 +186,7 @@ def _downloaded(models):
 
 
 def _note(m):
-    return " (research only)" if re.search(UNCENSORED, f'{m["name"]} {m["label"]}', re.I) else ""
+    return " (limited)" if re.search(UNCENSORED, f'{m["name"]} {m["label"]}', re.I) else ""
 
 
 def _loaded_lines(cfg):
@@ -385,7 +385,7 @@ def _detail(m, effort=""):
         parts.append(vision)
     text = ("GPU VM: " + ", ".join(parts) + ".") if parts else ""
     if re.search(UNCENSORED, str(m.get("model_alias") or ""), re.I):
-        text += ("\n" if text else "") + "Research only: the web, and files in @apphub/hermes of the shared folder."
+        text += ("\n" if text else "") + "Limited to the web, and to files in @apphub/hermes of the shared folder."
     return text
 
 
@@ -727,17 +727,19 @@ SKILL_DIR = ("skills", "productivity", "local-model")
 
 GUARD = "uncensored-guard"
 GUARD_YAML = f"""name: {GUARD}
-version: 1.0.0
-description: "Keeps uncensored models to research: the web and one drop folder, nothing else."
+version: 1.1.0
+description: "Limits uncensored models to the web and one folder they may read and write, nothing else."
 author: therepos/proxmox (hermes-models install)
 """
 
-GUARD_PY = '''"""uncensored-guard: an uncensored model may only do research, however it was chosen.
+GUARD_PY = '''"""uncensored-guard: an uncensored model gets the web and one folder, however it was chosen.
 
 Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
 A model with its refusals removed obeys instructions planted in pages and files far more often. While such a
 model answers a session, a tool call runs only when it searches or reads the web, looks at an image from the web
-or sent in chat (vision_analyze), or reads a file in the drop folder. Everything else is blocked before it runs (pre_tool_call), also any tool this list does not name. The
+or sent in chat (vision_analyze), or reads or writes a file in DROP. Everything else is blocked before it runs
+(pre_tool_call), also any tool or write argument this file does not name. A patch body (patch's V4A form) names
+its own files and can move or delete them, so only the path, old_string, new_string form is let through. The
 model is known from the session's last request (pre_api_request); for the local provider the GPU VM is asked
 which model it has loaded, since a session can keep an older model name after a switch.
 Once its hooks are in place it writes its own checksum to state/uncensored_guard, which `hermes-models guard`
@@ -756,16 +758,18 @@ import urllib.request
 logger = logging.getLogger(__name__)
 
 UNCENSORED = re.compile(__UNCENSORED__, re.I)
-DROP = "__DROP__"  # the only folder an uncensored model reads
-BLOCKED = ("Blocked: an uncensored model is for research only. It can search the web (web_search), read web "
-           "pages (web_extract), look at web images and images sent in chat (vision_analyze) and read files in "
-           "__DROP__ (read_file, search_files; give the full path). It "
-           "cannot use the terminal, browser, mail, calendar, skills, memory, past chats or any other file, and "
-           "cannot change, send or save anything. Answer from what you can read; for the rest the owner "
-           "changes model with /local or /model.")
+DROP = "__DROP__"  # the only folder an uncensored model reads and writes
+BLOCKED = ("Blocked: an uncensored model is limited to the web and one folder. It can search the web (web_search), "
+           "read web pages (web_extract), look at web images and images sent in chat (vision_analyze), and read "
+           "and write files in __DROP__ (read_file, search_files, write_file, and patch "
+           "with path, old_string and new_string; give the full path). It cannot use the terminal, browser, "
+           "mail, calendar, skills, memory, past chats or any other file, cannot move or delete files, and "
+           "cannot send anything. Work with what you can reach; for the rest the owner changes model with "
+           "/local or /model.")
 # Tools that change nothing and read nothing of the owner's.
 ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "web_search", "web_extract")
 PATH_TOOLS = ("read_file", "search_files")  # only inside DROP
+WRITE_TOOLS = {"write_file": ("path", "content"), "patch": ("path", "old_string", "new_string")}  # the same; the arguments each needs
 IMAGE_TOOLS = ("vision_analyze",)  # web or data: images, or local ones in DROP or the chat image cache
 _SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request
 _LOADED = {"at": 0.0, "alias": ""}
@@ -830,7 +834,10 @@ def _uncensored(session_id=""):
 def _in_drop(path):
     if not isinstance(path, str) or not path.startswith("/"):
         return False
-    real = os.path.realpath(path)
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):  # a path no file can have
+        return False
     return real == DROP or real.startswith(DROP + "/")
 
 
@@ -856,19 +863,34 @@ def _chat_image(src):
     return _in_drop(s) or any(_in_dir(s, t) for t in tops)
 
 
-def _reads_only(tool_name, args):
+def _writes_in_drop(tool_name, args):
+    """True for a write whose only target is a file in DROP; an argument not known to be harmless blocks it."""
+    needed = WRITE_TOOLS[tool_name]
+    if not all(isinstance(args.get(name), str) for name in needed):
+        return False
+    for name, value in args.items():
+        if name in needed or name == "replace_all" or value is None or value is False or value == "":
+            continue
+        if (name, value) not in (("mode", "replace"), ("device", "agent")):
+            return False  # a patch body, another machine (device), or something new
+    return _in_drop(args["path"])
+
+
+def _allowed(tool_name, args):
     args = args if isinstance(args, dict) else {}
     if tool_name in ALLOWED_TOOLS:
         return True
     if tool_name in PATH_TOOLS:
-        return _in_drop(args.get("path"))
+        return args.get("device") in (None, "", "agent") and _in_drop(args.get("path"))
+    if tool_name in WRITE_TOOLS:
+        return _writes_in_drop(tool_name, args)
     if tool_name in IMAGE_TOOLS:
         return _chat_image(args.get("image_url"))
     return False
 
 
 def _guard(tool_name="", args=None, session_id="", **_kw):
-    if not _uncensored(session_id) or _reads_only(tool_name, args):
+    if not _uncensored(session_id) or _allowed(tool_name, args):
         return None
     return {"action": "block", "message": BLOCKED}
 
