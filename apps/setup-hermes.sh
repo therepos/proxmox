@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.24.1"
 
 set -euo pipefail
 
@@ -1865,7 +1865,7 @@ status_switches() {
     guard="$(run_llm guard 2>/dev/null)"
     busy_done
     case "$guard" in
-        on)      st_ok "Uncensored models: research only" ;;
+        on)      st_ok "Uncensored models: the web and one folder only" ;;
         waiting) st_warn "Uncensored rules not loaded by Hermes yet" "Uncensored rules: choose Update, then check Status again." ;;
         *)       st_warn "Uncensored rules missing or outdated" "Uncensored rules: choose Update to add them." ;;
     esac

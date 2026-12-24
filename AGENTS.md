@@ -523,7 +523,8 @@ adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anth
 through `hermes-models install`. `uncensored-guard` always: while a model named as uncensored answers (`UNCENSORED` in
 `hermes-models.py`, the same words as `UNCENSORED_RE` in `setup-llama.sh`, which keeps them in the server name), it blocks
 every tool but `web_search`, `web_extract`, `vision_analyze` (web images and pictures sent in chat, from Hermes' image
-cache or the gateway's `cache/documents/native-inputs` copy) and file reads in `/mnt/shared/@apphub/hermes`; never tie
+cache or the gateway's `cache/documents/native-inputs` copy) and, in `/mnt/shared/@apphub/hermes`, file reads and writes
+(`write_file`, and `patch` without a patch body, which could move or delete files or name others); never tie
 it to Telegram or `/local`. It writes its checksum to `/opt/data/state/uncensored_guard` once Hermes has loaded it, and
 `hermes-models guard` (on, waiting, off) compares that for Status. `local` only with Telegram: `/local` loads another
 local model (`/local <number|status|add <repo>|fix>`). Both replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot

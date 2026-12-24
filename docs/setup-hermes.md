@@ -194,4 +194,4 @@ Telegram
   - **birthday** - who has a birthday in that time, and the age they turn.
   - **sync, load** - copies a person from the primary to the secondary account, and back.
 - **ok, no** - answers a preview. Nothing changes until you say `ok`.
-- **Uncensored models** - can only search the web, look at pictures and read `@apphub/hermes` in the shared folder.
+- **Uncensored models** - can only use the web, look at pictures, and read and write `@apphub/hermes` in the shared folder.
