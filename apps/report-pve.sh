@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -94,18 +94,95 @@ has() { command -v "$1" &>/dev/null; }
 # Print "$body" or a placeholder when empty.
 show() { local body="$1" empty="$2"; echo "${body:-$empty}"; }
 
-# Masks secrets in everything written to the report: "key: value" lines, inline key=value,
-# JSON pairs, URL credentials, bearer tokens and well-known token formats.
-_SECRET_KEYS='api[_-]?key|apikey|token|secret|password|passwd|bearer|cookie|private[_-]?key|credentials?'
+# Masks secrets in everything written to the report: "key: value" and key=value anywhere in a line, JSON, YAML and
+# Python values, command-line arguments, private keys, URL logins and well-known token formats.
+# Names of secret settings, any case: LONG may end a longer name (DB_PASSWORD), SHORT must be a word of its own.
+# awk reads them too: no backslashes and no {n}, which old mawk lacks.
+_SECRET_LONG='(api|access|secret|private|encryption|encrypt|signing|auth|app|master|pre[_-]?shared|shared|license)[ _-]?key([_-]?(base|[0-9]+))?|api[ _-]?keys|secret([_-]?(base|[0-9]+))?|token([_-]?[0-9]+)?|(api|access|auth|bot|bearer)[_-]?tokens|passw(or)?d([_-]?(hash|[0-9]+))?|passwords|passphrase|passcode|(db|user|root|admin|smtp|mail|my|sql|ftp)pass|(db|user|root|admin|bind)pw|[_;-]pwd|bearer|cookie|credentials?|authorization|basicauth[.]users'
+_SECRET_SHORT='(pass|pw|psk)([_-]?[0-9]+)?'
+_SECRET_KEYS="${_SECRET_LONG}|(^|[^A-Za-z0-9])${_SECRET_SHORT}"
+
+# Values that span lines: private keys, YAML blocks and lists under a secret name, "- --token" / "- value" pairs.
+_redact_lines() {
+    awk -v keys="$_SECRET_KEYS" '
+        BEGIN {
+            q = "[\"\047]?"; end = "(" keys ")" q "[ \t]*"
+            for (i = 0; i < 16; i++) run = run "[A-Za-z0-9+/=]"
+            run = run "[A-Za-z0-9+/=]*"
+        }
+        function flush(  i) {   # a key that never ended (cut off): mask only what looks like its body
+            for (i = 1; i <= n; i++) { gsub(run, "<redacted>", held[i]); print held[i] }
+            n = 0; pem = 0
+        }
+        function lead(s) { return match(s, /[^ \t]/) ? RSTART - 1 : -1 }
+        pem {
+            if (i = index($0, "-----END")) {
+                rest = substr($0, i); sub(/^-----END[A-Z0-9 ]*-----/, "", rest)
+                n = 0; pem = 0
+                if (rest ~ /[^ \t\r]/) print rest
+            } else { held[++n] = $0; if (n > 200) flush() }
+            next
+        }
+        {
+            while (match($0, /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/)) {
+                pre = substr($0, 1, RSTART - 1) "<redacted private key>"; rest = substr($0, RSTART + RLENGTH)
+                if (i = index(rest, "-----END")) {
+                    rest = substr(rest, i); sub(/^-----END[A-Z0-9 ]*-----/, "", rest); $0 = pre rest
+                } else { $0 = pre; pem = (rest !~ /[^ \t\r]/) }
+            }
+            l = tolower($0); in_ = lead($0)
+        }
+        block { if (in_ > at || in_ < 0) next; block = 0 }
+        list {
+            if ((in_ > at || (in_ == at && l ~ /^[ \t]*- /)) && l !~ /^[ \t]*(- +)?["\047]?[a-z0-9_.-]+["\047]?[ \t]*:([ \t]|$)/) {
+                match($0, /^[ \t]*(- +)?/); print substr($0, 1, RLENGTH) "<redacted>"; next
+            }
+            list = 0
+        }
+        arg { arg = 0; if (match($0, /^[ \t]*- +/)) { print substr($0, 1, RLENGTH) "<redacted>"; next } }
+        named { named = 0; if (match(l, /^[ \t]*["\047]?value["\047]?[ \t]*:[ \t]*/)) { print substr($0, 1, RLENGTH) "<redacted>"; next } }
+        l ~ (end ":[ \t]*[|>][-+0-9]*[ \t]*(#.*)?$") { block = 1; at = in_ }
+        l ~ (end ":[ \t]*(#.*)?$") { list = 1; at = in_ }
+        l ~ /^[ \t]*- +["\047]?-/ && l ~ (end "$") { arg = 1 }
+        l ~ (q "name" q "[ \t]*:[ \t]*" q "[a-z0-9_.-]*" end ",?[ \t]*$") { named = 1 }
+        { print }
+        END { if (pem) flush() }'
+}
+
 _redact() {
-    sed -E \
-        -e "s/^([[:space:]]*-?[[:space:]]*[\"']?[A-Za-z0-9_.-]*(${_SECRET_KEYS})[\"']?[[:space:]]*[:=][[:space:]]*).+$/\1<redacted>/I" \
-        -e "s/((${_SECRET_KEYS})=)[^][&,;[:space:]\"')]+/\1<redacted>/Ig" \
-        -e "s/(\"[A-Za-z0-9_.-]*(${_SECRET_KEYS})\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"<redacted>\"/Ig" \
-        -e "s/(--api-key(-file)?)([= ]+)[^ ]+/\1\3<redacted>/g" \
-        -e "s#(://[^/:@[:space:]]+):[^@/[:space:]]+@#\1:<redacted>@#g" \
-        -e "s/(Bearer )[A-Za-z0-9._~+\/=-]{8,}/\1<redacted>/g" \
-        -e "s/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|hf_[A-Za-z0-9]{20,}|[0-9]{8,10}:[A-Za-z0-9_-]{35})\b/<redacted>/g"
+    local s='[[:space:]]' k="$_SECRET_KEYS" word quoted eq colon b='[A-Za-z0-9._~+\/=-]' r='<redacted>'
+    # one value: quoted (\"x\", "x", '"'x'"', also cut off), else up to a space; brackets and quotes only when more follows
+    word="[^][(){}[:space:],;&\"']"
+    quoted="\\\\\"([^\"\\\\]|\\\\\\\\\\\\\"|\\\\[^\"])*\\\\\"|\"([^\"\\\\]|\\\\.)*(\"|\$)|'([^'\\\\]|\\\\.|'')*('|\$)"
+    eq="(${quoted}|(${word}|[][(){}]+${word}|[\"'][^][(){}[:space:],;&\"':=])+)"
+    colon="(${quoted}|((Basic|Bearer|Digest|Token|ApiKey)${s}+)?(${word}|[][(){},;&]+${word}|[\"'][^][(){}[:space:],;&\"':=])+)"
+    _redact_lines | sed -E \
+        -e "s/^(${s}*(export${s}*)?-?${s}*[\"']?[A-Za-z0-9_.-]*(${k})[\"']?${s}*[:=]${s}*).+\$/\1$r/I" \
+        -e "s/((${k})\\\\*[\"']?${s}*[:=]${s}*)\[[^]]*\]/\1[$r]/Ig" \
+        -e "s/((set-)?cookie\\\\*[\"']?${s}*:${s}*\\\\*[\"']?)[^\"']+/\1$r/Ig" \
+        -e "s/([?&][A-Za-z_-]*(key|sig|signature|code|token|secret|pass|password)=)[^&[:space:]\"']+/\1$r/Ig" \
+        -e "s/((${k})[\"']?(=|${s}+=${s}*))${eq}/\1$r/Ig" \
+        -e "s#((^|[^A-Za-z0-9_./-])([A-Za-z0-9_.-]*(${_SECRET_LONG})|([A-Za-z0-9_.-]*[_.-])?${_SECRET_SHORT})\\\\*[\"']?${s}*:${s}*)${colon}#\1$r#Ig" \
+        -e "s/([_-]auth=)${eq}/\1$r/Ig; s/(\"auth\\\\*\"${s}*:${s}*\\\\*\")[^\"\\\\]+/\1$r/Ig" \
+        -e "s/([A-Z0-9]_KEY(_?[0-9]+)?[\"']?${s}*[:=]${s}*)${eq}/\1$r/g" \
+        -e "s/((^|[[:space:]\"'[,])-([A-Za-z0-9_-]*(${_SECRET_LONG})|([A-Za-z0-9_-]*[_-])?${_SECRET_SHORT})(${s}+|[\"'],${s}*))(${quoted}|[^][(){}[:space:],;&\"'-][^[:space:]\"']*)/\1$r/Ig" \
+        -e "s/(--api-key-file[= ]+)[^ ]+/\1$r/g" \
+        -e "s/((header|secret)${s}+name=[^,[:space:]]*,value=)[^[:space:]]+/\1$r/g" \
+        -e "s/((name|key)\\\\*[\"']?${s}*[:=]${s}*\\\\*[\"']?[A-Za-z0-9_.-]*(${k})\\\\*[\"']?${s}*,${s}*\\\\*[\"']?value\\\\*[\"']?${s}*[:=]${s}*)${eq}/\1$r/Ig" \
+        -e "s/^(${s}*(wpa-psk|wpa-password|wpa-wep-key[0-9]|wireless-key[0-9]*)${s}+).+\$/\1$r/" \
+        -e "s/^(${s}*(password|passwd|passphrase|requirepass|masterauth)${s}+)[^[:space:]]+${s}*\$/\1$r/" \
+        -e "s/(sshpass${s}+-p${s}*|(mysql|mysqldump|mariadb|mariadb-dump)${s}([^|;]*${s})?-p)${eq}/\1$r/g" \
+        -e "s/((^|[,[:space:]])user(name)?=[^%,[:space:]]+%)[^,[:space:]]+/\1$r/g" \
+        -e "s/(curl${s}([^|;]*${s})?(-u|--user)[ =]*[\"']?[^:[:space:]\"']+:)[^[:space:]\"']+/\1$r/g" \
+        -e "s#://[^/:@[:space:]\"']{20,}(:[^@/[:space:]\"']*)?@#://$r@#g" \
+        -e "s#(://[^/:@[:space:]\"']*:)([^0-9[:space:]\"'][^[:space:]\"']*|[0-9]+[^0-9/?,[:space:]\"'][^[:space:]\"']*|[0-9]+)@#\1$r@#g" \
+        -e "s#(hooks\.slack\.com/[a-z]+/|://[^[:space:]\"']*/webhook[a-z0-9]*/)[^[:space:]\"']+#\1$r#Ig" \
+        -e "s/(Bearer )${b}{8,}/\1$r/g; s/(bearer )(${b}*[0-9]${b}{7,}|${b}{7,}[0-9]${b}*)/\1$r/Ig" \
+        -e "s/([Bb]asic )[A-Za-z0-9+\/]{2,}([0-9=]|[a-z][A-Z])[A-Za-z0-9+\/=]{2,}/\1$r/g" \
+        -e "s/\\\$+(apr1|2[abxy]?|[156]|y|argon2[id]+|scrypt)\\\$+[^[:space:]\"',:]{8,}/$r/g" \
+        -e "s/([0-9]{6,12}|\bN)(:|%3A)AA[A-Za-z0-9_-]{30,}/$r/g; s/\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b/$r/g" \
+        -e "s/eyJ[A-Za-z0-9_+\/=-]{10,}(\.[A-Za-z0-9_-]+)*/$r/g" \
+        -e "s/(^|[^A-Za-z0-9])(sk-[A-Za-z0-9_-]{16,}|(sk|rk)_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gl(pat|dt|rt|ptt|ft|cbt)-[A-Za-z0-9_.-]{16,}|tskey-[A-Za-z0-9-]{8,}|xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|AGE-SECRET-KEY-[A-Z0-9]{16,}|ya29\.[A-Za-z0-9_-]{20,}|1\/\/0[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/\1$r/g"
 }
 
 SECTION_TIMEOUT="${SECTION_TIMEOUT:-90}"
@@ -197,13 +274,13 @@ pending_reboot() {
 
 # --- Secret locations --------------------------------------------------------
 # Where the masked values live on this machine: paths and setting names, never values.
-_SECRET_NAMES='api[_-]?key|apikey|token|secret|password|private[_-]?key'
 _PRUNE=(-name node_modules -o -name .git -o -name site-packages -o -name .venv -o -name venv -o -name releases
         -o -name models -o -name .cache -o -name .npm -o -name .local -o -name .cargo -o -name .ssh)
 
 _secret_names_in() { # file -> names of secret-looking settings that hold a real value
-    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?-?[[:space:]]*[\"']?([A-Za-z0-9_.-]*(${_SECRET_NAMES}))[\"']?[[:space:]]*[:=][[:space:]]*[\"']?([^\"'[:space:]]+).*$/\2 \4/Ip" "$1" 2>/dev/null |
-        awk 'tolower($2) !~ /^(true|false|yes|no|on|off|none|null|~|[0-9]+|\*+|<.*>|\$.*)$/ && !seen[$1]++ { printf "%s%s", n++ ? " " : "", $1 }'
+    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?-?[[:space:]]*[\"']?([A-Za-z0-9_.-]*(${_SECRET_KEYS}))[\"']?[[:space:]]*[:=][[:space:]]*[\"']?/\2\t/Ip" "$1" 2>/dev/null |
+        awk -F'\t' '{ gsub(/^[ "\047]+/, "", $1); gsub(/ /, "_", $1); sub(/["\047 ].*/, "", $2) }
+            $2 != "" && tolower($2) !~ /^(true|false|yes|no|on|off|none|null|~|[0-9]+|\*+|<.*>|\$.*)$/ && !seen[$1]++ { printf "%s%s", n++ ? " " : "", $1 }'
 }
 
 _secret_row() { # path what
@@ -228,6 +305,23 @@ _secret_files() {
             esac
             _secret_row "$f" "$what"
         done
+    # apps' own token and key files: Hermes (Google, GitHub), Firefly, and any "secrets" folder
+    find /root /opt /srv /home /mnt/sec/apps -maxdepth 4 \( "${_PRUNE[@]}" \) -prune -o -type f \
+        \( -name google_token.json -o -name google_client_secret.json -o -path '*/google_accounts/*.json' -o -name firefly-token \
+           -o -path '*/secrets/*' ! -name github_app.json \) -print 2>/dev/null | sort |
+        while IFS= read -r f; do
+            case "$f" in
+                */google_client_secret.json) what="Google app secret" ;;
+                */google_token.json)         what="Google sign-in" ;;
+                */google_accounts/*)         what="Google sign-in" ;;
+                */github_app.pem)            what="GitHub App private key" ;;
+                */github_app_token.json)     what="GitHub token" ;;
+                */firefly-token)             what="Firefly access token" ;;
+                */app_key)                   what="app encryption key" ;;
+                *)                           what="secret file" ;;
+            esac
+            _secret_row "$f" "$what"
+        done
     grep -lIs 'PRIVATE KEY' /root/.ssh/* /home/*/.ssh/* 2>/dev/null | while IFS= read -r f; do _secret_row "$f" "SSH private key"; done
     # Proxmox keeps its own under /etc/pve/priv
     find /etc/pve/priv -maxdepth 2 -type f 2>/dev/null | sort | while IFS= read -r f; do
@@ -245,7 +339,7 @@ _secret_files() {
     # settings files that hold a secret-looking key
     {
         find /etc -xdev \( -path /etc/pve -o -path /etc/ssl -o -path /etc/alternatives -o -path /etc/ca-certificates \) -prune \
-            -o -type f -size -256k -print
+            -o -type f -size -256k ! -name nsswitch.conf -print
         find /root -maxdepth 2 \( "${_PRUNE[@]}" \) -prune -o -type f -size -256k -print
         find /opt /srv /home /mnt/sec/apps -maxdepth 4 \( "${_PRUNE[@]}" \) -prune -o -type f -size -256k \
             \( -name .env -o -name '*.env' -o -name env -o -name config.yaml -o -name config.yml -o -name '*.conf' \
@@ -268,7 +362,7 @@ sec_secrets() {
     echo "---- Docker containers (read with: docker inspect <name>) ----"
     body=$(_memo docker ps -a --format '{{.Names}}' 2>/dev/null | sort | while IFS= read -r c; do
         what=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null |
-            sed -nE "s/^([A-Za-z0-9_.-]*(${_SECRET_NAMES}))=.+$/\1/Ip" | sort -u | paste -sd' ' -)
+            sed -nE "s/^([A-Za-z0-9_.-]*(${_SECRET_KEYS}))=.+$/\1/Ip" | sort -u | paste -sd' ' -)
         [[ -n "$what" ]] && printf '%-24s %s\n' "$c" "$what"
     done)
     echo "${body:-(no container has a secret in its environment)}"
@@ -520,6 +614,9 @@ sec_host() {
     echo "${body:-(none)}"
 }
 
+# A guest's Notes are free text and often hold its login, so only that there are notes is shown.
+_guest_config() { _memo "$1" config "$2" 2>&1 | sed 's/^description: .*/description: (notes left out)/'; }
+
 sec_guest_configs() {
     local ids i
     echo "---- VIRTUAL MACHINES ----"
@@ -531,7 +628,7 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== VM $i ==="
-            _memo qm config "$i" 2>&1 || echo "(config unavailable)"
+            _guest_config qm "$i" || echo "(config unavailable)"
         done
     fi
 
@@ -545,7 +642,7 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== CT $i ==="
-            _memo pct config "$i" 2>&1 || echo "(config unavailable)"
+            _guest_config pct "$i" || echo "(config unavailable)"
         done
     fi
 }
@@ -738,7 +835,8 @@ sec_logs() {
     # counts still say which disk is complaining.
     # journalctl writes its own decoration ("-- No entries --", "-- Boot ... --")
     # to stdout, so strip it or a quiet host reports a phantom error line.
-    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null |
+    # Secrets are masked first: a token with its digits replaced no longer looks like one.
+    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null | _redact |
         grep -v '^-- ' |
         cut -d' ' -f3- |
         sed -E 's/\[[0-9]+\]:/:/; s/0x[0-9a-f]+/0xN/g; s/\b[0-9]+\b/N/g' |
@@ -1404,7 +1502,7 @@ guest_users() {
 
 guest_logs() {
     local dedup recent
-    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null |
+    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null | _redact |
         grep -v '^-- ' |
         cut -d' ' -f3- |
         sed -E 's/\[[0-9]+\]:/:/; s/0x[0-9a-f]+/0xN/g; s/\b[0-9]+\b/N/g' |
