@@ -629,7 +629,7 @@ llm_wait_agent() { # llm_wait_agent vmid seconds
 llm_pick_vm() {
     local id vms=() opts=()
     while read -r id; do
-        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' && vms+=("$id")
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     if (( ${#vms[@]} == 0 )); then
         warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
@@ -649,16 +649,16 @@ llm_pick_vm() {
 # Starts VM $1 if needed and makes sure this host can run commands in it.
 llm_vm_ready() {
     local id="$1" c
-    if ! qm config "$id" 2>/dev/null | grep -qE '^agent:.*(^|[ ,:])(1|enabled=1)'; then
+    if ! qm config "$id" 2>/dev/null | grep -E '^agent:.*(^|[ ,:])(1|enabled=1)' >/dev/null; then
         warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
         read -rp "  Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && return 1
         qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
-        if qm status "$id" 2>/dev/null | grep -q running; then
+        if qm status "$id" 2>/dev/null | grep running >/dev/null; then
             qm reboot "$id" --timeout 300 >/dev/null 2>&1 || { warn "Could not restart VM $id. Restart it, then run this again."; return 1; }
         fi
     fi
-    if ! qm status "$id" 2>/dev/null | grep -q running; then
+    if ! qm status "$id" 2>/dev/null | grep running >/dev/null; then
         read -rp "  VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && return 1
         qm start "$id" >/dev/null || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
@@ -1064,8 +1064,8 @@ llm_summary() {
     fi
     S_VM=""; S_LABEL=""; S_N=0; S_LIST=""; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""
     while read -r id; do
-        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' || continue
-        qm status "$id" 2>/dev/null | grep -q running && vm_agent_up "$id" || continue
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null || continue
+        qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id" || continue
         llm_scan "$id" && break
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     llm_cache_save
@@ -1139,11 +1139,11 @@ llm_state() {
         vms=("$S_VM"); known=1
     else
         while read -r id; do
-            [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' && vms+=("$id")
+            [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
         done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     fi
     for id in "${vms[@]}"; do
-        (( known )) || { qm status "$id" 2>/dev/null | grep -q running && vm_agent_up "$id"; } || { down+=("$id"); continue; }
+        (( known )) || { qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id"; } || { down+=("$id"); continue; }
         LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { (( ! known )) || down+=("$id"); continue; }
         LLM_VM="$id"
         L_THINK="$(llm_val THINKING)"; [[ "$L_THINK" == on ]] || L_THINK=off
