@@ -641,6 +641,8 @@ data_move() {
     pct exec "$id" -- sed -i "s|^\( *- \)${DATA_DIR}/data:/opt/data\$|\1${HOST_DATA}:/opt/data|" "${DATA_DIR}/docker-compose.yml" \
         && on_host "$id" || { warn "Could not switch docker-compose.yml."; move_undo 6 "$old"; return 1; }
     info "Starting Hermes on ${HOST_DATA}..."
+    # A new container lacks the Google libraries: setup-hermes.sh puts them back when this file exists.
+    [[ -z "${HERMES_RECREATED:-}" ]] || touch "$HERMES_RECREATED" || true
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || { move_undo 6 "$old"; return 1; }
     for i in $(seq 1 12); do
         if [[ "$(pct exec "$id" -- docker inspect -f '{{.State.Running}}' hermes 2>/dev/null)" == true ]] \

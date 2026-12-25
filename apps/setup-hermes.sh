@@ -578,7 +578,7 @@ choose_provider() {
         Anthropic)  PROVIDER_LABEL="Anthropic";  PROVIDER_ENVVAR="ANTHROPIC_API_KEY";  PROVIDER_ID="anthropic";  PROVIDER_MODEL="claude-haiku-5-5" ;;
         Google)     PROVIDER_LABEL="Gemini";     PROVIDER_ENVVAR="GEMINI_API_KEY";     PROVIDER_ID="gemini";     PROVIDER_MODEL="$GEMINI_MODEL" ;;
         OpenAI)     PROVIDER_LABEL="OpenAI";     PROVIDER_ENVVAR="OPENAI_API_KEY";     PROVIDER_ID="openai-api"; PROVIDER_MODEL="$OPENAI_MODEL" ;;
-        OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="" ;;
+        OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="$BACKUP_MODEL" ;;
     esac
 
     echo ""
@@ -871,8 +871,12 @@ DATA_SRC=""
 run_data() {
     [[ -n "$DATA_SRC" ]] || DATA_SRC=$(wget -qLO- "${DATA_TOOL_URL}?$(date +%s)") || DATA_SRC=""
     [[ -n "$DATA_SRC" ]] || { warn "Could not download hermes-data.sh."; return 1; }
-    HERMES_CTID="$EXISTING_CTID" HERMES_HOST_DATA="$HOST_DATA" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" \
-        bash <(printf '%s' "$DATA_SRC") "$@"
+    local rc=0 mark="${HERMES_LLM_CACHE%/llm}/recreated"
+    HERMES_CTID="$EXISTING_CTID" HERMES_HOST_DATA="$HOST_DATA" HERMES_RECREATED="$mark" \
+        MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$DATA_SRC") "$@" || rc=$?
+    # A move makes a new Hermes container, without the Google libraries.
+    if [[ -e "$mark" ]]; then rm -f "$mark"; google_deps "$EXISTING_CTID" || true; fi
+    return "$rc"
 }
 
 # Google, Outlook and GitHub live in hermes-accounts.sh (google|outlook|github menus, google-update).
@@ -910,7 +914,7 @@ pick_template() {
     t=$(pveam available --section system 2>/dev/null | awk '/debian-12-standard/ {print $2}' | sort -V | tail -1)
     [[ -n "$t" ]] || fail "No Debian 12 template found."
     if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep -q "$t"; then
-        info "Downloading container template (one time, ~120MB)..."
+        info "Downloading container template (one time, ~120MB)..." >&2  # stdout is the template's name
         pveam download "$TEMPLATE_STORAGE" "$t" >/dev/null || fail "Template download failed."
     fi
     echo "$t"
@@ -1036,8 +1040,9 @@ enable_telegram_platform() {
 smoke_test() {
     local ctid="$1" out=""
     info "Testing the AI connection (makes one real API call)..."
-    out=$(hx "$ctid" chat -q "Reply with exactly: hermes-ok" 2>&1 || true)
-    if grep -q "hermes-ok" <<<"$out"; then
+    # Hermes prints the question too, so the question never holds the answer looked for.
+    out=$(hx "$ctid" chat -q "Join the words hermes and ok with a hyphen. Reply with only that." 2>&1 || true)
+    if grep -qi "hermes-ok" <<<"$out"; then
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
@@ -1573,7 +1578,7 @@ action_uninstall() {
         read -p "  Delete installer log files too? [y/N]: " c </dev/tty
         if [[ "$c" =~ ^[Yy]$ ]]; then
             # Keep today's log: this script is still writing to it.
-            echo "$logs" | grep -v -F "$LOG_FILE" | xargs -r rm -f
+            { grep -v -F "$LOG_FILE" <<<"$logs" || true; } | xargs -r rm -f
             ok "Old logs deleted."
         fi
     fi
@@ -1662,7 +1667,9 @@ share_on() {
         while pct config "$id" | grep -q "^mp${n}:"; do n=$((n + 1)); done
         pct set "$id" "-mp${n}" "${path},mp=${SHARE_CT}" >/dev/null || { warn "Could not add the folder to CT $id."; return 1; }
     fi
-    if ! pct exec "$id" -- mountpoint -q "$SHARE_CT" 2>/dev/null; then
+    # A folder turned off without a restart is still the one mounted, so compare folders, not just "mounted".
+    if [[ "$(pct exec "$id" -- sh -c "mountpoint -q $SHARE_CT && stat -c %d:%i $SHARE_CT" 2>/dev/null || true)" \
+            != "$(stat -c %d:%i "$path")" ]]; then
         info "Restarting the container to attach the folder..."
         pct reboot "$id" >/dev/null 2>&1 || { pct stop "$id" >/dev/null 2>&1; pct start "$id" >/dev/null; }
         sleep 15
@@ -1890,7 +1897,7 @@ action_status() {
             fi
         else
             pname="$(provider_name "$prov")"
-            line="${apis[${pname,,}]:-}"
+            line=""; [[ -z "$pname" ]] || line="${apis[${pname,,}]:-}"  # an empty key ends the script
             if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
             elif [[ "$line" == x\|* ]]; then
                 st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main."
@@ -1900,11 +1907,11 @@ action_status() {
 
         if [[ -n "$fb" ]]; then
             fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
-            line="${apis[${fbname,,}]:-}"
+            line=""; [[ -z "$fbname" ]] || line="${apis[${fbname,,}]:-}"
             if [[ "$line" == x\|* ]]; then
                 st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback."
             else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
-            unset "apis[${fbname,,}]"
+            [[ -z "$fbname" ]] || unset "apis[${fbname,,}]"
         elif [[ -n "$base" ]]; then
             st_warn "No fallback model" "Fallback model: add one in Models > Fallback, so replies work while the local model is off."
         fi
@@ -2060,8 +2067,10 @@ backup_model_get() {
     cfg_awk "$1" '
         /^fallback_(providers|model):/ { f = 1; next }
         f && /^[^[:space:]-]/ { exit }
+        f && /^[[:space:]]*-[[:space:]]/ && (p != "" || m != "") { exit }
         f && /provider:/ { sub(/.*provider:[[:space:]]*/, ""); gsub(/["\047]/, ""); p = $0 }
-        f && /model:/    { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); print $0 " (" p ")"; exit }'
+        f && m == "" && /model:/ { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); m = $0 }
+        END { if (m != "") print m " (" p ")" }'
 }
 
 # --- Menu --------------------------------------------------------------------
