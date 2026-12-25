@@ -579,7 +579,7 @@ require_gpu_vm() {
     need_vm GPU
     ! is_container || fail "Run this on the GPU VM, not a container."
     has_cmd apt-get || fail "This script needs Ubuntu or Debian (apt-get not found)."
-    lspci 2>/dev/null | grep -qi nvidia \
+    lspci 2>/dev/null | grep -i nvidia >/dev/null \
         || fail "No NVIDIA GPU in this VM. On the host: setup-pve.sh > GPU passthrough"
 }
 
@@ -1047,7 +1047,7 @@ build_from_source() {
 verify_binary() {
     local bin="$APP_DIR/current/llama-server"
     [[ -x "$bin" ]] || return 1
-    LD_LIBRARY_PATH="$APP_DIR/current" "$bin" --list-devices 2>&1 | grep -qi cuda
+    LD_LIBRARY_PATH="$APP_DIR/current" "$bin" --list-devices 2>&1 | grep -i cuda >/dev/null
 }
 
 step_llama() {
@@ -1356,7 +1356,7 @@ step_tune() {
     done
     if [[ -z "$best_n" ]] && unknown_arch; then
         local tag; tag="$(latest_tag)"
-        if [[ -n "$tag" && "${LLAMA_RETRIED:-}" != 1 ]] && ! readlink -f "$APP_DIR/current" | grep -q "/releases/${tag}/"; then
+        if [[ -n "$tag" && "${LLAMA_RETRIED:-}" != 1 ]] && ! readlink -f "$APP_DIR/current" | grep "/releases/${tag}/" >/dev/null; then
             info "llama.cpp does not know this model; updating to ${tag} and trying again"
             step_llama "$tag"; LLAMA_RETRIED=1; step_tune; return
         fi
@@ -1522,7 +1522,7 @@ EOF
     # A running server keeps its old model and settings until restarted.
     local mpid; mpid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
     if [[ -n "$mpid" && "$mpid" != "0" ]] && { [[ "$old_unit" != "$(cat "$UNIT_FILE")" ]] \
-        || ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -qF -- "$MODEL_PATH" \
+        || ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -F -- "$MODEL_PATH" >/dev/null \
         || [[ "$(tr '\0' '\n' < "/proc/$mpid/environ" 2>/dev/null | server_env)" != "$(server_env < "$ENV_FILE")" ]]; }; then
         systemctl restart "$SERVICE"
     fi
@@ -1654,7 +1654,7 @@ action_update() {
     load_env
     local tag; tag="$(latest_tag)"
     [[ -n "$tag" ]] || fail "Could not look up the latest release."
-    if readlink -f "$APP_DIR/current" | grep -q "/releases/${tag}/"; then
+    if readlink -f "$APP_DIR/current" | grep "/releases/${tag}/" >/dev/null; then
         ok "Already on llama.cpp ${tag}."; return
     fi
     try_change "update llama.cpp" update_to "$tag" || exit 1
