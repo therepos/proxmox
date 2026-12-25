@@ -249,7 +249,7 @@ def parse_date(text, today, phrase, start=None):
             ahead = 7
         found = today + timedelta(days=ahead)
         if start is not None and found < start:
-            found = start + timedelta(days=(weekday - start.weekday()) % 7)
+            found = start + timedelta(days=(weekday - start.weekday()) % 7 or (7 if nxt else 0))
     elif nxt and found is not None:
         raise Bad(f'"{phrase}": use either "next <weekday>" or a date, not both')
     return found, weekday, from_weekday, text
