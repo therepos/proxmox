@@ -517,7 +517,8 @@ prompt_yn() {
   fi
   local hint="[y/N]"
   [[ "${default,,}" == "y" ]] && hint="[Y/n]"
-  read -r -p "$q $hint: " ans
+  { true </dev/tty; } 2>/dev/null || return 1  # nobody to ask: never assume yes, whatever the default
+  read -r -p "$q $hint: " ans </dev/tty
   ans="${ans:-$default}"
   [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]
 }
@@ -1790,7 +1791,8 @@ check_glibc_compat() {
   [[ -n "$glcore" ]] || return 0
   glibc_ver=$(ldd --version 2>/dev/null | head -1 | grep -oP '\d+\.\d+$' || true)
   [[ -n "$glibc_ver" ]] || return 0
-  if nm -D "$glcore" 2>/dev/null | grep -q '__malloc_hook'; then
+  # Not nm | grep -q: grep stops at the match, nm then fails on the closed pipe and pipefail hides the hit
+  if grep -q '__malloc_hook' <<<"$(nm -D "$glcore" 2>/dev/null)"; then
     if [[ "$(printf '%s\n2.36\n' "$glibc_ver" | sort -V | head -1)" == "2.36" ]]; then
       # Too old for this system's glibc. The self-healing installer handles the
       # fix automatically (newer branch / PPA escalation); no user action needed.
@@ -1840,14 +1842,14 @@ profile_packages() {
 }
 
 # Candidate branch numbers for a profile, newest first. Desktop needs a plain
-# (non-server) nvidia-driver-N package; compute can use any branch number.
+# (non-server) nvidia-driver-N package; compute can use any branch number. Prints nothing when there is none.
 list_candidate_branches() {
   local profile="$1" list
   list=$(ubuntu-drivers list 2>/dev/null || true)
   if [[ "$profile" == "desktop" ]]; then
-    echo "$list" | grep -v -- '-server' | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++'
+    echo "$list" | grep -v -- '-server' | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++' || true
   else
-    echo "$list" | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++'
+    echo "$list" | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++' || true
   fi
 }
 
@@ -1870,7 +1872,7 @@ detect_installed_branch() {
   dpkg -l 2>/dev/null \
     | awk '/^ii/ {print $2}' \
     | grep -oP '^nvidia-(driver|headless)-\K[0-9]+' \
-    | sort -rn | head -1
+    | sort -rn | head -1 || true
 }
 
 # Enable the graphics-drivers PPA (source of newer branches) and refresh.
@@ -1881,16 +1883,25 @@ enable_graphics_ppa() {
   apt-get update -qq || true
 }
 
-# Purge every NVIDIA driver/userspace package (not the container toolkit) and
+# Purge every NVIDIA driver/userspace package (not the container toolkit or its
+# libnvidia-container libraries: Docker needs them for every GPU container) and
 # refresh the linker cache. Used for cross-branch switches and fallback cleanup.
 purge_nvidia_packages() {
   local pkgs
-  pkgs=$(dpkg -l 2>/dev/null | awk '/^ii/ && $2 ~ /^(nvidia-|libnvidia-)/ && $2 !~ /^nvidia-container/ {print $2}' || true)
+  pkgs=$(dpkg -l 2>/dev/null | awk '/^ii/ && $2 ~ /^(nvidia-|libnvidia-)/ && $2 !~ /^(lib)?nvidia-container/ {print $2}' || true)
   [[ -n "$pkgs" ]] || return 0
   # shellcheck disable=SC2086
   apt-get purge -y -qq $pkgs > /dev/null 2>&1 || true
-  apt-get autoremove -y -qq > /dev/null 2>&1 || true
+  [[ "${1:-}" == "keep-deps" ]] || apt-get autoremove -y -qq > /dev/null 2>&1 || true
   ldconfig || true
+}
+
+# Download one profile+branch without installing it: nothing on the machine changes, so a
+# failure here (no network, disk full, no such package) leaves the present driver working.
+download_branch() {
+  local pkgs
+  read -r -a pkgs <<<"$(profile_packages "$1" "$2")"
+  apt-get install -y -qq --download-only "${pkgs[@]}" > /dev/null 2>&1
 }
 
 # Attempt to install one profile+branch. Returns apt's success/failure.
@@ -1929,6 +1940,10 @@ install_driver_selfhealing() {
     for n in $candidates; do
       BRANCH="$n"
       info "Trying NVIDIA driver branch ${n} (${profile} profile)..."
+      if ! download_branch "$profile" "$n"; then
+        warn "Branch ${n} could not be downloaded."
+        continue
+      fi
       if ! try_install_branch "$profile" "$n"; then
         warn "Branch ${n} did not install cleanly — trying an older branch."
         purge_nvidia_packages
@@ -1981,6 +1996,11 @@ maybe_offer_reboot() {
   fi
 }
 
+install_binutils() {
+  apt-get install -y -qq binutils > /dev/null 2>&1 \
+    || warn "binutils did not install; skipping the driver library check."
+}
+
 mode_driver_install() {
   need_vm GPU
 
@@ -2007,7 +2027,7 @@ mode_driver_install() {
   step "Updating package lists" apt-get update -qq
   step "Installing prerequisites" apt-get install -y -qq ubuntu-drivers-common curl gnupg2 ca-certificates
   # binutils provides 'nm', used by the glibc compatibility guard (desktop only).
-  [[ "${GPU_PROFILE}" == "desktop" ]] && apt-get install -y -qq binutils > /dev/null 2>&1
+  if [[ "${GPU_PROFILE}" == "desktop" ]]; then install_binutils; fi
 
   # Install NVIDIA driver
   local NEEDS_REBOOT=false
@@ -2019,7 +2039,7 @@ mode_driver_install() {
   # profile's real verification passes. A working nvidia-smi with a broken
   # graphics stack (the original bug) now falls through and repairs.
   if has_cmd nvidia-smi && nvidia-smi &>/dev/null && verify_gpu_stack; then
-    CURRENT_DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+    CURRENT_DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || true)
     say "NVIDIA driver already installed and verified (version: ${CURRENT_DRIVER}, profile: ${GPU_PROFILE}). Skipping driver install."
   else
     if has_cmd nvidia-smi && nvidia-smi &>/dev/null; then
@@ -2056,9 +2076,13 @@ mode_driver_install() {
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
       | gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg 2>/dev/null
 
-    curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-      | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-      | tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
+    # Checked before it is saved: an error page in this folder breaks every later apt-get update
+    local tk_list
+    tk_list=$(curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+      | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' || true)
+    grep -q '^deb ' <<<"$tk_list" && [[ "$tk_list" != *"<"* ]] \
+      || die "Could not download the NVIDIA Container Toolkit source list."
+    echo "$tk_list" > /etc/apt/sources.list.d/nvidia-container-toolkit.list
 
     apt-get update -qq
     steps 0 /var/log/pve-gpu.log
@@ -2167,11 +2191,16 @@ mode_driver_update() {
   export DEBIAN_FRONTEND=noninteractive
   info "Refreshing package lists..."
   apt-get update -qq
-  [[ "$GPU_PROFILE" == "desktop" ]] && apt-get install -y -qq binutils > /dev/null 2>&1
+  if [[ "$GPU_PROFILE" == "desktop" ]]; then install_binutils; fi
 
   local cur_branch cur_ver newest
   cur_branch="$(detect_installed_branch)"
-  cur_ver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)"
+  if ! cur_ver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null)"; then
+    warn "The installed driver does not work. Repairing it..."
+    mode_driver_install
+    return
+  fi
+  cur_ver="${cur_ver%%$'\n'*}"
   if [[ -z "$cur_branch" ]]; then
     info "Could not determine the installed branch — reinstalling."
     mode_driver_install
@@ -2188,7 +2217,9 @@ mode_driver_update() {
   if [[ -n "$newest" && "$newest" -gt "$cur_branch" ]]; then
     # A newer branch exists → clean cross-branch switch (purge old, install new).
     info "Newer driver branch: ${newest} (now ${cur_branch}). Updating..."
-    purge_nvidia_packages
+    download_branch "$GPU_PROFILE" "${NVIDIA_DRIVER_VERSION:-$newest}" \
+      || die "Could not download the new driver. The present driver stays."
+    purge_nvidia_packages keep-deps  # the download left out what is installed now
     install_driver_selfhealing
     say "Updated to ${DRIVER_PKG}."
     NEEDS_REBOOT=true
