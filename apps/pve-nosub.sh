@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -105,12 +105,20 @@ status_message() {
 function disable_sources_file() {
     local f=$1
     [[ -f "$f" ]] || return 0
-    if grep -qi '^Enabled:' "$f"; then
-        sed -i 's/^[Ee]nabled:.*/Enabled: false/' "$f"
-    else
-        [[ -n "$(tail -c1 "$f")" ]] && echo "" >> "$f"
-        echo "Enabled: false" >> "$f"
-    fi
+    # Every stanza gets its own line, right under Types: (a line after a blank one would be a stanza by itself).
+    sed -i -e '/^Enabled:/Id' -e '/^Types:/Ia Enabled: false' "$f"
+}
+
+# Removes the .list files that hold only Proxmox or Debian repositories (replaced by .sources files on PVE 9);
+# those of other programs (Webmin, Tailscale, ...) stay, so they keep getting updates.
+function remove_own_lists() {
+    local f
+    for f in "$1"/*.list; do
+        [[ -f "$f" ]] || continue
+        if awk '/^[#[:space:]]*deb(-src)?[[:space:]]/ {
+                    if ($0 ~ /:\/\/([^\/[:space:]]*\.)?(proxmox\.com|debian\.org)(\/|[[:space:]])/) own = 1; else other = 1 }
+                END { exit !(own && !other) }' "$f"; then rm -f "$f"; fi
+    done
 }
 
 function disable_list_file() {
@@ -153,8 +161,8 @@ function run_with_spinner() {
         sleep 0.2
     done
 
-    wait "$pid"
-    local rc=$?
+    local rc=0
+    wait "$pid" || rc=$?
     tput cnorm 2>/dev/null || true
 
     now=$(date +%s)
@@ -243,7 +251,7 @@ EOF
 else
     # Trixie (PVE 9): deb822 .sources format
     status_message "info" "Migrating to deb822 base sources (.sources)..."
-    rm -f /etc/apt/sources.list.d/*.list
+    remove_own_lists /etc/apt/sources.list.d
     sed -i '/proxmox/d;/'"${CODENAME}"'/d' /etc/apt/sources.list 2>/dev/null || true
     cat > /etc/apt/sources.list.d/debian.sources <<EOF
 Types: deb
