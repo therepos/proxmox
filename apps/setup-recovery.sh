@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -1467,7 +1467,7 @@ Type=oneshot
 Environment=NIGHTLY=1
 Environment=PLUGGED=1
 ExecStartPre=/bin/sleep 20
-ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- \"$SCRIPT_URL?\$\$(date +%%s)\") || { echo \"Failed   0.0 MB  could not download setup-recovery.sh from GitHub\"; exit 1; }; exec bash <(printf %s \"\$\$src\") run usb'"
+ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- \"$SCRIPT_URL?\$\$(date +%%s)\") || { echo \"Failed   0.0 MB  could not download setup-recovery.sh from GitHub\"; exit 1; }; exec bash <(printf %%s \"\$\$src\") run usb'"
   rule="ACTION==\"add\", SUBSYSTEM==\"block\", ENV{ID_FS_UUID}==\"$USB_UUID\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}+=\"$UNIT-usb.service\""
   [[ "$(cat "$svc" 2>/dev/null)" == "$unit" && "$(cat "$PLUG_RULE" 2>/dev/null)" == "$rule" ]] && return 0
   printf '%s\n' "$unit" >"$svc"; printf '%s\n' "$rule" >"$PLUG_RULE"
@@ -1860,7 +1860,7 @@ RequiresMountsFor=$APPS_DIR
 [Service]
 Type=oneshot
 Environment=NIGHTLY=1
-ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- \"$SCRIPT_URL?\$\$(date +%%s)\") || { echo \"Failed   0.0 MB  could not download setup-recovery.sh from GitHub\"; exit 1; }; exec bash <(printf %s \"\$\$src\") run $d'" && ch=1
+ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- \"$SCRIPT_URL?\$\$(date +%%s)\") || { echo \"Failed   0.0 MB  could not download setup-recovery.sh from GitHub\"; exit 1; }; exec bash <(printf %%s \"\$\$src\") run $d'" && ch=1
     put_file "$UNIT_DIR/$u.timer" "[Unit]
 Description=Scheduled backup to $(label "$d") (setup-recovery)
 [Timer]
@@ -2557,7 +2557,15 @@ migrate(){ # once: the one nightly timer of older versions becomes a schedule pe
   for d in $DESTS; do echo "       $(label "$d"): $(sched_text "$(sched_of "$d")")"; done
 }
 migrate
-if (( RENAMED )) && configured; then for d in $DESTS; do schedule_apply "$d"; done; fi   # units under the new name
+schedule_heal(){ # units written by an older version (or before the rename) get today's text; unchanged ones are left alone
+  configured && command -v systemctl >/dev/null || return 0
+  local d broken=0
+  # a single %s in a unit is systemd's "user shell": these ran nothing and still ended well
+  if grep -qs 'bash <(printf %s ' "$UNIT_DIR/$UNIT"-*.service; then broken=1; fi
+  for d in $DESTS; do schedule_apply "$d"; done
+  if (( broken )); then warn "Scheduled backups had stopped. Now fixed: choose Backup > All once"; fi
+}
+schedule_heal
 
 run_action(){
   case "$1" in
