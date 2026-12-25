@@ -7,7 +7,7 @@
 #   webmin-usb.sh attach <usb-port> <vmid>    pass the drive to the VM (moves it from another VM)
 #   webmin-usb.sh detach <usb-port>           give the drive back to the host
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -73,14 +73,14 @@ SYS_USB="${SYS_USB:-/sys/bus/usb/devices}"
 QM_CONF="${QM_CONF:-/etc/pve/qemu-server}"
 
 vm_name() { awk '/^\[/ { exit } /^name:/ { print $2; exit }' "$QM_CONF/$1.conf" 2>/dev/null || true; }
-# "<vmid> <usbN>" for every VM whose live config passes USB device $1 (VID:PID)
+# "<vmid> <usbN>" for every VM whose live config passes USB device $1 (VID:PID) or its port $2
 vms_with() {
     local conf
     for conf in "$QM_CONF"/*.conf; do
         [[ -f "$conf" ]] || continue
-        awk -v id="$1" -v vm="$(basename "$conf" .conf)" '/^\[/ { exit }
+        awk -v id="$1" -v port="$2" -v vm="$(basename "$conf" .conf)" '/^\[/ { exit }
             /^usb[0-9]+:/ { v=$0; sub(/^usb[0-9]+: */, "", v); split(v, o, ",")
-                            if (o[1] == "host=" id) { k=$1; sub(/:$/, "", k); print vm, k } }' "$conf"
+                            if (o[1] == "host=" id || o[1] == "host=" port) { k=$1; sub(/:$/, "", k); print vm, k } }' "$conf"
     done
 }
 # A running VM without USB hotplug only sees the change after a restart.
@@ -110,7 +110,7 @@ ACTION="${1:-}"; DEV="${2:-}"
     || fail "That USB drive is no longer plugged in. Reload the page."
 ID="$(cat "$SYS_USB/$DEV/idVendor"):$(cat "$SYS_USB/$DEV/idProduct")"
 NAME=$(cat "$SYS_USB/$DEV/product" 2>/dev/null || true); NAME="${NAME:-USB drive}"
-mapfile -t IN < <(vms_with "$ID")
+mapfile -t IN < <(vms_with "$ID" "$DEV")
 
 case "$ACTION" in
     attach)
