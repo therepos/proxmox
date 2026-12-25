@@ -187,6 +187,13 @@ class Install(GitLab):
         r = self.gl(self.INSTALL + Compose.READ)
         self.assertIn(f"\n19.1.3-ce.0 {IP} http://{IP}:3028 ", r.out, r)
 
+    def test_an_install_by_the_first_script_version_comes_back(self):
+        # its compose file has no "Written by" line and says latest
+        self.installed(tag="latest")
+        self.compose.write_text(self.compose.read_text().split("\n", 1)[1])
+        r = self.gl("ANSWERS=(y ''); action_uninstall; " + self.INSTALL + Compose.READ)
+        self.assertIn(f"\n19.4.2-ce.0 {IP} http://{IP}:3028 ", r.out, r)
+
     def test_a_lost_address_is_not_kept(self):
         self.installed(host="192.0.2.1")
         r = self.gl("ANSWERS=(y ''); action_uninstall; " + self.INSTALL + Compose.READ)

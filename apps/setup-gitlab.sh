@@ -729,7 +729,8 @@ configure_gitlab() {
 use_folder() {
     local f="$1/compose/docker-compose.yml" v h
     [[ -f "$f" ]] || f+=".removed"
-    if [[ -f "$f" ]]; then ours "$f"
+    # A .removed file comes from Uninstall; one from an early version of this script lacks the first line `ours` reads
+    if [[ -f "$f" ]]; then [[ "$f" == *.removed ]] || ours "$f"
     else [[ -e "$1/config/gitlab.rb" || -d "$1/data/postgresql" || -z "$(find "$1" ! -type d -print -quit 2>/dev/null)" ]]
     fi || { warn "$1 holds other files. Choose an empty folder."; return 1; }
 
