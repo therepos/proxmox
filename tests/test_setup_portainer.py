@@ -378,6 +378,17 @@ class Stacks(Case):
         self.assertNotIn("[ OK ]", r.out)
         self.assertIn("still", r.err)
 
+    def test_unexpected_answers_do_not_break_the_wait(self):
+        lists = [(200, []), (502, b"busy"), (200, b"<html>"), (200, [self.stack(3)]), (200, [self.stack(4, DeploymentStatus={"x": 1})])]
+        self.serve(self.answers(**{"GET /api/stacks": lists}))
+        r = self.add("demo")
+        self.assertIn("demo FAILED: see the stack in Portainer", r.err)
+        self.assertNotIn("Traceback", r.err)
+        self.serve(self.answers([], **{"POST /api/stacks/create/standalone/repository": (200, b"")}))
+        r = self.add("demo")
+        self.assertIn("demo: Portainer did not say", r.err)
+        self.assertNotIn("Traceback", r.err)
+
     def test_a_failed_redeploy_is_reported(self):
         git = self.stack(1, GitConfig={"URL": "x"})
         self.serve(self.answers([git], [self.stack(4)], **{"PUT /api/stacks/7/git/redeploy": (200, self.stack(3))}))

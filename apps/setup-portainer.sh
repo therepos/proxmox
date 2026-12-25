@@ -727,14 +727,16 @@ def settle(sent):
     left, failed, t0, pause = dict(sent), [], time.time(), 0.25
     while left:
         try: now = {s["Id"]: s for s in api("GET", "/stacks", timeout=30) or []}
-        except OSError: now = None                        # busy or restarting: ask again
+        except Fail: raise
+        except Exception: now = None                      # busy or restarting, or no usable answer: ask again
         for i, n in list(left.items()) if now is not None else []:
             s = now.get(i, {"Status": 4})
             if s.get("Status") == 3: continue             # still deploying
             del left[i]
             if s.get("Status") != 4: ok(n); continue
-            why = ((s.get("DeploymentStatus") or [{}])[-1].get("Message") or "see the stack in Portainer").strip()
-            failed.append(n); warn(f"{n} FAILED: {why[-300:]}")
+            try: why = s["DeploymentStatus"][-1]["Message"].strip()
+            except (KeyError, IndexError, TypeError, AttributeError): why = ""
+            failed.append(n); warn(f"{n} FAILED: {why[-300:] or 'see the stack in Portainer'}")
         if not left: break
         if time.time() - t0 > DEPLOY_WAIT:
             for n in left.values(): warn(f"{n} is still being deployed; see Portainer")
@@ -777,7 +779,10 @@ def a_add(names):
         body = {"name": n, "repositoryURL": repo_url(), "repositoryReferenceName": f"refs/heads/{BRANCH}",
                 "composeFile": f"{n}-compose.yml", "env": env, "tlsskipVerify": False,
                 "repositoryAuthentication": True, "repositoryUsername": REPO.split("/")[0], "repositoryPassword": E["GH_PAT"]}
-        try: r = api("POST", f"/stacks/create/standalone/repository?endpointId={eid}", body); sent[r["Id"]] = n
+        try:
+            r = api("POST", f"/stacks/create/standalone/repository?endpointId={eid}", body)
+            if isinstance(r, dict) and "Id" in r: sent[r["Id"]] = n
+            else: warn(f"{n}: Portainer did not say how it went; see Portainer")
         except urllib.error.HTTPError as e: failed.append(n); warn(f"{n} FAILED {e.code}: {errtext(e)}")
     if generated:
         print("Generated values (also in Portainer → stack → Environment variables):")
