@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -544,7 +544,7 @@ APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/c
 CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
 # Words marking a model with refusals removed (same list as hermes-models.py; its guard reads the server name).
-UNCENSORED_RE='uncensored|abliterat|heretic|obliterat|unbound|dealign'
+UNCENSORED_RE='un[-_. ]?censor|decensor|derestrict|unrestrict|ablit|ablat|heretic|obliterat|unbound|dealign|jailbr'
 KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
 TUNING_FILE="$CONF_DIR/tuning"          # per model: "file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for"
 EXTRA_FILE="$CONF_DIR/extra"            # per model: "file|extra llama-server flags" (LLM_EXTRA sets them on a switch)
