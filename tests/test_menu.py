@@ -182,6 +182,12 @@ class Keys(MenuCase):
           builtin read "$@"; }'''
         self.term(f'{late}\nbanner "App"\n# Main menu\nmenu One Two\npick').picked("Two key")
 
+    def test_a_terminal_that_goes_away_ends_the_menu(self):
+        # nothing is read then, so the key before it must not count again (and again)
+        gone = '''read() { [[ ! -e gone ]] || return 1; builtin read "$@" || return; : >gone; }'''
+        t = self.term(f'{gone}\nbanner "App"\n# Main menu\nmenu One Two\npick').ready().press("x")
+        self.assertEqual((t.exit(), t.picks), (0, []))
+
     def test_a_key_without_an_option_does_nothing(self):
         t = self.loop("One Two").ready().press("3", "x", "?", LEFT, RIGHT, "\033[H", ESC)
         time.sleep(0.25)
