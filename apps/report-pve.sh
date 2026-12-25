@@ -193,8 +193,7 @@ _await() {
     local pid="$1" limit="$2" ticks=0
     while kill -0 "$pid" 2>/dev/null; do
         if (( ticks >= limit * 5 )); then
-            kill -TERM "$pid" 2>/dev/null || true
-            pkill -TERM -P "$pid" 2>/dev/null || true
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
             return 124
         fi
         sleep 0.2
@@ -204,12 +203,17 @@ _await() {
 }
 
 # Several sections ask for the same lists (Proxmox guests and configs, Docker containers, upgradable packages) and
-# each call takes up to a second: _memo keeps the first answer for the run. Status calls stay live.
+# each call takes up to a second: _memo keeps the first answer for the run. Status calls stay live. A command (not a
+# function) that hangs is given up after SECTION_TIMEOUT: the guest phase calls some outside any section.
 _memo() {
     [[ -n "${_WORKDIR:-}" ]] || { "$@"; return; }
-    local f rc=0
+    local f rc=0 limit=()
     f="$_WORKDIR/memo.$(printf '%s\0' "$@" | md5sum | cut -c1-32)"
-    if [[ ! -f "$f.rc" ]]; then "$@" >"$f" 2>"$f.err" || rc=$?; echo "$rc" >"$f.rc"; fi
+    if [[ ! -f "$f.rc" ]]; then
+        [[ "$(type -t "$1")" != file ]] || limit=(timeout "$SECTION_TIMEOUT")
+        ${limit[@]+"${limit[@]}"} "$@" >"$f" 2>"$f.err" || rc=$?
+        echo "$rc" >"$f.rc"
+    fi
     cat "$f"; cat "$f.err" >&2
     return "$(cat "$f.rc")"
 }
@@ -219,15 +223,18 @@ _memo() {
 # with errexit off, so a failing or missing command is noted, not fatal, and a
 # section that wedges on dead storage is abandoned rather than hanging the run.
 # Output is staged in a temp file so a killed section cannot interleave itself
-# into a later one.
+# into a later one. The section has its own process group, so a timeout ends all of it, and nothing it leaves behind
+# holds this script's output open (a run read through a pipe would wait for it).
 section() { { echo ""; echo "========== $* =========="; } >>"$OUT"; }
 collect() {
     local label="$1"; shift
     local tmp rc=0 pid
     section "$label"
     tmp=$(mktemp "$_WORKDIR/section.XXXXXX")
-    { set +e; "$@" >"$tmp" 2>&1; } &
+    set -m
+    { set +e +m; "$@"; } >"$tmp" 2>&1 </dev/null &
     pid=$!
+    set +m
     _await "$pid" "$SECTION_TIMEOUT" || rc=$?
     _redact <"$tmp" >>"$OUT"
     case "$rc" in
@@ -427,7 +434,7 @@ _guest_line() { # type id
     if [[ "$t" == CT ]]; then
         cfg=$(_memo pct config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^hostname: //p' <<<"$cfg")
-        state=$(pct status "$id" 2>/dev/null | awk '{print $2}')
+        state=$(timeout 15 pct status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(_kv "$(sed -n 's/^rootfs: //p' <<<"$cfg")" size)
         net0=$(sed -n 's/^net0: //p' <<<"$cfg")
         mode=$(_kv "$net0" ip); [[ "$mode" == dhcp ]] || mode=fixed
@@ -441,7 +448,7 @@ _guest_line() { # type id
     else
         cfg=$(_memo qm config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^name: //p' <<<"$cfg")
-        state=$(qm status "$id" 2>/dev/null | awk '{print $2}')
+        state=$(timeout 15 qm status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(awk -F': ' '/^(scsi|virtio|sata|ide)[0-9]+: / && $2 !~ /media=cdrom|cloudinit/ { print $2; exit }' <<<"$cfg")
         disk=$(_kv "$disk" size)
         net0=$(sed -n 's/^net0: //p' <<<"$cfg")
@@ -1676,7 +1683,7 @@ _guest_row() { # label file
 }
 
 run_guest_reports() {
-    local t id cfg label reason i k=0 rows=() pids=() slots=() labels=() files=()
+    local t id cfg state label reason i k=0 rows=() pids=() slots=() labels=() files=()
     GUEST_ROWS=(); GUEST_FILES=(); GUEST_LABELS=()
     SELF_SRC=$(_self_src) || true
     if [[ "$SELF_SRC" != *guest_report* ]]; then
@@ -1690,11 +1697,17 @@ run_guest_reports() {
         if [[ "$t" == CT ]]; then
             cfg=$(_memo pct config "$id" 2>/dev/null || true)
             label="LXC $id $(sed -n 's/^hostname: //p' <<<"$cfg")"
-            [[ "$(pct status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
+            state=$(timeout 15 pct status "$id" 2>/dev/null) || state="${state:-no answer from pct status}"
         else
             cfg=$(_memo qm config "$id" 2>/dev/null || true)
             label="VM $id $(sed -n 's/^name: //p' <<<"$cfg")"
-            [[ "$(qm status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
+            state=$(timeout 15 qm status "$id" 2>/dev/null) || state="${state:-no answer from qm status}"
+        fi
+        if [[ "$state" != *running* ]]; then
+            [[ "$state" == "no answer"* ]] || state="not running"
+            rows[k]="$label  —  skipped: $state"; continue
+        fi
+        if [[ "$t" == VM ]]; then
             if grep -q '^ostype: win' <<<"$cfg"; then rows[k]="$label  —  skipped: Windows guest"; continue; fi
             if ! timeout 8 qm guest cmd "$id" ping &>/dev/null; then
                 warn "$label: guest agent not answering (install qemu-guest-agent in the VM)."
@@ -1718,6 +1731,9 @@ run_guest_reports() {
         fi
     done
     (( ${#rows[@]} )) && GUEST_ROWS=("${rows[@]}")
+    for t in pct qm; do
+        _memo "$t" list &>/dev/null || GUEST_ROWS+=("($t list failed or did not answer: its guests are missing here)")
+    done
     return 0
 }
 
