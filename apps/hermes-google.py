@@ -2480,12 +2480,12 @@ def _html_text(html):
 
         def handle_starttag(self, tag, attrs):
             self.skip += tag in ("script", "style", "head")
+            if tag in ("br", "p", "div", "tr", "li", "h1", "h2", "h3", "table"):
+                (self.held if self.depth else self.out).append("\n")
             if self.depth:
                 self.depth += tag == self.hidden
             elif tag not in VOID and ("hidden" in dict(attrs) or HIDDEN.search(dict(attrs).get("style") or "")):
                 self.hidden, self.depth, self.held = tag, 1, []
-            if tag in ("br", "p", "div", "tr", "li", "h1", "h2", "h3", "table"):
-                (self.held if self.depth else self.out).append("\n")
 
         def handle_endtag(self, tag):
             self.skip -= tag in ("script", "style", "head") and self.skip > 0

@@ -415,6 +415,9 @@ class ReadMail(MailCase):
         self.assertEqual(got["body"].split(), ["Hello", "Bye"])
         self.assertIn("about", got)
 
+    def test_a_hidden_block_still_ends_the_line_before_it(self):
+        self.assertEqual(self.body('Pay 10<div style="display:none">x</div>50 days')["body"].split(), "Pay 10 50 days".split())
+
     def test_a_hidden_part_that_never_closes_does_not_hide_the_mail(self):
         self.assertEqual(self.body("<p hidden>intro<p>Your appointment is at 3</p>")["body"].split()[-1], "3")
 
