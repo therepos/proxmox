@@ -28,7 +28,7 @@
 #   REMOVE_SWAP              Remove the install swap file          (default: false)
 #   FORCE                    Skip the uninstall confirmation       (default: false)
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -436,6 +436,7 @@ KASM_BASE_URL="https://kasm-static-content.s3.amazonaws.com"
 KASM_TARBALL=""                  # set by resolve_target()
 KASM_URL=""                      # set by resolve_target()
 KASM_SWAP_GB="${KASM_SWAP_GB:-4}"
+KASM_PORT_ASKED="${KASM_PORT:-}"   # empty: an update keeps the port in use
 KASM_PORT="${KASM_PORT:-443}"
 SKIP_QEMU_AGENT="${SKIP_QEMU_AGENT:-false}"
 SKIP_PERSISTENT="${SKIP_PERSISTENT:-false}"
@@ -444,6 +445,7 @@ KASM_APP_DIR="${KASM_APP_DIR:-/opt/kasm/current/conf/app}"
 WD_CONF_DIR="${WD_CONF_DIR:-/etc/setup-kasm}"
 WD_CONF="$WD_CONF_DIR/watchdog.env"
 LOGINS="$WD_CONF_DIR/logins"
+PENDING="$WD_CONF_DIR/pending"   # versions of an install or update that has not finished
 WD_STATE_DIR="${WD_STATE_DIR:-/var/lib/setup-kasm}"
 MAIL_CONF="${MAIL_CONF:-/etc/homelab/mail.env}"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
@@ -549,6 +551,8 @@ resolve_target(){
     names="$(list_release_tarballs || true)"
     tarball="$(printf '%s' "$names" | highest_tarball 2>/dev/null || true)"
     if [[ -z "$tarball" ]]; then
+      # The fallback can be older than what is installed: only good for a fresh install
+      [[ "$MODE" != "upgrade" ]] || fail "Could not look up the latest Kasm. Nothing changed, try again later"
       warn "Latest version unknown (offline?) - using ${KASM_FALLBACK_VERSION}."
       KASM_VERSION="$KASM_FALLBACK_VERSION"
       tarball="kasm_release_${KASM_VERSION}.tar.gz"
@@ -755,10 +759,12 @@ uninstall_kasm(){
 
   if [[ "$HAVE_DOCKER" == "true" ]]; then
     info "Removing Kasm containers..."
-    mapfile -t _containers < <(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^kasm_' || true)
+    # Workspace sessions are named after their user; Kasm labels them kasm.kasmid
+    mapfile -t _containers < <({ docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^kasm_' || true
+      docker ps -a --filter label=kasm.kasmid --format '{{.Names}}' 2>/dev/null || true; } | sort -u)
     if [[ ${#_containers[@]} -gt 0 ]]; then
-      docker rm -f "${_containers[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_containers[@]} container(s)."
+      if docker rm -f "${_containers[@]}" >/dev/null 2>&1; then ok "Removed ${#_containers[@]} container(s)."
+      else warn "Some Kasm containers could not be removed"; fi
     else
       ok "No Kasm containers found."
     fi
@@ -766,8 +772,8 @@ uninstall_kasm(){
     info "Removing Kasm images..."
     mapfile -t _images < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -i '^kasmweb/' || true)
     if [[ ${#_images[@]} -gt 0 ]]; then
-      docker rmi -f "${_images[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_images[@]} image(s)."
+      if docker rmi -f "${_images[@]}" >/dev/null 2>&1; then ok "Removed ${#_images[@]} image(s)."
+      else warn "Some Kasm images could not be removed"; fi
     else
       ok "No Kasm images found."
     fi
@@ -775,8 +781,8 @@ uninstall_kasm(){
     info "Removing Kasm networks..."
     mapfile -t _networks < <(docker network ls --format '{{.Name}}' 2>/dev/null | grep -i 'kasm' || true)
     if [[ ${#_networks[@]} -gt 0 ]]; then
-      docker network rm "${_networks[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_networks[@]} network(s)."
+      if docker network rm "${_networks[@]}" >/dev/null 2>&1; then ok "Removed ${#_networks[@]} network(s)."
+      else warn "Some Kasm networks could not be removed"; fi
     else
       ok "No Kasm networks found."
     fi
@@ -784,8 +790,8 @@ uninstall_kasm(){
     info "Removing Kasm volumes..."
     mapfile -t _volumes < <(docker volume ls --format '{{.Name}}' 2>/dev/null | grep -i 'kasm' || true)
     if [[ ${#_volumes[@]} -gt 0 ]]; then
-      docker volume rm "${_volumes[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_volumes[@]} volume(s)."
+      if docker volume rm "${_volumes[@]}" >/dev/null 2>&1; then ok "Removed ${#_volumes[@]} volume(s)."
+      else warn "Some Kasm volumes could not be removed"; fi
     else
       ok "No Kasm volumes found."
     fi
@@ -845,7 +851,7 @@ uninstall_kasm(){
 show_guide(){
   local ip port
   ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"; [[ -n "$ip" ]] || ip="<this-vm-ip>"
-  port="$(docker port kasm_proxy 2>/dev/null | awk -F: 'NR==1{print $2}' || true)"
+  port="$(installed_port)"
   [[ -n "$port" ]] || port="${KASM_PORT}"
 
   banner "Kasm UI Login Credentials"
@@ -927,11 +933,49 @@ detect_install(){
     MODE="upgrade"
   fi
 }
+installed_port(){ # the web page's port now, from its container or, while Kasm is stopped, its compose file
+  local p
+  p="$(docker port kasm_proxy 2>/dev/null | awk -F: 'NR==1{print $NF}' || true)"
+  [[ "$p" =~ ^[0-9]+$ ]] || p="$(awk '/container_name:/{p=/kasm_proxy/} p && match($0,/[0-9]+:[0-9]+"?$/){split(substr($0,RSTART),a,":"); print a[1]; exit}' \
+    /opt/kasm/current/docker/docker-compose.yaml 2>/dev/null || true)"
+  [[ ! "$p" =~ ^[0-9]+$ ]] || printf '%s' "$p"
+}
+
+# Kasm's installer points "current" at the new version before it restores the database and starts Kasm, so after a
+# failure the new version looks installed. A second update from there would save its empty database over the backup.
+pend_get(){ ( load_env "$PENDING"; printf '%s' "${!1:-}" ); }
+half_done(){ [[ "$MODE" == "upgrade" && -f "$PENDING" && "$EXISTING_VERSION" == "$(pend_get PENDING_TO)" ]]; }
+check_half_done(){
+  local from
+  half_done || return 0
+  from="$(pend_get PENDING_FROM)"
+  warn "The last install or update stopped halfway"
+  if askyn "Can you log in to Kasm and see your workspaces?"; then rm -f "$PENDING"; return 0; fi
+  [[ -n "$from" && -d "/opt/kasm/$from" ]] || fail "Kasm is not complete. Choose Uninstall, then Install"
+  info "Kasm $from and its data are still there. To go back to it, run:"
+  echo "       ln -sfn /opt/kasm/$from /opt/kasm/current"
+  echo "       and restart this VM. Then choose Update to try again."
+  fail "Kasm $EXISTING_VERSION is not complete. Nothing changed"
+}
+
+# Kasm's db_backup starts a second database on the same files, which is only safe while Kasm is stopped. While it
+# runs, the running database makes the same copy. An older backup is replaced only by a complete one.
+db_dump(){ # db_dump <file>
+  local rc=0
+  if [[ "$(docker inspect -f '{{.State.Running}}' kasm_db 2>/dev/null || true)" == true ]]; then
+    docker exec kasm_db pg_dump -b -C -U kasmapp -Ft kasm >"$1.new" || rc=1
+  else
+    bash /opt/kasm/current/bin/utils/db_backup -f "$1.new" -p /opt/kasm/current/ || rc=1
+  fi
+  (( rc == 0 )) && [[ -s "$1.new" ]] || { rm -f "$1.new"; return 1; }
+  mv -f "$1.new" "$1"
+}
 
 # --- Install or update ------------------------------------------------------
 do_install(){
-  local admin_pw="" user_pw="" rc=0 f
+  local admin_pw="" user_pw="" rc=0 f dl
   if [[ "$MODE" == "upgrade" ]]; then banner "Kasm Workspaces > Update"; else banner "Kasm Workspaces > Install"; fi
+  check_half_done
   resolve_target
 
   # Existing install already on the target version -> nothing to do.
@@ -939,8 +983,16 @@ do_install(){
       ok "Kasm ${KASM_VERSION} is already installed (latest). Nothing to do."
       return 0
   fi
+  # Kasm cannot go back: an older version does not understand the newer database
+  if [[ "$MODE" == "upgrade" && -n "$EXISTING_VERSION" ]] \
+      && [[ "$(printf '%s\n' "$EXISTING_VERSION" "$KASM_VERSION" | sort -V | tail -n1)" == "$EXISTING_VERSION" ]]; then
+      warn "Kasm ${EXISTING_VERSION} is newer than ${KASM_VERSION}. Nothing changed"
+      return 0
+  fi
 
   if [[ "$MODE" == "upgrade" ]]; then
+      [[ -n "$KASM_PORT_ASKED" ]] || KASM_PORT="$(installed_port)"
+      KASM_PORT="${KASM_PORT:-443}"
       info "Updating Kasm ${EXISTING_VERSION} -> ${KASM_VERSION}"
   else
       info "Installing Kasm ${KASM_VERSION}"
@@ -986,17 +1038,16 @@ do_install(){
 
   # --- Download --------------------------------------------------------------
   info "Downloading Kasm Workspaces v${KASM_VERSION}..."
-  cd /tmp
-  if [[ -f "${KASM_TARBALL}" ]]; then
-      warn "Tarball already present in /tmp - reusing."
-  else
-      curl -fSL -O "${KASM_URL}" || fail "Download failed. Check KASM_VERSION or network connectivity."
-  fi
+  cd /tmp   # Kasm writes its logs here
+  dl="$(mktemp -d)"
+  # shellcheck disable=SC2064  # the folder of this run
+  trap "rm -rf '$dl'" EXIT
+  curl -fSL -o "$dl/${KASM_TARBALL}" "${KASM_URL}" || fail "Download failed. Check KASM_VERSION or network connectivity."
   ok "Download complete."
 
   # --- Extract ---------------------------------------------------------------
   info "Extracting..."
-  tar -xf "${KASM_TARBALL}"
+  tar -xf "$dl/${KASM_TARBALL}" -C "$dl" || fail "The download is damaged. Run this again."
   ok "Extracted."
 
   # --- Install or Upgrade ----------------------------------------------------
@@ -1007,13 +1058,19 @@ do_install(){
       chown -R 70:70 /opt/kasm/backups
 
       BACKUP_FILE="/opt/kasm/backups/kasm_db_backup_pre_${KASM_VERSION}.tar"
-      bash /opt/kasm/current/bin/utils/db_backup -f "${BACKUP_FILE}" -p /opt/kasm/current/ \
-          && ok "Database backed up to ${BACKUP_FILE}." \
-          || warn "Database backup failed. Consider a VM snapshot as fallback."
+      if db_dump "$BACKUP_FILE"; then
+          ok "Database backed up to ${BACKUP_FILE}."
+      else
+          warn "Database backup failed. Consider a VM snapshot as fallback."
+          askyn "Update without this backup?" || fail "Not updated: there is no database backup"
+          BACKUP_FILE=""
+      fi
 
       info "Running upgrade (this may take several minutes)..."
       echo ""
-      bash kasm_release/upgrade.sh -L "${KASM_PORT}" || fail "Upgrade failed. Check /tmp for kasm_upgrade_*.log."
+      write_env "$PENDING" "PENDING_FROM=$EXISTING_VERSION" "PENDING_TO=$KASM_VERSION"
+      bash "$dl/kasm_release/upgrade.sh" -L "${KASM_PORT}" || fail "Upgrade failed. Check /tmp for kasm_upgrade_*.log."
+      rm -f "$PENDING"
       echo ""
       ok "Upgraded from ${EXISTING_VERSION} to ${KASM_VERSION}."
 
@@ -1026,12 +1083,13 @@ do_install(){
 
       info "Running installer (this may take several minutes)..."
       echo ""
+      write_env "$PENDING" "PENDING_FROM=" "PENDING_TO=$KASM_VERSION"
       local args=(-L "${KASM_PORT}" -e --admin-password "$admin_pw" --user-password "$user_pw")
       # Kasm's installer prints the passwords at the end: keep them out of a caller's log
       if [[ -t 1 ]]; then
-          bash kasm_release/install.sh "${args[@]}" || rc=$?
+          bash "$dl/kasm_release/install.sh" "${args[@]}" || rc=$?
       else
-          bash kasm_release/install.sh "${args[@]}" 2>&1 | sed -u 's/\(password: \).*/\1<hidden>/' || rc=$?
+          bash "$dl/kasm_release/install.sh" "${args[@]}" 2>&1 | sed -u 's/\(password: \).*/\1<hidden>/' || rc=$?
       fi
       # Its own log (cwd) holds them too: delete it, or blank them when it is needed to debug
       for f in /tmp/kasm_install_*.log; do
@@ -1039,6 +1097,7 @@ do_install(){
           if (( rc == 0 )); then rm -f "$f"; else sed -i 's/\(password: \).*/\1<removed>/' "$f"; fi
       done
       (( rc == 0 )) || fail "Installer failed. Its log: /tmp/kasm_install_*.log"
+      rm -f "$PENDING"
       echo ""
       ok "Kasm Workspaces ${KASM_VERSION} installed."
   fi
@@ -1066,7 +1125,7 @@ do_install(){
 
   # --- Cleanup ---------------------------------------------------------------
   info "Cleaning up /tmp..."
-  rm -rf /tmp/kasm_release /tmp/"${KASM_TARBALL}"
+  rm -rf "$dl"; trap - EXIT
   ok "Cleanup done."
 
   # --- Token watchdog --------------------------------------------------------
@@ -1084,7 +1143,7 @@ do_install(){
       echo ""
       echo "  ${EXISTING_VERSION} -> ${KASM_VERSION}"
       echo "  Web UI        https://${SERVER_IP}:${KASM_PORT}"
-      echo "  Backup        ${BACKUP_FILE}"
+      [[ -z "$BACKUP_FILE" ]] || echo "  Backup        ${BACKUP_FILE}"
       echo ""
       echo "  Log in with your existing credentials."
       echo "  Check the Workspace Registry for updated images."
@@ -1130,7 +1189,8 @@ main_menu(){
     detect_install
     banner "Kasm Workspaces"
     if [[ -d /opt/kasm/current ]]; then
-      ok "Kasm ${EXISTING_VERSION:-unknown} installed, token watchdog $(wd_state)"
+      if half_done; then warn "Kasm ${EXISTING_VERSION}: the last install or update stopped halfway"
+      else ok "Kasm ${EXISTING_VERSION:-unknown} installed, token watchdog $(wd_state)"; fi
       # Main menu
       menu "Update" "Token watchdog" "Guide" "Uninstall"
       case "$CHOICE" in
