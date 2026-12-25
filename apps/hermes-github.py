@@ -175,6 +175,58 @@ def cmd_repos():
               f"{'protected' if protected(r['full_name'], tok) else 'unprotected'}")
 
 
+def cmd_disconnect():
+    slug = ""
+    if CONF.exists() and KEY.exists():
+        slug = conf().get("app_slug", "")
+        try:
+            jwt = app_jwt()
+            iid = installation_id(jwt, refresh=True)
+            if iid:
+                api("DELETE", f"/app/installations/{iid}", f"Bearer {jwt}")
+        except (urllib.error.HTTPError, OSError, subprocess.CalledProcessError):
+            pass
+    for p in (KEY, CONF, CACHE):
+        if p.exists():
+            p.unlink()
+    print(slug)
+
+
+def cmd_install_gh():
+    BIN.mkdir(parents=True, exist_ok=True)
+    real = BIN / "gh-real"
+    if not real.exists():
+        arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine(), "amd64")
+        rel = api("GET", "/repos/cli/cli/releases/latest")
+        ver = rel["tag_name"].lstrip("v")
+        url = f"https://github.com/cli/cli/releases/download/v{ver}/gh_{ver}_linux_{arch}.tar.gz"
+        with urllib.request.urlopen(url, timeout=120) as r:
+            data = r.read()
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            member = next(m for m in t.getmembers() if m.name.endswith("/bin/gh"))
+            real.write_bytes(t.extractfile(member).read())
+        real.chmod(0o755)
+    wrapper = BIN / "gh"
+    wrapper.write_text(WRAPPER % (SELF, real))
+    wrapper.chmod(0o755)
+    print(subprocess.run([str(real), "--version"], capture_output=True, text=True).stdout.split("\n")[0])
+
+
+def _git(*args):
+    os.makedirs(os.path.expanduser("~"), exist_ok=True)
+    subprocess.run(["git", "config", "--global", *args], check=False)
+
+
+def cmd_setup_git():
+    slug = conf()["app_slug"]
+    uid = api("GET", f"/users/{slug}%5Bbot%5D")["id"]
+    _git("user.name", f"{slug}[bot]")
+    _git("user.email", f"{uid}+{slug}[bot]@users.noreply.github.com")
+    _git("--unset-all", "credential.https://github.com.helper")
+    _git("credential.https://github.com.helper", f"!{SELF}")
+    print(f"{slug}[bot]")
+
+
 def cmd_unset_git():
     for k in ("user.name", "user.email", "credential.https://github.com.helper"):
         _git("--unset-all", k)
