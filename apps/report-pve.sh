@@ -22,13 +22,15 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
 # Parsing below greps for English keywords ("overall-health", "active",
 # "Not affected"), so pin the locale rather than trusting the caller's.
 export LC_ALL=C
+# The QEMU guest agent runs commands without HOME.
+export HOME="${HOME:-/root}"
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
@@ -94,18 +96,96 @@ has() { command -v "$1" &>/dev/null; }
 # Print "$body" or a placeholder when empty.
 show() { local body="$1" empty="$2"; echo "${body:-$empty}"; }
 
-# Masks secrets in everything written to the report: "key: value" lines, inline key=value,
-# JSON pairs, URL credentials, bearer tokens and well-known token formats.
-_SECRET_KEYS='api[_-]?key|apikey|token|secret|password|passwd|bearer|cookie|private[_-]?key|credentials?'
+# Masks secrets in everything written to the report: "key: value" and key=value anywhere in a line, JSON, YAML and
+# Python values, command-line arguments, private keys, URL logins and well-known token formats.
+# Names of secret settings, any case: LONG may end a longer name (DB_PASSWORD), SHORT must be a word of its own.
+# awk reads them too: no backslashes and no {n}, which old mawk lacks.
+_SECRET_LONG='(api|access|secret|private|encryption|encrypt|signing|auth|app|master|pre[_-]?shared|shared|license)[ _-]?key([_-]?(base|[0-9]+))?|api[ _-]?keys|secret([_-]?(base|[0-9]+))?|token([_-]?[0-9]+)?|(api|access|auth|bot|bearer)[_-]?tokens|passw(or)?d([_-]?(hash|[0-9]+))?|passwords|passphrase|passcode|(db|user|root|admin|smtp|mail|my|sql|ftp)pass|(db|user|root|admin|bind)pw|[_;-]pwd|bearer|cookie|credentials?|authorization|basicauth[.]users'
+_SECRET_SHORT='(pass|pw|psk)([_-]?[0-9]+)?'
+_SECRET_KEYS="${_SECRET_LONG}|(^|[^A-Za-z0-9])${_SECRET_SHORT}"
+
+# Values that span lines: private keys, YAML blocks and lists under a secret name, "- --token" / "- value" pairs.
+_redact_lines() {
+    awk -v keys="$_SECRET_KEYS" '
+        BEGIN {
+            q = "[\"\047]?"; end = "(" keys ")" q "[ \t]*"
+            for (i = 0; i < 16; i++) run = run "[A-Za-z0-9+/=]"
+            run = run "[A-Za-z0-9+/=]*"
+        }
+        function flush(  i) {   # a key that never ended (cut off): mask only what looks like its body
+            for (i = 1; i <= n; i++) { gsub(run, "<redacted>", held[i]); print held[i] }
+            n = 0; pem = 0
+        }
+        function lead(s) { return match(s, /[^ \t]/) ? RSTART - 1 : -1 }
+        pem {
+            if (i = index($0, "-----END")) {
+                rest = substr($0, i); sub(/^-----END[A-Z0-9 ]*-----/, "", rest)
+                n = 0; pem = 0
+                if (rest ~ /[^ \t\r]/) print rest
+            } else { held[++n] = $0; if (n > 200) flush() }
+            next
+        }
+        {
+            while (match($0, /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/)) {
+                pre = substr($0, 1, RSTART - 1) "<redacted private key>"; rest = substr($0, RSTART + RLENGTH)
+                if (i = index(rest, "-----END")) {
+                    rest = substr(rest, i); sub(/^-----END[A-Z0-9 ]*-----/, "", rest); $0 = pre rest
+                } else { $0 = pre; pem = (rest !~ /[^ \t\r]/ || rest ~ run) }   # "\n" and the body may follow at once
+            }
+            l = tolower($0); in_ = col = lead($0)
+            if (match($0, /^[ \t]*- +/)) col = RLENGTH   # "- name:" starts after its dash
+        }
+        block { if (in_ > at || in_ < 0) next; block = 0 }
+        list {
+            if ((in_ > at || (in_ == at && l ~ /^[ \t]*- /)) && l !~ /^[ \t]*(- +)?["\047]?[a-z0-9_.-]+["\047]?[ \t]*:([ \t]|$)/) {
+                match($0, /^[ \t]*(- +)?/); print substr($0, 1, RLENGTH) "<redacted>"; next
+            }
+            list = 0
+        }
+        arg { arg = 0; if (l ~ /[^ \t]/ && l !~ /^[ \t]*(- +)?["\047]?--?[a-z]/) { match($0, /^[ \t]*(- +)?/); print substr($0, 1, RLENGTH) "<redacted>"; next } }
+        named { named = 0; if (match(l, /^[ \t]*["\047]?value["\047]?[ \t]*:[ \t]*/)) { print substr($0, 1, RLENGTH) "<redacted>"; next } }
+        l ~ (end ":[ \t]*[|>][-+0-9]*[ \t]*(#.*)?$") || l ~ (end ":[ \t]*(\"[^\"]*|\047[^\047]*)$") { block = 1; at = col }
+        l ~ (end ":[ \t]*(#.*)?$") { list = 1; at = col }
+        l ~ /^[ \t]*(- +)?["\047]?--?[a-z]/ && l ~ (end ",?[ \t]*$") { arg = 1 }
+        l ~ (q "name" q "[ \t]*:[ \t]*" q "[a-z0-9_.-]*" end ",?[ \t]*$") { named = 1 }
+        { print }
+        END { if (pem) flush() }'
+}
+
 _redact() {
-    sed -E \
-        -e "s/^([[:space:]]*-?[[:space:]]*[\"']?[A-Za-z0-9_.-]*(${_SECRET_KEYS})[\"']?[[:space:]]*[:=][[:space:]]*).+$/\1<redacted>/I" \
-        -e "s/((${_SECRET_KEYS})=)[^][&,;[:space:]\"')]+/\1<redacted>/Ig" \
-        -e "s/(\"[A-Za-z0-9_.-]*(${_SECRET_KEYS})\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"<redacted>\"/Ig" \
-        -e "s/(--api-key(-file)?)([= ]+)[^ ]+/\1\3<redacted>/g" \
-        -e "s#(://[^/:@[:space:]]+):[^@/[:space:]]+@#\1:<redacted>@#g" \
-        -e "s/(Bearer )[A-Za-z0-9._~+\/=-]{8,}/\1<redacted>/g" \
-        -e "s/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|hf_[A-Za-z0-9]{20,}|[0-9]{8,10}:[A-Za-z0-9_-]{35})\b/<redacted>/g"
+    local s='[[:space:]]' k="$_SECRET_KEYS" word quoted eq colon b='[A-Za-z0-9._~+\/=-]' r='<redacted>'
+    # one value: quoted (\"x\", "x", '"'x'"', also cut off), else up to a space; brackets and quotes only when more follows
+    word="[^][(){}[:space:],;&\"']"
+    quoted="\\\\\"([^\"\\\\]|\\\\\\\\\\\\\"|\\\\[^\"])*\\\\\"|\"([^\"\\\\]|\\\\.)*(\"|\$)|'([^'\\\\]|\\\\.|'')*('|\$)"
+    eq="(${quoted}|(${word}|[][(){}]+${word}|[\"'][^][(){}[:space:],;&\"':=])+)"
+    colon="(${quoted}|((Basic|Bearer|Digest|Token|ApiKey)${s}+)?(${word}|[][(){},;&]+${word}|[\"'][^][(){}[:space:],;&\"':=])+)"
+    _redact_lines | sed -E \
+        -e "s/^(${s}*(export${s}*)?-?${s}*[\"']?[A-Za-z0-9_.-]*(${k})[\"']?${s}*[:=]${s}*).+\$/\1$r/I" \
+        -e "s/((${k})\\\\*[\"']?${s}*[:=]${s}*)\[[^]]*\]/\1[$r]/Ig" \
+        -e "s/((set-)?cookie\\\\*[\"']?${s}*:${s}*\\\\*[\"']?)[^\"']+/\1$r/Ig" \
+        -e "s/([?&][A-Za-z_-]*(key|sig|signature|code|token|secret|pass|password)=)[^&[:space:]\"']+/\1$r/Ig" \
+        -e "s/((${k})[\"']?(=|${s}+=${s}*))${eq}/\1$r/Ig" \
+        -e "s#((^|[^A-Za-z0-9_./-])([A-Za-z0-9_.-]*(${_SECRET_LONG})|([A-Za-z0-9_.-]*[_.-])?${_SECRET_SHORT})\\\\*[\"']?${s}*:${s}*)${colon}#\1$r#Ig" \
+        -e "s/([_-]auth=)${eq}/\1$r/Ig; s/(\"auth\\\\*\"${s}*:${s}*\\\\*\")[^\"\\\\]+/\1$r/Ig" \
+        -e "s/([A-Z0-9]_KEY(_?[0-9]+)?[\"']?${s}*[:=]${s}*)${eq}/\1$r/g" \
+        -e "s/((^|[[:space:]\"'[,])-([A-Za-z0-9_-]*(${_SECRET_LONG})|([A-Za-z0-9_-]*[_-])?${_SECRET_SHORT})(${s}+|[\"'],${s}*))(${quoted}|[^][(){}[:space:],;&\"'-][^[:space:]\"']*)/\1$r/Ig" \
+        -e "s/(--api-key-file[= ]+)[^ ]+/\1$r/g" \
+        -e "s/((header|secret)${s}+name=[^,[:space:]]*,value=)[^[:space:]]+/\1$r/g" \
+        -e "s/((name|key)\\\\*[\"']?${s}*[:=]${s}*\\\\*[\"']?[A-Za-z0-9_.-]*(${k})\\\\*[\"']?${s}*,${s}*\\\\*[\"']?value\\\\*[\"']?${s}*[:=]${s}*)${eq}/\1$r/Ig" \
+        -e "s/^(${s}*(wpa-psk|wpa-password|wpa-wep-key[0-9]|wireless-key[0-9]*)${s}+).+\$/\1$r/" \
+        -e "s/^(${s}*(password|passwd|passphrase|requirepass|masterauth)${s}+)[^[:space:]]+${s}*\$/\1$r/" \
+        -e "s/(sshpass${s}+-p${s}*|(mysql|mysqldump|mariadb|mariadb-dump)${s}([^|;]*${s})?-p)${eq}/\1$r/g" \
+        -e "s/((^|[,[:space:]])user(name)?=[^%,[:space:]]+%)[^,[:space:]]+/\1$r/g" \
+        -e "s/(curl${s}([^|;]*${s})?(-u|--user)[ =]*[\"']?[^:[:space:]\"']+:)[^[:space:]\"']+/\1$r/g" \
+        -e "s#://[^/:@[:space:]\"']{20,}(:[^@/[:space:]\"']*)?@#://$r@#g" \
+        -e "s#(://[^/:@[:space:]\"']*:)([^0-9[:space:]\"'][^[:space:]\"']*|[0-9]+[^0-9/?,[:space:]\"'][^[:space:]\"']*|[0-9]+)@#\1$r@#g" \
+        -e "s#(hooks\.slack\.com/[a-z]+/|://[^[:space:]\"']*/webhook[a-z0-9]*/)[^[:space:]\"']+#\1$r#Ig" \
+        -e "s/(Bearer )${b}{8,}/\1$r/g; s/(bearer )(${b}*[0-9]${b}{7,}|${b}{7,}[0-9]${b}*)/\1$r/Ig" \
+        -e "s/([Bb]asic )[A-Za-z0-9+\/]{2,}([0-9=]|[a-z][A-Z])[A-Za-z0-9+\/=]{2,}/\1$r/g" \
+        -e "s/\\\$+(apr1|2[abxy]?|[156]|y|argon2[id]+|scrypt)\\\$+[^[:space:]\"',:]{8,}/$r/g" \
+        -e "s/([0-9]{6,12}|\bN)(:|%3A)AA[A-Za-z0-9_-]{30,}/$r/g; s/\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b/$r/g" \
+        -e "s/eyJ[A-Za-z0-9_+\/=-]{10,}(\.[A-Za-z0-9_-]+)*/$r/g" \
+        -e "s/(^|[^A-Za-z0-9])(sk-[A-Za-z0-9_-]{16,}|(sk|rk)_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gl(pat|dt|rt|ptt|ft|cbt)-[A-Za-z0-9_.-]{16,}|tskey-[A-Za-z0-9-]{8,}|xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|(nvapi|tvly|pplx)-[A-Za-z0-9_-]{16,}|(lin_api|ntn|whsec|r8)_[A-Za-z0-9]{24,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|AGE-SECRET-KEY-[A-Z0-9]{16,}|ya29\.[A-Za-z0-9_-]{20,}|1\/\/0[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/\1$r/g"
 }
 
 SECTION_TIMEOUT="${SECTION_TIMEOUT:-90}"
@@ -116,8 +196,9 @@ _await() {
     local pid="$1" limit="$2" ticks=0
     while kill -0 "$pid" 2>/dev/null; do
         if (( ticks >= limit * 5 )); then
-            kill -TERM "$pid" 2>/dev/null || true
-            pkill -TERM -P "$pid" 2>/dev/null || true
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+            sleep 1
+            kill -KILL -- "-$pid" 2>/dev/null || true   # what ignores TERM, or waits on /etc/pve
             return 124
         fi
         sleep 0.2
@@ -127,12 +208,17 @@ _await() {
 }
 
 # Several sections ask for the same lists (Proxmox guests and configs, Docker containers, upgradable packages) and
-# each call takes up to a second: _memo keeps the first answer for the run. Status calls stay live.
+# each call takes up to a second: _memo keeps the first answer for the run. Status calls stay live. A command (not a
+# function) that hangs is given up after SECTION_TIMEOUT: the guest phase calls some outside any section.
 _memo() {
     [[ -n "${_WORKDIR:-}" ]] || { "$@"; return; }
-    local f rc=0
+    local f rc=0 limit=()
     f="$_WORKDIR/memo.$(printf '%s\0' "$@" | md5sum | cut -c1-32)"
-    if [[ ! -f "$f.rc" ]]; then "$@" >"$f" 2>"$f.err" || rc=$?; echo "$rc" >"$f.rc"; fi
+    if [[ ! -f "$f.rc" ]]; then
+        [[ "$(type -t "$1")" != file ]] || limit=(timeout -k 5 "$SECTION_TIMEOUT")
+        ${limit[@]+"${limit[@]}"} "$@" >"$f" 2>"$f.err" || rc=$?
+        echo "$rc" >"$f.rc"
+    fi
     cat "$f"; cat "$f.err" >&2
     return "$(cat "$f.rc")"
 }
@@ -142,17 +228,20 @@ _memo() {
 # with errexit off, so a failing or missing command is noted, not fatal, and a
 # section that wedges on dead storage is abandoned rather than hanging the run.
 # Output is staged in a temp file so a killed section cannot interleave itself
-# into a later one.
+# into a later one. The section has its own process group, so a timeout ends all of it, and nothing it leaves behind
+# holds this script's output open (a run read through a pipe would wait for it).
 section() { { echo ""; echo "========== $* =========="; } >>"$OUT"; }
 collect() {
     local label="$1"; shift
     local tmp rc=0 pid
     section "$label"
     tmp=$(mktemp "$_WORKDIR/section.XXXXXX")
-    { set +e; "$@" >"$tmp" 2>&1; } &
+    set -m
+    { set +e +m; "$@"; } >"$tmp" 2>&1 </dev/null &
     pid=$!
+    set +m
     _await "$pid" "$SECTION_TIMEOUT" || rc=$?
-    _redact <"$tmp" >>"$OUT"
+    _redact <"$tmp" >>"$OUT" || echo "(masking failed — the rest of this section is left out)" >>"$OUT"
     case "$rc" in
         0)   ok "$label" ;;
         124) echo "(timed out after ${SECTION_TIMEOUT}s — output above may be partial)" >>"$OUT"
@@ -197,13 +286,13 @@ pending_reboot() {
 
 # --- Secret locations --------------------------------------------------------
 # Where the masked values live on this machine: paths and setting names, never values.
-_SECRET_NAMES='api[_-]?key|apikey|token|secret|password|private[_-]?key'
 _PRUNE=(-name node_modules -o -name .git -o -name site-packages -o -name .venv -o -name venv -o -name releases
         -o -name models -o -name .cache -o -name .npm -o -name .local -o -name .cargo -o -name .ssh)
 
 _secret_names_in() { # file -> names of secret-looking settings that hold a real value
-    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?-?[[:space:]]*[\"']?([A-Za-z0-9_.-]*(${_SECRET_NAMES}))[\"']?[[:space:]]*[:=][[:space:]]*[\"']?([^\"'[:space:]]+).*$/\2 \4/Ip" "$1" 2>/dev/null |
-        awk 'tolower($2) !~ /^(true|false|yes|no|on|off|none|null|~|[0-9]+|\*+|<.*>|\$.*)$/ && !seen[$1]++ { printf "%s%s", n++ ? " " : "", $1 }'
+    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?-?[[:space:]]*[\"']?([A-Za-z0-9_.-]*(${_SECRET_KEYS}))[\"']?[[:space:]]*[:=][[:space:]]*[\"']?/\2\t/Ip" "$1" 2>/dev/null |
+        awk -F'\t' '{ gsub(/^[ "\047]+/, "", $1); sub(/^[Ee][Xx][Pp][Oo][Rr][Tt] +/, "", $1); gsub(/ /, "_", $1); sub(/["\047 ].*/, "", $2) }
+            $2 != "" && tolower($2) !~ /^(true|false|yes|no|on|off|none|null|~|[0-9]+|\*+|<.*>|\$.*)$/ && !seen[$1]++ { printf "%s%s", n++ ? " " : "", $1 }'
 }
 
 _secret_row() { # path what
@@ -228,6 +317,23 @@ _secret_files() {
             esac
             _secret_row "$f" "$what"
         done
+    # apps' own token and key files: Hermes (Google, GitHub), Firefly, and any "secrets" folder
+    find /root /opt /srv /home /mnt/sec/apps -maxdepth 4 \( "${_PRUNE[@]}" \) -prune -o -type f \
+        \( -name google_token.json -o -name google_client_secret.json -o -path '*/google_accounts/*.json' -o -name firefly-token \
+           -o -path '*/secrets/*' ! -name github_app.json \) -print 2>/dev/null | sort |
+        while IFS= read -r f; do
+            case "$f" in
+                */google_client_secret.json) what="Google app secret" ;;
+                */google_token.json)         what="Google sign-in" ;;
+                */google_accounts/*)         what="Google sign-in" ;;
+                */github_app.pem)            what="GitHub App private key" ;;
+                */github_app_token.json)     what="GitHub token" ;;
+                */firefly-token)             what="Firefly access token" ;;
+                */app_key)                   what="app encryption key" ;;
+                *)                           what="secret file" ;;
+            esac
+            _secret_row "$f" "$what"
+        done
     grep -lIs 'PRIVATE KEY' /root/.ssh/* /home/*/.ssh/* 2>/dev/null | while IFS= read -r f; do _secret_row "$f" "SSH private key"; done
     # Proxmox keeps its own under /etc/pve/priv
     find /etc/pve/priv -maxdepth 2 -type f 2>/dev/null | sort | while IFS= read -r f; do
@@ -245,7 +351,7 @@ _secret_files() {
     # settings files that hold a secret-looking key
     {
         find /etc -xdev \( -path /etc/pve -o -path /etc/ssl -o -path /etc/alternatives -o -path /etc/ca-certificates \) -prune \
-            -o -type f -size -256k -print
+            -o -type f -size -256k ! -name nsswitch.conf -print
         find /root -maxdepth 2 \( "${_PRUNE[@]}" \) -prune -o -type f -size -256k -print
         find /opt /srv /home /mnt/sec/apps -maxdepth 4 \( "${_PRUNE[@]}" \) -prune -o -type f -size -256k \
             \( -name .env -o -name '*.env' -o -name env -o -name config.yaml -o -name config.yml -o -name '*.conf' \
@@ -268,7 +374,7 @@ sec_secrets() {
     echo "---- Docker containers (read with: docker inspect <name>) ----"
     body=$(_memo docker ps -a --format '{{.Names}}' 2>/dev/null | sort | while IFS= read -r c; do
         what=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2>/dev/null |
-            sed -nE "s/^([A-Za-z0-9_.-]*(${_SECRET_NAMES}))=.+$/\1/Ip" | sort -u | paste -sd' ' -)
+            sed -nE "s/^([A-Za-z0-9_.-]*(${_SECRET_KEYS}))=.+$/\1/Ip" | sort -u | paste -sd' ' -)
         [[ -n "$what" ]] && printf '%-24s %s\n' "$c" "$what"
     done)
     echo "${body:-(no container has a secret in its environment)}"
@@ -333,7 +439,7 @@ _guest_line() { # type id
     if [[ "$t" == CT ]]; then
         cfg=$(_memo pct config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^hostname: //p' <<<"$cfg")
-        state=$(pct status "$id" 2>/dev/null | awk '{print $2}')
+        state=$(timeout -k 5 15 pct status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(_kv "$(sed -n 's/^rootfs: //p' <<<"$cfg")" size)
         net0=$(sed -n 's/^net0: //p' <<<"$cfg")
         mode=$(_kv "$net0" ip); [[ "$mode" == dhcp ]] || mode=fixed
@@ -347,7 +453,7 @@ _guest_line() { # type id
     else
         cfg=$(_memo qm config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^name: //p' <<<"$cfg")
-        state=$(qm status "$id" 2>/dev/null | awk '{print $2}')
+        state=$(timeout -k 5 15 qm status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(awk -F': ' '/^(scsi|virtio|sata|ide)[0-9]+: / && $2 !~ /media=cdrom|cloudinit/ { print $2; exit }' <<<"$cfg")
         disk=$(_kv "$disk" size)
         net0=$(sed -n 's/^net0: //p' <<<"$cfg")
@@ -448,8 +554,13 @@ sec_summary() {
     # Kernel newer than the running one
     info_line=$(pending_reboot) && issues+=("Reboot pending: $info_line")
 
-    # No backup job defined
-    grep -qs '^vzdump:' /etc/pve/jobs.cfg || issues+=("No vzdump backup job configured — see BACKUP & REPLICATION")
+    # No backup job, or none that is on
+    if ! grep -qs '^vzdump:' /etc/pve/jobs.cfg; then
+        issues+=("No vzdump backup job configured — see BACKUP & REPLICATION")
+    elif ! awk '/^[^ \t#]/ { if (job) on = 1; job = /^vzdump:/ } job && $1 == "enabled" && $2 == "0" { job = 0 }
+                END { exit !(on || job) }' /etc/pve/jobs.cfg; then
+        issues+=("Every vzdump backup job is turned off — see BACKUP & REPLICATION")
+    fi
 
     # Certificate about to expire
     days=$(cert_days /etc/pve/local/pveproxy-ssl.pem || cert_days /etc/pve/local/pve-ssl.pem || true)
@@ -520,6 +631,9 @@ sec_host() {
     echo "${body:-(none)}"
 }
 
+# A guest's Notes are free text and often hold its login, so only that there are notes is shown.
+_guest_config() { _memo "$1" config "$2" 2>&1 | sed 's/^description: .*/description: (notes left out)/'; }
+
 sec_guest_configs() {
     local ids i
     echo "---- VIRTUAL MACHINES ----"
@@ -531,7 +645,7 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== VM $i ==="
-            _memo qm config "$i" 2>&1 || echo "(config unavailable)"
+            _guest_config qm "$i" || echo "(config unavailable)"
         done
     fi
 
@@ -545,7 +659,7 @@ sec_guest_configs() {
         for i in $ids; do
             echo ""
             echo "=== CT $i ==="
-            _memo pct config "$i" 2>&1 || echo "(config unavailable)"
+            _guest_config pct "$i" || echo "(config unavailable)"
         done
     fi
 }
@@ -691,6 +805,14 @@ sec_backup() {
     pvesr status 2>/dev/null || echo "(no replication configured)"
 }
 
+_apt_upgrades() {
+    local body
+    has apt || { echo "(apt not installed)"; return 0; }
+    compgen -G '/var/lib/apt/lists/*Packages*' >/dev/null || { echo "(unknown — no package lists, apt update has not run)"; return 0; }
+    body=$(_memo apt list --upgradable 2>/dev/null) || { echo "(unknown — apt list failed)"; return 0; }
+    show "$(tail -n +2 <<<"$body")" "(none — system up to date)"
+}
+
 sec_repos() {
     local f body
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
@@ -704,8 +826,7 @@ sec_repos() {
     pvesubscription get 2>/dev/null | grep -Ei 'status|level' || echo "(unavailable)"
     echo ""
     echo "---- Pending upgrades ----"
-    body=$(_memo apt list --upgradable 2>/dev/null | tail -n +2 || true)
-    echo "${body:-(none — system up to date)}"
+    _apt_upgrades
 }
 
 sec_services() {
@@ -738,7 +859,8 @@ sec_logs() {
     # counts still say which disk is complaining.
     # journalctl writes its own decoration ("-- No entries --", "-- Boot ... --")
     # to stdout, so strip it or a quiet host reports a phantom error line.
-    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null |
+    # Secrets are masked first: a token with its digits replaced no longer looks like one.
+    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null | _redact |
         grep -v '^-- ' |
         cut -d' ' -f3- |
         sed -E 's/\[[0-9]+\]:/:/; s/0x[0-9a-f]+/0xN/g; s/\b[0-9]+\b/N/g' |
@@ -750,8 +872,8 @@ sec_logs() {
     recent=$(journalctl -p 3 -b --no-pager 2>/dev/null | grep -v '^-- ' | tail -10 || true)
     echo "${recent:-(none)}"
     echo ""
-    echo "---- Recent non-OK tasks (may include still-running) ----"
-    recent=$(grep -v ':OK:' /var/log/pve/tasks/index 2>/dev/null | tail -25 || true)
+    echo "---- Recent non-OK tasks ----"
+    recent=$(grep -vE ' OK$' /var/log/pve/tasks/index 2>/dev/null | tail -25 || true)
     echo "${recent:-(none)}"
 }
 
@@ -762,7 +884,7 @@ sec_users() {
 # --- Guest: helpers ----------------------------------------------------------
 virt_type() { systemd-detect-virt 2>/dev/null || echo "unknown"; }
 is_container() { local c; c=$(systemd-detect-virt -c 2>/dev/null || true); [[ -n "$c" && "$c" != none ]]; }
-gpu_present() { lspci 2>/dev/null | grep -qiE 'VGA|3D controller|Display controller'; }
+gpu_present() { lspci 2>/dev/null | grep -iE 'VGA|3D controller|Display controller' >/dev/null; }
 _fetch() {
     if has curl; then curl -fsS -m 8 "$1" 2>&1
     elif has wget; then wget -qO- -T 8 "$1" 2>&1
@@ -886,10 +1008,17 @@ guest_summary() {
 
     # GPU passed through but no driver
     if gpu_present && ! is_container; then
-        line=$(lspci -k 2>/dev/null | grep -A3 -iE 'VGA|3D controller' | grep -i 'Kernel driver in use' | head -1 || true)
-        [[ -z "$line" ]] && issues+=("GPU present but no kernel driver bound — see GPU")
-        lspci 2>/dev/null | grep -qi nvidia && ! has nvidia-smi && issues+=("NVIDIA GPU present but nvidia-smi missing — see GPU")
+        # every card counts, except the emulated display Proxmox gives a VM
+        lspci -k 2>/dev/null | awk '
+            /^[0-9a-f]/ { if (gpu) bad = 1; l = tolower($0)
+                gpu = l ~ /vga|3d controller|display controller/ && l !~ /virtio|qxl|bochs|cirrus|vmware|1234:1111/ }
+            /Kernel driver in use/ { gpu = 0 }
+            END { exit !(gpu || bad) }' && issues+=("GPU present but no kernel driver bound — see GPU")
+        lspci 2>/dev/null | grep -i nvidia >/dev/null && ! has nvidia-smi && issues+=("NVIDIA GPU present but nvidia-smi missing — see GPU")
     fi
+
+    has nvidia-smi && lspci 2>/dev/null | grep -i nvidia >/dev/null && ! timeout 20 nvidia-smi -L &>/dev/null &&
+        issues+=("NVIDIA driver not working (nvidia-smi fails) — see GPU")
 
     # Guest agent (VMs only)
     if ! is_container && [[ "$(virt_type)" == "kvm" ]]; then
@@ -898,11 +1027,13 @@ guest_summary() {
 
     # Time sync
     if has timedatectl; then
-        timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes || issues+=("Clock not NTP-synchronised — see OS")
+        timedatectl show -p NTPSynchronized --value 2>/dev/null | grep yes >/dev/null || issues+=("Clock not NTP-synchronised — see OS")
     fi
 
-    # Docker containers not healthy
-    if has docker; then
+    # Docker down, or containers not healthy
+    if has docker && ! _memo docker info &>/dev/null; then
+        issues+=("Docker is installed but not running — see SERVICES")
+    elif has docker; then
         while read -r line; do
             [[ -n "$line" ]] && issues+=("Docker container $line — see DOCKER")
         done < <(docker ps -a --format '{{.Names}} {{.Status}}' 2>/dev/null |
@@ -911,7 +1042,7 @@ guest_summary() {
 
     # SSH hardening
     if [[ -r /etc/ssh/sshd_config ]]; then
-        sshd -T 2>/dev/null | grep -qiE '^permitrootlogin yes' && issues+=("sshd permits root login with password — see USERS & SSH")
+        sshd -T 2>/dev/null | grep -iE '^permitrootlogin yes' >/dev/null && issues+=("sshd permits root login with password — see USERS & SSH")
     fi
 
     echo ""
@@ -1021,7 +1152,7 @@ guest_gpu() {
         printf '%-22s %s\n' "nvcc:"            "$(nvcc --version 2>/dev/null | grep -oE 'release [0-9.]+' | cut -d' ' -f2 || echo 'not installed')"
         printf '%-22s %s\n' "container toolkit:" "$(nvidia-ctk --version 2>/dev/null | head -1 || echo 'not installed')"
         printf '%-22s %s\n' "persistenced:"    "$(systemctl is-active nvidia-persistenced 2>/dev/null || echo 'inactive')"
-    elif lspci 2>/dev/null | grep -qi nvidia; then
+    elif lspci 2>/dev/null | grep -i nvidia >/dev/null; then
         echo "---- NVIDIA ----"
         echo "NVIDIA device present but nvidia-smi not installed (driver missing?)"
         echo ""
@@ -1126,7 +1257,7 @@ guest_docker() {
     docker system df 2>/dev/null || true
     echo ""
     echo "---- GPU runtime ----"
-    docker info --format '{{range $k,$v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null | grep -q nvidia && echo "nvidia runtime registered" || echo "no nvidia runtime (install nvidia-container-toolkit for GPU containers)"
+    docker info --format '{{range $k,$v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null | grep nvidia >/dev/null && echo "nvidia runtime registered" || echo "no nvidia runtime (install nvidia-container-toolkit for GPU containers)"
     echo ""
     echo "---- Restart policies not 'always/unless-stopped' ----"
     show "$(_memo docker ps -a --format '{{.Names}}' 2>/dev/null | while read -r c; do
@@ -1137,7 +1268,7 @@ guest_docker() {
 
 guest_llm() {
     echo "---- Ollama ----"
-    if ! has ollama && has docker && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx ollama; then
+    if ! has ollama && has docker && docker ps --format '{{.Names}}' 2>/dev/null | grep -x ollama >/dev/null; then
         echo "running as Docker container 'ollama':"
         docker exec ollama ollama list 2>/dev/null | awk 'NR>1 { print "  " $0 }' || true
         echo "loaded now:"
@@ -1207,7 +1338,7 @@ g = p.get("default_generation_settings") or {}
 for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_alias")),
              ("n_ctx", g.get("n_ctx", p.get("n_ctx"))), ("slots", p.get("total_slots")),
              ("modalities", p.get("modalities")), ("build_info", p.get("build_info"))):
-    if v is not None: print(f"{k + ":":<14} {v}")
+    if v is not None: print((k + ":").ljust(14), v)
 ' 2>&1
     if has nvidia-smi && [[ -n "$pid" ]]; then
         local gmem; gmem=$(nvidia-smi --query-gpu=memory.total,memory.free --format=csv,noheader 2>/dev/null | head -1 || true)
@@ -1229,7 +1360,7 @@ for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_a
 
 guest_hermes() {
     local cfg="$HERMES_DATA/config.yaml" base d
-    if [[ ! -f "$cfg" ]] && ! { has docker && _memo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx hermes; }; then
+    if [[ ! -f "$cfg" ]] && ! { has docker && _memo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -x hermes >/dev/null; }; then
         echo "(Hermes not installed)"; return 0
     fi
     echo "---- Container ----"
@@ -1327,7 +1458,7 @@ PY_ACCOUNTS
     done
     echo ""
     echo "---- Warnings and errors (last 500 log lines) ----"
-    has docker && show "$(docker logs --tail 500 hermes 2>/dev/null | grep -iE 'error|warn|fail|exception|traceback|critical' | tail -20)" "(none)"
+    has docker && show "$(docker logs --tail 500 hermes 2>&1 | grep -iE 'error|warn|fail|exception|traceback|critical' | tail -20)" "(none)"
     return 0
 }
 
@@ -1374,7 +1505,7 @@ guest_apt() {
     show "$(grep -Ehv '^\s*(//|$)' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null)" "(not configured)"
     echo ""
     echo "---- Pending upgrades ----"
-    show "$(_memo apt list --upgradable 2>/dev/null | tail -n +2)" "(none — system up to date)"
+    _apt_upgrades
     echo ""
     echo "---- Last apt activity ----"
     show "$(grep -hE '^(Start-Date|Commandline)' /var/log/apt/history.log 2>/dev/null | tail -4)" "(no history)"
@@ -1404,7 +1535,7 @@ guest_users() {
 
 guest_logs() {
     local dedup recent
-    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null |
+    dedup=$(journalctl -p 3 -b --no-pager -o short-iso 2>/dev/null | _redact |
         grep -v '^-- ' |
         cut -d' ' -f3- |
         sed -E 's/\[[0-9]+\]:/:/; s/0x[0-9a-f]+/0xN/g; s/\b[0-9]+\b/N/g' |
@@ -1540,7 +1671,7 @@ guest_report() {
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh"
 # shellcheck disable=SC2016  # expanded inside the guest
 _guest_cmd='src=$(cat); f=$(mktemp); l=$(mktemp)
-SECTION_TIMEOUT="$1" bash <(printf "%s" "$src") guest "$f" >"$l" 2>&1 || true
+SECTION_TIMEOUT="$1" bash <(printf "%s" "$src") guest /dev/fd/3 3>"$f" >"$l" 2>&1 || true
 if [ -s "$f" ]; then cat "$f"; else echo "GUEST-ERROR: $(grep . "$l" | tail -1)"; fi
 rm -f "$f" "$l"'
 
@@ -1553,9 +1684,9 @@ _self_src() { # this script's text: the -c string, else the file, else the lates
 _guest_report() { # type id file
     local t="$1" id="$2" file="$3" j
     if [[ "$t" == CT ]]; then
-        printf '%s' "$SELF_SRC" | timeout 620 pct exec "$id" -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" >"$file" 2>/dev/null || true
+        printf '%s' "$SELF_SRC" | timeout -k 10 620 pct exec "$id" -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" >"$file" 2>/dev/null || true
     else
-        j=$(printf '%s' "$SELF_SRC" | timeout 620 qm guest exec "$id" --pass-stdin 1 --timeout 600 -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" 2>/dev/null) || true
+        j=$(printf '%s' "$SELF_SRC" | timeout -k 10 620 qm guest exec "$id" --pass-stdin 1 --timeout 600 -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" 2>/dev/null) || true
         printf '%s' "$j" | python3 -c '
 import json, sys
 try: j = json.load(sys.stdin)
@@ -1567,18 +1698,25 @@ if j.get("out-truncated"): print("\n(output truncated by the guest agent)")
     grep -q '^==================== GUEST REPORT' "$file" 2>/dev/null
 }
 
+# The guest's report ran to its end, and so did its health check.
+_guest_whole() { grep -q '^==================== END OF REPORT' "$1" && grep -qE '^(!! |No issues detected by)' "$1"; }
+
 # Overview entry for a finished guest: its GPU / llama.cpp / Hermes lines and failed checks.
 _guest_row() { # label file
-    local n
+    local n what
     n=$(grep -c '^!! ' "$2" || true)
-    if (( n )); then echo "$1  —  $n issue(s), full report below"; else echo "$1  —  no issues, full report below"; fi
+    if (( n )); then what="$n issue(s)"; else what="no issues"; fi
+    if _guest_whole "$2"; then what+=", full report below"
+    elif (( n )); then what+=", report below is not complete"
+    else what="report is not complete, see below"; fi
+    echo "$1  —  $what"
     { awk '/^========== SYSTEM MAP/ {m=1; next} /^==========/ {m=0} m' "$2" |
           sed -n 's/^[^ ]* \(\(gpu\|llama\.cpp\|hermes\): .*\)/\1/p' || true
       grep '^!! ' "$2" || true; } | sed 's/^/    /'
 }
 
 run_guest_reports() {
-    local t id cfg label reason i k=0 rows=() pids=() slots=() labels=() files=()
+    local t id cfg state label reason i k=0 rows=() pids=() slots=() labels=() files=()
     GUEST_ROWS=(); GUEST_FILES=(); GUEST_LABELS=()
     SELF_SRC=$(_self_src) || true
     if [[ "$SELF_SRC" != *guest_report* ]]; then
@@ -1592,11 +1730,17 @@ run_guest_reports() {
         if [[ "$t" == CT ]]; then
             cfg=$(_memo pct config "$id" 2>/dev/null || true)
             label="LXC $id $(sed -n 's/^hostname: //p' <<<"$cfg")"
-            [[ "$(pct status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
+            state=$(timeout -k 5 15 pct status "$id" 2>/dev/null) || state="${state:-no answer from pct status}"
         else
             cfg=$(_memo qm config "$id" 2>/dev/null || true)
             label="VM $id $(sed -n 's/^name: //p' <<<"$cfg")"
-            [[ "$(qm status "$id" 2>/dev/null || true)" == *running* ]] || { rows[k]="$label  —  skipped: not running"; continue; }
+            state=$(timeout -k 5 15 qm status "$id" 2>/dev/null) || state="${state:-no answer from qm status}"
+        fi
+        if [[ "$state" != *running* ]]; then
+            [[ "$state" == "no answer"* ]] || state="not running"
+            rows[k]="$label  —  skipped: $state"; continue
+        fi
+        if [[ "$t" == VM ]]; then
             if grep -q '^ostype: win' <<<"$cfg"; then rows[k]="$label  —  skipped: Windows guest"; continue; fi
             if ! timeout 8 qm guest cmd "$id" ping &>/dev/null; then
                 warn "$label: guest agent not answering (install qemu-guest-agent in the VM)."
@@ -1609,7 +1753,7 @@ run_guest_reports() {
     done < <({ _memo pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; _memo qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } | sort -k2n || true)
     for i in "${!pids[@]}"; do
         if wait "${pids[i]}"; then
-            ok "Guest: ${labels[i]}"
+            if _guest_whole "${files[i]}"; then ok "Guest: ${labels[i]}"; else warn "Guest report not complete: ${labels[i]}"; fi
             rows[slots[i]]=$(_guest_row "${labels[i]}" "${files[i]}")
             GUEST_FILES+=("${files[i]}"); GUEST_LABELS+=("${labels[i]}")
         else
@@ -1620,6 +1764,9 @@ run_guest_reports() {
         fi
     done
     (( ${#rows[@]} )) && GUEST_ROWS=("${rows[@]}")
+    for t in pct qm; do
+        _memo "$t" list &>/dev/null || GUEST_ROWS+=("($t list failed or did not answer: its guests are missing here)")
+    done
     return 0
 }
 
@@ -1639,6 +1786,13 @@ fi
 # <<< root
 MODE=host
 [[ "${1:-}" == guest ]] && { MODE=guest; shift; }
+case "${1:-}" in
+    -h|--help)
+        echo "report-pve.sh [output-file]        this host and every running guest"
+        echo "report-pve.sh guest [output-file]  inside one VM/LXC: that guest only"
+        exit 0 ;;
+    -*) fail "Unknown option: $1" ;;
+esac
 if [[ "$MODE" == host ]] && ! is_pve_host; then
     fail "Run this on the Proxmox host, or add 'guest' for this machine only."
 fi
@@ -1649,24 +1803,42 @@ REPORT_DIR="${REPORT_DIR:-/mnt/sec/media/shared}"
 _HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)
 _HOST=$(printf '%s' "${_HOST:-unknown}" | tr -c 'A-Za-z0-9._-' '_')
 OUT="${1:-$REPORT_DIR/report-${_HOST}.txt}"
-_OUTDIR=$(dirname -- "$OUT")
-[[ -d "$_OUTDIR" ]] || fail "Output directory does not exist: $_OUTDIR"
-[[ -w "$_OUTDIR" ]] || fail "Output directory is not writable: $_OUTDIR"
-[[ ! -e "$OUT" || -w "$OUT" ]] || fail "Output file is not writable: $OUT"
-
 _WORKDIR=$(mktemp -d)
 trap 'rm -rf "$_WORKDIR"' EXIT
 
+# The report is built in the work folder and put in place at the end. The shared folder is writable by guests, so
+# nothing there is opened or followed: a new file replaces whatever has the report's name, a symlink too.
+_DEST=""
+if [[ "$OUT" != /dev/* ]]; then   # /dev/stdout, /dev/fd/3: written as it goes
+    _DEST="$OUT"; OUT="$_WORKDIR/report"
+    _OUTDIR=$(dirname -- "$_DEST")
+    [[ -d "$_OUTDIR" ]] || fail "Output directory does not exist: $_OUTDIR"
+    [[ -w "$_OUTDIR" ]] || fail "Output directory is not writable: $_OUTDIR"
+    [[ -L "$_DEST" || -f "$_DEST" || ! -e "$_DEST" ]] || fail "Not a file: $_DEST"
+fi
+save_report() {
+    local tmp mode="" owner=""
+    [[ -n "$_DEST" ]] || return 0
+    [[ -L "$_DEST" || ! -f "$_DEST" ]] || read -r mode owner < <(stat -c '%a %u:%g' "$_DEST" 2>/dev/null) || true
+    tmp=$(mktemp -u "$_OUTDIR/.report.XXXXXX")
+    # noclobber creates the file or fails; it gets the mode and owner of the report it replaces
+    ( [[ -z "$mode" ]] || umask "$(printf '%03o' $(( 0777 & ~8#$mode )))"; set -C; cat "$OUT" >"$tmp" ) ||
+        { rm -f "$tmp"; fail "Could not save the report in $_OUTDIR."; }
+    [[ -z "$owner" ]] || chown -h "$owner" "$tmp" 2>/dev/null || true
+    mv -fT "$tmp" "$_DEST" || { rm -f "$tmp"; fail "Could not save the report in $_OUTDIR."; }
+}
+
 # --- Generate report ---------------------------------------------------------
 if [[ "$MODE" == guest ]]; then
-    info "Writing guest report to: $OUT"
+    info "Writing guest report to: ${_DEST:-$OUT}"
     guest_report
-    [[ -n "${SUDO_USER:-}" ]] && chown "$SUDO_USER" "$OUT" 2>/dev/null || true
-    ok "Report complete: $(realpath "$OUT" 2>/dev/null || echo "$OUT")"
+    save_report
+    [[ -n "${SUDO_USER:-}" && -n "$_DEST" ]] && chown -h "$SUDO_USER" "$_DEST" 2>/dev/null || true
+    ok "Report complete: $(realpath "${_DEST:-$OUT}" 2>/dev/null || echo "${_DEST:-$OUT}")"
     exit 0
 fi
 
-info "Writing Proxmox report to: $OUT"
+info "Writing Proxmox report to: ${_DEST:-$OUT}"
 {
     echo "==================== PVE REPORT: $(date) ===================="
     echo "Hostname: $(hostname)"
@@ -1712,5 +1884,6 @@ done
 
 { echo ""; echo "==================== END OF REPORT ===================="; } >>"$OUT"
 
-ok "Report complete: $OUT"
+save_report
+ok "Report complete: ${_DEST:-$OUT}"
 info "Contains hostnames, IPs, MACs and serials — review before sharing."
