@@ -28,6 +28,7 @@ class Smb(TempCase):
     def go(self, *args, env=None, **stubs):
         base = {n: "" for n in ("apt", "groupadd", "getent", "useradd", "usermod", "id", "systemctl", "testparm",
                                 "chown", "chgrp", "setfacl", "smbpasswd", "pdbedit", "ip", "hostname", "sudo")}
+STUBS["smbpasswd"] = "cat >/dev/null"   # reads the password, as the real one does
         return Script("apps/pve-smb.sh").main(
             *args, stubs={**base, **self.dpkg, **stubs},
             env={"SMB_PASS": "x", "HOST_IP": "192.0.2.1", **(env or {})},

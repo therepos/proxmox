@@ -1350,7 +1350,7 @@ client_uninstall() {
 
     # Remove cifs-utils and credentials file only if all entries were removed
     if ! grep -q "//$HOST_IP/.*cifs" /etc/fstab 2>/dev/null && \
-       ! mount | grep -q "//$HOST_IP/" 2>/dev/null; then
+       ! mount | grep "//$HOST_IP/" >/dev/null; then
         # Remove credentials file
         if [[ -f "$SMB_CREDS_FILE" ]]; then
             echo "Removing credentials file $SMB_CREDS_FILE..."
