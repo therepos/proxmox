@@ -7,7 +7,7 @@
 #   webmin-disk.sh report   largest folders, Docker images and media folders, then the checks
 #   webmin-disk.sh clean    unused Docker images and build cache, old logs, crash dumps, package cache
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -126,10 +126,10 @@ summary() {
 do_report() {
     local pct free size spare logs crash
     echo "Largest folders on the system disk:"
-    du -xh --max-depth=2 / 2>/dev/null | sort -rh | sed -n '2,16p' | sed 's/^/  /'
+    du -xh --max-depth=2 / 2>/dev/null | sort -rh | sed -n '2,16p' | sed 's/^/  /' || true  # du fails when a file vanishes
     if has_docker; then
         echo; echo "Docker:"
-        docker system df 2>/dev/null | sed 's/^/  /'
+        docker system df 2>/dev/null | sed 's/^/  /' || true
         echo; echo "Largest Docker images:"
         local used
         used=$(docker ps -aq 2>/dev/null | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null | sed 's/^sha256://' | sort -u || true)
@@ -138,11 +138,11 @@ do_report() {
                 id="${id#sha256:}"
                 if grep -q "^${id}" <<<"$used"; then printf '  %-9s %-7s %s\n' "$sz" "in use" "$name"
                 else printf '  %-9s %-7s %s\n' "$sz" "unused" "$name"; fi
-            done
+            done || true
     fi
     if [[ -d "$MEDIA" ]]; then
         echo; echo "Media folders ($MEDIA):"
-        du -sh "$MEDIA"/* 2>/dev/null | sort -rh | sed 's/^/  /'
+        du -sh "$MEDIA"/* 2>/dev/null | sort -rh | sed 's/^/  /' || true
     fi
     echo
 
