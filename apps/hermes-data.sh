@@ -520,17 +520,19 @@ mp_attached() {
     return 1
 }
 
+# Written as Hermes' own user from inside the folder: Hermes can put links there, and root would follow them out of it.
 write_tags() {
-    local d t u g
+    local u g
     u="$(stat -c %u "$HOST_DATA")"; g="$(stat -c %g "$HOST_DATA")"
-    for d in $CACHE_DIRS; do
-        t="$HOST_DATA/$d/CACHEDIR.TAG"
-        [[ -d "$HOST_DATA/$d" && ! -L "$HOST_DATA/$d" ]] || continue
-        [[ "$(head -c 43 "$t" 2>/dev/null)" == 'Signature: 8a477f597d28d172789f06886806bc55' ]] && continue
-        printf '%s\n%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
-            '# Cache folder: setup-recovery skips it.' > "$t"
-        chown "$u:$g" "$t"; chmod 600 "$t"
-    done
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    ( cd "$HOST_DATA" && setpriv --reuid "$u" --regid "$g" --clear-groups sh -c '
+        umask 077; s="Signature: 8a477f597d28d172789f06886806bc55"
+        for d in $1; do
+            t="$d/CACHEDIR.TAG"
+            [ -d "$d" ] && [ ! -L "$d" ] && [ ! -L "$t" ] || continue
+            [ "$(head -c 43 "$t" 2>/dev/null)" != "$s" ] || continue
+            printf "%s\n%s\n" "$s" "# Cache folder: setup-recovery skips it." > "$t"
+        done' sh "$CACHE_DIRS" ) || warn "Could not mark the cache folders; backups may be larger."
 }
 
 # fix_perms <host uid> [quiet]: Hermes owns everything, nobody else can read it, scripts stay runnable.
