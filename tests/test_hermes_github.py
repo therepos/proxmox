@@ -82,6 +82,12 @@ class Disconnect(GitHub):
         self.assertEqual(self.out(self.gh.cmd_disconnect), "me-hermes\nSTILL_INSTALLED\n")
         self.assertEqual(self.files(), [])
 
+    def test_a_damaged_settings_file_still_deletes_the_key(self):
+        self.connect()
+        self.gh.CONF.write_text("{")
+        self.assertEqual(self.out(self.gh.cmd_disconnect), "\nSTILL_INSTALLED\n")
+        self.assertEqual(self.files(), [])
+
     def test_an_app_deleted_on_github_is_simply_gone(self):
         self.connect()
         self.answers = {"GET /app/installations": http_error(404)}

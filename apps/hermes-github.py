@@ -183,13 +183,13 @@ def cmd_repos():
 def cmd_disconnect():
     slug, left = "", False
     if CONF.exists() and KEY.exists():
-        slug = conf().get("app_slug", "")
         try:
+            slug = conf().get("app_slug", "")
             jwt = app_jwt()
             iid = installation_id(jwt, refresh=True)
             if iid:
                 api("DELETE", f"/app/installations/{iid}", f"Bearer {jwt}")
-        except (OSError, subprocess.CalledProcessError) as e:
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:  # a damaged file too: delete the key
             left = getattr(e, "code", 0) != 404  # 404: the app is already deleted on GitHub
     for p in (KEY, CONF, CACHE):
         if p.exists():
