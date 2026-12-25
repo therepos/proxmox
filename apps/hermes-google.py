@@ -177,6 +177,8 @@ def client():
 TRIES, TIMEOUT = 5, 60  # per request; `accounts` lowers both so a menu never hangs on a dead network
 NETWORK = (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout, http.client.HTTPException)
 QUOTA = ("ratelimitexceeded", "userratelimitexceeded", "quotaexceeded", "quota exceeded", "rate limit")
+CREATES = re.compile(r"/people:createContact(\?|$)|/calendars/[^/]+/events(\?|$)")  # sent twice, these save two copies
+MAYBE_SAVED = "Google's answer got lost, so this may be saved already. Look for it before trying again."
 
 
 def _wait(attempt, quota=False):
@@ -184,7 +186,12 @@ def _wait(attempt, quota=False):
 
 
 def _http(method, url, data=None, headers=None, form=False):
+    """One request as JSON, tried again while Google is busy. A create whose answer got lost is not sent again,
+    unless its body carries its own id (Google then refuses the second copy with 409)."""
     body = None
+    own_id = isinstance(data, dict) and bool(data.get("id"))
+    once = method == "POST" and not own_id and bool(CREATES.search(url))
+    lost = False  # an earlier try may have gone through without its answer reaching us
     headers = dict(headers or {})
     if data is not None:
         if form:
@@ -210,7 +217,13 @@ def _http(method, url, data=None, headers=None, form=False):
             except ValueError:
                 err = {}
             err = err if isinstance(err, dict) else {}
+            if lost and ((method == "DELETE" and e.code in (404, 410)) or (own_id and e.code == 409)):
+                return data or {}  # the earlier try did it
             if e.code in (429, 500, 502, 503, 504):
+                if e.code != 429:
+                    if once:
+                        raise Fail(MAYBE_SAVED)
+                    lost = True
                 if not last:
                     _wait(attempt)
                     continue
@@ -231,6 +244,10 @@ def _http(method, url, data=None, headers=None, form=False):
                 msg = msg.get("message") or msg.get("status") or ""
             raise Fail(f"HTTP {e.code}{' ' + kind if kind else ''}: {msg or e.reason}")
         except NETWORK as e:  # no connection, DNS, reset, timeout, cut-off reply
+            if not isinstance(e, urllib.error.URLError):  # URLError: it was never sent in full
+                if once:
+                    raise Fail(MAYBE_SAVED)
+                lost = True
             if not last:
                 _wait(attempt)
                 continue
@@ -326,7 +343,13 @@ class Gmail:
                 return lab["id"]
         if not create:
             raise Fail(f"no label named {name}")
-        new = self.call("POST", "labels", {"name": name})
+        try:
+            new = self.call("POST", "labels", {"name": name})
+        except Fail as e:
+            if not str(e).startswith("HTTP 409"):
+                raise
+            self._labels = None  # it exists by now: an earlier try made it, or another run did
+            return self.label_id(name)
         labs.append({"name": name, "id": new["id"]})
         return new["id"]
 
