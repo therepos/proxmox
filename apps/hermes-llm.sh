@@ -581,7 +581,7 @@ smoke_test() {
     # Hermes prints the question too, so the question must not hold the answer
     out=$(hx "$ctid" chat -q "Write these two words as one word, nothing else: hermes ready" 2>&1 || true)
     busy_done
-    if grep -qi "hermesready" <<<"$out"; then
+    if grep -qiE "hermes[-_]?ready" <<<"$out"; then
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"

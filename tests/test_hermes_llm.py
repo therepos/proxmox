@@ -131,8 +131,10 @@ class SmokeTest(LlmCase):
         self.assertNotIn("[ OK ]", r.out)
 
     def test_a_real_reply_passes(self):
-        r = self.sh(self.CODE, env={"HERMES_CLI": 'echo "Query: $3"; echo "  Hermesready"'})
-        self.assertEqual(r.rc, 0, r)
+        for reply in ("Hermesready", "**hermesready**", "Hermes-ready", "hermes_ready."):
+            with self.subTest(reply):
+                r = self.sh(self.CODE, env={"HERMES_CLI": f'echo "Query: $3"; echo "  {reply}"'})
+                self.assertEqual(r.rc, 0, r)
 
 
 class ProviderScreen(LlmCase):
