@@ -1202,6 +1202,7 @@ action_disconnect() {
     else  # the VM is gone, but Hermes may still point at it
         SB_IP="$(pct exec "$CTID" -- sed -nE "s|^[[:space:]]+cdp_url: .*//([0-9.]+):${CDP_PORT}.*|\1|p" "${HERMES_DATA}/config.yaml" 2>/dev/null | head -1 || true)"
         valid_ip "$SB_IP" || fail "No sandbox yet. Choose Install."
+        VM_USER="$(hermes_env TERMINAL_SSH_USER || true)"  # only to know a terminal folder that was the VM's
     fi
     hermes_wired || terminal_in_sandbox || { info "Hermes is not using the sandbox. Nothing to do."; return 0; }
     warn "Hermes' browser goes back into its own container, without the LAN block."

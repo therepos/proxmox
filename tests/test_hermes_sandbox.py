@@ -128,6 +128,15 @@ class Disconnect(SandboxCase):
         self.assertEqual(r.rc, 0, r)
         self.assertNotIn("cdp_url", self.config.read_text())
 
+    def test_a_terminal_folder_of_a_vm_that_is_gone_is_dropped(self):
+        self.vm.unlink()
+        self.config.write_text("terminal:\n  backend: ssh\n  cwd: /home/toor\nbrowser:\n  cdp_url: http://192.168.1.250:9223\n")
+        self.env.write_text("TERMINAL_ENV=ssh\nTERMINAL_SSH_HOST=192.168.1.250\nTERMINAL_SSH_USER=toor\n")
+        self.tty.write_text("y\n")
+        r = self.go("action_disconnect")
+        self.assertEqual(r.rc, 0, r)
+        self.assertTrue([c for c in r.calls if c.endswith("config set terminal.cwd .")], r)
+
     def test_with_no_sandbox_at_all_it_says_so(self):
         self.vm.unlink()
         self.config.write_text("browser:\n  engine: auto\n")
