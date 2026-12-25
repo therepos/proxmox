@@ -509,6 +509,7 @@ def _bye(sig, frame): raise SystemExit(128 + sig)   # so finally blocks unpause/
 for _s in (signal.SIGTERM, signal.SIGHUP): signal.signal(_s, _bye)
 
 E = os.environ
+if not E.get("HOME"): E["HOME"] = os.path.expanduser("~")   # systemd sets none; restic keeps its OneDrive cache there
 APPS = E["APPS_DIR"]
 LABEL = {"usb": "USB drive", "onedrive": "OneDrive"}
 EXCL = [x for x in E.get("EXCLUDES", "").split("\n") if x]
@@ -821,7 +822,7 @@ def gh_repos():
         got = gh_api(f"/user/repos?affiliation=owner,organization_member&per_page=100&page={page}")
         for r in got:
             n = r.get("full_name", "")
-            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*", n) and not n.startswith("deleted/"):
+            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*/\.?[A-Za-z0-9_][A-Za-z0-9._-]*", n) and not n.startswith("deleted/"):
                 out.add(n)
         if len(got) < 100: return sorted(out)
         page += 1
@@ -1043,7 +1044,7 @@ def a_run(only=""):
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-recovery → Backup → OneDrive → Reconnect.")
-            elif "folder is missing" in msg: hints.append("Mount its disk, or turn it off: Backup → its destination → Source.")
+            elif "folder is missing" in msg: hints.append("Mount its disk, or turn it off in setup-recovery → Backup → Source.")
             elif "monthly check" in msg: hints += ["Run setup-recovery → Backup.",
                                                    "Failing again means it is damaged: replace it and set it up again."]
             elif "password" in msg.lower(): hints.append("Run setup-recovery → Settings → Backup password.")
@@ -1376,10 +1377,13 @@ def a_sizes(dest):
         print(f"{n}\t{p}\t{b}")
 
 def a_repo_exists(dest):
+    """0 = backups there, 2 = none, 1 = OneDrive did not answer."""
     if dest == "usb": ok = os.path.isfile(repo(dest) + "/config")
     else:
         r = subprocess.run(["rclone", "lsf", f"onedrive:{E['REPO_NAME']}/config"], capture_output=True, text=True)
         ok = r.returncode == 0 and r.stdout.strip() == "config"
+        if r.returncode not in (0, 3, 4) and "not found" not in r.stderr:      # 3, 4: rclone's "not found"
+            print(short(r.stderr), file=sys.stderr); sys.exit(1)
     sys.exit(0 if ok else 2)
 
 def a_check_repo(dest):
@@ -1602,9 +1606,9 @@ setup_onedrive(){
   while true; do
     tok="$(ask 'Token (Enter to cancel)')"
     [[ -z "$tok" ]] && return 1
-    tok="$(python3 -c '
-import base64, json, sys
-t = sys.argv[1].strip()
+    tok="$(TOK="$tok" python3 -c '
+import base64, json, os, sys
+t = os.environ["TOK"].strip()
 for cand in (t, ):
     try:
         j = json.loads(cand)
@@ -1614,7 +1618,7 @@ for cand in (t, ):
     j = j.get("token", j) if isinstance(j, dict) else j
     if isinstance(j, str): j = json.loads(j)
     if "access_token" not in j: sys.exit(1)
-    print(json.dumps(j))' "$tok")" && break
+    print(json.dumps(j))')" && break
     warn "Not the token line. Copy the line that starts with {\"access_token\"."
   done
   _menu_drain   # drop the rest of a multi-line paste, so it cannot answer the next question
@@ -1622,17 +1626,17 @@ for cand in (t, ):
   info "Connecting to OneDrive…"
   # rclone's own pick of drive can be one that fails, and then it asks again forever: name the main drive
   local drive
-  drive="$(python3 -c '
-import json, sys, urllib.request
+  drive="$(TOK="$tok" python3 -c '
+import json, os, urllib.request
 req = urllib.request.Request("https://graph.microsoft.com/v1.0/me/drive",
-                             headers={"Authorization": "Bearer " + json.loads(sys.argv[1])["access_token"]})
+                             headers={"Authorization": "Bearer " + json.loads(os.environ["TOK"])["access_token"]})
 d = json.load(urllib.request.urlopen(req, timeout=30))
-print(d["id"], d["driveType"])' "$tok" 2>/dev/null)" \
+print(d["id"], d["driveType"])' 2>/dev/null)" \
     || { warn "OneDrive refused the sign-in. Run the PowerShell line again."; return 1; }
   rclone --config "$RCLONE_CONFIG" config delete onedrive >/dev/null 2>&1 || true
-  timeout 120 rclone --config "$RCLONE_CONFIG" config create onedrive onedrive token "$tok" config_refresh_token false \
-    config_type onedrive config_driveid "${drive% *}" drive_id "${drive% *}" drive_type "${drive#* }" \
-    </dev/null >/dev/null 2>&1 || true
+  # written here, not by "rclone config create": its arguments, the token too, show in the process list
+  ( umask 077; printf '\n[onedrive]\ntype = onedrive\ntoken = %s\ndrive_id = %s\ndrive_type = %s\n' \
+      "$tok" "${drive% *}" "${drive#* }" >>"$RCLONE_CONFIG" )
   chmod 600 "$RCLONE_CONFIG" 2>/dev/null || true
   if ! rclone --config "$RCLONE_CONFIG" about onedrive: >/dev/null 2>&1; then
     warn "OneDrive refused the sign-in. Run the PowerShell line again."
@@ -1668,7 +1672,9 @@ prepare_dest(){ # prepare_dest usb|onedrive [restore]: connect, then open its re
     usb)      setup_usb || return 1 ;;
     onedrive) setup_onedrive || return 1 ;;
   esac
-  if engine repo-exists "$1"; then
+  local rc=0; engine repo-exists "$1" || rc=$?
+  if (( rc && rc != 2 )); then warn "$(label "$1") not reachable; try again in a minute"; return 1; fi
+  if (( rc == 0 )); then
     info "Found existing backups on $(label "$1")"
     local known="${BACKUP_PASSWORD:-}" pw="${BACKUP_PASSWORD:-}"
     until [[ -n "$pw" ]] && BACKUP_PASSWORD="$pw" engine check-repo "$1" 2>/dev/null; do
@@ -1751,8 +1757,7 @@ set_on(){ # set_on <dest> app|dir <name|path> on|off
   elif [[ "$4" == on ]]; then list_add "FOLDERS_$1" "$3"; else list_del "FOLDERS_$1" "$3"; fi
 }
 all_items(){ # all_items [folder...]: "app|<name>" and "dir|<path>" lines: every app, chosen folder, media folder
-  local n p
-  for n in $(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort); do echo "app|$n"; done
+  find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf 'app|%f\n' 2>/dev/null | sort || true
   { tr '|' '\n' <<<"${FOLDERS_usb:-}|${FOLDERS_onedrive:-}"; printf '%s\n' "$@"
     find "$MEDIA_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null; } | grep -v '^$' | sort -u | sed 's/^/dir|/' || true
 }
