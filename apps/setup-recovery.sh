@@ -1003,7 +1003,8 @@ def a_run(only=""):
         ls = line(action, mb, detail); lines.extend(ls); hist(action, mb, detail, list(its))
         if nightly: print("\n".join(ls), flush=True)
         elif show: show(detail)
-    unmounted = apps_gone(ds)                # then nothing may be written there either
+    try: unmounted = apps_gone(ds)           # then nothing may be written there either
+    except Exception: unmounted = False      # a broken disk: the backup below fails on it and mails
     try: unmounted or pve_settings()
     except Exception as e: warn(f"Proxmox settings not copied: {e}")
     if E.get("GITHUB_BACKUP_TOKEN") and not unmounted:        # first, so the copies are in this backup

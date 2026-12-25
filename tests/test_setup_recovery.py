@@ -203,6 +203,14 @@ class MissingData(Engine):
         self.assertEqual(list(self.apps.iterdir()), [])
         self.assertNotIn("usb_last_ok", (self.state / "state.json").read_text())
 
+    def test_a_disk_that_cannot_be_read_is_still_reported(self):
+        self.app("a")
+        self.paths["def items(dest):\n"] = "def items(dest):\n    raise OSError(5, 'Input/output error')\n"
+        self.paths["here = ["] = "raise OSError(5, 'Input/output error'); here = ["
+        r = self.run_code("engine run usb")
+        self.assertEqual((r.rc, self.result()), (1, "failed"), r)
+        self.assertIn("Input/output error", (self.state / "history.jsonl").read_text())
+
     def test_an_unmounted_apps_disk_fails_on_a_vm(self):
         self.saved = [self.apps / "a"]
         self.assertEqual(self.run_code("engine run usb", FOLDERS_usb=self.write("media/f").parent).rc, 1)
