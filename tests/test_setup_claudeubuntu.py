@@ -27,12 +27,14 @@ class StaticIp(TempCase):
         for d in ("root", "cloud"):
             (self.tmp / d).mkdir()
 
+    apply = ":"
+
     def go(self, try_, got=DHCP, ip="", gw="192.168.77.1", yes=0):
         """Answer the questions with ip (default: the current one) and gw; try_ is what `netplan try` does."""
         code = (f'ask(){{ case "$1" in "Static IP") echo "{ip}" | grep . || echo "$2" ;; Gateway) echo "{gw}" ;;'
                 f' *) echo "$2" ;; esac; }}\nconfirm(){{ return {yes}; }}\ndo_static_ip')
         shown = ip or "192.168.77.50"
-        stubs = {"netplan": f'case "$1" in get) cat <<"X"\n{got}X\n;; try) {try_} ;; esac', "ping": "exit 1",
+        stubs = {"netplan": f'case "$1" in get) cat <<"X"\n{got}X\n;; try) {try_} ;; apply) {self.apply} ;; esac', "ping": "exit 1",
                  "ip": 'case "$*" in "route show default") echo "default via 192.168.77.1 dev eth9 proto dhcp" ;;\n'
                        f' *) if [[ -e "{self.new}" ]]; then a={shown}; else a=192.168.77.50; fi\n'
                        '   echo "2: eth9    inet $a/24 brd 192.168.77.255 scope global dynamic eth9" ;; esac'}
@@ -67,6 +69,18 @@ class StaticIp(TempCase):
 
     def test_a_lost_session_puts_the_old_files_back(self):
         self.assertUndone(self.go("kill -HUP $PPID; sleep 0.3"))
+
+    def test_a_second_signal_does_not_stop_the_way_back(self):
+        self.apply = f'kill -HUP $$ $PPID; kill -INT $PPID; touch "{self.tmp}/applied"'
+        self.assertUndone(self.go("kill -HUP $PPID; sleep 0.3"))
+        self.assertTrue((self.tmp / "applied").exists())
+
+    def test_an_earlier_fixed_address_comes_back(self):
+        old = self.write("netplan/01-static.yaml", "earlier\n")
+        self.old.unlink()
+        r = self.go(self.revert, ip="192.168.77.200")
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertEqual(old.read_text(), "earlier\n")
 
     def test_no_answer_changes_nothing(self):
         r = self.go(self.accept, yes=1)

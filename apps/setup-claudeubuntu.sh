@@ -878,8 +878,9 @@ do_update() {
 # Until the new address is confirmed, any way out (a lost SSH session too) puts the old files back.
 restore_netplan() { # restore_netplan <backup folder>
     trap - EXIT
-    find /etc/netplan -maxdepth 1 -name '*.yaml' -delete
+    trap '' HUP INT TERM   # a second signal must not stop this halfway
     cp -a "$1/." /etc/netplan/
+    [[ -e "$1/01-static.yaml" ]] || rm -f /etc/netplan/01-static.yaml
     netplan apply || true
 }
 
