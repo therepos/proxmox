@@ -1285,6 +1285,19 @@ recover_container_network() {
     return 1
 }
 
+# True once Hermes has run for 30 seconds without a restart; gives up after 2 minutes.
+hermes_steady() {
+    local now last="" same=0 gone=0
+    for _ in $(seq 1 24); do
+        now="$(pct exec "$1" -- docker inspect -f '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}' hermes 2>/dev/null || true)"
+        if [[ "$now" == "true false "* && ( -z "$last" || "$now" == "$last" ) ]]; then same=$((same + 1)); else same=0; fi
+        if [[ -z "$now" ]]; then gone=$((gone + 1)); else gone=0; fi
+        if (( same > 6 )); then return 0; elif (( gone > 5 )); then return 1; fi
+        last="$now"; sleep 5
+    done
+    return 1
+}
+
 action_update() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     info "Checking that the container can reach Docker Hub..."
@@ -1301,16 +1314,26 @@ action_update() {
     pct exec "$EXISTING_CTID" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
     info "Downloading the latest version..."
-    # Docker installs do not support `hermes update`; pull a new image instead.
-    if ! pct exec "$EXISTING_CTID" -- bash -c "
-        cd ${DATA_DIR} && docker compose pull && docker compose up -d && docker image prune -f
-    "; then
-        # The pull may have dropped the network mid-way; leave the old version up.
-        pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose up -d" \
-            >/dev/null 2>&1 || true
+    # Docker installs do not support `hermes update`; pull a new image instead. The one in use keeps a name of its
+    # own until the new one has shown it stays up, so a broken release can be taken back.
+    local id="$EXISTING_CTID" image="" name="" state="" keep="hermes-before-update" done=0
+    read -r image name state <<<"$(pct exec "$id" -- docker inspect \
+        -f '{{.Image}} {{.Config.Image}} {{.State.Running}}/{{.State.Restarting}}' hermes 2>/dev/null || true)"
+    if [[ "$state" != true/false ]] || ! pct exec "$id" -- docker tag "$image" "$keep" >/dev/null 2>&1; then image=""; fi
+    if pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose pull && docker compose up -d"; then
+        info "Checking that Hermes stays up..."
+        if hermes_steady "$id"; then done=1; fi
+    fi
+    if (( ! done )); then
+        if [[ -n "$image" ]]; then
+            warn "The update did not work; going back to the version before it."
+            pct exec "$id" -- bash -c "docker tag $keep '$name'; cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || true
+        fi
+        hermes_steady "$id" || fail "Update failed and Hermes is not running. See Logs, or Reinstall."
+        google_deps "$id" || true
         fail "Update failed. Your data was not touched and Hermes is still running."
     fi
-    sleep 15
+    pct exec "$id" -- sh -c "docker rmi $keep; docker image prune -f" >/dev/null 2>&1 || true
     ok "Updated. Memory, skills and scheduled jobs were preserved."
     google_deps "$EXISTING_CTID" || true
     if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
