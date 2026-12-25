@@ -744,13 +744,15 @@ def _validate(data):
 def _sender(frm):
     """The address in a From line: the last <...>, else the first address. A display name can hold another address
     ("alerts@bank.example" <x@evil.example>), and so can a (remark) after the real one."""
-    text, n = frm.lower(), 1
-    while n:
-        text, n = re.subn(r"\((?:[^()]|\([^()]*\))*\)\s*$", "", text)
+    text = re.sub(r"\\.", "", frm.lower())
+    for _ in range(50):  # remarks can hold remarks: take them out from the inside
+        text, n = re.subn(r"\([^()]*\)", " ", text)
+        if not n:
+            break
     inside = re.findall(r"<([^<>]*)>", text)
     if inside and "@" in inside[-1]:
         return inside[-1].strip()
-    for text in (re.sub(r'"[^"]*"|\([^()]*\)', " ", text), frm.lower()):
+    for text in (re.sub(r'"[^"]*"', " ", text), frm.lower()):
         m = re.search(r"[\w.+-]+@([\w-]+\.)+[\w-]+", text)
         if m:
             return m.group(0)
