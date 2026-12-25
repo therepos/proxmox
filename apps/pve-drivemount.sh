@@ -3,7 +3,7 @@
 # Name: PVE Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -410,7 +410,7 @@ if [[ -n "$PV" ]]; then
 fi
 if [[ -z "$OS_DISK" ]]; then
     ROOT_SRC=$(findmnt -no SOURCE /)
-    PARENT=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | tail -1)
+    PARENT=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | tail -1 || true)
     [[ -n "$PARENT" ]] && OS_DISK="/dev/${PARENT}"
 fi
 
@@ -471,9 +471,16 @@ case "$action" in
         echo ""
         read -p "Type 'yes' to unmount and remove ${MNT_PATH}: " confirm </dev/tty
         [[ "$confirm" != "yes" ]] && { status_message "info" "Cancelled."; exit 0; }
+        # Unmount first: a drive in use then keeps its storage and fstab line, so this can be tried again.
+        if findmnt -M "$MNT_PATH" >/dev/null 2>&1; then
+            umount "$MNT_PATH" || status_message "error" "Unmount failed (in use?)"
+        fi
         pvesm remove "$STORAGE_NAME" 2>/dev/null || true
-        umount "$MNT_PATH" || status_message "error" "Unmount failed (in use?)"
-        sed -i "\|${MNT_PATH}|d" /etc/fstab
+        # Only lines for this mount point go (not /mnt/sec2); the new file replaces the old one in one step.
+        cp -p /etc/fstab /etc/fstab.new
+        awk -v p="${MNT_PATH%/}" '/^[[:space:]]*#/ || ($2 != p && $2 != p "/")' /etc/fstab > /etc/fstab.new
+        mv /etc/fstab.new /etc/fstab
+        systemctl daemon-reload || true
         rmdir "$MNT_PATH" 2>/dev/null || true
         status_message "success" "Unmounted and cleaned up"
         exit 0
@@ -483,7 +490,8 @@ case "$action" in
 esac
 
 # --- MOUNT FLOW --------------------------------------------------------------
-# Scan for unmounted drives, filtered for sanity
+# Scan for unmounted drives, filtered for sanity. Raw output keeps an empty column in place, so a whole disk
+# without a filesystem is seen as one; the PARTTYPE is that of an EFI boot partition.
 MAP=()
 opts=()
 while IFS= read -r line; do
@@ -494,13 +502,12 @@ while IFS= read -r line; do
     # Filter rules
     [[ "$DEV" == /dev/mapper/* ]] && continue
     [[ -n "$OS_DISK" && "$DEV" == "$OS_DISK"* ]] && continue
-    [[ -z "$FSTYPE" ]] && continue
-    [[ "$FSTYPE" == "LVM2_member" ]] && continue
-    [[ "$FSTYPE" == "swap" ]] && continue
+    case "$FSTYPE" in ""|swap|crypto_LUKS|*_member) continue ;; esac
 
     MAP+=("$DEV|$FSTYPE")
     opts+=("$DEV|$FSTYPE   $SIZE")
-done < <(lsblk -pnlo NAME,FSTYPE,SIZE,MOUNTPOINT | awk '$4 == ""')
+done < <(lsblk -rpno NAME,FSTYPE,SIZE,MOUNTPOINT,PARTTYPE \
+    | awk -F'[ ]' '$2 != "" && $4 == "" && tolower($5) != "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" && !seen[$1]++')
 
 if [[ ${#MAP[@]} -eq 0 ]]; then
     status_message "info" "No unmounted drives found."
@@ -517,9 +524,32 @@ case "$CHOICE" in
         done ;;
 esac
 
+UUID=$(blkid -s UUID -o value "$DEV" || true)
+[[ -n "$UUID" ]] || status_message "error" "$DEV has no ID (UUID), so it cannot be mounted at boot."
+
+# Prints why the drive cannot be mounted at /mnt/$1; nothing when it can. fstab splits on spaces, so a name with
+# one would leave a broken line that stops the next boot.
+name_problem() {
+    local path="/mnt/$1" owner
+    [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_-]*[A-Za-z0-9]$ ]] \
+        || { echo "Use 2 or more letters, digits, - or _, starting with a letter."; return 0; }
+    findmnt -M "$path" >/dev/null 2>&1 && { echo "$path is in use by a mounted drive."; return 0; }
+    owner=$(awk -v p="$path" '!/^[[:space:]]*#/ && ($2 == p || $2 == p "/") { print $1; exit }' /etc/fstab)
+    if [[ -n "$owner" ]]; then
+        [[ "$owner" == *"$UUID"* || "$owner" == "$DEV" ]] || echo "$path belongs to another drive in /etc/fstab."
+    elif [[ -n "$(ls -A "$path" 2>/dev/null)" ]]; then
+        echo "$path has files in it."
+    fi
+}
+
 echo ""
-read -p "Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
-[[ -z "$MNT_NAME" ]] && status_message "error" "Required."
+while true; do
+    read -p "Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
+    [[ -z "$MNT_NAME" ]] && status_message "error" "Required."
+    problem=$(name_problem "$MNT_NAME")
+    [[ -n "$problem" ]] || break
+    warn "$problem"
+done
 MNT_PATH="/mnt/${MNT_NAME}"
 
 case "$FSTYPE" in
@@ -527,13 +557,17 @@ case "$FSTYPE" in
     exfat) command -v mount.exfat-fuse &>/dev/null || apt install -y -qq exfat-fuse >/dev/null ;;
 esac
 
-mkdir -p "$MNT_PATH"
-mount "$DEV" "$MNT_PATH" || status_message "error" "Mount failed."
+MADE=0; [[ -d "$MNT_PATH" ]] || { mkdir -p "$MNT_PATH"; MADE=1; }
+if ! mount "$DEV" "$MNT_PATH"; then
+    [[ $MADE -eq 0 ]] || rmdir "$MNT_PATH" 2>/dev/null || true
+    status_message "error" "Mount failed."
+fi
 AVAIL=$(df -h "$MNT_PATH" | awk 'NR==2 {print $4}')
 status_message "success" "Mounted $DEV → $MNT_PATH (${AVAIL} available)"
 
-UUID=$(blkid -s UUID -o value "$DEV")
-if ! grep -q "$UUID" /etc/fstab; then
+# A line that mounts this drive somewhere else does not count: this folder needs its own.
+if ! awk -v p="$MNT_PATH" '!/^[[:space:]]*#/ && ($2 == p || $2 == p "/") { f = 1 } END { exit !f }' /etc/fstab; then
+    [[ -z "$(tail -c1 /etc/fstab)" ]] || echo "" >> /etc/fstab
     echo "UUID=$UUID $MNT_PATH $FSTYPE defaults,nofail,x-systemd.device-timeout=10 0 2" >> /etc/fstab
     systemctl daemon-reload
 fi
@@ -545,7 +579,7 @@ REGISTERED=0
 if [[ "$reg" =~ ^[Yy]$ ]]; then
     if ! grep -q "^dir: ${MNT_NAME}\b" /etc/pve/storage.cfg 2>/dev/null; then
         pvesm add dir "$MNT_NAME" --path "$MNT_PATH" \
-            --content images,rootdir,vztmpl,iso,backup,snippets --shared 0 >/dev/null
+            --content images,rootdir,vztmpl,iso,backup,snippets --shared 0 --is_mountpoint yes >/dev/null
         status_message "success" "Registered as Proxmox storage '$MNT_NAME'"
         REGISTERED=1
     fi
@@ -553,4 +587,4 @@ fi
 
 banner "Done"
 echo "  Mount:    $MNT_PATH ($AVAIL)"
-[[ $REGISTERED -eq 1 ]] && echo "  Storage:  '$MNT_NAME'"
+if [[ $REGISTERED -eq 1 ]]; then echo "  Storage:  '$MNT_NAME'"; fi
