@@ -1189,6 +1189,7 @@ def a_restore(target, dest="", sid=""):
                      if x["id"].startswith(sid)), None)
     else:
         d, snap = latest(path)
+    if not snap and sid: raise Fail(f"That copy of {name} is gone; choose another")   # not 3, which means no backup
     if not snap:
         info(f"No backup of {name}"); sys.exit(3)
     when = snap["time"][:16].replace("T", " ")
@@ -1552,6 +1553,14 @@ run_backup(){ # run_backup [usb|onedrive]: one backup at a time
   mkdir -p "$STATE_DIR"; ROOM=()
   ( flock -w 14400 9 || { echo "Failed   0.0 MB  another backup was still running after 4 hours"; exit 1; }
     engine run "$@" ) 9>"$STATE_DIR/lock"
+}
+engine_alone(){ # engine_alone <action> [args]: a restore, never beside a backup (it would start the apps again)
+  mkdir -p "$STATE_DIR"
+  ( if ! flock -n 9; then
+      info "A backup is running; the restore starts after it"
+      flock -w 14400 9 || fail "Another backup was still running after 4 hours"
+    fi
+    engine "$@" ) 9>"$STATE_DIR/lock"
 }
 remove_usb_mount(){
   plug_disable
@@ -2082,7 +2091,7 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
       *)      d=onedrive ;;
     esac
     { mkdir -p "$STATE_DIR"; printf '%s\n' "$d" >"$STATE_DIR/restore-from"; } 2>/dev/null || true   # an installer restoring several apps asks once
-    if [[ -n "${S[$d]:-}" ]]; then rc=0; engine restore "$path" "$d" "${S[$d]}" || rc=$?; exit "$rc"; fi
+    if [[ -n "${S[$d]:-}" ]]; then rc=0; engine_alone restore "$path" "$d" "${S[$d]}" || rc=$?; exit "$rc"; fi
     if configured && has_dest "$d"; then
       if [[ "$d" == usb ]]; then warn "Plug in the USB drive"; else warn "No copy of $app on $(the_label "$d")"; fi
       continue
@@ -2349,7 +2358,7 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
       else warn "This overwrites $n items where they run; their apps stop meanwhile"; fi
       yesno "Continue?" n || { cancelled "Cancelled"; return 0; }
       for i in "${!R_PATH[@]}"; do
-        RESTORE_TO="${live[i]}" engine restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true
+        RESTORE_TO="${live[i]}" engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true
       done ;;
     "Original folder"|"Original folders")
       t="This overwrites $(and_text "${R_NAME[@]}"); their apps stop meanwhile"
@@ -2357,7 +2366,7 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
       elif (( ${#t} > 72 )); then t="This overwrites $n items; their apps stop meanwhile"; fi
       warn "$t"
       yesno "Continue?" n || { cancelled "Cancelled"; return 0; }
-      for i in "${!R_PATH[@]}"; do engine restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true; done ;;
+      for i in "${!R_PATH[@]}"; do engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true; done ;;
     "Another folder")
       dir="$(ask "Folder" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}")"
       while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
@@ -2369,7 +2378,7 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
         t="${R_WHEN[i]//-/}"; t="${t/ /-}"; t="${t/:/}"     # 2026-12-09 05:43 -> 20261209-0543
         to="${dir%/}/${R_PATH[i]##*/}-$t"
         if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { info "Kept ${to##*/}"; continue; }; fi
-        engine save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
+        engine_alone save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
       done ;;
     "Back") return 0 ;;
   esac
@@ -2485,6 +2494,8 @@ menu_settings(){
     case "$CHOICE" in
       "Backup password")
          local np d; local -A old=()
+         mkdir -p "$STATE_DIR"; exec 9>"$STATE_DIR/lock"
+         if ! flock -n 9; then exec 9>&-; warn "A backup is running; change the password after it"; continue; fi
          np="$(ask_new_secret 'New backup password')"
          for d in $DESTS; do old[$d]="$(engine key-id "$d")" || fail "$(label "$d") not reachable; nothing changed"; done
          for d in $DESTS; do   # both passwords work until every destination has the new one
@@ -2492,6 +2503,7 @@ menu_settings(){
          done
          BACKUP_PASSWORD="$np"; export BACKUP_PASSWORD; save_conf
          for d in $DESTS; do engine key-remove "$d" "${old[$d]}" || warn "Old password still also works on $(label "$d")"; done
+         exec 9>&-
          ok "Changed for all backups, old ones included." ;;
       "Alert email") setup_mail ;;
       "GitHub repositories") github_toggle ;;
@@ -2655,8 +2667,8 @@ run_action(){
         has_dest "$RESTORE_FROM" || exit 3
         v="$(engine versions "$RESTORE_FROM" "$APPS_DIR/$2")" || exit 1
         [[ -n "$v" ]] || exit 3
-        sid="${v%%$'\t'*}"; engine restore "$2" "$RESTORE_FROM" "$sid" || rc=$?
-      else engine restore "$2" || rc=$?; fi
+        sid="${v%%$'\t'*}"; engine_alone restore "$2" "$RESTORE_FROM" "$sid" || rc=$?
+      else engine_alone restore "$2" || rc=$?; fi
       exit "$rc" ;;
     help|-h|--help) printf '%s\n' "Usage: setup-recovery [run [usb|onedrive] | restore <app>]" ;;
     *) fail "Unknown action '$1' (try: run, restore <app>)" ;;
