@@ -538,7 +538,7 @@ action_install() {
     if [[ -z "$template" ]]; then
         status_message "error" "No Debian 12 template found."
     fi
-    if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$template"; then
+    if ! pveam list "$TEMPLATE_STORAGE" | grep "$template" >/dev/null; then
         status_message "info" "Downloading template..."
         pveam download "$TEMPLATE_STORAGE" "$template" >/dev/null \
             || fail "Could not download the container template."

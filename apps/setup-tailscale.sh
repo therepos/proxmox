@@ -593,7 +593,7 @@ action_install() {
     if [[ -z "$template" ]]; then
         status_message "error" "No Debian 12 template found."
     fi
-    if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$template"; then
+    if ! pveam list "$TEMPLATE_STORAGE" | grep "$template" >/dev/null; then
         status_message "info" "Downloading template..."
         pveam download "$TEMPLATE_STORAGE" "$template" >/dev/null \
             || fail "Could not download the container template."
@@ -769,7 +769,7 @@ action_status() {
     local LAST_PENDING_ROUTE=""
     while IFS= read -r route; do
         [[ -z "$route" ]] && continue
-        if echo "$approved" | grep -qxF "$route"; then
+        if echo "$approved" | grep -xF "$route" >/dev/null; then
             ok "$route (approved)"
         else
             warn "$route advertised but NOT approved"
