@@ -130,9 +130,10 @@ _redact_lines() {
                 pre = substr($0, 1, RSTART - 1) "<redacted private key>"; rest = substr($0, RSTART + RLENGTH)
                 if (i = index(rest, "-----END")) {
                     rest = substr(rest, i); sub(/^-----END[A-Z0-9 ]*-----/, "", rest); $0 = pre rest
-                } else { $0 = pre; pem = (rest !~ /[^ \t\r]/) }
+                } else { $0 = pre; pem = (rest !~ /[^ \t\r]/ || rest ~ run) }   # "\n" and the body may follow at once
             }
-            l = tolower($0); in_ = lead($0)
+            l = tolower($0); in_ = col = lead($0)
+            if (match($0, /^[ \t]*- +/)) col = RLENGTH   # "- name:" starts after its dash
         }
         block { if (in_ > at || in_ < 0) next; block = 0 }
         list {
@@ -141,11 +142,11 @@ _redact_lines() {
             }
             list = 0
         }
-        arg { arg = 0; if (match($0, /^[ \t]*- +/)) { print substr($0, 1, RLENGTH) "<redacted>"; next } }
+        arg { arg = 0; if (l ~ /[^ \t]/ && l !~ /^[ \t]*(- +)?["\047]?--?[a-z]/) { match($0, /^[ \t]*(- +)?/); print substr($0, 1, RLENGTH) "<redacted>"; next } }
         named { named = 0; if (match(l, /^[ \t]*["\047]?value["\047]?[ \t]*:[ \t]*/)) { print substr($0, 1, RLENGTH) "<redacted>"; next } }
-        l ~ (end ":[ \t]*[|>][-+0-9]*[ \t]*(#.*)?$") { block = 1; at = in_ }
-        l ~ (end ":[ \t]*(#.*)?$") { list = 1; at = in_ }
-        l ~ /^[ \t]*- +["\047]?-/ && l ~ (end "$") { arg = 1 }
+        l ~ (end ":[ \t]*[|>][-+0-9]*[ \t]*(#.*)?$") || l ~ (end ":[ \t]*(\"[^\"]*|\047[^\047]*)$") { block = 1; at = col }
+        l ~ (end ":[ \t]*(#.*)?$") { list = 1; at = col }
+        l ~ /^[ \t]*(- +)?["\047]?--?[a-z]/ && l ~ (end ",?[ \t]*$") { arg = 1 }
         l ~ (q "name" q "[ \t]*:[ \t]*" q "[a-z0-9_.-]*" end ",?[ \t]*$") { named = 1 }
         { print }
         END { if (pem) flush() }'
@@ -184,7 +185,7 @@ _redact() {
         -e "s/\\\$+(apr1|2[abxy]?|[156]|y|argon2[id]+|scrypt)\\\$+[^[:space:]\"',:]{8,}/$r/g" \
         -e "s/([0-9]{6,12}|\bN)(:|%3A)AA[A-Za-z0-9_-]{30,}/$r/g; s/\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b/$r/g" \
         -e "s/eyJ[A-Za-z0-9_+\/=-]{10,}(\.[A-Za-z0-9_-]+)*/$r/g" \
-        -e "s/(^|[^A-Za-z0-9])(sk-[A-Za-z0-9_-]{16,}|(sk|rk)_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gl(pat|dt|rt|ptt|ft|cbt)-[A-Za-z0-9_.-]{16,}|tskey-[A-Za-z0-9-]{8,}|xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|AGE-SECRET-KEY-[A-Z0-9]{16,}|ya29\.[A-Za-z0-9_-]{20,}|1\/\/0[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/\1$r/g"
+        -e "s/(^|[^A-Za-z0-9])(sk-[A-Za-z0-9_-]{16,}|(sk|rk)_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gl(pat|dt|rt|ptt|ft|cbt)-[A-Za-z0-9_.-]{16,}|tskey-[A-Za-z0-9-]{8,}|xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|(nvapi|tvly|pplx)-[A-Za-z0-9_-]{16,}|(lin_api|ntn|whsec|r8)_[A-Za-z0-9]{24,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|AGE-SECRET-KEY-[A-Z0-9]{16,}|ya29\.[A-Za-z0-9_-]{20,}|1\/\/0[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/\1$r/g"
 }
 
 SECTION_TIMEOUT="${SECTION_TIMEOUT:-90}"
@@ -288,7 +289,7 @@ _PRUNE=(-name node_modules -o -name .git -o -name site-packages -o -name .venv -
 
 _secret_names_in() { # file -> names of secret-looking settings that hold a real value
     sed -nE "s/^[[:space:]]*(export[[:space:]]+)?-?[[:space:]]*[\"']?([A-Za-z0-9_.-]*(${_SECRET_KEYS}))[\"']?[[:space:]]*[:=][[:space:]]*[\"']?/\2\t/Ip" "$1" 2>/dev/null |
-        awk -F'\t' '{ gsub(/^[ "\047]+/, "", $1); gsub(/ /, "_", $1); sub(/["\047 ].*/, "", $2) }
+        awk -F'\t' '{ gsub(/^[ "\047]+/, "", $1); sub(/^[Ee][Xx][Pp][Oo][Rr][Tt] +/, "", $1); gsub(/ /, "_", $1); sub(/["\047 ].*/, "", $2) }
             $2 != "" && tolower($2) !~ /^(true|false|yes|no|on|off|none|null|~|[0-9]+|\*+|<.*>|\$.*)$/ && !seen[$1]++ { printf "%s%s", n++ ? " " : "", $1 }'
 }
 

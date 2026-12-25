@@ -82,7 +82,7 @@ class Redact(unittest.TestCase):
 
     def test_known_tokens(self):
         heads = ("gho_", "ghp_", "github_pat_", "sk-ant-api03-", "sk-proj-", "AIza" + "x" * 9, "xoxb-", "xapp-1-", "glpat-",
-                 "tskey-auth-", "hf_", "gsk_", "ya29.", "1//0", "GOCSPX-", "npm_" + "x" * 9, "eyJhbGci.eyJ")
+                 "tskey-auth-", "hf_", "gsk_", "ya29.", "1//0", "GOCSPX-", "npm_" + "x" * 9, "nvapi-", "tvly-", "ntn_", "eyJhbGci.eyJ")
         self.hidden(*(f"got {h}{LONG} here" for h in heads), "eyJhbGciOiJIUzI1NiJ9.eyJ" + X + ".abc",
                     "admin:$apr1$" + X + "$abcdef", "- x=admin:$$2y$$05$$" + X + "abcdef")
 
@@ -117,6 +117,23 @@ class Redact(unittest.TestCase):
                 out = redact(text)[0]
                 self.assertNotIn(X, out)
                 self.assertTrue(out.endswith("next: 1"), out)
+
+    def test_quoted_values_over_several_lines(self):
+        a, b = (p.format("") for p in PEM)      # both ways PyYAML writes a key with line ends in it
+        double = f'  private_key: "{a}\\n{LONG}\\n\\\n    {LONG}\\n\\\n    {b}\\n"'
+        single = f"  private_key: '{a}\n\n    {LONG}\n\n    {b}\n\n    '"
+        for text in (double, single, double.replace("private_key", "FOO"), f'  password: "a\n    {X}"'):
+            with self.subTest(text):
+                out = redact(text + "\n  next: 1\nlast: 2")[0]
+                self.assertNotIn(X, out)
+                self.assertTrue(out.endswith("  next: 1\nlast: 2"), out)
+
+    def test_list_items(self):
+        out = redact(f"- api_key: |\n    {X}\n  next: 1", f'[\n  "--api-key",\n  "{X}",\n  "--port"\n]')
+        self.assertEqual(out[0], "- api_key: <redacted>\n  next: 1")
+        self.assertNotIn(X, out[1])
+        self.assertTrue(out[1].endswith('"--port"\n]'), out[1])
+        self.same("- token\n- PASSWORD_FILE=/run/pw\n- 4096", "- --token\n- --port\n- 1")
 
     def test_wifi(self):
         self.hidden(f"\twpa-psk {X}", f'\twpa-psk "{X} {X}"', f'  password: "{X}"')
@@ -166,9 +183,9 @@ class SecretLocations(TempCase):
 
     def test_names_never_values(self):
         got = self.names(f"SECRET_KEY={X}\nexport AWS_SECRET_ACCESS_KEY='{X}'\nN8N_ENCRYPTION_KEY: {X}\nSMTP_PASS={X}\n"
-                         f"DB_PASSWD={X}\nTS_AUTHKEY={X}\nAPP_TOKEN=\"{X} b\"\n")
+                         f"DB_PASSWD={X}\nTS_AUTHKEY={X}\nAPP_TOKEN=\"{X} b\"\nexport pass={X}\n")
         self.assertEqual(got, ["SECRET_KEY", "AWS_SECRET_ACCESS_KEY", "N8N_ENCRYPTION_KEY", "SMTP_PASS", "DB_PASSWD",
-                               "TS_AUTHKEY", "APP_TOKEN"])
+                               "TS_AUTHKEY", "APP_TOKEN", "pass"])
 
     def test_empty_switches_and_references_are_left_out(self):
         self.assertEqual(self.names('A_TOKEN=\nB_TOKEN=""\nc_token: true\nD_PASSWORD=${D}\nTIMEOUT=30\nBYPASS=x\n'), [])
@@ -327,6 +344,21 @@ class Guests(TempCase):
         self.assertIn("truncated", text)
         for bad in ("", "not json", "{}"):
             self.assertEqual(self.report(bad)[0], 1)
+
+    def test_the_guest_half_sends_its_report_even_when_it_is_cut_off(self):
+        script = R.text
+        for old, new in WholeRun.CUT.items():
+            script = script.replace(old, new)
+        cut = script.replace('    : "OS" ', '    kill -9 $$ #', 1)
+        self.assertNotEqual(cut, script)
+        for text, whole in ((script, True), (cut, False)):
+            with self.subTest(whole):
+                src, f = self.write("src", text), self.tmp / "out"
+                r = R.run(f"SELF_SRC=$(cat '{src}'); SECTION_TIMEOUT=5; _guest_report CT 101 '{f}'", vars=["_guest_cmd"],
+                          stubs={"pct": 'shift 3; exec "$@"', "hostname": "echo box", "systemd-detect-virt": "echo lxc"})
+                self.assertEqual(r.rc, 0, r)
+                self.assertTrue(f.read_text().startswith(self.HEAD[:33]), f.read_text())
+                self.assertEqual("END OF REPORT" in f.read_text(), whole)
 
     def test_status_that_does_not_answer_is_not_called_stopped(self):
         pct = 'case "$1" in list) printf "H\\n101 x\\n102 x\\n";; config) echo "hostname: a$2";; ' \
