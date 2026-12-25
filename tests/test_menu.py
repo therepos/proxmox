@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+# Purpose: Tests of the menu block with real key presses, through a pseudo-terminal
+# =============================================================================
+# Usage:
+#   python3 -m unittest discover -s tests -p test_menu.py
+# =============================================================================
+
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+import unittest
+from pathlib import Path
+
+from harness import Script
+
+SCRIPT = Script("apps/setup-webmin.sh")
+BLOCKS = SCRIPT.block("admonition") + "\n" + SCRIPT.block("menu")
+UP, DOWN, RIGHT, LEFT = "\033[A", "\033[B", "\033[C", "\033[D"
+SUP, SDOWN = "\033[1;2A", "\033[1;2B"
+ENTER, ESC, SPACE = "\r", "\033", " "
+WAIT = 20      # seconds before a test gives up; a normal answer takes a few milliseconds
+_SEQ = re.compile(r"\033\[([?\d;]*)([A-Za-z])")
+
+
+class Terminal:
+    """Runs bash code on its own terminal, keeps the screen as text and answers cursor questions like a real one."""
+
+    def __init__(self, code, env=None, rows=40, drain=False):
+        self.dir = tempfile.TemporaryDirectory()
+        self.log = Path(self.dir.name, "log")
+        self.log.touch()
+        script = Path(self.dir.name, "script.sh")
+        # each pick is logged as "<option> <how>"; drain=True keeps the 0.3 s in which the menu drops a stray Enter
+        code = code if drain else "sleep() { command sleep 0.02; }\n" + code
+        script.write_text(f"set -euo pipefail\n{BLOCKS}\nLOG='{self.log}'\n"
+                          'pick() { printf "%s %s\\n" "$CHOICE" "$_MENU_VIA" >>"$LOG"; }\n' + code + "\n")
+        self.fd, child = pty.openpty()
+        fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 100, 0, 0))
+        self.proc = subprocess.Popen(
+            ["bash", str(script)], stdin=child, stdout=child, stderr=child, cwd=self.dir.name, start_new_session=True,
+            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+            env={"PATH": "/usr/bin:/bin", "HOME": self.dir.name, "TERM": "xterm", "LANG": "C.UTF-8", **(env or {})})
+        os.close(child)
+        self.lines, self.row, self.col, self.rest = [""], 0, 0, ""
+        self.white, self.marks, self.fresh = False, set(), False
+
+    def close(self):
+        if self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
+        os.close(self.fd)
+        self.dir.cleanup()
+
+    def _put(self, text):
+        for ch in text:
+            if ch == "\n":
+                self.row += 1
+            elif ch == "\r":
+                self.col = 0
+            elif ch >= " ":
+                line = self.lines[self.row].ljust(self.col)
+                self.lines[self.row] = line[:self.col] + ch + line[self.col + 1:]
+                if self.col == 0:
+                    self.marks.discard(self.row)
+                if self.white:
+                    self.marks.add(self.row)
+                self.col += 1
+            while self.row >= len(self.lines):
+                self.lines.append("")
+
+    def _draw(self, data):
+        data = self.rest + data
+        cut = data.rfind("\033")
+        self.rest = ""
+        if cut >= 0 and not _SEQ.match(data, cut):
+            data, self.rest = data[:cut], data[cut:]
+        at = 0
+        for m in _SEQ.finditer(data):
+            self._put(data[at:m.start()])
+            at = m.end()
+            arg, end = m.groups()
+            if end == "m":
+                self.white = arg == "30;107"          # the key block of a highlighted row
+            elif end == "H":
+                self.row = self.col = 0
+            elif end == "J":
+                self.lines, self.marks = [""], set()
+            elif end == "A":
+                self.row = max(0, self.row - int(arg or 1))
+            elif end == "K":
+                self.lines[self.row] = "" if arg == "2" else self.lines[self.row][:self.col]
+            elif end == "n":
+                os.write(self.fd, f"\033[{self.row + 1};{self.col + 1}R".encode())
+        self._put(data[at:])
+
+    def read(self, wait):
+        """Draws what comes within wait seconds; False when nothing did."""
+        if not select.select([self.fd], [], [], wait)[0]:
+            return False
+        try:
+            data = os.read(self.fd, 65536)
+        except OSError:      # the script ended
+            return False
+        self._draw(data.decode("utf-8", "replace"))
+        self.fresh = self.fresh or bool(data)
+        return bool(data)
+
+    @property
+    def screen(self):
+        return "\n".join(line.rstrip() for line in self.lines)
+
+    @property
+    def picks(self):
+        return self.log.read_text().splitlines()
+
+    def until(self, done, what):
+        end = time.monotonic() + WAIT
+        while not done():
+            if time.monotonic() > end or (not self.read(0.05) and self.proc.poll() is not None and not done()):
+                raise AssertionError(f"no {what} (exit {self.proc.poll()}), screen:\n{self.screen}")
+        return self
+
+    def ready(self, text="Choose "):
+        """Waits until the last keys changed the screen and its prompt is complete, so the next key goes to that menu."""
+        self.until(lambda: self.fresh and text in self.screen and re.search(r"Choose .*: *$", self.screen.rstrip("\n"))
+                   and not self.read(0.03), f"menu with {text!r}")
+        return self
+
+    def press(self, *keys):
+        """Keys go one at a time to a menu that is showing."""
+        self.fresh = False
+        for k in keys:
+            os.write(self.fd, k.encode())
+        return self
+
+    def picked(self, *want):
+        self.until(lambda: len(self.picks) >= len(want), f"pick {len(want)}")
+        if self.picks != list(want):
+            raise AssertionError(f"picked {self.picks}, not {list(want)}; screen:\n{self.screen}")
+        return self
+
+    def exit(self):
+        self.until(lambda: not self.read(0.02) and self.proc.poll() is not None, "exit")
+        return self.proc.returncode
+
+    def highlighted(self):
+        """Highlighted rows, without their key and with single spaces."""
+        return [" ".join(self.lines[r].split()[1:]) for r in sorted(self.marks)]
+
+
+class MenuCase(unittest.TestCase):
+    def term(self, code, **kw):
+        t = Terminal(code, **kw)
+        self.addCleanup(t.close)
+        return t
+
+    def loop(self, options, before="", after="menu_back", **kw):
+        """A main menu that shows again after each pick."""
+        return self.term(f'while true; do\nbanner "App"\n{before}\n# Main menu\nmenu {options}\npick\n{after}\ndone', **kw)
+
+
+class Keys(MenuCase):
+    def test_number_and_letter_keys(self):
+        names = [f"Row{i}" for i in range(1, 13)]
+        t = self.loop(" ".join(names), before="MENU_QUICK=1")
+        for key, name in (("1", "Row1"), ("9", "Row9"), ("a", "Row10"), ("C", "Row12")):
+            t.ready("1   Row1").press(key)
+            t.until(lambda: t.picks[-1:] == [f"{name} key"], name)
+        self.assertIn("Choose 0-9, a-c", t.ready().screen)
+
+    def test_a_key_that_comes_as_the_wait_times_out_counts(self):
+        # read then returns its timeout code with the key in the variable
+        late = '''read() { if [[ "$3" == 0.2 && ! -e late ]]; then : >late; printf -v _k 2; return 142; fi
+          builtin read "$@"; }'''
+        self.term(f'{late}\nbanner "App"\n# Main menu\nmenu One Two\npick').picked("Two key")
+
+    def test_a_key_without_an_option_does_nothing(self):
+        t = self.loop("One Two").ready().press("3", "x", "?", LEFT, RIGHT, "\033[H", ESC)
+        time.sleep(0.25)
+        t.press("2").picked("Two key")
+
+    def test_enter_does_nothing_at_first_and_then_repeats_the_last_choice(self):
+        t = self.loop("One Two").ready().press(ENTER)
+        time.sleep(0.25)
+        self.assertEqual(t.picks, [])
+        self.assertNotIn("0-2 [", t.screen)
+        t.press("2").picked("Two key").ready("0-2 [2]")
+        t.press(ENTER).picked("Two key", "Two enter")
+
+    def test_arrows_move_and_space_or_enter_picks(self):
+        t = self.loop("One Two Three").ready().press(DOWN).ready("0-3 [1]")
+        self.assertEqual(t.highlighted(), ["One"])
+        t.press(DOWN, DOWN, DOWN).ready("0-3 [3]")          # stops at the last row
+        t.press(UP).ready("0-3 [2]")
+        self.assertEqual(t.highlighted(), ["Two"])
+        self.assertEqual(t.screen.count("Two"), 1)          # redrawn in place
+        t.press(SPACE).picked("Two space").ready("0-3 [2]").press(UP).ready("0-3 [1]")
+        time.sleep(0.4)                                     # an Enter right after Space is dropped on purpose
+        t.press(ENTER)
+        t.until(lambda: t.picks[-1] == "One enter", "Enter")
+
+    def test_up_first_starts_at_the_last_row(self):
+        t = self.loop("One Two Three").ready().press(UP).ready("0-3 [3]")
+        self.assertEqual(t.highlighted(), ["Three"])
+
+    def test_application_mode_arrows(self):
+        self.loop("One Two").ready().press("\033OB").ready("0-2 [1]").press("\033OB").ready("0-2 [2]")
+
+    def test_zero_exits(self):
+        t = self.loop("One").ready().press("0")
+        self.assertEqual((t.exit(), t.picks), (0, []))
+
+    def test_ctrl_c_exits_and_puts_echo_back(self):
+        t = self.loop("One").ready()
+        self.assertFalse(termios.tcgetattr(t.fd)[3] & termios.ECHO)
+        t.press("\x03")
+        self.assertEqual(t.exit(), 130)
+
+    def test_an_enter_typed_right_after_a_choice_answers_nothing(self):
+        t = self.term('banner "App"\n# Main menu\nmenu One Two\npick\nread -rp "Sure? " a </dev/tty; echo "answer=$a." >>"$LOG"', drain=True)
+        t.ready().press("1", ENTER)
+        t.until(lambda: "Sure?" in t.screen, "question")
+        t.press("n\n").picked("One key", "answer=n.")
+
+    def test_no_terminal_ends_quietly(self):
+        r = subprocess.run(["bash", "-c", f'set -euo pipefail\n{BLOCKS}\nbanner A\nmenu One Back\necho reached'], text=True,
+                           capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=WAIT)
+        self.assertEqual(r.returncode, 0, r)
+        self.assertNotIn("reached", r.stdout)
+
+
+SUBMENU = '''
+sub() { while true; do banner "App > Sub"; menu More One Back Two; pick
+  case "$CHOICE" in Two) deep ;; Back) return 0 ;; *) menu_back ;; esac; done; }
+deep() { while true; do banner "App > Sub > Two"; menu Deepest Back; pick; [[ "$CHOICE" != Back ]] || return 0; done; }
+while true; do banner "App"; # Main menu
+  menu Sub Other; pick; case "$CHOICE" in Sub) sub ;; *) info "a result"; echo; echo; echo ;; esac; done
+'''
+
+
+class BackMoreEsc(MenuCase):
+    def test_back_and_more_are_last_and_have_their_own_keys(self):
+        t = self.term(SUBMENU).ready().press("1").ready("Choose 0-2")
+        rows = re.findall(r"(?m)^ +([^ C]|Esc) +(\w+(?: menu)?)$", t.screen)
+        self.assertEqual(rows, [("1", "One"), ("2", "Two"), (">", "More"), ("<", "Back"), ("Esc", "Main menu"), ("0", "Exit")])
+        t.press(RIGHT).picked("Sub key", "More key")
+        t.ready(">   More").press(">").picked("Sub key", "More key", "More key")
+        t.ready(">   More").press("<")
+        t.until(lambda: t.picks[-1] == "Back key", "Back")
+        t.ready("Other")
+
+    def test_left_goes_back_one_screen(self):
+        t = self.term(SUBMENU).ready().press("1").ready(">   More").press("2").ready("Deepest").press(LEFT)
+        t.ready(">   More")
+        self.assertEqual(t.picks[-1], "Back key")
+
+    def test_esc_goes_all_the_way_to_the_main_menu(self):
+        t = self.term(SUBMENU).ready().press("1").ready(">   More").press("2").ready("Deepest").press(ESC)
+        t.ready("Other")
+        self.assertEqual(t.picks[:3], ["Sub key", "Two key", "Back key"])
+        t.press("2")                                     # and the main menu takes keys again
+        t.until(lambda: t.picks[-1] == "Other key", "main menu key")
+
+    def test_a_result_stays_until_a_key(self):
+        for key in (ENTER, LEFT, "<", "1", ESC):
+            with self.subTest(repr(key)):
+                t = self.term(SUBMENU).ready().press("2").ready("Choose 0 [<]")
+                self.assertIn("a result", t.screen)
+                t.press(key).ready("Other")
+                self.assertNotIn("a result", t.screen)
+                self.assertEqual(t.picks, ["Other key"])
+
+    def test_zero_after_a_result_exits(self):
+        self.assertEqual(self.term(SUBMENU).ready().press("2").ready("Choose 0 [<]").press("0").exit(), 0)
+
+
+class Checklist(MenuCase):
+    OPTIONS = '"One|[on]" "Two|[off]" "Three|[off]" "All on" "Done"'
+
+    def test_space_picks_the_row_and_enter_the_default(self):
+        t = self.loop(self.OPTIONS, "MENU_DEFAULT=Done").ready("0-5 [5]")
+        self.assertEqual(t.highlighted(), ["One [on]"])       # row 1, so Space works at once
+        t.press(DOWN).ready("0-5 [5]").press(SPACE).picked("Two space").ready("0-5 [5]")
+        self.assertEqual(t.highlighted(), ["Two [off]"])
+        time.sleep(0.4)
+        t.press(ENTER).picked("Two space", "Done enter")
+
+    def test_enter_on_a_row_that_is_no_switch_picks_that_row(self):
+        t = self.loop(self.OPTIONS, "MENU_DEFAULT=Done").ready().press(DOWN, DOWN, DOWN).ready("0-5 [4]")
+        t.press(ENTER).picked("All on enter")
+
+    def test_the_default_lasts_one_menu(self):
+        t = self.loop(self.OPTIONS, '[[ -s "$LOG" ]] || MENU_DEFAULT=Done').ready("0-5 [5]").press(SPACE).picked("One space")
+        t.ready("0-5 [1]")
+
+    def range_menu(self, multi="MENU_MULTI=1"):
+        return self.loop(self.OPTIONS, f"MENU_DEFAULT=Done; {multi}",
+                         'if [[ "$CHOICE" == __RANGE__ ]]; then printf "%s\\n" "${MENU_RANGE[@]}" >>"$LOG"; fi; menu_back')
+
+    def test_shift_arrows_mark_a_range(self):
+        t = self.range_menu().ready().press(SDOWN, SDOWN).ready()
+        t.until(lambda: len(t.highlighted()) == 3, "three rows")
+        t.press(SPACE).picked("__RANGE__ space", "One", "Two", "Three").ready("4   All on")
+        self.assertEqual(len(t.highlighted()), 3)              # stays marked
+        t.press(SUP).until(lambda: len(t.highlighted()) == 2, "two rows")
+        t.press(UP).until(lambda: t.highlighted() == ["One [on]"], "one row")
+        t.press(SPACE).until(lambda: t.picks[-1] == "One space", "single pick")
+
+    def test_without_multi_shift_arrows_only_move(self):
+        t = self.range_menu("").ready().press(SDOWN).ready()
+        t.until(lambda: t.highlighted() == ["Two [off]"], "row 2")
+        t.press(SPACE).picked("Two space")
+
+
+class ExitCodes(MenuCase):
+    """A supporting script hands the key back as its exit code; menu_sub acts on it in the caller."""
+
+    PART = 'banner "App > Part"; menu One Back; pick; [[ "$CHOICE" != Back ]] || menu_leave; exit 5'
+    CALLED = {"MENU_ROW": "4", "MENU_FROM": "App"}
+
+    def test_codes_of_a_supporting_script(self):
+        for key, code in ((LEFT, 20), (ESC, 21), ("0", 22), ("1", 5)):
+            with self.subTest(code=code):
+                self.assertEqual(self.term(self.PART, env=self.CALLED).ready("One").press(key).exit(), code)
+
+    def test_started_by_hand_zero_is_a_normal_exit(self):
+        self.assertEqual(self.term(self.PART).ready("One").press("0").exit(), 0)
+
+    def test_the_caller_acts_on_them(self):
+        code = '''
+        sub() { while true; do banner "App > Sub"; menu Part Back; pick; [[ "$CHOICE" != Back ]] || return 0
+          menu_sub %d || { echo "code $?" >>"$LOG"; info done; echo; echo; }; done; }
+        while true; do banner "App"; # Main menu
+          menu Sub Other; pick; [[ "$CHOICE" != Sub ]] || sub; done'''
+        for rc, shows in ((20, "Part"), (21, "Other"), (22, None), (5, "Choose 0 [<]")):
+            with self.subTest(rc):
+                t = self.term(code % rc).ready("Other").press("1").ready("Part").press("1")
+                if shows is None:
+                    self.assertEqual(t.exit(), 0)
+                    continue
+                t.until(lambda: "Part key" in t.picks, "Part")
+                t.ready(shows)
+                self.assertEqual("code 1" in t.picks, rc == 5)
+
+
+class LongLists(MenuCase):
+    def test_pages(self):
+        code = '''opts=(); for i in $(seq 1 12); do opts+=("Item$i"); done
+        banner "Pick"; choose_long "12 items" "${opts[@]}"; pick'''
+        t = self.term(code, rows=17).ready("Page 1 of 3")          # 17 lines leave room for 5 rows
+        self.assertEqual(re.findall(r"Item\d+", t.screen), [f"Item{i}" for i in range(1, 6)])
+        t.press(RIGHT).ready("Page 2 of 3").press(RIGHT).ready("Page 3 of 3")
+        self.assertNotIn("More", t.screen)
+        t.press(LEFT).ready("Page 2 of 3").press("2").picked("Item7 key")
+
+    def test_page_size(self):
+        r = subprocess.run(["bash", "-c", f"{BLOCKS}\nmenu_per"], text=True, capture_output=True, start_new_session=True)
+        self.assertEqual(r.stdout, "30\n")                         # no terminal
+        for rows, size in ((10, "5"), (40, "28"), (100, "30")):
+            t = self.term('menu_per 2 >>"$LOG"', rows=rows)
+            t.exit()
+            self.assertEqual(t.picks, [size])
+
+
+if __name__ == "__main__":
+    unittest.main()
