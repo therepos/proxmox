@@ -872,7 +872,12 @@ action_upgrade() {
     info "Checking that GitLab finished its last upgrade..."
     pending=$(docker exec gitlab gitlab-rails runner -e production \
         'puts Gitlab::Database::BackgroundMigration::BatchedMigration.queued.count' 2>/dev/null | tr -dc '0-9' || true)
-    if [[ "${pending:-0}" != "0" ]]; then
+    if [[ -z "$pending" ]]; then
+        warn "Could not check whether GitLab finished its last upgrade"
+        info "Try Upgrade again in a few minutes. Upgrading now could damage its data."
+        return 0
+    fi
+    if [[ "$pending" != "0" ]]; then
         warn "GitLab still runs ${pending} background job(s) from the last upgrade"
         info "Try Upgrade again in an hour. Upgrading now could damage its data."
         return 0
