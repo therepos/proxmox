@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -421,17 +421,22 @@ nosudo_users() {
 # sudo skips files in sudoers.d whose name has a dot.
 nosudo_file() { printf '%s/90-nopasswd-%s' "$NOSUDO_DIR" "${1//./_}"; }
 nosudo_line() { printf '%s ALL=(ALL) NOPASSWD: ALL' "$1"; }
+# The same rule however it is spaced, and with (ALL:ALL)
+nosudo_norm() { sed -E 's/[[:space:]]+/ /g; s/^ | $//g; s/ ?([=:()]) ?/\1/g; s/\(ALL:ALL\)/(ALL)/' <<<"$1"; }
 # Files holding only this account's rule: this script's, or one added by hand before.
 nosudo_files() {
     local f body
     for f in "$NOSUDO_DIR"/*; do
         [[ -f "$f" ]] || continue
         body=$(grep -v '^[[:space:]]*\(#\|$\)' "$f" 2>/dev/null || true)
-        [[ "$body" == "$(nosudo_line "$1")" ]] && printf '%s\n' "$f"
+        [[ "$(nosudo_norm "$body")" == "$(nosudo_norm "$(nosudo_line "$1")")" ]] && printf '%s\n' "$f"
     done
     return 0
 }
 nosudo_is_on() { [[ -n "$(nosudo_files "$1")" ]]; }
+
+# Has the account full sudo besides No sudo's rule, e.g. as a member of the sudo group?
+nosudo_admin() { grep -qE '^ *\([^)]*\) (PASSWD: )?ALL$' <<<"$(LC_ALL=C sudo -l -U "$1" 2>/dev/null || true)"; }
 
 nosudo_need_sudo() {
     command -v sudo >/dev/null 2>&1 && return 0
@@ -450,7 +455,22 @@ nosudo_set() {
     local u="$1" f tmp o
     f=$(nosudo_file "$u")
     if [[ "$2" == off ]]; then
+        # Never take away the account's only way to be root. A rule that only this script gave an
+        # account without sudo of its own may always go: All on may have given it by mistake.
+        o=$(nosudo_files "$u")
+        if [[ -n "$o" ]] && { [[ "$o" != "$f" || "$u" == "${SUDO_USER:-}" ]] || nosudo_admin "$u"; }; then
+            if ! nosudo_admin "$u"; then
+                warn "$u can use sudo only through this rule, so No sudo stays on."; return 1
+            fi
+            # A cloud image's account has no password: sudo would then never let it in again
+            if [[ "$(passwd -S "$u" 2>/dev/null | awk '{print $2}' || true)" == L* ]]; then
+                warn "$u has no password, so No sudo stays on. Set one with passwd first."; return 1
+            fi
+        fi
         while IFS= read -r o; do rm -f "$o"; done < <(nosudo_files "$u")
+        if grep -q 'NOPASSWD: ALL' <<<"$(sudo -l -U "$u" 2>/dev/null || true)"; then
+            warn "$u: another sudo rule still lets it in without a password."; return 1
+        fi
         return 0
     fi
     nosudo_need_sudo || return 1
@@ -488,9 +508,9 @@ nosudo_checklist() {
         menu "${opts[@]}" "All on" "All off" "Done" "Back"
         case "$CHOICE" in
             "All on")  for u in "${users[@]}"; do nosudo_set "$u" on || true; done ;;
-            "All off") for u in "${users[@]}"; do nosudo_set "$u" off; done ;;
+            "All off") for u in "${users[@]}"; do nosudo_set "$u" off || true; done ;;
             Done|Back) menu_back; return 0 ;;
-            *)    if nosudo_is_on "$CHOICE"; then nosudo_set "$CHOICE" off; else nosudo_set "$CHOICE" on || true; fi ;;
+            *)    if nosudo_is_on "$CHOICE"; then nosudo_set "$CHOICE" off || true; else nosudo_set "$CHOICE" on || true; fi ;;
         esac
     done
 }
@@ -502,7 +522,7 @@ nosudo_toggle() {
         0) info "No login accounts besides root, and root never needs sudo." ;;
         1) u="${users[0]}"
            if nosudo_is_on "$u"; then
-               nosudo_set "$u" off; ok "$u: sudo asks for the password again."
+               if nosudo_set "$u" off; then ok "$u: sudo asks for the password again."; fi
            elif nosudo_set "$u" on; then
                ok "$u: sudo no longer asks for a password."
            fi

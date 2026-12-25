@@ -19,7 +19,7 @@
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, SHUTDOWN_TIMEOUT, KASM_VERSION, KASM_PORT,
 #   NVIDIA_DRIVER_VERSION, VM_APPS.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -416,7 +416,7 @@ asknum() { # asknum "prompt" min max default
             read -rp "$p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number."; continue; }
+        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number." >&2; continue; }
         (( in>=min && in<=max )) && { echo "$in"; return; }
     done
 }
@@ -566,11 +566,16 @@ if is_pve_host; then
             ok "VM stopped."
         fi
 
-        qm set "$vmid" --memory "$new_mem" >/dev/null || fail "Could not set memory."
+        # Proxmox refuses memory below the balloon floor, so both change in one call
+        local set_args=(--memory "$new_mem")
+        if ((has_gpu)) && [[ "${cur_balloon:-0}" != "0" ]]; then set_args+=(--balloon 0)
+        elif (( ${cur_balloon:-0} > new_mem )); then set_args+=(--balloon "$new_mem"); fi
+        if ! qm set "$vmid" "${set_args[@]}" >/dev/null; then
+            (( ! was_running )) || qm start "$vmid" || warn "VM ${vmid} did not start again; start it in Proxmox."
+            fail "Could not set memory; it stays at ${cur_mem} MB."
+        fi
         ok "Memory set to ${new_gb} GB."
-
         if ((has_gpu)) && [[ "${cur_balloon:-0}" != "0" ]]; then
-            qm set "$vmid" --balloon 0 >/dev/null || true
             ok "Ballooning disabled (required for PCI passthrough)."
         fi
 
@@ -638,12 +643,24 @@ install_resume_hook() {
 INNEREOF
 
     # Persist env overrides the standalones consume so they survive the reboot.
-    [[ -n "${KASM_VERSION:-}" ]]          && echo "export KASM_VERSION=\"${KASM_VERSION}\"" >> "$RESUME_SCRIPT"
-    [[ -n "${KASM_PORT:-}" ]]             && echo "export KASM_PORT=\"${KASM_PORT}\"" >> "$RESUME_SCRIPT"
-    [[ -n "${NVIDIA_DRIVER_VERSION:-}" ]] && echo "export NVIDIA_DRIVER_VERSION=\"${NVIDIA_DRIVER_VERSION}\"" >> "$RESUME_SCRIPT"
+    local v
+    for v in KASM_VERSION KASM_PORT NVIDIA_DRIVER_VERSION VIRTIOFS_TAG MOUNT_POINT; do
+        [[ -z "${!v:-}" ]] || printf 'export %s=%q\n' "$v" "${!v}" >> "$RESUME_SCRIPT"
+    done
 
-    cat >> "$RESUME_SCRIPT" <<INNEREOF
-bash -c "\$(wget -qLO- '${GITHUB_BASE}/setup-vm.sh?\$(date +%s)')"
+    # The network can take a while after a restart: about 5 minutes of tries, then a line in the log
+    printf 'url=%q\nlog=%q\n' "${GITHUB_BASE}/setup-vm.sh" "$LOG_FILE" >> "$RESUME_SCRIPT"
+    cat >> "$RESUME_SCRIPT" <<'INNEREOF'
+src=""
+for _ in {1..30}; do
+    src=$(wget -qLO- -T 20 -t 1 "$url?$(date +%s)") && [ -n "$src" ] && break   # or one try could take an hour
+    src=""; sleep 10
+done
+if [ -z "$src" ]; then
+    echo "[FAIL] Setup did not resume: no download. It retries at the next restart." | tee -a "$log" >&2
+    exit 1
+fi
+bash <(printf '%s' "$src")
 INNEREOF
     chmod +x "$RESUME_SCRIPT"
 
@@ -693,7 +710,7 @@ step_webmin() {
 
 step_docker() {
     # Always run: setup-docker.sh skips the install when Docker is present and turns on its restart watchdog
-    run_remote setup-docker.sh
+    run_remote setup-docker.sh || return $?
     # setup-docker.sh doesn't manage user groups; do it here so the invoking
     # user can run docker without sudo.
     local real_user="${SUDO_USER:-root}"
@@ -712,7 +729,7 @@ dispatch_step() {
         disk)       run_remote vm-disk.sh expand ;;
         nvidia)     run_remote pve-gpu.sh driver -y ;;
         virtiofs)   run_remote vm-share.sh mount ;;
-        *)          run_remote "setup-${1}.sh" ;;   # convention: <app> -> setup-<app>.sh
+        *)          run_remote "setup-${1}.sh" install ;;   # convention: <app> -> setup-<app>.sh
     esac
 }
 

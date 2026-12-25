@@ -14,7 +14,7 @@
 # Config (env): VMID, VM_NAME, VM_CORES, VM_MEMORY, VM_BALLOON, VM_DISK,
 #   VM_BRIDGE, VM_STORAGE, ISO_STORAGE, GPU_PCI, VM_ISO.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -87,7 +87,7 @@ asknum() { # asknum "prompt" min max default
             read -rp "$p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number."; continue; }
+        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number." >&2; continue; }
         (( in>=min && in<=max )) && { echo "$in"; return; }
     done
 }
@@ -111,7 +111,7 @@ need_host
 # --- Config (all overridable by env) -----------------------------------------
 VMID="${VMID:-200}"
 VM_NAME="${VM_NAME:-ubuntu}"
-VM_CORES="${VM_CORES:-16}"
+VM_CORES="${VM_CORES:-16}"             # no more than the host has
 VM_MEMORY="${VM_MEMORY:-32768}"        # max
 VM_BALLOON="${VM_BALLOON:-16384}"      # guaranteed floor
 VM_DISK="${VM_DISK:-256}"              # GiB
@@ -228,7 +228,7 @@ check_blacklist() {
             warn "  blacklist ${m}"
             missing=1
         fi
-        if lsmod | awk '{print $1}' | grep -qx "$m"; then
+        if lsmod | awk '{print $1}' | grep -x "$m" >/dev/null; then
             warn "Host driver '${m}' is LOADED (lsmod). It must not bind the GPU."
             missing=1
         fi
@@ -293,11 +293,10 @@ do_create() {
     # --- Prompts (env pre-seeds the defaults) --------------------------------
     VMID="$(asknum 'VMID' 100 999999 "$VMID")"
     VM_NAME="$(askstr 'Hostname' "$VM_NAME")"
-    # Show host core count so the user doesn't accidentally over-allocate. CPU
-    # over-commit is allowed (vCPUs are time-shared) so this is informational,
-    # not a hard limit.
-    local host_cores; host_cores="$(nproc 2>/dev/null || echo '?')"
-    VM_CORES="$(asknum "CPU cores (host has ${host_cores})" 1 512 "$VM_CORES")"
+    # Proxmox does not start a VM with more cores than the host has threads.
+    local host_cores; host_cores="$(nproc 2>/dev/null || echo 512)"
+    (( VM_CORES <= host_cores )) || VM_CORES="$host_cores"
+    VM_CORES="$(asknum 'CPU cores' 1 "$host_cores" "$VM_CORES")"
     VM_MEMORY="$(asknum 'Memory max (MiB)' 512 4194304 "$VM_MEMORY")"
     VM_BALLOON="$(asknum 'Memory min / balloon (MiB)' 0 "$VM_MEMORY" "$VM_BALLOON")"
     VM_DISK="$(asknum 'Disk size (GiB)' 8 65536 "$VM_DISK")"
@@ -310,12 +309,14 @@ do_create() {
     # --- GPU vendor + prereqs ------------------------------------------------
     local gpu_vendor="" hostpci0="" hostpci1=""
     if [[ -n "$GPU_PCI" ]]; then
-        if lspci -nns "$GPU_PCI" 2>/dev/null | grep -qi 'nvidia'; then
+        if lspci -nns "$GPU_PCI" 2>/dev/null | grep -i 'nvidia' >/dev/null; then
             gpu_vendor="nvidia"
         fi
         run_prereqs "$GPU_PCI" "$gpu_vendor"
         hostpci0="${GPU_PCI}.0,pcie=1"
-        hostpci1="${GPU_PCI}.1,pcie=1"
+        # Some cards have no audio function; a VM set to use a missing one does not start
+        [[ ! -e "/sys/bus/pci/devices/0000:${GPU_PCI}.1" ]] || hostpci1="${GPU_PCI}.1,pcie=1"
+        VM_BALLOON=0                             # ballooning does not work with passthrough
     else
         # Still guard against clobbering an existing VM even without a GPU.
         check_vmid_free
@@ -332,12 +333,12 @@ do_create() {
     echo "  Machine        q35"
     if [[ -n "$GPU_PCI" ]]; then
         echo "  GPU            hostpci0=${hostpci0}"
-        echo "                 hostpci1=${hostpci1}"
+        [[ -z "$hostpci1" ]] || echo "                 hostpci1=${hostpci1}"
     else
         echo "  GPU            none (no passthrough)"
     fi
     echo "  ISO            ${ISO_STORAGE}:iso/${VM_ISO}"
-    banner "Autostart      onboot=1"
+    echo "  Autostart      onboot=1"
     echo ""
 
     local proceed; proceed="$(asknum 'Proceed?' 0 1 1)"
@@ -369,15 +370,15 @@ do_create() {
         || fail "qm create failed."
     ok "VM ${VMID} created."
 
-    # Attach BOTH GPU functions (.0 video + .1 audio). Mandatory — passing only
+    # Attach BOTH GPU functions (.0 video + .1 audio) when the card has both: passing only
     # .0 leaves the audio function on the host and breaks guest driver init.
     if [[ -n "$GPU_PCI" ]]; then
         info "Attaching GPU functions to VM ${VMID}..."
         qm set "$VMID" \
             --hostpci0 "$hostpci0" \
-            --hostpci1 "$hostpci1" \
+            ${hostpci1:+--hostpci1 "$hostpci1"} \
             || fail "Failed to attach GPU functions."
-        ok "GPU functions attached (hostpci0 + hostpci1)."
+        ok "GPU functions attached (hostpci0${hostpci1:+ + hostpci1})."
     fi
 
     info "Starting VM ${VMID}..."
@@ -438,7 +439,20 @@ do_remove() {
 
     if [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]]; then
         info "Stopping VM ${VMID}..."
-        qm stop "$VMID" || fail "Failed to stop VM ${VMID}."
+        if grep -q '^hostpci' <<<"$(qm config "$VMID")"; then
+            # A forced stop can leave a passed-through GPU unusable until the host restarts
+            qm shutdown "$VMID" --timeout 180 || true
+            if [[ "$(qm status "$VMID" | awk '{print $2}')" != "stopped" ]]; then
+                # A new VM without the guest agent never answers, so without this it could not be removed
+                warn "It did not shut down. A forced stop may need a host restart after."
+                ans="n"
+                if [[ -r /dev/tty ]]; then read -rp "  Force stop? [y/N]: " ans </dev/tty || ans="n"; fi
+                [[ "$ans" =~ ^[Yy]$ ]] || fail "VM ${VMID} did not shut down; nothing removed."
+                qm stop "$VMID" || fail "Failed to stop VM ${VMID}."
+            fi
+        else
+            qm stop "$VMID" || fail "Failed to stop VM ${VMID}."
+        fi
     fi
     qm destroy "$VMID" --purge && ok "VM ${VMID} destroyed." || fail "Failed to destroy VM ${VMID}."
     echo ""
