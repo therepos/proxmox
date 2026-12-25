@@ -522,7 +522,7 @@ load_env "$CONF_DIR/github.env"
 load_env "$CONF_DIR/portainer.env"
 GH_REPO="${GH_REPO:-$GH_REPO_DEFAULT}"
 
-exists_container(){ docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; }
+exists_container(){ docker ps -a --format '{{.Names}}' | grep -x "$NAME" >/dev/null; }
 
 # --- Engine: Portainer and GitHub API calls -----------------------------------
 engine(){ # engine <action> [args]  — secrets are passed via environment, never argv
