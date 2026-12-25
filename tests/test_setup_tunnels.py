@@ -104,6 +104,11 @@ class Shared:
             with self.subTest(sig):
                 self.assertUntouched(self.go("action_reinstall", stubs={"pct": pct}, SIG=sig, FAIL="*install -y*"))
 
+    def test_a_session_cut_off_while_pct_creates_leaves_nothing_behind(self):
+        # pct finishes the container on its own; the script must live on to know about it
+        pct = 'case "$1" in create) kill -HUP $PPID ;; esac\n' + PCT
+        self.assertUntouched(self.go("action_reinstall", stubs={"pct": pct}, FAIL="start*"))
+
     def test_deleting_the_old_one_survives_a_cut_off_session(self):
         pct = f'case "$*" in "stop {OLD}") kill -HUP $PPID ;; esac\n' + PCT
         r = self.go("action_reinstall", stubs={"pct": pct})

@@ -574,6 +574,8 @@ action_install() {
     lxc_password=$(openssl rand -base64 16)
 
     status_message "info" "Creating LXC..."
+    # A connection that drops here would leave a container nobody cleans up: finish creating it first
+    trap '' HUP
     pct create "$ctid" "${TEMPLATE_STORAGE}:vztmpl/${template}" \
         --timezone host \
         --hostname "$HOSTNAME" \
@@ -584,6 +586,7 @@ action_install() {
         --password "$lxc_password" >/dev/null
     # Reinstall: from here a failure deletes this new container (drop_new)
     if [[ -n "$EXISTING_CTID" ]]; then NEW_CTID="$ctid"; fi
+    trap - HUP
 
     (umask 077; printf '%s\n' "$lxc_password" > "/root/.tailscale-lxc-${ctid}.pw")
 
