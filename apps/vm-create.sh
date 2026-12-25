@@ -228,7 +228,7 @@ check_blacklist() {
             warn "  blacklist ${m}"
             missing=1
         fi
-        if lsmod | awk '{print $1}' | grep -qx "$m"; then
+        if lsmod | awk '{print $1}' | grep -x "$m" >/dev/null; then
             warn "Host driver '${m}' is LOADED (lsmod). It must not bind the GPU."
             missing=1
         fi
@@ -309,7 +309,7 @@ do_create() {
     # --- GPU vendor + prereqs ------------------------------------------------
     local gpu_vendor="" hostpci0="" hostpci1=""
     if [[ -n "$GPU_PCI" ]]; then
-        if lspci -nns "$GPU_PCI" 2>/dev/null | grep -qi 'nvidia'; then
+        if lspci -nns "$GPU_PCI" 2>/dev/null | grep -i 'nvidia' >/dev/null; then
             gpu_vendor="nvidia"
         fi
         run_prereqs "$GPU_PCI" "$gpu_vendor"

@@ -485,11 +485,11 @@ host_detect_disk() {
     order="$(grep -oE '^boot:.*order=[^,[:space:]]*' <<<"$cfg" | sed 's/.*order=//')"
     IFS=';' read -ra _bo <<<"$order"
     for d in "${_bo[@]}"; do
-        grep -E "^${d}:.*size=" <<<"$cfg" | grep -qv 'media=cdrom' && { echo "$d"; return; }
+        grep -E "^${d}:.*size=" <<<"$cfg" | grep -v 'media=cdrom' >/dev/null && { echo "$d"; return; }
     done
     # Fallback: first disk-like entry that carries a size=.
     for d in $(grep -oE '^(scsi|virtio|sata|ide)[0-9]+:' <<<"$cfg" | tr -d ':'); do
-        grep -E "^${d}:.*size=" <<<"$cfg" | grep -qv 'media=cdrom' && { echo "$d"; return; }
+        grep -E "^${d}:.*size=" <<<"$cfg" | grep -v 'media=cdrom' >/dev/null && { echo "$d"; return; }
     done
     return 0
 }

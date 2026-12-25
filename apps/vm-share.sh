@@ -620,7 +620,7 @@ virtiofs_device_present() {
     local d
     for d in /sys/bus/virtio/devices/virtio*; do
         [[ -e "$d/driver" ]] || continue
-        if readlink "$d/driver" 2>/dev/null | grep -q "virtiofs"; then
+        if readlink "$d/driver" 2>/dev/null | grep "virtiofs" >/dev/null; then
             return 0
         fi
     done
