@@ -167,6 +167,30 @@ class SyncAll(ContactsCase):
         self.assertEqual((rounds, len(self.names("secondary")), len(self.log)), (2, 100, 100))
         self.assertTrue(out.startswith("Done"), out)
 
+    def rounds(self):
+        """The replies to ok, until no question is left."""
+        outs = [self.run_cmd("contacts-sync-all", *SYNC)]
+        while "OK to go" in outs[-1] and len(outs) < 9:
+            outs.append(self.reply("ok"))
+        return outs[1:]
+
+    def test_going_on_does_exactly_the_approved_rest(self):
+        for i in range(100):
+            self.person("primary", f"Person{i}", [f"900000{i:02}"])
+        self.person("primary", "Person5 home", ["90000005"])  # these match only once the first ones are saved
+        self.person("primary", "Person6", ["98888888"])
+        outs = self.rounds()
+        self.assertEqual((len(outs), len(self.log)), (2, 100), outs)
+        self.assertNotIn("changed since", "".join(outs))
+        self.assertIn("Not copied: 2", outs[-1])
+
+    def test_going_on_does_not_repeat_the_ones_google_refused(self):
+        for i in range(150):
+            self.person("primary", f"Person{i}", [f"90000{i:03}"])
+        self.break_on = {n: self.m.Fail("HTTP 400: bad") for n in range(1, 71)}
+        outs = self.rounds()
+        self.assertEqual((len(outs), len(self.names("secondary"))), (3, 80), outs)
+
 
 class OneOk(ContactsCase):
     def test_a_stale_code_writes_nothing(self):

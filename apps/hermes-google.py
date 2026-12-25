@@ -1326,7 +1326,7 @@ def _code(state):
 
 FLAGS = (("--pair", "pair"), ("--account", "account"), ("--from", "source"), ("--to", "target"), ("--check-in", "check_in"),
          ("--query", "query"), ("--pick", "pick"), ("--into", "into"), ("--as-new", "as_new"), ("--tag", "tag"),
-         ("--no-tag", "no_tag"), ("--exact", "exact"))
+         ("--no-tag", "no_tag"), ("--exact", "exact"), ("--later", "later"))
 EXCLUSIVE = ({"--into", "--as-new"}, {"--tag", "--no-tag"})
 
 
@@ -1959,12 +1959,13 @@ def cmd_contacts_sync_all(a):
     index, by_name = _index(tgt_all)
     groups = _month_groups(a.target)
     plan, skipped = [], []
-    used, new = set(), set()  # targets already changed, and emails/phones already created, by this plan
+    used, new = set(), set()  # targets already changed, and emails/phones/names already created, by this plan
+    later = set((a.later or "").split(","))  # left out of the plan that was approved, so not added while it goes on
     for src in src_all:
         if not _name(src) and not _ids(src):
             continue
         tgt, how = _match(src, index, by_name)
-        if how.startswith("ambiguous"):
+        if src["resourceName"] in later or how.startswith("ambiguous"):
             skipped.append(src)
             continue
         body, fields, changes = _plan(src, tgt)
@@ -1972,7 +1973,8 @@ def cmd_contacts_sync_all(a):
         if how == "name only" and (fields or lab):  # same name, no shared email/phone: maybe someone else
             skipped.append(src)
             continue
-        if (fields or lab) and (tgt["resourceName"] in used if tgt else _ids(src) & new):
+        keys = _ids(src) | ({"n:" + _name(src).lower()} if _name(src) else set())
+        if (fields or lab) and (tgt["resourceName"] in used if tgt else keys & new):
             skipped.append(src)  # a second contact for one person: a later run merges it into what this one saves
             continue
         if fields or lab:
@@ -1980,7 +1982,7 @@ def cmd_contacts_sync_all(a):
             if tgt:
                 used.add(tgt["resourceName"])
             else:
-                new |= _ids(src)
+                new |= keys
     for src, tgt, how, _, _, changes in plan:
         print(f"{_brief(src)}")
         print(f"  {a.target}: " + (f"merge into {_brief(tgt)}" if tgt else f'create "{_name(src)}"'))
@@ -2030,11 +2032,13 @@ def cmd_contacts_sync_all(a):
         todo.pop(0)
         time.sleep(1)  # People API: keep writes under the per-minute limit
     done = len(plan) - len(todo) - len(failed)
+    later = [x["resourceName"] for x in skipped + [f[0] for f in failed]]
     if todo:
         _ask(f"Synced {done} of {len(plan)} contacts into {a.target} so far. OK to go on with the other {len(todo)}?",
-             {"ok": _again(a, "--yes", code_of(failed + todo))})
+             {"ok": _again(a, *(["--later", ",".join(later)] if later else []), "--yes", code_of(todo))})
     else:
-        _done(f"Done: synced {done} contacts into {a.target}." + (f" Not finished: {len(failed)}." if failed else ""))
+        _done(f"Done: synced {done} contacts into {a.target}." + (f" Not finished: {len(failed)}." if failed else "")
+              + (f" Not copied: {len(skipped)}; sync all again to see them." if skipped else ""))
     return 1 if failed else None
 
 
@@ -3352,7 +3356,9 @@ def main(argv):
         else:
             s.add_argument("--from", dest="source", required=True)
             s.add_argument("--to", dest="target", required=True)
-        if n != "contacts-sync-all":
+        if n == "contacts-sync-all":
+            s.add_argument("--later", help=argparse.SUPPRESS)
+        else:
             s.add_argument("--query", required=True, action="append",
                            help="a name, phone or email; several people: repeat it, or \"A, B and C\"")
             s.add_argument("--pick", type=int)
