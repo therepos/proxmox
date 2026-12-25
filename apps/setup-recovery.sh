@@ -611,8 +611,15 @@ def excl_args(path):
 import re, shlex
 PVE = E.get("IS_PVE") == "1"
 DBIMG = re.compile(r"postgres|postgis|pgvector|timescale|mariadb|mysql|mongo|redis|valkey|couchdb|influx|clickhouse|elastic|meili", re.I)
-LIST = ("command -v docker >/dev/null 2>&1 || exit 0; docker ps -q | xargs -r docker inspect "
-        "--format '{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Source}};{{end}}'")
+# Fails when Docker runs but does not answer; a container that ended meanwhile is left out
+LIST = ("command -v docker >/dev/null 2>&1 || exit 0; "
+        "ids=$(docker ps -q) || { grep -qsx dockerd /proc/[0-9]*/comm && exit 1; exit 0; }; [ -n \"$ids\" ] || exit 0; "
+        "out=$(docker inspect --format '{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Source}};{{end}}' $ids); "
+        "[ -n \"$out\" ] && printf '%s\\n' \"$out\"")
+
+def is_windows(vm):                         # no sh in there, and none of these apps
+    try: return bool(re.search(r"(?m)^ostype: *w", open(f"{E.get('PVE_ROOT', '')}/etc/pve/qemu-server/{vm}.conf").read()))
+    except OSError: return False
 
 def guests():
     """Running VMs and containers of this Proxmox host: [("qm"|"pct", id)]."""
@@ -622,14 +629,16 @@ def guests():
         r = subprocess.run([kind, "list"], capture_output=True, text=True)
         for l in r.stdout.splitlines()[1:]:
             f = l.split()
-            if len(f) > col and f[0].isdigit() and f[col] == "running": out.append((kind, f[0]))
+            if len(f) > col and f[0].isdigit() and f[col] == "running" and not (kind == "qm" and is_windows(f[0])):
+                out.append((kind, f[0]))
     return out
 
 def gexec(where, script, timeout=60):
     """Run a shell line here (where is None) or in a guest; its output, or None when it failed."""
     try:
         if where is None:
-            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=timeout,
+                               start_new_session=True)          # Ctrl+C must not reach a docker start
             return r.stdout if r.returncode == 0 else None
         kind, gid = where
         if kind == "pct":
@@ -643,13 +652,16 @@ def gexec(where, script, timeout=60):
         return None
 
 _ctrs = None
+_blind = []                                 # this machine or guests whose container list could not be read
 def all_containers():
     """[(where, name, image, [bind sources])] for every running container that can be reached."""
     global _ctrs
     if _ctrs is None:
         _ctrs = []
         for where in [None] + guests():
-            for l in (gexec(where, LIST) or "").splitlines():
+            got = gexec(where, LIST)
+            if got is None: _blind.append(f"{'VM' if where[0] == 'qm' else 'CT'} {where[1]}" if where else "Docker here")
+            for l in (got or "").splitlines():
                 f = l.split("|")
                 if len(f) == 3: _ctrs.append((where, f[0].lstrip("/"), f[1], [x for x in f[2].split(";") if x]))
     return _ctrs
@@ -667,17 +679,44 @@ def containers_using(path):
     return out
 
 def docker(c, *args):
-    gexec(c[0], "docker " + " ".join(shlex.quote(x) for x in (*args, c[1])), timeout=180)
+    return gexec(c[0], "docker " + " ".join(shlex.quote(x) for x in (*args, c[1])), timeout=180) is not None
 
-def quiesce(path):
-    """Freeze the apps using path: stopped when one is a database (a clean copy), else paused."""
+def freeze(cs, mode, frozen):
+    """Stop or pause each container; returns those that did not. Each is in frozen first, so resume knows it."""
+    bad = []
+    for c in cs:
+        frozen.append([c, mode, False])
+        frozen[-1][2] = docker(c, *(("stop", "-t", "60") if mode == "stop" else ("pause",)))
+        if not frozen[-1][2]: bad.append(c[1])
+    return bad
+
+def quiesce(path, frozen):
+    """Freeze the apps using path: stopped when one is a database (a clean copy), else paused. Returns databases still running."""
     cs = sorted(containers_using(path), key=lambda c: bool(DBIMG.search(c[2])))     # databases last
     mode = "stop" if any(DBIMG.search(c[2]) for c in cs) else "pause"
-    for c in cs: docker(c, *(("stop", "-t", "60") if mode == "stop" else ("pause",)))
-    return cs, mode
+    bad = freeze(cs, mode, frozen)
+    return [c[1] for c in cs if c[1] in bad and DBIMG.search(c[2])]
 
-def resume(cs, mode):
-    for c in reversed(cs): docker(c, "start" if mode == "stop" else "unpause")
+def resume(frozen):
+    """Run again what freeze stopped or paused; returns those that do not. A stop signal waits until all are done."""
+    got = []; bad = []
+    old = {s: signal.signal(s, lambda sig, f: got.append(sig)) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        for c, mode, done in reversed(frozen):
+            # a stop that was cut short can still be under way, and start would then do nothing: restart waits for it
+            cmd = ("unpause",) if mode == "pause" else ("start",) if done else ("restart", "-t", "60")
+            for again in (True, False):
+                if docker(c, *cmd): break
+                now = (gexec(c[0], "docker inspect -f '{{.State.Running}} {{.State.Paused}}' " + shlex.quote(c[1])) or "").strip()
+                if now == "true false" or (mode == "pause" and not done and now != "true true"): break   # runs, or never paused
+                if again: time.sleep(1)
+                else: bad.append(c[1])
+    finally:
+        for s, h in old.items(): signal.signal(s, h)
+    if got:
+        for x in bad: warn(f"{x} did not start again")
+        raise SystemExit(128 + got[0])
+    return bad
 
 # ---- Proxmox settings ----
 PVE_FILES = ["/etc/pve/storage.cfg", "/etc/pve/datacenter.cfg", "/etc/pve/jobs.cfg", "/etc/pve/user.cfg",
@@ -854,6 +893,7 @@ def backup_dest(dest):
     restic(dest, "unlock", check=False)
     added = total = n = 0; errors = []; empty = []
     det = DETAIL[dest] = []
+    def bad(name, why): errors.append((name, why)); det.append(["!", name, why])
     its = items(dest)
     apps = [p for n, p in its if p.startswith(APPS.rstrip("/") + "/")]
     if not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
@@ -861,18 +901,20 @@ def backup_dest(dest):
     for name, path in its:
         if not os.path.isdir(path) or not has_files(path):
             empty.append(name); det.append(["-", name, "empty, skipped"]); continue   # never the latest backup
-        frozen, mode = quiesce(path)
+        frozen = []
         try:
+            for x in quiesce(path, frozen): bad(name, f"{x} did not stop; copied while running")
             tag = f"app:{name}" if path.startswith(APPS.rstrip("/") + "/") else "folder"
             s, rc = restic(dest, "backup", path, "--json", "--host", E["SNAP_HOST"], "--tag", tag, *excl_args(path),
                            stream=f"{LABEL[dest]}: {name}")
         except Fail as e:
-            errors.append((name, str(e))); det.append(["!", name, str(e)]); continue
+            bad(name, str(e)); continue
         finally:
-            resume(frozen, mode)
+            for x in resume(frozen): bad(name, f"{x} did not start again")
         if rc == 3: errors.append((name, "some files unreadable (rest saved)"))
         det.append(["!" if rc == 3 else "+", name, f"{s.get('data_added', 0) / 1e6:.1f} MB" + (", some files unreadable" if rc == 3 else "")])
         added += s.get("data_added", 0); total += s.get("total_bytes_processed", 0); n += 1
+    for x in _blind: det.append(["!", x, "not checked: its apps may be copied while running"])
     keep = ["--host", E["SNAP_HOST"], *keep_args(retain(dest))]
     prune = E.get("PRUNE") == "1" or time.time() - state().get(f"pruned_{dest}", 0) > 6.5 * 86400   # weekly
     if prune: keep.append("--prune")
@@ -958,6 +1000,8 @@ def a_run(only=""):
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
             save_state(**{f"{d}_result": "failed"})
             failed.append((d, msg)); log("Failed", 0.0, f"{LABEL[d]}: {msg}", warn, DETAIL.get(d, ()))
+    for x in _blind:
+        msg = f"{x} not checked: its apps may be copied while running"; lines.append(msg); warn(msg)
     if nightly and "usb" in dests() and usb_sched != "off": usb_reminder(host)
     if plugged: subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
     if failed:
@@ -1134,9 +1178,13 @@ def a_restore(target, dest="", sid=""):
     out = (E.get("RESTORE_TO") or path).rstrip("/")   # an app installed in another folder than it was backed up from
     os.makedirs(os.path.dirname(out), exist_ok=True)
     tmp = os.path.join(os.path.dirname(out), f".restore-{name}")
-    stopped = containers_using(out)
-    for c in stopped: docker(c, "stop", "-t", "60")
+    cs = containers_using(out); frozen = []
+    if _blind and out.startswith(APPS.rstrip("/") + "/"):
+        warn(f"{', '.join(_blind)} not checked: its apps may be using {name}")
+        if not ask_tty("Restore anyway? [y/N]: "): raise Fail(f"Not restored: {name}")
     try:
+        for c in cs:
+            if freeze([c], "stop", frozen): raise Fail(f"{c[1]} did not stop; {name} not restored")
         shutil.rmtree(tmp, ignore_errors=True)
         unpack(d, snap["id"], tmp, name)
         src = tmp + path
@@ -1151,8 +1199,9 @@ def a_restore(target, dest="", sid=""):
         r = subprocess.run(rs + [src + "/", out + "/"], capture_output=True, text=True)
         if r.returncode != 0: raise Fail(short(r.stderr) or "copy failed")
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-        for c in reversed(stopped): docker(c, "start")
+        try:
+            for x in resume(frozen): warn(f"{x} did not start again; start it in Portainer")
+        finally: shutil.rmtree(tmp, ignore_errors=True)
     ok(f"Restored {name} from {LABEL[d]} ({when})")
     kept = [x for x in EXCL if x.startswith(path + "/")]
     if kept: info("Kept as they were (not in backups): " + ", ".join(os.path.relpath(x, path) for x in kept))
