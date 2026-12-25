@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -441,6 +441,12 @@ yes_no() { # yes_no "question" -> true on Enter/y; false on n or no tty
     read -rp "  $1 [Y/n]: " a </dev/tty || return 1
     [[ ! "$a" =~ ^[Nn] ]]
 }
+no_yes() { # no_yes "question" -> true on y only; for what cannot be undone or can cut off access
+    local a=""
+    has_tty || return 1
+    read -rp "  $1 [y/N]: " a </dev/tty || return 1
+    [[ "$a" =~ ^[Yy] ]]
+}
 
 ip2int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (a << 24) + (b << 16) + (c << 8) + d )); }
 int2ip() { echo "$(( ($1 >> 24) & 255 )).$(( ($1 >> 16) & 255 )).$(( ($1 >> 8) & 255 )).$(( $1 & 255 ))"; }
@@ -492,7 +498,8 @@ detect_host() {
     GW=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}' || true)
     [[ -n "$GW" ]] || fail "No default gateway on this host."
     DNS=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null || true)
-    valid_ip "${DNS:-x}" && [[ "$DNS" != 127.* ]] || DNS="$GW"
+    # Only this host reaches its own resolvers: 127.* and Tailscale's 100.100.100.100
+    valid_ip "${DNS:-x}" && [[ "$DNS" != 127.* && "$DNS" != 100.100.100.100 ]] || DNS="$GW"
     local m; m=$(( (0xFFFFFFFF << (32 - PREFIX)) & 0xFFFFFFFF ))
     NET_CIDR="$(int2ip $(( $(ip2int "$HOST_IP") & m )))/${PREFIX}"
 }
@@ -568,14 +575,25 @@ hermes_env() { [[ -n "$CTID" ]] && pct exec "$CTID" -- sed -n "s/^$1=//p" "${HER
 sb_addr() {
     local ip; ip="$(vm_ip "$1")"
     [[ -n "$ip" ]] || ip="$(hermes_env TERMINAL_SSH_HOST || true)"
-    echo "$ip"
+    if valid_ip "$ip"; then echo "$ip"; fi
 }
 
 # Fills settings from an existing sandbox; a hand-built one has no cloud-init, so fall back to Hermes' settings.
+# Hermes can write those itself and this host's root logs in with them, so only a plain user on another LAN machine.
 load_existing() {
+    local ns
     VMID="$1"
     SB_IP="$(sb_addr "$VMID")"; VM_USER="$(vm_user "$VMID")"
-    [[ -n "$VM_USER" ]] || VM_USER="$(hermes_env TERMINAL_SSH_USER || true)"
+    if [[ -n "$SB_IP" && -z "$(vm_ip "$VMID")" ]]; then
+        in_subnet "$SB_IP" && [[ "$SB_IP" != "$HOST_IP" && "$SB_IP" != "$GW" && "$SB_IP" != "$HERMES_IP" ]] || SB_IP=""
+    fi
+    if [[ -z "$VM_USER" ]]; then
+        VM_USER="$(hermes_env TERMINAL_SSH_USER || true)"
+        [[ "$VM_USER" =~ ^[a-z][a-z0-9_-]{0,30}$ && "$VM_USER" != root ]] || VM_USER=""
+    fi
+    # The firewall must let through the DNS server the VM asks, not the one this host uses today.
+    ns="$(vm_conf "$VMID" | awk '$1 == "nameserver:" {print $2; exit}')"
+    if valid_ip "$ns" && [[ "$ns" != 100.100.100.100 ]]; then DNS="$ns"; fi
     [[ -n "$SB_IP" && -n "$VM_USER" ]]
 }
 
@@ -694,16 +712,17 @@ authorize_hermes_key() {
 # Switching on a firewall that exists but is off would also activate the user's dormant rules.
 firewall_precheck() {
     local cfw=/etc/pve/firewall/cluster.fw active pin
-    [[ -f "$cfw" ]] || return 0
-    grep -qx 'enable: 1' "$cfw" && return 0
-    pin=$(sed -n 's/^policy_in: *//p' "$cfw" || true)
-    active=$(grep -lx 'enable: 1' /etc/pve/firewall/*.fw /etc/pve/nodes/*/host.fw 2>/dev/null | tr '\n' ' ' || true)
+    if grep -qsx 'enable: 1' "$cfw"; then return 0; fi
+    pin=$(sed -n 's/^policy_in: *//p' "$cfw" 2>/dev/null || true)
+    active=$(grep -lx 'enable: 1' /etc/pve/firewall/*.fw /etc/pve/nodes/*/host.fw 2>/dev/null \
+        | grep -vF "/firewall/${VMID}.fw" | tr '\n' ' ' || true)
+    [[ -f "$cfw" || -n "$active" ]] || return 0
     warn "The Proxmox firewall is set up on this host but switched off."
     echo "       The sandbox needs it on. That also activates your existing settings:"
     echo "       incoming policy: ${pin:-ACCEPT (will be added)}"
     echo "       files with rules switched on: ${active:-none}"
     [[ "${pin^^}" == DROP ]] && warn "Incoming DROP can cut off web UI access over Tailscale or VPN."
-    yes_no "Switch the Proxmox firewall on?" || fail "Cancelled. Nothing changed."
+    no_yes "Switch the Proxmox firewall on?" || fail "Cancelled. Nothing changed."
 }
 
 # Inbound: SSH from the LAN (keys only) and the browser port from Hermes only.
@@ -713,7 +732,7 @@ write_firewall() {
     mkdir -p /etc/pve/firewall
     if [[ ! -f "$cfw" ]]; then
         printf '[OPTIONS]\nenable: 1\npolicy_in: ACCEPT\npolicy_out: ACCEPT\n' > "$cfw"
-        ok "Proxmox firewall on (allows everything; only the sandbox is restricted)"; changed=1
+        ok "Proxmox firewall on; only rules you already had and the sandbox's apply"; changed=1
     elif ! grep -qx 'enable: 1' "$cfw"; then
         # The datacenter default for incoming is DROP; keep the host open unless a policy is set.
         local tmp; tmp=$(mktemp)
@@ -770,7 +789,7 @@ OUT DROP -dest ::/0 # no IPv6: link-local would reach the LAN"
 
 sb_ssh() {
     ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${SB_IP}" "$@"
+        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -- "${VM_USER}@${SB_IP}" "$@"
 }
 
 start_and_wait() {
@@ -801,12 +820,17 @@ if ! command -v google-chrome >/dev/null; then
   wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
   $APT install -y -qq /tmp/chrome.deb >/dev/null
   rm -f /tmp/chrome.deb
+else
+  $APT install -y -qq google-chrome-stable >/dev/null || echo "Chrome was not updated" >&2
 fi
 
 changed=0
 put() { # put <file> <content>: write only when different
   if ! printf '%s\n' "$2" | cmp -s - "$1" 2>/dev/null; then printf '%s\n' "$2" > "$1"; changed=1; fi
 }
+# Ubuntu's own nightly updates take Chrome too, and a Chrome that still runs the replaced version restarts.
+put /etc/apt/apt.conf.d/52hermes-chrome 'Unattended-Upgrade::Allowed-Origins { "Google LLC:stable"; };
+DPkg::Post-Invoke { "if readlink /proc/$(systemctl show -p MainPID --value chrome-cdp)/exe | grep -q deleted; then systemctl restart chrome-cdp; fi || true"; };'
 put /etc/systemd/system/chrome-cdp.service "[Unit]
 Description=Headless Chrome for Hermes (CDP)
 After=network-online.target
@@ -956,6 +980,8 @@ snapshot_clean() {
 }
 
 snapshot_hermes() {
+    # Proxmox cannot snapshot a container with a host folder in it; setup-recovery backs Hermes up.
+    if pct config "$CTID" 2>/dev/null | grep -qE '^mp[0-9]+: /'; then return 0; fi
     pct listsnapshot "$CTID" 2>/dev/null | grep -qw pre-sandbox && return 0
     pct snapshot "$CTID" pre-sandbox --description "Hermes before the sandbox, made by hermes-sandbox" >/dev/null 2>&1 \
         && ok "Saved restore point 'pre-sandbox' for Hermes." \
@@ -1154,7 +1180,7 @@ action_reset() {
     need_sandbox
     qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean || fail "No restore point 'clean'. Choose Install to recreate it."
     warn "This erases everything Hermes did in the sandbox since it was set up"
-    yes_no "Reset the sandbox?" || { cancelled "Cancelled"; return 0; }
+    no_yes "Reset the sandbox?" || { cancelled "Cancelled"; return 0; }
     qm rollback "$VMID" clean >/dev/null || fail "Rollback failed. See $LOG_FILE"
     start_and_wait
     ok "Sandbox reset."
@@ -1162,18 +1188,26 @@ action_reset() {
 }
 
 hermes_local() {
-    terminal_to_hermes_settings || return 1
+    if terminal_in_sandbox; then terminal_to_hermes_settings || return 1; fi
     pct exec "$CTID" -- sed -i -E '/^[[:space:]]+cdp_url:/d' "${HERMES_DATA}/config.yaml" || return 1
     restart_hermes
 }
 
 action_disconnect() {
-    need_sandbox
+    detect_host
+    detect_hermes
+    VMID="$(find_vmid)"; SB_IP=""; VM_USER=""
+    if [[ -n "$VMID" ]]; then
+        load_existing "$VMID" || fail "Unknown IP or user of VM $VMID ($VM_NAME). Uninstall, then Install."
+    else  # the VM is gone, but Hermes may still point at it
+        SB_IP="$(pct exec "$CTID" -- sed -nE "s|^[[:space:]]+cdp_url: .*//([0-9.]+):${CDP_PORT}.*|\1|p" "${HERMES_DATA}/config.yaml" 2>/dev/null | head -1 || true)"
+        valid_ip "$SB_IP" || fail "No sandbox yet. Choose Install."
+    fi
     hermes_wired || terminal_in_sandbox || { info "Hermes is not using the sandbox. Nothing to do."; return 0; }
     warn "Hermes' browser goes back into its own container, without the LAN block."
-    yes_no "Disconnect Hermes from the sandbox?" || { cancelled "Cancelled"; return 0; }
-    hermes_local
-    ok "Hermes disconnected. The sandbox VM is kept; Install reconnects it."
+    no_yes "Disconnect Hermes from the sandbox?" || { cancelled "Cancelled"; return 0; }
+    hermes_local || fail "Could not switch Hermes back to its own container."
+    ok "Hermes disconnected${VMID:+; the VM is kept, Install reconnects it}"
 }
 
 action_uninstall() {
@@ -1184,11 +1218,26 @@ action_uninstall() {
     load_existing "$VMID" || true
     warn "This deletes VM $VMID ($VM_NAME), its firewall rules and restore point"
     echo "       Hermes goes back to browsing in its own container."
-    echo "       Hermes' memory, skills and settings are kept. Its 'pre-sandbox' restore point is removed."
+    echo "       Hermes' memory, skills and settings are kept."
+    if [[ -n "$CTID" ]] && pct listsnapshot "$CTID" 2>/dev/null | grep -qw pre-sandbox; then
+        echo "       Its 'pre-sandbox' restore point is removed."
+    fi
     local c=""
     has_tty && { read -rp "  Type 'yes' to confirm: " c </dev/tty || c=""; }
     [[ "$c" == "yes" ]] || { cancelled "Cancelled"; return 0; }
-    if [[ -n "$CTID" && -n "$SB_IP" ]] && { hermes_wired || terminal_in_sandbox; }; then
+    if [[ -z "$CTID" ]] && CTID="$(find_ctid)"; then
+        # Hermes is there but stopped. Its settings must let go of the sandbox first, or it opens no page again.
+        info "Hermes is stopped: starting it to change its settings..."
+        [[ "$(pct status "$CTID" | awk '{print $2}')" == "running" ]] || pct start "$CTID" >/dev/null \
+            || fail "Could not start Hermes (CT $CTID); the sandbox is kept."
+        pct exec "$CTID" -- true || fail "Could not reach Hermes (CT $CTID); the sandbox is kept."
+        load_existing "$VMID" || true
+        if hermes_wired || terminal_in_sandbox; then
+            pct exec "$CTID" -- docker start hermes >/dev/null 2>&1 || true
+            detect_hermes
+        fi
+    fi
+    if [[ -n "$CTID" ]] && { hermes_wired || terminal_in_sandbox; }; then
         hermes_local || fail "Could not switch Hermes back to its own container; the sandbox is kept."
         ok "Hermes disconnected."
     fi
