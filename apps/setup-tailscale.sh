@@ -498,6 +498,7 @@ remove_lxc() {
 # Reinstall builds the new container beside the old one. NEW_CTID is set only once pct created it, so when the build
 # fails or is stopped, only that new container is deleted and the old one keeps running.
 NEW_CTID=""
+NEW_ROUTE=""
 drop_new() {
     local id="$NEW_CTID"
     [[ -n "$id" ]] || return 0
@@ -511,8 +512,21 @@ drop_new() {
     info "LXC $EXISTING_CTID was kept as it was."
 }
 
+# True once Tailscale has approved the new device's route. --peers=false: the old router lists the same route
+route_approved() {
+    local _
+    for _ in 1 2 3 4 5; do
+        if pct exec "$NEW_CTID" -- tailscale status --json --peers=false </dev/null 2>/dev/null \
+            | grep -F "\"$NEW_ROUTE\"" >/dev/null; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
 action_reinstall() {
-    local confirm=""
+    local confirm="" answer="" addr
     check_removable "$EXISTING_CTID"
     warn "Reinstall builds a new LXC, then deletes LXC $EXISTING_CTID."
     warn "The new one needs a new sign-in and its route approved again."
@@ -523,21 +537,28 @@ action_reinstall() {
     fi
     trap drop_new EXIT
     action_install
-    info "The new device has a number in its name, such as $HOSTNAME-1."
-    # The old router carries the LAN until the new route is approved, maybe this very session
-    read -rp "Press Enter once the route is saved (Ctrl+C keeps LXC $EXISTING_CTID): " _ </dev/tty \
-        || fail "No answer."
+    addr=$(pct exec "$NEW_CTID" -- tailscale ip -4 </dev/null 2>/dev/null | head -1 || true)
+    info "Do this for the new device${addr:+, address $addr}, not the old one."
+    # The old router carries the LAN until the new route is approved, maybe this very session. So look, whatever was
+    # pressed: a stray Enter, or the route saved on the old device, would leave no way in.
+    while true; do
+        read -rp "Press Enter once the route is saved (Ctrl+C keeps LXC $EXISTING_CTID): " answer </dev/tty \
+            || fail "No answer."
+        if route_approved; then break; fi
+        if [[ "$answer" == DELETE ]]; then break; fi
+        warn "Not approved yet. DELETE instead of Enter goes on anyway."
+    done
     NEW_CTID=""
     trap - EXIT
     # This session may run through the old router: finish even when it is cut off
     trap '' HUP
     info "Deleting the old LXC $EXISTING_CTID..."
     # Signed out, so its route does not stay behind on a device that is gone
-    timeout 30 pct exec "$EXISTING_CTID" -- tailscale logout >/dev/null 2>&1 || true
+    timeout 30 pct exec "$EXISTING_CTID" -- tailscale logout </dev/null >/dev/null 2>&1 || true
     remove_lxc "$EXISTING_CTID"
     trap - HUP
     ok "Old LXC $EXISTING_CTID deleted."
-    info "Remove its device at login.tailscale.com/admin/machines"
+    info "Remove the offline device at login.tailscale.com/admin/machines"
 }
 
 action_install() {
@@ -585,7 +606,7 @@ action_install() {
         --unprivileged 1 --features nesting=1 --onboot 1 \
         --password "$lxc_password" >/dev/null
     # Reinstall: from here a failure deletes this new container (drop_new)
-    if [[ -n "$EXISTING_CTID" ]]; then NEW_CTID="$ctid"; fi
+    if [[ -n "$EXISTING_CTID" ]]; then NEW_CTID="$ctid"; NEW_ROUTE="$lan_subnet"; fi
     trap - HUP
 
     (umask 077; printf '%s\n' "$lxc_password" > "/root/.tailscale-lxc-${ctid}.pw")

@@ -24,6 +24,7 @@ case "$1" in
     exec)    [[ -f "$LXC/$2.conf" ]] || exit 255
              case "$*" in
                  *"debug prefs"*)     echo "$PREFS" ;;
+                 *"--peers=false"*)   echo "$MINE" ;;
                  *"status --json"*)   echo "$STATE" ;;
                  *"--version"*|*"tailscale version"*) cat "$LXC/version" ;;
                  *"--only-upgrade"*)  [[ -z "$NEWER" ]] || echo "$NEWER" > "$LXC/version" ;;
@@ -53,7 +54,7 @@ class Tunnel(TempCase):
     def go(self, code, answers=None, stubs=None, **env):
         self.write("answers", self.answers if answers is None else answers)
         base = {"LXC": str(self.tmp / "lxc"), "FAIL": "", "WHY": "", "OFFLINE": "", "NO_SUBNET": "", "NEWER": "",
-                "PREFS": "", "STATE": ""}
+                "PREFS": "", "STATE": "", "MINE": '"PrimaryRoutes": ["10.9.8.0/24"]'}
         color = ("CYAN", "RESET") if "tailscale" in self.script else ()
         return Script(self.script).run(
             f'exec 9<"{self.tmp}/answers"; EXISTING_CTID={OLD}; {code}', vars=VARS + color,
@@ -209,6 +210,14 @@ class Tailscale(Shared, Tunnel):
 
     def test_reinstall_waits_until_the_route_is_saved(self):
         self.assertUntouched(self.go("action_reinstall", answers="y\n"))
+
+    def test_reinstall_keeps_the_old_one_while_the_new_route_is_not_approved(self):
+        mine = '"AllowedIPs": ["100.64.0.6/32"]'
+        r = self.go("action_reinstall", answers="y\n\n\ny\n", MINE=mine)     # Enter, Enter, y, then cut off
+        self.assertUntouched(r)
+        self.assertEqual(r.err.count("Not approved yet"), 3, r)
+        r = self.go("action_reinstall", answers="y\n\nDELETE\n", MINE=mine)
+        self.assertEqual((r.rc, self.there()), (0, [NEW]), r)
 
     def test_main_menu_status_follows_the_sign_in(self):
         for state, good in (("Running", True), ("NeedsLogin", False), ("Stopped", False), ("", False)):
