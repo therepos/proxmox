@@ -8,7 +8,7 @@
 #   setup-docker watchdog          Check containers once (what the watchdog timer runs)
 #   setup-docker watchdog-off      Turn the restart watchdog off
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -18,15 +18,6 @@ MAIL_CONF="${MAIL_CONF:-/etc/homelab/mail.env}"
 WD_STATE_DIR="${WD_STATE_DIR:-/var/lib/setup-docker}"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
 WD_UNIT="setup-docker-watchdog"
-
-if [[ "$ACTION" == install ]]; then
-LOG_DIR="/var/log"
-LOG_FILE="$LOG_DIR/dockerhost-install-$(date +%F).log"
-mkdir -p "$LOG_DIR"; : >"$LOG_FILE"; chmod 0644 "$LOG_FILE"
-[[ -t 1 ]] && export FORCE_COLOR=1
-exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
-trap 'err "Error on line $LINENO"' ERR
-fi
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
@@ -100,6 +91,16 @@ need_vm Docker
 log() { ok "$@"; }
 err() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; }   # print-only (no exit)
 
+# Only root can write the log, so it starts after the root check
+if [[ "$ACTION" == install ]]; then
+LOG_DIR="/var/log"
+LOG_FILE="$LOG_DIR/dockerhost-install-$(date +%F).log"
+mkdir -p "$LOG_DIR"; : >"$LOG_FILE"; chmod 0644 "$LOG_FILE"
+[[ -t 1 ]] && export FORCE_COLOR=1
+exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
+trap 'err "Error on line $LINENO"' ERR
+fi
+
 # --- Prerequisites -----------------------------------------------------------
 require_root() { [[ $EUID -eq 0 ]] || fail "Run as root."; }
 
@@ -162,8 +163,10 @@ install_repo() {
 
   install -m 0755 -d /etc/apt/keyrings
   KEYRING="/etc/apt/keyrings/docker.gpg"
-  if [[ ! -f "$KEYRING" ]]; then
-    curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" | gpg --yes --dearmor -o "$KEYRING"
+  if [[ ! -s "$KEYRING" ]]; then   # an empty one is left by a failed download of an older version
+    curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" | gpg --yes --dearmor -o "$KEYRING.tmp" \
+      || { rm -f "$KEYRING.tmp"; fail "Could not download Docker's signing key"; }
+    mv "$KEYRING.tmp" "$KEYRING"
   else
     warn "Keyring exists: $KEYRING (keeping)"
   fi
