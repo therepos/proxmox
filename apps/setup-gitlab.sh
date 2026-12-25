@@ -598,6 +598,14 @@ wait_healthy() {
     done
 }
 
+# Starts GitLab, then the runner. The runner waits for a healthy GitLab, so starting both at once would sit silent
+# and give up before wait_healthy does.
+start_gitlab() {  # start_gitlab <message when GitLab does not become healthy>
+    dc up -d gitlab >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
+    wait_healthy || fail "$1"
+    dc up -d >/dev/null 2>&1 || warn "The CI runner did not start; choose Install again"
+}
+
 # --- Prechecks ---------------------------------------------------------------
 ensure_docker() {
     if ! command -v docker >/dev/null 2>&1; then
@@ -703,8 +711,7 @@ action_install() {
     if installed; then
         banner "Repair GitLab"
         info "GitLab is already installed. Checking that it runs..."
-        dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-        wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
+        start_gitlab "GitLab did not start. Check: docker logs gitlab"
         configure_gitlab || true
         action_guide
         return 0
@@ -763,8 +770,7 @@ action_install() {
     info "Downloading GitLab (about 1.5 GB)..."
     dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     info "Starting GitLab..."
-    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab. Then Install again."
+    start_gitlab "GitLab did not start. Check: docker logs gitlab. Then Install again."
     configure_gitlab || true
     action_guide
 }
@@ -911,8 +917,7 @@ action_upgrade() {
         fail "Download failed. Nothing was changed; GitLab still runs ${cur}."
     fi
     info "Restarting GitLab on the new version..."
-    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-    wait_healthy || fail "GitLab did not start after the upgrade. Check: docker logs gitlab"
+    start_gitlab "GitLab did not start after the upgrade. Check: docker logs gitlab"
     ok "GitLab is now on $(version)."
     [[ "$target" == "$latest" ]] \
         || info "More steps remain: choose Upgrade tomorrow to reach ${latest%-ce.0}"
@@ -993,8 +998,7 @@ apply_address() {  # apply_address [web url] [pages url]; none = home network on
     [[ -n "$tag" ]] || fail "Could not read GitLab's version from ${COMPOSE_FILE}."
     write_compose "$tag" "$host" "${1:-}" "${2:-}"
     info "Restarting GitLab with the new address..."
-    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
+    start_gitlab "GitLab did not start. Check: docker logs gitlab"
 }
 
 # ask_name <label> <default>: a valid host name into NAME (the default on Enter); 1 on a wrong entry.
