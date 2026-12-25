@@ -15,7 +15,7 @@
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, CHOWN_SKIP, SHUTDOWN_TIMEOUT.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -420,6 +420,22 @@ SHUTDOWN_TIMEOUT="${SHUTDOWN_TIMEOUT:-120}"     # seconds to wait for graceful V
 # ============================================================================
 # HOST SIDE
 # ============================================================================
+# A config line of this share's device; the GUI writes the mapping without "dirid=".
+share_re() { printf '^virtiofs[0-9]+:[[:space:]]*(([^,]+,)*dirid=)?%s(,|$)' "$VIRTIOFS_TAG"; }
+# This share's device on the VM (virtiofs0), empty when it has none.
+share_device() { qm config "$VMID" 2>/dev/null | grep -E "$(share_re)" | head -1 | cut -d: -f1 || true; }
+mapping_exists() {
+    grep -qE "\"id\" *: *\"${VIRTIOFS_TAG}\"" <<<"$(pvesh get /cluster/mapping/dir --output-format json 2>/dev/null || true)"
+}
+# VMs whose current config uses this share, one per line.
+share_users() {
+    local f
+    for f in /etc/pve/nodes/*/qemu-server/*.conf; do
+        [[ -f "$f" ]] || continue
+        if grep -qE "$(share_re)" <<<"$(sed '/^\[/,$d' "$f")"; then basename "$f" .conf; fi
+    done
+}
+
 host_setup() {
     local VM_WAS_RUNNING=0
     banner "Proxmox Host — VirtIO-FS Share Setup"
@@ -435,7 +451,7 @@ host_setup() {
     ok "Host share path present: ${HOST_SHARE_PATH}"
 
     # Create/confirm the directory mapping (idempotent)
-    if pvesh get /cluster/mapping/dir 2>/dev/null | grep -qw "$VIRTIOFS_TAG"; then
+    if mapping_exists; then
         ok "Directory mapping '${VIRTIOFS_TAG}' already exists."
     else
         info "Creating directory mapping '${VIRTIOFS_TAG}' -> ${HOST_SHARE_PATH}..."
@@ -448,9 +464,14 @@ host_setup() {
     fi
 
     # Attach the virtiofs device to the VM (needs VM stopped)
-    if qm config "$VMID" | grep -qE "^virtiofs[0-9]+:.*dirid=${VIRTIOFS_TAG}"; then
+    if [[ -n "$(share_device)" ]]; then
         ok "VM ${VMID} already has a virtiofs device for '${VIRTIOFS_TAG}'."
     else
+        # The first free device: another folder may be shared already
+        local dev="" n cfg; cfg="$(qm config "$VMID")"
+        for n in {0..9}; do grep -q "^virtiofs${n}:" <<<"$cfg" || { dev="virtiofs${n}"; break; }; done
+        [[ -n "$dev" ]] || fail "VM ${VMID} has no free place for another shared folder."
+
         local status; status="$(qm status "$VMID" | awk '{print $2}')"
         if [[ "$status" == "running" ]]; then
             info "VM ${VMID} is running; sending graceful shutdown..."
@@ -465,9 +486,11 @@ host_setup() {
             VM_WAS_RUNNING=1
         fi
 
-        info "Attaching virtiofs0 (dirid=${VIRTIOFS_TAG}) to VM ${VMID}..."
-        qm set "$VMID" -virtiofs0 "dirid=${VIRTIOFS_TAG}" \
-            || fail "Failed to attach virtiofs device."
+        info "Attaching ${dev} (dirid=${VIRTIOFS_TAG}) to VM ${VMID}..."
+        if ! qm set "$VMID" "-${dev}" "dirid=${VIRTIOFS_TAG}"; then
+            [[ "$VM_WAS_RUNNING" == 0 ]] || qm start "$VMID" || warn "Could not start VM ${VMID}; start it manually."
+            fail "Failed to attach virtiofs device."
+        fi
         ok "VirtIO-FS device attached to VM ${VMID}."
         if [[ "$VM_WAS_RUNNING" == "1" ]]; then
             info "Starting VM ${VMID} again..."
@@ -518,12 +541,12 @@ host_status() {
     echo "  VMID:            ${VMID}"
     echo "  Tag:             ${VIRTIOFS_TAG}"
     echo "  Host path:       ${HOST_SHARE_PATH}"
-    if pvesh get /cluster/mapping/dir 2>/dev/null | grep -qw "$VIRTIOFS_TAG"; then
+    if mapping_exists; then
         echo "  Mapping:         present"
     else
         echo "  Mapping:         MISSING"
     fi
-    if qm config "$VMID" 2>/dev/null | grep -qE "^virtiofs[0-9]+:.*dirid=${VIRTIOFS_TAG}"; then
+    if [[ -n "$(share_device)" ]]; then
         echo "  VM device:       attached"
     else
         echo "  VM device:       not attached"
@@ -533,32 +556,43 @@ host_status() {
 }
 
 host_remove() {
+    local vfdev status users was_running=0 detached=1
+    vfdev="$(share_device)"
+    status="$(qm status "$VMID" 2>/dev/null | awk '{print $2}' || true)"
+    [[ -z "$vfdev" || "$status" != "running" ]] || was_running=1
+
     echo ""
     warn "This will detach the virtiofs device from VM ${VMID} and delete the"
     warn "'${VIRTIOFS_TAG}' mapping. Files on ${HOST_SHARE_PATH} are NOT touched."
+    (( ! was_running )) || warn "VM ${VMID} restarts for this; its services stop for a while."
     local ans="n"
     if [[ -r /dev/tty ]]; then
         read -rp "Proceed with removal? [y/N]: " ans </dev/tty || ans="n"
     fi
     [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]] || { cancelled "Cancelled"; return 0; }
 
-    local vfdev
-    vfdev="$(qm config "$VMID" 2>/dev/null | grep -oE "^virtiofs[0-9]+" | head -1 || true)"
     if [[ -n "$vfdev" ]]; then
-        local status; status="$(qm status "$VMID" | awk '{print $2}')"
-        if [[ "$status" == "running" ]]; then
+        if (( was_running )); then
             info "Stopping VM ${VMID} to detach ${vfdev}..."
             qm shutdown "$VMID" --timeout "$SHUTDOWN_TIMEOUT" \
                 || fail "Graceful shutdown failed/timed out. Aborting."
             while [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]]; do sleep 2; done
             ok "VM stopped."
         fi
-        qm set "$VMID" --delete "$vfdev" && ok "Detached ${vfdev} from VM ${VMID}."
+        if qm set "$VMID" --delete "$vfdev"; then ok "Detached ${vfdev} from VM ${VMID}."; else detached=0; fi
+        if (( was_running )); then
+            if qm start "$VMID"; then ok "VM ${VMID} started."; else warn "Could not start VM ${VMID}; start it manually."; fi
+        fi
+        (( detached )) || fail "Could not detach ${vfdev}; nothing removed."
     else
-        info "No virtiofs device on VM ${VMID}."
+        info "VM ${VMID} does not use '${VIRTIOFS_TAG}'."
     fi
 
-    if pvesh get /cluster/mapping/dir 2>/dev/null | grep -qw "$VIRTIOFS_TAG"; then
+    # A VM whose config names a deleted mapping does not start
+    users="$(share_users | paste -sd ' ' -)"
+    if [[ -n "$users" ]]; then
+        info "Mapping '${VIRTIOFS_TAG}' kept: still used by VM ${users}."
+    elif mapping_exists; then
         pvesh delete "/cluster/mapping/dir/${VIRTIOFS_TAG}" \
             && ok "Deleted mapping '${VIRTIOFS_TAG}'." \
             || warn "Failed to delete mapping (may not exist)."
@@ -593,10 +627,27 @@ virtiofs_device_present() {
     return 1
 }
 
+# Persistent fstab entry. 'nofail' so the VM boots even if the share is not attached on the host.
+save_fstab() {
+    echo "${VIRTIOFS_TAG}  ${MOUNT_POINT}  virtiofs  defaults,nofail  0  0" >> /etc/fstab
+    ok "Added VirtIO-FS entry to /etc/fstab."
+}
+
 vm_mount() {
     # Mount the host directory shared to this VM via virtiofs, and persist it.
     # Requires the host-side device to exist (Share a folder, on the host).
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
+        local mounted; mounted="$(findmnt -no FSTYPE,SOURCE "$MOUNT_POINT" 2>/dev/null | tail -1 | xargs || true)"
+        if [[ "$mounted" != "virtiofs "* ]]; then
+            warn "${MOUNT_POINT} holds another file system, not the shared folder."
+            return 0
+        fi
+        # Mounted by hand is gone after a restart, unless fstab has the folder too
+        if [[ "$mounted" == "virtiofs ${VIRTIOFS_TAG}" ]] \
+            && ! awk -v m="$MOUNT_POINT" '$1 !~ /^#/ && $2 == m {f=1} END {exit !f}' /etc/fstab; then
+            save_fstab
+            return 0
+        fi
         ok "VirtIO-FS already mounted at ${MOUNT_POINT}. Nothing to do."
         return 0
     fi
@@ -604,12 +655,8 @@ vm_mount() {
     modprobe virtiofs 2>/dev/null || true
     mkdir -p "$MOUNT_POINT"
 
-    # Persistent fstab entry (idempotent). 'nofail' so the VM boots even if the
-    # share is not attached on the host.
-    local fstab_line="${VIRTIOFS_TAG}  ${MOUNT_POINT}  virtiofs  defaults,nofail  0  0"
     if ! grep -qsE "^\s*${VIRTIOFS_TAG}\s+${MOUNT_POINT}\s+virtiofs" /etc/fstab; then
-        echo "$fstab_line" >> /etc/fstab
-        ok "Added VirtIO-FS entry to /etc/fstab."
+        save_fstab
     else
         ok "VirtIO-FS fstab entry already present."
     fi
@@ -626,7 +673,9 @@ vm_mount() {
 
 vm_unmount() {
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
-        umount "$MOUNT_POINT" && ok "Unmounted ${MOUNT_POINT}." || warn "umount failed."
+        # Still in use: without its fstab line, apps would start on an empty folder after a restart
+        umount "$MOUNT_POINT" || { warn "${MOUNT_POINT} stays mounted. Stop the apps that use it first."; return 0; }
+        ok "Unmounted ${MOUNT_POINT}."
     else
         info "${MOUNT_POINT} is not mounted."
     fi
