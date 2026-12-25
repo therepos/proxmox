@@ -7,7 +7,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 
 ## Layout
 
-- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `docs/`, `.github/`.
+- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `tests/`, `docs/`, `.github/`.
 - Readmes (README.md and docs/) are recall notes, not a guide: sharp, direct, plain English, one line each.
   README.md is the model for every readme here and in the owner's other repos: it starts at `## Usage`
   (no title), uses `##` headings only, and References then Resources come last. Trees show structure with no comments
@@ -52,6 +52,11 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   `<upstream>.env`; its compose is the same file as `therepos/docker`'s, so change both together.
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
+- `tests/`  `test_<script without its dash>.py`, Python standard library only, header like `scripts/`. `harness.py` runs
+  one function of a script (`Script("apps/x.sh").run("code", stubs={"qm": "echo ok"}, paths={"/etc/pve": tmp})`) or the
+  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal and temp paths, and imports a Python helper
+  (`load_py`). A test never reaches the network or a real path: stub every command that would. `ci-test.yml` runs them on
+  every PR and push. A bug fix comes with a test that fails without it.
 - The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-4 with
   `scripts/docgen-pages.py` and deployed to GitHub Pages; nothing is committed.
 - Script page: title `Proxmox Scripts`, one row per script (name with its version below, purpose, icon buttons: copy command and
@@ -640,6 +645,7 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 - `scripts/lint.sh --fix --changed origin/main` must pass. `--fix` repairs the bootstrap, the shared blocks and
   missing shared-block markers; fix the rest by hand. Options combine. `--changed` checks every script when
   `sync-codes.sh`, `lint.sh` or `ci-lint.yml` changed.
+- `python3 -m unittest discover -s tests` must pass (`-p test_x.py` for one file).
 - CI checks changed scripts on every PR and push (every script weekly, on a manual run, or when those files
   change) and commits safe fixes to the branch that was pushed: the PR branch, or `main` after a direct edit or
   a merge (`lint: auto-fix ...` by `github-actions[bot]`), then starts a lint run and, on `main`, a script page
