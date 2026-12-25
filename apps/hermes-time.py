@@ -305,7 +305,8 @@ def day_text(d):
 
 def _check_year(d, last, until):
     """Refuse "30 Dec" until "20 Dec", which would run for almost a year, unless the end's year was given."""
-    if until and last.year > d.year and last - d > timedelta(days=183) and not re.search(r"\b\d{4}\b", str(until)):
+    named = re.search(rf"\b({MONTH_RE})\b", str(until or "").lower()) and not re.search(r"\b\d{4}\b", str(until))
+    if named and last.year > d.year and last - d > timedelta(days=183):
         raise Bad(f'The end ("{until}") is before the start; add the year if you mean {last.year}')
 
 

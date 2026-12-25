@@ -68,6 +68,7 @@ class Ends(Case):
                 ("24 Dec", "26 Dec", ("2027-12-24", "2027-12-27")),
                 ("today", "next mon", ("2026-12-25", "2026-12-29")),
                 ("30 Dec", "20 Dec 2027", ("2026-12-30", "2027-12-21")),
+                ("today", "in 30 weeks", ("2026-12-25", "2027-07-24")),
                 ("28 Dec", None, ("2026-12-28", "2026-12-29"))):
             with self.subTest(text):
                 self.assertEqual(event(text, until, all_day=True), want)
