@@ -435,6 +435,9 @@ nosudo_files() {
 }
 nosudo_is_on() { [[ -n "$(nosudo_files "$1")" ]]; }
 
+# Has the account full sudo besides No sudo's rule, e.g. as a member of the sudo group?
+nosudo_admin() { grep -qE '^ *\([^)]*\) (PASSWD: )?ALL$' <<<"$(LC_ALL=C sudo -l -U "$1" 2>/dev/null || true)"; }
+
 nosudo_need_sudo() {
     command -v sudo >/dev/null 2>&1 && return 0
     if [[ -t 0 ]] || { true </dev/tty; } 2>/dev/null; then
@@ -452,9 +455,17 @@ nosudo_set() {
     local u="$1" f tmp o
     f=$(nosudo_file "$u")
     if [[ "$2" == off ]]; then
-        # A cloud image's account has no password: sudo would then never let it in again
-        if [[ "$(passwd -S "$u" 2>/dev/null | awk '{print $2}' || true)" == L* ]]; then
-            warn "$u has no password, so No sudo stays on. Set one with passwd first."; return 1
+        # Never take away the account's only way to be root. A rule that only this script gave an
+        # account without sudo of its own may always go: All on may have given it by mistake.
+        o=$(nosudo_files "$u")
+        if [[ -n "$o" ]] && { [[ "$o" != "$f" || "$u" == "${SUDO_USER:-}" ]] || nosudo_admin "$u"; }; then
+            if ! nosudo_admin "$u"; then
+                warn "$u can use sudo only through this rule, so No sudo stays on."; return 1
+            fi
+            # A cloud image's account has no password: sudo would then never let it in again
+            if [[ "$(passwd -S "$u" 2>/dev/null | awk '{print $2}' || true)" == L* ]]; then
+                warn "$u has no password, so No sudo stays on. Set one with passwd first."; return 1
+            fi
         fi
         while IFS= read -r o; do rm -f "$o"; done < <(nosudo_files "$u")
         if grep -q 'NOPASSWD: ALL' <<<"$(sudo -l -U "$u" 2>/dev/null || true)"; then

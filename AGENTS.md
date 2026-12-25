@@ -596,7 +596,7 @@ runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each twea
 `<id>_state` (prints `on`/`off`) and `<id>_toggle`, plus a `"<Menu name>|<id>"` entry in `TWEAKS`; the menu lists every
 entry as a toggle, so adding a tweak needs no menu code. No sudo writes `/etc/sudoers.d/90-nopasswd-<user>` (checked
 with `visudo -c` before it goes live, installing sudo when missing) for the account that ran sudo, or offers a
-checklist of login accounts when run as root; turning it off also removes a hand-made file that holds only that rule, and is refused for an account without a password.
+checklist of login accounts when run as root; turning it off also removes a hand-made file that holds only that rule, and is refused where that would end the account's own sudo (no password, or no other sudo rule).
 
 ## Reports
 

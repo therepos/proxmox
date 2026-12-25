@@ -18,8 +18,10 @@ class NoSudo(TempCase):
         self.dir = self.tmp / "sudoers.d"
         self.dir.mkdir()
 
-    def run_t(self, code, password="P", visudo="", left=""):
-        return Script(TWEAKS).run(f'NOSUDO_DIR="{self.dir}"; ' + code, env={"SUDO_USER": "ann"}, stubs={
+    ADMIN = "    (ALL : ALL) ALL"       # as sudo -l -U lists the sudo group's rule
+
+    def run_t(self, code, password="P", visudo="", left=ADMIN, by="ann"):
+        return Script(TWEAKS).run(f'NOSUDO_DIR="{self.dir}"; ' + code, env={"SUDO_USER": by}, stubs={
             "passwd": f"echo 'ann {password} 2026-01-01'", "visudo": visudo, "sudo": f"echo '{left}'",
             "install": ': > "${@: -1}"'})
 
@@ -52,9 +54,26 @@ class NoSudo(TempCase):
         self.assertEqual((r.rc, self.files()), (0, ["90-cloud-init-users"]), r)
         self.assertNotIn("[ OK ]", r.out)
 
+    def test_off_is_refused_when_the_rule_is_the_only_way_to_sudo(self):
+        for name, by in (("90-by-hand", "root"), ("90-by-hand", "ann"), ("90-nopasswd-ann", "ann")):
+            with self.subTest(name=name, by=by):
+                f = self.write(f"sudoers.d/{name}", "ann ALL=(ALL) NOPASSWD: ALL\n")
+                r = self.run_t("nosudo_set ann off", left="    (ALL) NOPASSWD: ALL", by=by)
+                self.assertEqual((r.rc, self.files()), (1, [name]), r)
+                f.unlink()
+
+    def test_off_takes_back_what_all_on_gave_an_ordinary_account(self):
+        self.write("sudoers.d/90-nopasswd-ann", "ann ALL=(ALL) NOPASSWD: ALL\n")
+        r = self.run_t("nosudo_set ann off", password="L", left="", by="root")
+        self.assertEqual((r.rc, self.files(), r.err), (0, [], ""), r)
+
+    def test_off_is_quiet_for_an_account_that_was_off(self):
+        r = self.run_t("nosudo_set ann off", password="L")
+        self.assertEqual((r.rc, r.err), (0, ""), r)
+
     def test_off_says_when_another_rule_remains(self):
         self.write("sudoers.d/90-x", "ann ALL=(ALL) NOPASSWD: ALL\n")
-        r = self.run_t("nosudo_toggle", left="    (ALL) NOPASSWD: ALL")
+        r = self.run_t("nosudo_toggle", left=self.ADMIN + "\n    (ALL) NOPASSWD: ALL")
         self.assertEqual(r.rc, 0, r)
         self.assertIn("[WARN]", r.err)
         self.assertNotIn("[ OK ]", r.out)
