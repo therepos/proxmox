@@ -708,15 +708,41 @@ vm_exists() {
   qm status "$vmid" >/dev/null 2>&1
 }
 
+# The hostpci lines of a VM config (on stdin) that hold this GPU function: by its address, as the whole card
+# (All Functions, 0000:01:00) or through a resource mapping.
+hostpci_lines_for_addr() {
+  local maps=/etc/pve/mapping/pci.cfg
+  [[ -f "$maps" ]] || maps=/dev/null
+  awk -v addr="${1,,}" '
+    function holds(list,   n, i, p) {
+      n = split(tolower(list), p, ";")
+      for (i = 1; i <= n; i++) {
+        if (p[i] !~ /^[0-9a-f]+:[0-9a-f]+:/) p[i] = "0000:" p[i]
+        if (p[i] == addr || p[i] == card) return 1
+      }
+      return 0
+    }
+    BEGIN { card = addr; sub(/\.[0-9a-f]+$/, "", card) }
+    inmaps && /^[^ \t#]/ { name = $1; next }
+    inmaps { if (match($0, /[ \t,]path=[^, \t]+/) && holds(substr($0, RSTART + 6, RLENGTH - 6))) map[name] = 1; next }
+    /^\[/ { exit }
+    /^hostpci[0-9]+:/ {
+      v = $0; sub(/^hostpci[0-9]+:[ \t]*/, "", v)
+      n = split(v, o, ",")
+      for (i = 1; i <= n; i++) {
+        sub(/^host=/, "", o[i])
+        if ((o[i] ~ /^mapping=/ && substr(o[i], 9) in map) || (o[i] !~ /=/ && holds(o[i]))) { print; break }
+      }
+    }' inmaps=1 "$maps" inmaps=0 -
+}
+
 find_vm_assignments_for_addr() {
   local addr="$1"
-  local short="${addr#0000:}"
   local vmid f
   # The config files, not qm list and qm config: those take about a second per VM.
   for f in $(ls /etc/pve/qemu-server/*.conf 2>/dev/null | sort -V); do
     vmid="$(basename "$f" .conf)"
-    awk -v vm="$vmid" -v a="$addr" -v s="$short" '/^\[/ { exit }
-      $1 ~ /^hostpci[0-9]+:/ { if (index($0,a) || index($0,s)) print vm " " $0 }' "$f" 2>/dev/null || true
+    hostpci_lines_for_addr "$addr" <"$f" 2>/dev/null | sed "s/^/$vmid /" || true
   done
 }
 
@@ -1054,19 +1080,29 @@ prompt_vmid_menu() {
 }
 
 # --- VM bind/switch helpers --------------------------------------------------
+vm_is_q35() { grep -qE '^machine:.*q35' <<<"$(qm config "$1" 2>/dev/null)"; }
+
+# True when the VM already holds every GPU function, on lines it can start with.
+vm_has_gpu() {
+  local vmid="$1" cfg lines f; shift
+  cfg="$(qm config "$vmid" 2>/dev/null)" || return 1
+  for f in "$@"; do
+    lines="$(hostpci_lines_for_addr "$f" <<<"$cfg")"
+    [[ -n "$lines" ]] || return 1
+    if grep -qE 'pcie=(1|on|yes|true)' <<<"$lines" && ! grep -qE '^machine:.*q35' <<<"$cfg"; then return 1; fi
+  done
+}
+
 remove_from_vm_if_present() {
   local vmid="$1"; shift
-  local addr
+  local addr line
   for addr in "$@"; do
-    while read -r _ rest; do
-      [[ -n "$rest" ]] || continue
-      local key
-      key="$(echo "$rest" | awk -F: '{print $1}')"
-      [[ -n "$key" ]] || continue
-      warn "Removing $key from VM $vmid"
-      run_qm set "$vmid" --delete "$key"
-    done < <(qm config "$vmid" 2>/dev/null | awk -v a="$addr" -v s="${addr#0000:}" '
-      $1 ~ /^hostpci[0-9]+:/ && (index($0,a) || index($0,s)) {print "X " $0}')
+    while read -r line; do
+      [[ -n "$line" ]] || continue
+      # The whole line: its options (romfile, x-vga) are not kept anywhere else
+      warn "Removing from VM $vmid: $line"
+      run_qm set "$vmid" --delete "${line%%:*}"
+    done < <(qm config "$vmid" 2>/dev/null | hostpci_lines_for_addr "$addr")
   done
 }
 
@@ -1081,12 +1117,16 @@ add_funcs_to_vm() {
     if ! echo ",$used," | grep -q ",$i,"; then slots+=("$i"); fi
   done
 
+  # pcie=1 on another machine type (i440fx) stops the VM from starting
+  local opt=",pcie=1"
+  vm_is_q35 "$vmid" || opt=""
+
   local idx=0 f short
   for f in "${funcs[@]}"; do
     [[ ${#slots[@]} -gt $idx ]] || die "No free hostpci slots on VM $vmid (all 10 used)."
     short="${f#0000:}"
     info "Adding $short to VM $vmid as hostpci${slots[$idx]}"
-    run_qm set "$vmid" --"hostpci${slots[$idx]}" "${short},pcie=1"
+    run_qm set "$vmid" --"hostpci${slots[$idx]}" "${short}${opt}"
     idx=$((idx+1))
   done
 }
@@ -1102,48 +1142,31 @@ stop_vm_with_wait() {
     return 0
   fi
 
-  # Check if guest agent is available — if not, skip straight to qm stop
-  local has_agent=0
-  if qm config "$vmid" 2>/dev/null | grep -qE '^agent:.*1'; then
-    # Agent is configured; try graceful shutdown
-    info "Sending graceful shutdown to VM $vmid..."
-    if qm shutdown "$vmid" 2>/dev/null; then
-      has_agent=1
-      local waited=0
-      while vm_running "$vmid" && (( waited < 30 )); do
-        printf "."
-        sleep "$interval"
-        waited=$((waited + interval))
-      done
-      echo
-    fi
+  # Also without a guest agent: Proxmox then presses the VM's power button (ACPI)
+  local waited=0
+  info "Shutting down VM $vmid (up to 3 minutes)..."
+  if qm shutdown "$vmid" --timeout 180; then
+    # A VM under HA is still running here: the shutdown was only requested
+    while vm_running "$vmid" && (( waited < 180 )); do
+      printf "."
+      sleep "$interval"
+      waited=$((waited + interval))
+    done
+    (( waited == 0 )) || echo
   fi
 
-  # If no agent, or graceful shutdown didn't work, use qm stop
   if vm_running "$vmid"; then
-    if [[ $has_agent -eq 0 ]]; then
-      info "No guest agent detected. Stopping VM $vmid directly..."
-    else
-      warn "Graceful shutdown timed out. Stopping VM $vmid..."
-    fi
-    qm stop "$vmid" 2>&1 || true
-
-    local waited=0
+    warn "VM $vmid did not shut down. Stopping it..."
+    qm stop "$vmid" || true
+    waited=0
     while vm_running "$vmid" && (( waited < 30 )); do
       printf "."
       sleep "$interval"
       waited=$((waited + interval))
     done
-    echo
-  fi
-
-  # Last resort: force stop
-  if vm_running "$vmid"; then
-    warn "VM $vmid still running. Force-stopping..."
-    qm stop "$vmid" --forceStop 1 2>&1 || true
-    sleep 5
+    (( waited == 0 )) || echo
     if vm_running "$vmid"; then
-      err "Could not stop VM $vmid after multiple attempts."
+      err "Could not stop VM $vmid."
       return 1
     fi
   fi
@@ -1223,15 +1246,14 @@ mode_status() {
 
   echo
   echo "  VM assignments:"
-  local any=0 assigns
-  for f in "${FUNCS[@]}"; do
-    assigns="$(find_vm_assignments_for_addr "$f" || true)"
-    if [[ -n "$assigns" ]]; then
-      any=1
-      echo "$assigns" | awk '{vm=$1; $1=""; sub(/^ /,""); print "    VM " vm ": " $0}'
-    fi
-  done
-  [[ $any -eq 0 ]] && echo "    (not assigned to any VM)"
+  local assigns
+  # One line can hold every function of the card: show it once
+  assigns="$(for f in "${FUNCS[@]}"; do find_vm_assignments_for_addr "$f"; done | awk '!seen[$0]++' || true)"
+  if [[ -n "$assigns" ]]; then
+    echo "$assigns" | awk '{vm=$1; $1=""; sub(/^ /,""); print "    VM " vm ": " $0}'
+  else
+    echo "    (not assigned to any VM)"
+  fi
 
   # Show state file status
   echo
@@ -1478,6 +1500,13 @@ mode_bind() {
     return 0
   fi
 
+  # Writing the lines again would drop their options (romfile, x-vga)
+  local target_has=0
+  if [[ "$target" != "__FREE__" ]] && vm_has_gpu "$target" "${FUNCS[@]}"; then
+    target_has=1
+    say "VM $target already has the GPU; its GPU settings stay as they are."
+  fi
+
   # Collect all VMs that need to be stopped before we can proceed
   local vms_to_stop=()
   local vms_were_running=()  # track which VMs to restart after changes
@@ -1485,11 +1514,12 @@ mode_bind() {
 
   # Running VMs that currently reference the GPU
   for vmid in "${REF_VMS[@]}"; do
+    [[ $target_has -eq 1 && "$vmid" == "$target" ]] && continue
     vm_running "$vmid" && vms_to_stop+=("$vmid")
   done
 
   # Target VM (if assigning, not freeing) may also be running
-  if [[ "$target" != "__FREE__" ]] && [[ "$target" != "__EXIT__" ]]; then
+  if [[ "$target" != "__FREE__" && $target_has -eq 0 ]]; then
     if vm_running "$target"; then
       # Avoid duplicates
       local already=0
@@ -1546,15 +1576,17 @@ mode_bind() {
     [[ "$vmid" == "$target" ]] && continue
     remove_from_vm_if_present "$vmid" "${FUNCS[@]}"
   done
-  # Avoid duplicates in target
-  remove_from_vm_if_present "$target" "${FUNCS[@]}" || true
-  add_funcs_to_vm "$target" "${FUNCS[@]}"
+  if [[ $target_has -eq 0 ]]; then
+    # Avoid duplicates in target
+    remove_from_vm_if_present "$target" "${FUNCS[@]}" || true
+    add_funcs_to_vm "$target" "${FUNCS[@]}"
 
-  echo
-  say "═══════════════════════════════════════"
-  say " GPU bound to VM $target successfully!"
-  say "═══════════════════════════════════════"
-  echo
+    echo
+    say "═══════════════════════════════════════"
+    say " GPU bound to VM $target successfully!"
+    say "═══════════════════════════════════════"
+    echo
+  fi
 
   # Restart VMs that were running
   # Target VM always gets restarted (it now has the GPU)
@@ -1569,11 +1601,11 @@ mode_bind() {
   if [[ $target_was_running -eq 1 ]]; then
     info "Restarting VM $target with GPU passthrough..."
     start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
-  else
+  elif ! vm_running "$target"; then
     info "GPU passthrough needs the VM started from Proxmox, not from the guest."
     echo
     if prompt_yn "Start VM $target now?"; then
-      start_vm_with_wait "$target"
+      start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
     else
       echo
       info "When you're ready, start the VM with:"
