@@ -29,7 +29,28 @@ def _parses(text):
 
 
 def _blocks(lines, pattern):
-    """Top-level blocks that start with pattern, each cut where bash first accepts it as complete."""
+    """Top-level blocks that start with pattern: {name: [source, ...]}."""
+    # One bash call for a whole script: every function ends at its first closing line. When bash refuses
+    # that (a closing line inside a heredoc), or a function starts in another, each is looked at on its own.
+    quick, i = {}, 0
+    while i < len(lines):
+        m = pattern.match(lines[i])
+        end = m and next((j for j in range(i, len(lines))
+                          if re.search(r"^[})]", lines[j]) or (j == i and re.search(r"\}\s*(#.*)?$", lines[j]))), None)
+        if end is None:
+            i += 1
+            continue
+        if any(pattern.match(line) for line in lines[i + 1:end + 1]):   # it ended earlier, on an indented line
+            return _blocks_one_by_one(lines, pattern)
+        quick.setdefault(m.group(1), []).append("\n".join(lines[i:end + 1]))
+        i = end + 1
+    if quick and _parses("\n".join(b for blocks in quick.values() for b in blocks) + "\n"):
+        return quick
+    return _blocks_one_by_one(lines, pattern)
+
+
+def _blocks_one_by_one(lines, pattern):
+    """The same, each block cut where bash first accepts it as complete."""
     found, i = {}, 0
     while i < len(lines):
         m = pattern.match(lines[i])

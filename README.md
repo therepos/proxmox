@@ -14,11 +14,12 @@ proxmox
 │   └── setup-<appname>
 │       └── <appname>-<feature>
 ├── docs
-└── scripts
-    ├── sync-codes.sh
-    ├── lint.sh
-    ├── lint-readme.py
-    └── docgen-pages.py
+├── scripts
+│   ├── sync-codes.sh
+│   ├── lint.sh
+│   ├── lint-readme.py
+│   └── docgen-pages.py
+└── tests
 ```
 
 - **AGENTS.md** - the rules every script follows.
@@ -29,6 +30,7 @@ proxmox
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
 - **lint-readme.py** - checks that every readme follows the format of this one.
 - **docgen-pages.py** - builds the script page from the top lines of each script.
+- **tests** - run parts of the scripts against stand-in commands, on every change; nothing real is touched.
 
 ## Shared
 
