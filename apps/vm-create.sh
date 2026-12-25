@@ -442,8 +442,14 @@ do_remove() {
         if grep -q '^hostpci' <<<"$(qm config "$VMID")"; then
             # A forced stop can leave a passed-through GPU unusable until the host restarts
             qm shutdown "$VMID" --timeout 180 || true
-            [[ "$(qm status "$VMID" | awk '{print $2}')" == "stopped" ]] \
-                || fail "VM ${VMID} did not shut down. Shut it down, then try again."
+            if [[ "$(qm status "$VMID" | awk '{print $2}')" != "stopped" ]]; then
+                # A new VM without the guest agent never answers, so without this it could not be removed
+                warn "It did not shut down. A forced stop may need a host restart after."
+                ans="n"
+                if [[ -r /dev/tty ]]; then read -rp "  Force stop? [y/N]: " ans </dev/tty || ans="n"; fi
+                [[ "$ans" =~ ^[Yy]$ ]] || fail "VM ${VMID} did not shut down; nothing removed."
+                qm stop "$VMID" || fail "Failed to stop VM ${VMID}."
+            fi
         else
             qm stop "$VMID" || fail "Failed to stop VM ${VMID}."
         fi

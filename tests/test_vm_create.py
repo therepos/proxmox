@@ -66,7 +66,7 @@ esac"""
         self.write("state", "running")
         r = Script(CREATE).run("do_remove", vars=VARS, stubs={"qm": self.QM},
                                env={"T": str(self.tmp), "CONF": conf, "STUCK": stuck},
-                               paths={"/dev/tty": self.write("tty", answer + "\n")})
+                               paths={"/dev/tty": "/dev/stdin"}, stdin=answer + "\n")
         self.did = [c.split()[1] for c in r.calls if c.split()[1] not in ("status", "config")]
         return r
 
@@ -83,6 +83,10 @@ esac"""
 
     def test_gpu_vm_that_does_not_shut_down_is_kept(self):
         self.assertEqual((self.remove(conf="hostpci0: 01:00.0", stuck="1").rc, self.did), (1, ["shutdown"]))
+
+    def test_gpu_vm_that_never_answers_can_be_stopped_by_force_after_a_yes(self):
+        r = self.remove("200\ny", conf="hostpci0: 01:00.0", stuck="1")
+        self.assertEqual((r.rc, self.did), (0, ["shutdown", "stop", "destroy"]), r)
 
 
 class Group(TempCase):
