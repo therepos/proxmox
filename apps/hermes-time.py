@@ -310,6 +310,15 @@ def _check_year(d, last, until):
         raise Bad(f'The end ("{until}") is almost a year after the start; add the year if you mean {last.year}')
 
 
+def _check_passed(text, d, until, today):
+    """Refuse "24 Dec" until "26 Dec" said on 25 Dec: it began days ago, yet "24 Dec" alone means next year's."""
+    if (d.year > today.year and re.search(rf"\b({MONTH_RE})\b", str(text).lower())
+            and not re.search(r"\b\d{4}\b", str(text))):
+        end = parse_when(until, today, need_time=False, default_date=d)[0]  # as if the start had no say
+        if end < d and end - (d - timedelta(days=365)) <= timedelta(days=183):
+            raise Bad(f'"{text}" has already passed this year; add the year, {d.year - 1} or {d.year}')
+
+
 def _now(now, z):
     now = now or datetime.now(z)
     return (now if now.tzinfo else now.replace(tzinfo=z)).astimezone(z)
@@ -343,6 +352,8 @@ def parse_event(text, for_=None, until=None, all_day=False, now=None, tz=None):
         last, ut, _ = parse_when(until, today, need_time=False, default_date=d, start=d) if until else (d, None, None)
         if t is not None or ut is not None:
             raise Bad(f'An all-day event has no time; leave it out of "{until if t is None else text}"')
+        if until:
+            _check_passed(text, d, until, today)
         if last < d:
             raise Bad("The last day is before the first day")
         _check_year(d, last, until)
@@ -361,6 +372,7 @@ def parse_event(text, for_=None, until=None, all_day=False, now=None, tz=None):
     s = _local(d, t, z, " ".join(str(text).split()), note)
     if until:
         ud, ut, _ = parse_when(until, today, default_date=d, start=d)
+        _check_passed(text, d, until, today)
         if datetime.combine(ud, ut) <= datetime.combine(d, t):  # "10pm until 1am": a time alone moves to the next day
             nd = parse_when(until, today, default_date=d + timedelta(days=1), start=d)[0]
             if datetime.combine(nd, ut) - datetime.combine(d, t) <= NIGHT:

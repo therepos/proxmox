@@ -65,7 +65,9 @@ class Ends(Case):
         for text, until, want in (
                 ("next fri", "sun", ("2027-01-01", "2027-01-04")),
                 ("30 Dec", "2 Jan", ("2026-12-30", "2027-01-03")),
-                ("24 Dec", "26 Dec", ("2027-12-24", "2027-12-27")),
+                ("24 Dec 2026", "26 Dec", ("2026-12-24", "2026-12-27")),
+                ("24 Dec 2027", "26 Dec", ("2027-12-24", "2027-12-27")),
+                ("5 Jan", "Thu", ("2027-01-05", "2027-01-08")),
                 ("today", "next mon", ("2026-12-25", "2026-12-29")),
                 ("28 Dec", "2 Jul", ("2026-12-28", "2027-07-03")),
                 ("4 Jan", "next mon", ("2027-01-04", "2027-01-12")),
@@ -80,6 +82,13 @@ class Ends(Case):
         self.refused("30 Dec", "20 Dec", all_day=True)
         self.refused("30 Dec 9am", "20 Dec 9am")
         self.refused("tomorrow", "today", all_day=True)
+
+    def test_an_event_that_already_began_is_not_moved_to_next_year(self):
+        for until in ("26 Dec", "Sun", "tomorrow"):
+            with self.subTest(until):
+                self.refused("24 Dec", until, all_day=True)
+                self.refused("24 Dec 9am", until + " 5pm")
+        self.assertEqual(event("24 Dec 10pm", "1am"), ("2027-12-24T22:00", "2027-12-25T01:00"))
 
     def test_an_all_day_event_never_drops_a_time(self):
         self.refused("tomorrow 10pm", all_day=True)
