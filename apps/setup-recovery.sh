@@ -652,17 +652,18 @@ def guests():
 
 def gexec(where, script, timeout=60):
     """Run a shell line here (where is None) or in a guest; its output, or None when it failed."""
+    quiet = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                 start_new_session=True)     # Ctrl+C must not reach a docker start, here or in a guest
     try:
         if where is None:
-            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=timeout,
-                               start_new_session=True)          # Ctrl+C must not reach a docker start
+            r = subprocess.run(["sh", "-c", script], timeout=timeout, **quiet)
             return r.stdout if r.returncode == 0 else None
         kind, gid = where
         if kind == "pct":
-            r = subprocess.run(["pct", "exec", gid, "--", "sh", "-c", script], capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(["pct", "exec", gid, "--", "sh", "-c", script], timeout=timeout, **quiet)
             return r.stdout if r.returncode == 0 else None
         r = subprocess.run(["qm", "guest", "exec", gid, "--timeout", str(timeout), "--", "sh", "-c", script],
-                           capture_output=True, text=True, timeout=timeout + 30)
+                           timeout=timeout + 30, **quiet)
         j = json.loads(r.stdout or "{}")
         return j.get("out-data", "") if r.returncode == 0 and j.get("exitcode") == 0 else None
     except (subprocess.TimeoutExpired, ValueError, OSError):
@@ -732,6 +733,7 @@ def resume(frozen):
         for s, h in old.items(): signal.signal(s, h)
     if got:
         for x in bad: warn(f"{x} did not start again")
+        if got[0] == signal.SIGINT: raise KeyboardInterrupt     # so the shell stops too, not on to the next item
         raise SystemExit(128 + got[0])
     return bad
 

@@ -7,6 +7,7 @@
 
 import json
 import re
+import signal
 import time
 import unittest
 
@@ -16,6 +17,9 @@ RECOVERY = Script("apps/setup-recovery.sh")
 NO_WAIT = {"time.sleep(": "time.sleep(0 * "}
 STOP_SELF = ('p=$PPID; while [ "$(cat /proc/$p/comm)" != python3 ]; do p=$(sed "s/.*) . //; s/ .*//" /proc/$p/stat); done; '
              'kill -{sig} $p; sleep 0.3')
+# Ctrl+C reaches every process of the terminal's group: the shell, the engine and what it runs
+CTRL_C = STOP_SELF.replace("kill -{sig} $p", 'kill -INT -- "-$(ps -o pgid= -p $p | tr -d " ")"')
+signal.signal(signal.SIGINT, signal.default_int_handler)     # a run in the background starts with it ignored
 
 
 class Engine(TempCase):
@@ -112,6 +116,17 @@ class Freezing(Engine):
         self.docker["stop"] = f'[ "$4" != web ] || {{ {STOP_SELF.format(sig="TERM")}; }}'
         r = self.run_code(f"engine restore {self.apps}/a usb aaaa1111")
         self.assertEqual((r.rc, self.dockers(r)[-2:]), (143, ["restart -t 60 web", "start db"]), r)
+
+    def test_ctrl_c_while_starting_does_not_stop_the_start_in_a_guest(self):
+        self.env["IS_PVE"] = "1"
+        self.stubs["pct"] = f'''case "$1" in list) printf "VMID Status Lock Name\\n101 running  docker\\n" ;; exec) case "${{!#}}" in
+            *"docker start"*) {CTRL_C}; echo up >>{self.tmp}/up ;;
+            *State*) echo "false false" ;;
+            *"docker ps"*) echo "/db|postgres:16|{self.apps}/a;" ;; esac ;; esac'''
+        self.containers = []
+        r = self.run_code("engine run usb")
+        self.assertEqual((self.tmp / "up").read_text() if (self.tmp / "up").exists() else "", "up\n", r)
+        self.assertNotIn("[WARN]", r.err)
 
     def test_an_app_that_does_not_start_again_fails_the_run(self):
         self.docker["start"] = '[ "$2" != db ]'
@@ -272,6 +287,11 @@ class Restore(Engine):
         r = self.run_code(f"engine restore {self.restore}")
         self.assertEqual((r.rc, self.content(), self.dockers(r)[-1]), (1, "old", "start db"), r)
         self.assertEqual([p.name for p in self.apps.iterdir()], ["a"])
+
+    def test_ctrl_c_while_starting_the_apps_ends_the_whole_restore(self):
+        self.docker["start"] = CTRL_C
+        r = self.run_code(f"for i in 1 2; do engine_alone restore {self.restore} || true; done; echo NEXT")
+        self.assertEqual((self.dockers(r), "NEXT" in r.out), (["stop -t 60 db", "start db"], False), r)
 
     def test_no_backup_and_a_copy_that_is_gone_differ(self):
         # 3 tells an installer to start the app empty
