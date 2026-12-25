@@ -784,7 +784,7 @@ action_switch() {
 
 # remove <name>: a model not running, its settings, and the vision file once the folder has no other model.
 action_remove() {
-    local p name repo file label f FREED=0
+    local p name repo file label f next FREED=0
     p="$(find_model "${1:-}")"
     [[ -n "${1:-}" && -n "$p" ]] || fail "Unknown model '${1:-}'."
     IFS='|' read -r name repo file label <<< "$p"
@@ -792,8 +792,11 @@ action_remove() {
     if is_installed && [[ "$(get_env MODEL_REPO)|$(get_env MODEL_FILE)" == "${repo}|${file}" || "$(unit_model "$UNIT_FILE")" == "$f" ]]; then
         fail "${label} is running. Switch to another model first."
     fi
-    [[ "$(unit_model "$UNDO_DIR/${UNIT_FILE##*/}")" != "$f" ]] || ! kill -0 "$(cat "$UNDO_DIR/pid" 2>/dev/null)" 2>/dev/null \
-        || fail "A switch is running and may need ${label}; try again after it."
+    if kill -0 "$(cat "$UNDO_DIR/pid" 2>/dev/null)" 2>/dev/null; then  # neither the model from before nor the new one
+        next="$(model_subdir "$(ENV_FILE="$ENV_FILE.new" get_env MODEL_REPO)")/$(ENV_FILE="$ENV_FILE.new" get_env MODEL_FILE | sed 's|.*/||')"
+        [[ "$f" != "$(unit_model "$UNDO_DIR/${UNIT_FILE##*/}")" && "$f" != "$next" ]] \
+            || fail "A switch is running and may need ${label}; try again after it."
+    fi
     delete_files "$(dirname "$(model_file_path "$repo" "$file")")" "$file"
     for f in "$KNOWN_FILE" "$TUNING_FILE" "$EXTRA_FILE"; do
         [[ -f "$f" ]] || continue

@@ -333,6 +333,16 @@ class Removing(Llama):
         self.assertEqual(self.go("action_remove foo").rc, 0)
         self.assertFalse((self.tmp / "sec/models/foo").exists())
 
+    def test_refuses_the_model_a_running_switch_goes_to(self):
+        self.installed()
+        bar = self.model("bar", "Bar-Q4_K_M.gguf")
+        self.write("etc/models", "bar|b/Bar-GGUF|q/Bar-Q4_K_M.gguf|Bar\n")
+        # another run asks while this one tunes the model on disk
+        r = self.go("step_tune() { ( ENV_FILE=${ENV_FILE%.new}; action_remove bar ); exit 1; }\naction_switch bar")
+        self.assertIn("A switch is running", r.text)
+        self.assertTrue(bar.exists())
+        self.assertEqual(self.go("action_remove bar").rc, 0)
+
     def test_an_exact_name_goes_before_one_with_its_folder(self):
         self.write("etc/models", "foo|a/bar|Foo-Q4.gguf|One\nfoo-bar|c/Zed|foo-bar.gguf|Two\n")
         self.assertEqual(self.go("find_model foo-bar; find_model foo-zed; find_model foo-bar-zed").out,
