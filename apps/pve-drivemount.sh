@@ -505,7 +505,8 @@ while IFS= read -r line; do
     SIZE=$(echo "$line" | awk '{print $3}')
 
     # Filter rules
-    [[ "$DEV" == /dev/mapper/* ]] && continue
+    # Disks of VMs and containers (LVM, ZFS volumes, disk images): they look unmounted while a guest uses them
+    [[ "$DEV" =~ ^/dev/(mapper/|zd|loop|nbd|rbd) ]] && continue
     [[ -n "$OS_DISK" && "$DEV" == "$OS_DISK"* ]] && continue
     case "$FSTYPE" in ""|swap|crypto_LUKS|*_member) continue ;; esac
 

@@ -146,7 +146,8 @@ class Mount(DriveMount):
             "/dev/sdc  1.8T  ", f"/dev/sdc1 ext4 1.8T {self.mnt}/sec 0fc6", "/dev/sdd1 zfs_member 1T  6a89",
             "/dev/sdd2 LVM2_member 1T  e6d6", "/dev/sdd3 swap 8G  0657", "/dev/sdd4 crypto_LUKS 1T  0fc6",
             "/dev/sdd5 linux_raid_member 1T  0fc6", "/dev/sda9 ext4 1G  0fc6",
-            "/dev/sde1 vfat 200M  c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "/dev/sdb1 ext4 1.8T  0fc6",
+            "/dev/sde1 vfat 200M  c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "/dev/zd0p1 ext4 32G  0fc6",
+            "/dev/loop0 ext4 8G  ", "/dev/mapper/pve-vm--100--disk--0 ext4 8G  ", "/dev/sdb1 ext4 1.8T  0fc6",
             "/dev/sdb1 ext4 1.8T  0fc6")))
         self.assertEqual([x for x in r.out.splitlines() if x.startswith("opt:/dev")], ["opt:/dev/sdb1|ext4   1.8T"], r)
 
