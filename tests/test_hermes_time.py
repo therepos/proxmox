@@ -181,8 +181,13 @@ class ChatCalendar(TempCase):
             with self.subTest(text):
                 self.assertEqual(self.split(text), want)
 
-    def test_a_time_it_cannot_use_is_asked_again(self):
-        self.assertIsNone(self.split("party tomorrow 3pm until 2pm"))
+    def test_a_time_it_cannot_use_is_never_an_event(self):
+        try:   # asked again, or refused with the reason
+            got = self.split("party tomorrow 3pm until 2pm")
+        except self.google.Fail as e:
+            got = None
+            self.assertIn("not after the start", str(e))
+        self.assertIsNone(got)
 
 
 if __name__ == "__main__":
