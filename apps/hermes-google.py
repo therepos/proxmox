@@ -1507,7 +1507,8 @@ def cmd_contacts_sync(a):
     if not fields and not lab:
         _done(f"{_name(src)} is already complete in {a.target}; nothing to do.")
         return
-    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, lab])
+    code = _code([a.source, a.target, src["resourceName"], src.get("etag"), tgt and tgt["resourceName"],
+                  tgt and tgt.get("etag"), fields, lab])
     if not _confirm(a, code, "sync"):
         return
     after = _apply(a.target, tgt, body, fields, groups)
@@ -1589,7 +1590,8 @@ def cmd_contacts_load(a):
     if not fields:
         _done(f"{_name(src)} is already in {a.target} with every phone and email; nothing to do.")
         return
-    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, tag])
+    code = _code([a.source, a.target, src["resourceName"], src.get("etag"), tgt and tgt["resourceName"],
+                  tgt and tgt.get("etag"), fields, tag])
     if not _confirm(a, code, "load"):
         return
     after = _apply(a.target, tgt, body, fields, {})
@@ -1677,7 +1679,7 @@ def cmd_contacts_delete(a):
     print(f"Delete from {a.account}: {_brief(p)}")
     if safe:
         print(safe)
-    if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete", a.check_in, lost]), "delete"):
+    if _confirm(a, _code([a.account, p["resourceName"], p.get("etag"), "delete", a.check_in, lost]), "delete"):
         _people(a.account, "DELETE", f"{p['resourceName']}:deleteContact")
         _done(f"Done: deleted {_name(p)} from {a.account}.")
 
@@ -2003,8 +2005,8 @@ def cmd_contacts_sync_all(a):
         return
 
     def code_of(rows):
-        return _code([[s["resourceName"], s.get("etag"), t and t["resourceName"], t and t.get("etag"), f]
-                      for s, t, _, _, f, _ in rows])
+        return _code([a.source, a.target, [[s["resourceName"], s.get("etag"), t and t["resourceName"],
+                                            t and t.get("etag"), f, c] for s, t, _, _, f, c in rows]])
 
     code = code_of(plan)
     if a.yes is None:

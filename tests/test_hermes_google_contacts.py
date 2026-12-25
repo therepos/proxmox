@@ -11,6 +11,7 @@ import copy
 import datetime
 import io
 import os
+import re
 import time
 import unittest
 from unittest import mock
@@ -177,6 +178,16 @@ class OneOk(ContactsCase):
                 self.run_cmd(*cmd, "--query", "ann")
                 p["etag"] = "changed"
                 self.reply("ok")
+                self.assertEqual(self.log, [])
+
+    def test_an_ok_for_one_account_does_not_count_for_another(self):
+        self.db["mum"] = []
+        self.person("primary", "Ann Tan", ["91234567"])
+        for cmd in (("contacts-sync", "--query", "ann"), ("contacts-load", "--query", "ann"), ("contacts-sync-all",)):
+            with self.subTest(cmd[0]):
+                self.run_cmd(cmd[0], *SYNC, *cmd[1:])
+                code = re.search(r"--yes (\w+)", (self.tmp / "google_accounts/contacts.question").read_text()).group(1)
+                self.run_cmd(cmd[0], "--from", "primary", "--to", "mum", *cmd[1:], "--yes", code)
                 self.assertEqual(self.log, [])
 
     def test_ok_is_used_once(self):
