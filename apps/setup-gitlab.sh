@@ -557,17 +557,20 @@ YML
 }
 
 # --- Versions ----------------------------------------------------------------
-# Newest release, or the newest patch of one minor ("19.5"); empty when Docker Hub is unreachable.
+# Newest release, or the newest patch of one minor ("19.5"); 1 when Docker Hub is unreachable or lists none.
 hub_tag() {  # hub_tag [major.minor]
-    local filter="-ce.0" q
+    local filter="-ce.0" q t
     [[ -n "${1:-}" ]] && filter="${1}."
-    q=$(curl -fsS --max-time 20 "${HUB_TAGS}?page_size=100&ordering=last_updated&name=${filter}" 2>/dev/null || true)
-    grep -oE '"name":"[0-9]+\.[0-9]+\.[0-9]+-ce\.0"' <<<"$q" | cut -d'"' -f4 \
-        | { if [[ -n "${1:-}" ]]; then grep "^${1//./\\.}\." || true; else cat; fi; } | sort -V | tail -n 1 || true
+    q=$(curl -fsS --max-time 20 "${HUB_TAGS}?page_size=100&ordering=last_updated&name=${filter}" 2>/dev/null) || return 1
+    t=$(grep -oE '"name":"[0-9]+\.[0-9]+\.[0-9]+-ce\.0"' <<<"$q" | cut -d'"' -f4 \
+        | { if [[ -n "${1:-}" ]]; then grep "^${1//./\\.}\." || true; else cat; fi; } | sort -V | tail -n 1 || true)
+    [[ -n "$t" ]] || return 1
+    printf '%s\n' "$t"
 }
 
 # GitLab must pass through each x.2, x.5, x.8 and x.11 release on the way up.
 # Prints the tag to upgrade to next: the first such stop between <current> and <latest>, else <latest>.
+# 1 when that stop cannot be looked up: skipping it could leave GitLab unable to start.
 next_tag() {  # next_tag <current x.y.z> <latest tag>
     local cM cm lM lm M s tag
     IFS=. read -r cM cm _ <<<"$1"
@@ -576,8 +579,8 @@ next_tag() {  # next_tag <current x.y.z> <latest tag>
         for s in 2 5 8 11; do
             (( M == cM && s <= cm )) && continue
             (( M > lM || (M == lM && s >= lm) )) && continue
-            tag=$(hub_tag "${M}.${s}")
-            [[ -n "$tag" ]] && { printf '%s' "$tag"; return 0; }
+            tag=$(hub_tag "${M}.${s}") || return 1
+            printf '%s' "$tag"; return 0
         done
     done
     printf '%s' "$2"
@@ -711,8 +714,7 @@ action_install() {
     precheck_install
     host=$(gitlab_host)
     info "Looking up the newest GitLab version..."
-    tag=$(hub_tag)
-    [[ -n "$tag" ]] || { warn "Could not reach Docker Hub for the version list; using 'latest'."; tag="latest"; }
+    tag=$(hub_tag) || { warn "Could not reach Docker Hub for the version list; using 'latest'."; tag="latest"; }
 
     echo ""
     echo "  Address      http://${host}:${PORT_WEB}"
@@ -861,8 +863,7 @@ action_upgrade() {
     [[ "$(health)" == "healthy" ]] || fail "GitLab is not running. Choose Install to repair it first."
     cur=$(version)
     [[ "$cur" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "Could not read the installed GitLab version."
-    latest=$(hub_tag)
-    [[ -n "$latest" ]] || fail "Cannot reach Docker Hub for the version list; check the internet"
+    latest=$(hub_tag) || fail "Cannot reach Docker Hub for the version list; check the internet"
     if [[ "${latest%-ce.0}" == "$cur" ]]; then
         ok "GitLab ${cur} is the newest version. Nothing to do."
         return 0
@@ -877,7 +878,8 @@ action_upgrade() {
         return 0
     fi
 
-    target=$(next_tag "$cur" "$latest")
+    target=$(next_tag "$cur" "$latest") \
+        || fail "Cannot reach Docker Hub for the version list; check the internet"
     echo ""
     echo "  Installed   ${cur}"
     echo "  Newest      ${latest%-ce.0}"
