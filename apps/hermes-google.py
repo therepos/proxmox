@@ -325,10 +325,11 @@ class Gmail:
 
     def headers(self, ids, names=("From", "Subject", "Date")):
         qs = "&".join(["format=metadata"] + [f"metadataHeaders={n}" for n in names])
+        asked = {n.lower(): n for n in names}  # some senders write FROM or subject
 
         def one(i):
             r = self.call("GET", f"messages/{i}?{qs}")
-            h = {x["name"]: x["value"] for x in r.get("payload", {}).get("headers", [])}
+            h = {asked.get(x["name"].lower(), x["name"]): x["value"] for x in r.get("payload", {}).get("headers", [])}
             return i, h
 
         with concurrent.futures.ThreadPoolExecutor(8) as ex:
@@ -670,12 +671,48 @@ def cmd_label(a):
     if not a.name.strip():
         raise Fail("Give the label name with --name")
     _change(a, f"label '{a.name}'", f"labelled '{a.name}'",
-            lambda g, ids, done: g.modify(ids, add=[g.label_id(a.name, create=True)], done=done))
+            lambda g, ids, done: g.modify(ids, add=[g.label_id(a.name, create=True)], done=done),
+            "-label:\"" + a.name.strip().replace('"', "") + "\"")
 
 
 # --- rules-based sorting -------------------------------------------------------
 CATEGORIES = ("promotions", "social", "updates", "forums", "personal")
 LISTS = ("from", "from_has", "from_has_all", "subject", "subject_not")
+SWITCHES = ("archive", "keep", "stop", "fallback", "any")
+
+
+def _texts(r, k, n):
+    """The texts in field k of rule n, lower case. One text instead of a list counts as a list of one."""
+    v = r.get(k) or []
+    v = [v] if isinstance(v, str) else v
+    if not isinstance(v, list):
+        raise Fail(f"rule {n}: {k} must be a list of texts")
+    v = [str(x).lower().strip() for x in v]
+    if k == "from":  # "@shop.example" and "*.shop.example" mean the domain
+        v = [re.sub(r"^(\*?@|\*\.)(?=.)", "", x) for x in v]
+    return [x for x in v if x]
+
+
+def _strict(data):
+    """rules-set only: refuse what _validate would quietly drop or read as something else. Saved rules skip this."""
+    bad = [k for k in data if k not in ("match", "sweep", "rules") and not k.startswith(("_", "comment"))]
+    if bad:
+        raise Fail(f"unknown setting {bad[0]}; use match, sweep and rules")
+    if not isinstance(data.get("sweep", False), bool):
+        raise Fail("sweep must be true or false, without quotes")
+    known = ("labels", "label", "category", *LISTS, *SWITCHES)
+    for n, r in enumerate(data["rules"], 1):
+        for k, v in r.items():
+            if k.startswith(("_", "comment")):
+                continue
+            if k not in known:
+                raise Fail(f"rule {n}: unknown field {k}; use {', '.join(known)}")
+            if k in SWITCHES and not isinstance(v, bool):
+                raise Fail(f"rule {n}: {k} must be true or false, without quotes")
+            if k == "label" and not isinstance(v, str):
+                raise Fail(f"rule {n}: label must be one text; use labels for a list")
+            if k in ("labels", *LISTS) and not all(isinstance(x, str) for x in (v if isinstance(v, list) else [v])):
+                raise Fail(f"rule {n}: {k} must be a list of texts")
 
 
 def _validate(data):
@@ -690,7 +727,7 @@ def _validate(data):
             raise Fail(f"rule {n} is not an object")
         labels = r.get("labels", [r["label"]] if r.get("label") else [])
         labels = [str(x).strip() for x in (labels if isinstance(labels, list) else [labels]) if str(x).strip()]
-        c = {k: [str(x).lower().strip() for x in r.get(k, []) if str(x).strip()] for k in LISTS}
+        c = {k: _texts(r, k, n) for k in LISTS}
         cat = str(r.get("category", "")).lower().strip()
         keep, anything = bool(r.get("keep")), bool(r.get("any"))
         if cat and cat not in CATEGORIES:
@@ -705,8 +742,19 @@ def _validate(data):
 
 
 def _sender(frm):
-    m = re.search(r"[\w.+-]+@([\w-]+\.)+[\w-]+", frm.lower())
-    return m.group(0) if m else frm.lower()
+    """The address in a From line: the last <...>, else the first address. A display name can hold another address
+    ("alerts@bank.example" <x@evil.example>), and so can a (remark) after the real one."""
+    text, n = frm.lower(), 1
+    while n:
+        text, n = re.subn(r"\((?:[^()]|\([^()]*\))*\)\s*$", "", text)
+    inside = re.findall(r"<([^<>]*)>", text)
+    if inside and "@" in inside[-1]:
+        return inside[-1].strip()
+    for text in (re.sub(r'"[^"]*"|\([^()]*\)', " ", text), frm.lower()):
+        m = re.search(r"[\w.+-]+@([\w-]+\.)+[\w-]+", text)
+        if m:
+            return m.group(0)
+    return frm.lower()
 
 
 def match(rule, frm, subject, gmail_labels):
@@ -920,12 +968,25 @@ def cmd_rules_remove(a):
 MAX_DROP = 3  # rules-set refuses to drop more rules than this without --replace-all
 
 
+def _reordered(old, new):
+    """[(old number, new number, rule)] for the rules in both lists that changed places among each other."""
+    import difflib
+    a, b = Counter(old), Counter(new)
+    both = [[(n, r) for n, r in enumerate(rs, 1) if a[r] == b[r] == 1] for rs in (old, new)]
+    was = {r: n for n, r in both[0]}
+    seq = difflib.SequenceMatcher(None, *[[r for _, r in rs] for rs in both], autojunk=False)
+    same = {r for m in seq.get_matching_blocks() for _, r in both[1][m.b:m.b + m.size]}
+    return [(was[r], n, r) for n, r in both[1] if r not in same]
+
+
 def cmd_rules_set(a):
     try:
         data = json.loads(sys.stdin.read())
     except ValueError as e:
         raise Fail(f"rules are not valid JSON: {e}")
-    data = _validate(data)
+    clean = _validate(data)
+    _strict(data)
+    data = clean
     old = _rules(a.account) or {"match": "first", "sweep": False, "rules": []}
     key = lambda r: json.dumps(r, sort_keys=True)  # noqa: E731
     left = Counter(key(r) for r in old["rules"])
@@ -940,6 +1001,10 @@ def cmd_rules_set(a):
         if left[key(r)] > 0:
             left[key(r)] -= 1
             removed.append(r)
+    for r in added:
+        if not (r["any"] or r["category"] or any(r[k] for k in LISTS if k != "subject_not")):
+            raise Fail(f"this rule has only subject_not, so it would take nearly all mail; add from, subject or "
+                       f"category: {_rule_text(r)}")
     if len(removed) > MAX_DROP and not a.replace_all:
         raise Refused(f"This would drop {len(removed)} of the {len(old['rules'])} rules for {a.account}, so nothing "
                       f"was saved. Use rules-add and rules-remove for single changes; if the owner really wants to "
@@ -951,6 +1016,8 @@ def cmd_rules_set(a):
         print(f"  + {_rule_text(r)}")
     for r in removed:
         print(f"  - {_rule_text(r)}")
+    for was, now, r in _reordered([key(r) for r in old["rules"]], [key(r) for r in data["rules"]]):
+        print(f"  order changed, rule {was} is now rule {now}: {_rule_text(json.loads(r))}")
     for k in ("match", "sweep"):
         if old["rules"] and old[k] != data[k]:
             print(f"  {k}: {old[k]} -> {data[k]}")
