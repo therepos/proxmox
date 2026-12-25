@@ -13,7 +13,7 @@
 #   report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
 #   report-whichllm.sh <other>          passed straight through to whichllm
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -666,6 +666,20 @@ main_menu() {
 }
 
 # --- Main --------------------------------------------------------------------
+usage() {
+    cat <<'EOF'
+Usage:
+  report-whichllm.sh                  menu (with no terminal: same as best)
+  report-whichllm.sh best             best models at a usable speed
+  report-whichllm.sh coding           best models for coding and agents
+  report-whichllm.sh fullgpu          only models that fit fully in VRAM
+  report-whichllm.sh uncensored       only abliterated / uncensored models
+  report-whichllm.sh hardware         detected GPU, VRAM, RAM and bandwidth
+  report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
+  report-whichllm.sh <other>          passed straight through to whichllm
+EOF
+}
+
 case "${1:-}" in
     "")          if { true </dev/tty; } 2>/dev/null; then main_menu; else cmd_best; fi ;;
     best)        shift; cmd_best "$@" ;;
@@ -674,6 +688,6 @@ case "${1:-}" in
     uncensored)  shift; cmd_uncensored "$@" ;;
     hardware)    shift; run_whichllm hardware "$@" ;;
     uninstall)   shift; cmd_uninstall "$@" ;;
-    -h|--help)   sed -n '6,14p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
+    -h|--help)   usage ;;
     *)           run_whichllm "$@" ;;
 esac
