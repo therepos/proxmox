@@ -32,6 +32,7 @@ Never prints secrets.
   hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
   hermes-google contacts-sync --from A --to B --query Q          preview: copy/merge contacts into B; A unchanged
   hermes-google contacts-sync-all --from A --to B                 preview: the same for every contact in A
+                    (copies for a minute, then asks to go on with the rest)
   hermes-google contacts-load --from B --to A --query Q           preview: copy contacts back into A; B unchanged
   hermes-google contacts-delete --account A --query Q [--check-in B]   preview: delete contacts from A
                     (--query takes several people: "A, B and C" -> one preview, one question)
@@ -49,8 +50,9 @@ Never prints secrets.
   hermes-google calendar-chat --text "<the words after /gcal>"   list|add|move|delete in plain words, ok/no
 Calendar: account you only. --when/--until take the owner's own words ("Fri 3pm", "18 Dec"); hermes-time
 (installed next to this tool) turns them into times in the owner's time zone. list prints JSON (start_local and
-end_local in that zone); move keeps the event's length unless --for/--until; move/delete find the event in any
-calendar the owner can change unless --calendar. add/move/delete preview first, like the Gmail changes below.
+end_local in that zone); move keeps the event's length unless --for/--until, and its time when --when is only a day;
+move/delete find the event in any calendar the owner can change unless --calendar. add/move/delete preview first,
+like the Gmail changes below.
 Contact commands only preview and end with a question for the owner; pass the owner's answer, word for word, to
 `contacts-reply --text "..."`, which runs what it means (ok, a number, different person, no tag, an account name).
 --yes CODE applies a preview only while nothing has changed.
@@ -998,6 +1000,7 @@ def _people(name, method, path, data=None):
     except Fail as e:
         if "HTTP 403" in str(e) and "scope" in str(e).lower():
             raise Fail(f"{name} was connected without Contacts; Google > Connect again and answer y to contacts")
+        e.account = name  # so main names the account whose sign-in failed, not the first one of the command
         raise
 
 
@@ -1323,7 +1326,7 @@ def _code(state):
 
 FLAGS = (("--pair", "pair"), ("--account", "account"), ("--from", "source"), ("--to", "target"), ("--check-in", "check_in"),
          ("--query", "query"), ("--pick", "pick"), ("--into", "into"), ("--as-new", "as_new"), ("--tag", "tag"),
-         ("--no-tag", "no_tag"))
+         ("--no-tag", "no_tag"), ("--exact", "exact"), ("--later", "later"))
 EXCLUSIVE = ({"--into", "--as-new"}, {"--tag", "--no-tag"})
 
 
@@ -1391,6 +1394,8 @@ def cmd_contacts_reply(a):
         pick = opts["different"]
     elif t in opts and t not in ("#",):
         pick = opts[t]
+    elif re.sub(r"^(from|in) ", "", t) in opts:  # "from primary"
+        pick = opts[t.split(" ", 1)[1]]
     if pick is None:
         print("Sorry, I didn't get that; nothing changed. Reply with one of: "
               + ", ".join(sorted("a number" if k == "#" else k for k in opts)) + ".")
@@ -1408,17 +1413,22 @@ def cmd_contacts_reply(a):
     return rc
 
 
-def _confirm(a, code, what):
+def _confirm(a, code, what, more=None):
     """Stop at the preview, or check the code the owner approved still matches what would happen now."""
     if a.yes is None:
         _ask("Nothing has changed yet. OK to go ahead?", {"ok": _again(a, "--yes", code)})
         return False
     if a.yes != code:
         print("This changed since the last preview, so nothing was done. Above is the up-to-date version.")
-        _ask("OK to go ahead?", {"ok": _again(a, "--yes", code)})
+        _ask("OK to go ahead?", {"ok": _again(a, "--yes", code), **(more or {})})
         return False
     print(APPLIED, end="")
     return True
+
+
+def _fatal(e):
+    """A failure the next contact would meet too: Google out of reach, a sign-in gone, the API switched off."""
+    return isinstance(e, (Transient, *NETWORK)) or str(e) in STATES or str(e).startswith("API_OFF ")
 
 
 def _source(a, name):
@@ -1497,7 +1507,8 @@ def cmd_contacts_sync(a):
     if not fields and not lab:
         _done(f"{_name(src)} is already complete in {a.target}; nothing to do.")
         return
-    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, lab])
+    code = _code([a.source, a.target, src["resourceName"], src.get("etag"), tgt and tgt["resourceName"],
+                  tgt and tgt.get("etag"), fields, lab])
     if not _confirm(a, code, "sync"):
         return
     after = _apply(a.target, tgt, body, fields, groups)
@@ -1579,13 +1590,51 @@ def cmd_contacts_load(a):
     if not fields:
         _done(f"{_name(src)} is already in {a.target} with every phone and email; nothing to do.")
         return
-    code = _code([src["resourceName"], src.get("etag"), tgt and tgt["resourceName"], tgt and tgt.get("etag"), fields, tag])
+    code = _code([a.source, a.target, src["resourceName"], src.get("etag"), tgt and tgt["resourceName"],
+                  tgt and tgt.get("etag"), fields, tag])
     if not _confirm(a, code, "load"):
         return
     after = _apply(a.target, tgt, body, fields, {})
     if _ids(src) - _ids(after) or not (after.get("names") or [{}])[0].get("displayName"):
         raise Fail(f"{a.target} did not keep every phone and email; check it with find")
     _done(f"Done: {_name(src)} loaded into {a.target}; {a.source} unchanged.")
+
+
+def _lost(p, twin):
+    """What would be gone with p although _plan has nothing to add to twin: adding never replaces a different name,
+    birthday or job, nor repeats a note line twin already has under another heading."""
+    def words(v):
+        return " ".join(str(v or "").split()).lower()
+
+    def lines(x):
+        sec, out = "", set()
+        for line in (x.get("biographies") or [{}])[0].get("value", "").splitlines():
+            m = HEAD.match(line)
+            if m:
+                sec = words(m.group(1))
+            elif _content(line):
+                out.add((sec, _norm(line)))
+        return out
+
+    def day(b):
+        d = b.get("date") or {}
+        return "/".join(str(d[k]) for k in ("day", "month", "year") if d.get(k)) or b.get("text", "")
+
+    out = []
+    if not set(words(_name(p)).split()) <= set(words(_name(twin)).split()):
+        out.append(f"name: {_name(p) or 'none'} (there: {_name(twin) or 'none'})")
+    b, t = ((x.get("birthdays") or [{}])[0] for x in (p, twin))
+    d, td = b.get("date") or {}, t.get("date") or {}
+    if any(d.get(k) and d[k] != td.get(k) for k in ("day", "month", "year")) or (not d and day(b) and day(b) != day(t)):
+        out.append(f"birthday: {day(b)} (there: {day(t) or 'none'})")
+    for o in p.get("organizations", []):
+        there = [x for x in twin.get("organizations", [])
+                 if not o.get("name") or _key("organizations", x) == _key("organizations", o)]
+        out += [f"{label}: {o[k]}" for k, label in (("title", "job title"), ("department", "department"),
+                                                    ("jobDescription", "job description"))
+                if words(o.get(k)) and not any(words(x.get(k)) == words(o[k]) for x in there)]
+    moved = sum(1 for sec, _ in lines(p) - lines(twin) if sec)
+    return out + ([f"notes: the heading of {moved} line(s)"] if moved else [])
 
 
 def cmd_contacts_delete(a):
@@ -1602,7 +1651,7 @@ def cmd_contacts_delete(a):
     p = _source(a, a.account)
     if p is None:
         return
-    safe = ""
+    safe, lost = "", []
     if a.check_in:
         by_ids, cands = _candidates(p, _all(a.check_in))
         twin = by_ids[0] if len(by_ids) == 1 else (cands[0] if not by_ids and len(cands) == 1 else None)
@@ -1611,7 +1660,7 @@ def cmd_contacts_delete(a):
             print(f"Not deleted: {_brief(p)} {why} in {a.check_in}.")
             sync = "contacts-sync --from {} --to {} --query {}".format(
                 shlex.quote(a.account), shlex.quote(a.check_in),
-                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p)))
+                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p))) + " --exact"
             _ask(f"Sync it to {a.check_in} first? Reply ok to see what would be synced (then delete it again).", {"ok": sync})
             return
         _, fields, changes = _plan(p, twin)
@@ -1620,20 +1669,45 @@ def cmd_contacts_delete(a):
             print("".join(f"    {c}\n" for c in changes), end="")
             sync = "contacts-sync --from {} --to {} --query {}".format(
                 shlex.quote(a.account), shlex.quote(a.check_in),
-                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p)))
+                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p))) + " --exact"
             _ask(f"Sync it to {a.check_in} first? Reply ok to see what would be synced (then delete it again).", {"ok": sync})
             return
-        safe = f"  {a.check_in} keeps everything: {_brief(twin)}"
+        lost = _lost(p, twin)
+        safe = f"  {a.check_in} keeps everything: {_brief(twin)}" if not lost else (
+            f"  {a.check_in} has: {_brief(twin)}\n  Only in {a.account}, so gone when you delete it:"
+            + "".join(f"\n    - {x}" for x in lost))
     print(f"Delete from {a.account}: {_brief(p)}")
     if safe:
         print(safe)
-    if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete", a.check_in]), "delete"):
+    if _confirm(a, _code([a.account, p["resourceName"], p.get("etag"), "delete", a.check_in, lost]), "delete"):
         _people(a.account, "DELETE", f"{p['resourceName']}:deleteContact")
         _done(f"Done: deleted {_name(p)} from {a.account}.")
 
 
 DECIDE = {"--pick": ("pick", int), "--into": ("into", int), "--as-new": ("as_new", None), "--tag": ("tag", int),
           "--no-tag": ("no_tag", None), "--account": ("account", str)}
+
+
+def _several(a):
+    """The people --query names: "A, B and C" is three, but one when a contact is saved as exactly that ("Tan & Co").
+    After this the names are settled, so every follow-up command carries --exact and is not split again."""
+    global _READS
+    out, _READS = [], None
+    for q in a.query:
+        q = q.strip()
+        people = [q] if a.exact else [x for x in re.split(r"\s*(?:,|&|\band\b)\s*", q) if x]
+        if len(people) > 1:
+            if a.yes is None and _READS is None:
+                _READS = {}  # the preview that follows uses the same read
+            names = [getattr(a, "source", None) or getattr(a, "account", None)]
+            names = names if names[0] else [x.strip() for x in (a.pair or "").split(",") if x.strip()]
+            if any(" ".join(q.split()).lower() in (" ".join(n.split()).lower() for n in
+                                                   (_name(p), (p.get("names") or [{}])[0].get("displayName", "")))
+                   for name in names for p in _all(name)):
+                people = [q]
+        out += people
+    a.exact = True
+    return out
 
 
 def _person(a, i, q):
@@ -1669,9 +1743,9 @@ def _batch(a, fn):
         names = ", ".join(a.query[:-1]) + " and " + a.query[-1]
         return _ask(f"Delete {names} from {pair[0]} or {pair[1]}?", {x: f"{cmd} --account {shlex.quote(x)}" for x in pair})
     codes = dict(x.split("=", 1) for x in (a.codes or "").split(",") if "=" in x)
-    previews, ready, outs = [], {}, []
+    previews, ready, outs, failed = [], {}, [], None
     global _READS
-    _READS = None if codes else {}  # a preview changes nothing, so every person shares one read; an apply reads live
+    _READS = None if codes else (_READS or {})  # a preview changes nothing, so all share one read; an apply reads live
     for i, q in enumerate(a.query, 1):
         b = _person(a, i, q)
         if codes:
@@ -1680,14 +1754,26 @@ def _batch(a, fn):
             b.yes = codes[str(i)]
         BATCH.clear()
         BATCH["on"] = True
-        buf = io.StringIO()
+        buf, err = io.StringIO(), None
         try:
             with contextlib.redirect_stdout(buf):
                 fn(b)
+        except (Fail, *NETWORK) as e:
+            if not codes:
+                raise
+            err = e
         finally:
             ask = BATCH.pop("ask", None)
             BATCH.clear()
         text = buf.getvalue()
+        if err and _fatal(err):  # main says why, after what was already done
+            rest = ", ".join(x for n, x in enumerate(a.query, 1) if n >= i and str(n) in codes)
+            print(APPLIED + "".join(outs) + f"Not finished: {rest}.")
+            raise err
+        if err:
+            outs.append(f"Not finished for {q}: {err}\n")
+            failed = 1
+            continue
         if codes:
             out = text.split(APPLIED, 1)[1] if APPLIED in text else (
                 text.strip() + f"\n(Nothing was done for {q}: it changed since the preview. Ask for it again.)\n")
@@ -1706,7 +1792,7 @@ def _batch(a, fn):
             previews.append(text)
     if codes:
         print(APPLIED + "".join(outs), end="")
-        return
+        return failed
     print("".join(previews), end="")
     if not ready:
         return _done("Nothing to do for any of them.")
@@ -1847,7 +1933,7 @@ def cmd_contacts_birthdays(a):
         d = next((b["date"] for b in p.get("birthdays", []) if b.get("date", {}).get("month")
                   and b["date"].get("day")), None)
         when = _next_birthday(d, start) if d else None
-        if when and when <= end:
+        if when and when <= end and when.year >= d.get("year", 0):
             name = (p.get("names") or [{}])[0].get("displayName", "") or _name(p) or "(no name)"
             age = f" ({when.year - d['year']})" if d.get("year") else ""
             hits.append((when, name.lower(), f"  {when:%a} {when.day} {when:%b}  {name}{age}"))
@@ -1865,16 +1951,21 @@ def cmd_contacts_birthdays(a):
         print(line)
 
 
+SYNC_SECS = 60  # sync-all writes this long, then asks to carry on: /gc stops a command after 90 s
+
+
 def cmd_contacts_sync_all(a):
     src_all, tgt_all = _all(a.source), _all(a.target)
     index, by_name = _index(tgt_all)
     groups = _month_groups(a.target)
     plan, skipped = [], []
+    used, new = set(), set()  # targets already changed, and emails/phones/names already created, by this plan
+    later = set((a.later or "").split(","))  # left out of the plan that was approved, so not added while it goes on
     for src in src_all:
         if not _name(src) and not _ids(src):
             continue
         tgt, how = _match(src, index, by_name)
-        if how.startswith("ambiguous"):
+        if src["resourceName"] in later or how.startswith("ambiguous"):
             skipped.append(src)
             continue
         body, fields, changes = _plan(src, tgt)
@@ -1882,8 +1973,16 @@ def cmd_contacts_sync_all(a):
         if how == "name only" and (fields or lab):  # same name, no shared email/phone: maybe someone else
             skipped.append(src)
             continue
+        keys = _ids(src) | ({"n:" + _name(src).lower()} if _name(src) else set())
+        if (fields or lab) and (tgt["resourceName"] in used if tgt else keys & new):
+            skipped.append(src)  # a second contact for one person: a later run merges it into what this one saves
+            continue
         if fields or lab:
             plan.append((src, tgt, how, body, fields, changes + ([f"+ label {lab[0]}"] if lab else [])))
+            if tgt:
+                used.add(tgt["resourceName"])
+            else:
+                new |= keys
     for src, tgt, how, _, _, changes in plan:
         print(f"{_brief(src)}")
         print(f"  {a.target}: " + (f"merge into {_brief(tgt)}" if tgt else f'create "{_name(src)}"'))
@@ -1893,33 +1992,54 @@ def cmd_contacts_sync_all(a):
           f"{len(skipped)} need the owner, {len(src_all) - len(plan) - len(skipped)} already complete. "
           f"Nothing is deleted from {a.source}.")
     if skipped:
-        print(f"These need your decision (same name in {a.target}, nothing else matches):")
+        print(f"These need your decision (not certain which contact in {a.target} they are):")
         for i, src in enumerate(skipped, 1):
             print(f"  {i}. {_brief(src)}")
     decide = {str(i): "contacts-sync --from {} --to {} --query {}".format(
         shlex.quote(a.source), shlex.quote(a.target),
-        shlex.quote((src.get("names") or [{}])[0].get("displayName", "") or _name(src))) for i, src in enumerate(skipped, 1)}
+        shlex.quote((src.get("names") or [{}])[0].get("displayName", "") or _name(src))) + " --exact"
+        for i, src in enumerate(skipped, 1)}
     if not plan:
         if skipped:
             _ask("Nothing else to copy. Reply with a number to decide that person, or \"stop\".", decide)
         else:
             _done("Nothing to copy; secondary already has everyone.".replace("secondary", a.target))
         return
-    code = _code([[s["resourceName"], s.get("etag"), t and t["resourceName"], t and t.get("etag"), f]
-                  for s, t, _, _, f, _ in plan])
+
+    def code_of(rows):
+        return _code([a.source, a.target, [[s["resourceName"], s.get("etag"), t and t["resourceName"],
+                                            t and t.get("etag"), f, c] for s, t, _, _, f, c in rows]])
+
+    code = code_of(plan)
     if a.yes is None:
         _ask("Nothing has changed yet. OK to go ahead?" + (" (Reply with a number instead to decide one of the "
              "people above first.)" if skipped else ""), {"ok": _again(a, "--yes", code), **decide})
         return
-    _confirm(a, code, "backfill")
-    done = 0
-    for src, tgt, how, body, fields, _ in plan:
-        after = _apply(a.target, tgt, body, fields, groups)
-        if not _verify(src, after):
-            raise Fail(f"{_name(src)} did not save completely; stopped after {done} of {len(plan)}")
-        done += 1
+    if not _confirm(a, code, "backfill", decide):
+        return None
+    failed, todo, start = [], list(plan), time.monotonic()
+    while todo and time.monotonic() - start < SYNC_SECS:
+        src, tgt, _, body, fields, _ = todo[0]
+        try:
+            if not _verify(src, _apply(a.target, tgt, body, fields, groups)):
+                raise Fail("it did not save completely")
+        except (Fail, *NETWORK) as e:
+            if _fatal(e):
+                print(f"Stopped after {len(plan) - len(todo) - len(failed)} of {len(plan)} contacts.")
+                raise
+            print(f"Not finished for {_name(src) or '(no name)'}: {e}")
+            failed.append(todo[0])
+        todo.pop(0)
         time.sleep(1)  # People API: keep writes under the per-minute limit
-    _done(f"Done: synced {done} contacts into {a.target}.")
+    done = len(plan) - len(todo) - len(failed)
+    later = [x["resourceName"] for x in skipped + [f[0] for f in failed]]
+    if todo:
+        _ask(f"Synced {done} of {len(plan)} contacts into {a.target} so far. OK to go on with the other {len(todo)}?",
+             {"ok": _again(a, *(["--later", ",".join(later)] if later else []), "--yes", code_of(todo))})
+    else:
+        _done(f"Done: synced {done} contacts into {a.target}." + (f" Not finished: {len(failed)}." if failed else "")
+              + (f" Not copied: {len(skipped)}; sync all again to see them." if skipped else ""))
+    return 1 if failed else None
 
 
 # --- times (hermes-time) -------------------------------------------------------
@@ -2114,6 +2234,30 @@ def _cal_list(a, c):
     print(json.dumps(sorted(rows, key=key), ensure_ascii=False, indent=1))
 
 
+def _cal_insert(c, cal, body):
+    """(event, True), or (the event, False) when an earlier run of this same add made it. The event's id comes from
+    what it says, so Google refuses a second copy (409); a deleted or moved event keeps its id, then the next is used."""
+    path = f"calendars/{_q(cal['id'])}/events"
+    want = _event_row(body, cal)
+    for n in range(20):
+        ident = "hg" + hashlib.sha256(json.dumps([cal["id"], body, n], sort_keys=True).encode()).hexdigest()[:32]
+        try:
+            return c.call("POST", path, {**body, "id": ident}), True
+        except Fail as e:
+            if not str(e).startswith("HTTP 409"):
+                raise
+        try:
+            old = c.call("GET", f"{path}/{ident}")
+        except Fail as e:
+            if not str(e).startswith(("HTTP 404", "HTTP 410")):
+                raise
+            continue
+        have = _event_row(old, cal)
+        if old.get("status") != "cancelled" and all(have[k] == want[k] for k in ("title", "start_local", "end_local")):
+            return old, False
+    raise Fail("Google Calendar did not take the event; try another title")
+
+
 def _cal_add(a, c):
     title = " ".join((a.title or "").split())
     if not title:
@@ -2131,18 +2275,36 @@ def _cal_add(a, c):
 
     if not _gate(a, code, preview):
         return
-    r = c.call("POST", f"calendars/{_q(cal['id'])}/events", body)
-    print(f'Done: added "{title}" to the calendar {_cal_name(cal)}: {ev["show"]} (event id {r.get("id", "")}).')
+    r, new = _cal_insert(c, cal, body)
+    print((f'Done: added "{title}" to' if new else f'"{title}" is already on') + f' the calendar {_cal_name(cal)}: '
+          f'{ev["show"]} (event id {r.get("id", "")}).')
+
+
+def _has_time(when):
+    """False when the owner's words give only a day ("wed"); words that can't be read count as True and fail later."""
+    try:
+        _when("parse_event", when)
+    except Fail as e:
+        return not str(e).startswith("No time in")
+    return True
 
 
 def _cal_move(a, c):
     cal, old = c.event(a)
     row = _event_row(old, cal)
-    span = a.for_
-    if not (a.for_ or a.until or a.all_day or row["all_day"]):  # keep the event's own length
+    when, span, until, whole = a.when, a.for_, a.until, a.all_day
+    if not whole and not _has_time(when):  # only a day: a timed event keeps its time, an all-day one stays all day
+        whole = row["all_day"]
+        if not whole:
+            when += f" {_dt.datetime.fromisoformat(row['start']).astimezone(_TIME['zone'][0]):%H:%M}"
+    if whole and row["all_day"] and not until:  # keep its number of days
+        days = (_dt.date.fromisoformat(row["end"]) - _dt.date.fromisoformat(row["start"])).days
+        first = _dt.date.fromisoformat(_when("parse_event", when, None, None, True)["start"])
+        until = (first + _dt.timedelta(days=days - 1)).isoformat() if days > 1 else None
+    if not (span or until or whole or row["all_day"]):  # keep the event's own length
         mins = (_dt.datetime.fromisoformat(row["end"]) - _dt.datetime.fromisoformat(row["start"])).total_seconds()
         span = f"{max(1, int(mins // 60))}m"
-    ev = _when("parse_event", a.when, span, a.until, a.all_day)
+    ev = _when("parse_event", when, span, until, whole)
     code = _code(["calendar move", OWN, cal["id"], old.get("id"), old.get("updated"), ev["start"], ev["end"]])
 
     def preview():
@@ -2183,7 +2345,13 @@ CAL_NUMBERS = os.path.join(ACCOUNTS, "calendar.list")     # event ids behind the
 CAL_SPANS = {"week": 7, "month": 30}  # list week|month: that many days from today
 CAL_FIND_DAYS = 62                    # move/delete by words: events from today on, this many days ahead
 CAL_ASK = "Nothing changed yet. OK to go ahead?"
-CAL_KEEP = {"at", "on", "from", "this", "next", "in"}  # words that belong to the time, never to the title
+CAL_KEEP = {"at", "on", "from", "this", "next", "in", "the", "coming"}  # words that belong to the time, never to the title
+CAL_DATE = CAL_KEEP | {"today", "tonight", "tomorrow", "tmrw", "tmr", "tomorow", "day", "days", "week", "weeks", "after",
+                       "noon", "midday", "midnight", "am", "pm", "a.m", "p.m"}  # with days, months and numbers: a date or time
+CAL_VAGUE = re.compile(r"(?:^| )((?:next|this|coming) (?:week|weekend|month|year)|week after|"
+                       r"in \w+ (?:day|week|month|year|hour|hr|minute|min)s?)$", re.I)
+CAL_TO = {"to", "till", "til", "-", "–"}
+CAL_GLUE = CAL_TO | {"and", "or", "&", "morning", "afternoon", "evening", "night", "of", "a", "an"}
 CAL_LINE = re.compile(r"Nothing changed yet\. Reply ok to go ahead \(code (\w+)\)\.")
 
 
@@ -2226,8 +2394,30 @@ def _cal_numbered(rows):
         print(f"{n}. {when}  {r['title']}" + (f" @ {r['location']}" if r.get("location") else ""))
 
 
+def _cal_date_word(w):
+    t, w = _time(), w.lower().strip(",.;")
+    return bool(w in CAL_DATE or w in t.DAYS or w in t.MONTHS or re.fullmatch(r"\d[\d:./t-]*([ap]\.?m|st|nd|rd|th)?", w))
+
+
+def _cal_stray(title):
+    """The words of a day or time left at the end of title ("dentist fri from 3 to" 4pm): the event would be on the
+    wrong day. "" when there are none; a bare month or number ("lunch with May", "flat 4") is part of the title."""
+    t, k = _time(), len(title)
+    while k and (_cal_date_word(title[k - 1]) or title[k - 1].lower().strip(",.;") in CAL_GLUE):
+        k -= 1
+    while k < len(title) and title[k].lower() in ("a", "an", "and", "or", "&"):
+        k += 1
+    run = " ".join(title[k:])
+    day = rf"\b(?:{t.DAY_RE}|today|tonight|tomorrow|tmrw|tmr|tomorow)\b"
+    date = rf"\b\d+(?:st|nd|rd|th)?\s(?:of\s)?(?:{t.MONTH_RE})\b|\b(?:{t.MONTH_RE})\b\.?\s\d"
+    number = r"\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}\.\d{1,2}\.|\d\s?[ap]\.?m\b|\b\d{1,2}:\d\d\b"
+    half = k and len(title) - k > 1 and title[-1] in CAL_TO and title[-2][0].isdigit()  # "dentist 9 to" 10am
+    return run if half or re.search(f"{day}|{date}|{number}", run.lower()) else ""
+
+
 def _cal_split(words, need_title):
-    """(title words, when, --for, --until, all-day) with the time at the end of `words`; None when there is none."""
+    """(title words, when, --for, --until, all-day) with the time at the end of `words`; None when there is none.
+    A date that can't be right (18/12, 30 Feb) is refused: it must never end up in the title of an event today."""
     t = _time()
     for_ = until = None
     all_day = len(words) > 2 and [w.lower() for w in words[-2:]] == ["all", "day"]
@@ -2251,15 +2441,25 @@ def _cal_split(words, need_title):
                 continue
             try:
                 got = _when("parse_event", when, for_, until, whole_day)
-            except Fail:
-                continue
-            while i < len(words) - 1 and words[i].lower() not in CAL_KEEP:  # a title word the parser let through
+            except Fail as e:
+                if str(e).startswith("No time in"):
+                    continue  # only a day: try it as an all-day event
+                if not str(e).startswith(("Could not understand", "Say when")) and all(
+                        _cal_date_word(w) or w.lower() in t.FILLER for w in words[i:]):
+                    raise
+                break  # a title word is still in front
+            while i < len(words) - 1 and not _cal_date_word(words[i]):  # a title word the parser let through
                 try:
                     if _when("parse_event", " ".join(words[i + 1:]), for_, until, whole_day) != got:
                         break
                 except Fail:
                     break
                 i += 1
+            vague = CAL_VAGUE.search(" ".join(words[:i]))
+            stray = vague.group(1) if vague else _cal_stray(words[:i])
+            if stray:  # "lunch next week fri 1pm" is not this Friday
+                raise Fail(f'Could not understand "{stray} {" ".join(words[i:])}". {t.TRY}'
+                           + ('. Put "until" before the end' if CAL_TO & set(stray.lower().split()) else ""))
             return words[:i], " ".join(words[i:]), for_, until, whole_day
     return None
 
@@ -2314,16 +2514,17 @@ def cmd_calendar_chat(a):
     action, rest = action.lower(), rest.strip()
     words = rest.split()
     if action in OK_WORDS or text.lower() in OK_WORDS:
+        if " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split()) not in OK_WORDS:  # "ok but make it 4pm"
+            return print('Nothing changed yet. Answer only "/gcal ok" or "/gcal no".')
         q = _cal_fresh(CAL_PENDING)
         if not q:
             return print("Nothing is waiting for an ok, so nothing changed.")
+        _cal_drop(CAL_PENDING)  # one ok, one change, also when this run is cut off
         rc, out = _cal_run(q["argv"] + ["--yes", q["code"]])
         m = CAL_LINE.search(out)
         if m:  # the event changed since the preview: show the new one, wait for a new ok
             _save(CAL_PENDING, {"at": time.time(), "argv": q["argv"], "code": m.group(1)})
             out = CAL_LINE.sub(CAL_ASK, out)
-        else:
-            _cal_drop(CAL_PENDING)
         print(re.sub(r" \(event id [^)]*\)", "", out).strip())
         return rc
     if action in NO_WORDS or text.lower() in NO_WORDS:
@@ -2341,6 +2542,8 @@ def cmd_calendar_chat(a):
             return print(f"Nothing on your calendar for {show}.")
         print(f"{show}:")
         return _cal_numbered(rows)
+    if action in ("add", "move", "delete"):
+        _cal_drop(CAL_PENDING)  # a new request ends the last one, so ok can never mean that one
     if action == "add":
         whole = _cal_split(words, need_title=False)
         if whole and not whole[0]:
@@ -2355,7 +2558,8 @@ def cmd_calendar_chat(a):
         split = _cal_split(words, need_title=True)
         if not split:
             return print('Say which event and the new time, like "/gcal move dentist fri 3pm" or "/gcal move 2 fri 3pm".')
-        what, when, for_, until, all_day = split
+        what, when, for_, until, _ = split
+        all_day = [w.lower() for w in words[-2:]] == ["all", "day"]  # only when said: "move dentist wed" keeps its time
         ev = _cal_pick(" ".join(what), "move")
         return ev and _cal_preview(_cal_change_args(["calendar", "move", "--account", OWN, ev, "--when", when],
                                                     for_, until, all_day))
@@ -2700,7 +2904,8 @@ the owner's time zone. A numeric date like 18/12 is refused: ask the owner for i
 
 Optional on add: `--location "..."`, `--description "..."`, `--calendar "<calendar name>"` (default: the main
 calendar). An event is 1 hour unless the owner gives a length or an end. Move keeps the event's length unless the
-owner gives a new one. `<id>` comes from `calendar list`; to move or delete, list first to find the id.
+owner gives a new one, and its time when the owner names only a day. `<id>` comes from `calendar list`; to move or
+delete, list first to find the id.
 
 ## Reading the list
 
@@ -2803,7 +3008,7 @@ def _route(rest: str):
         return ("reply", USAGE)
     action, _, name = rest.partition(" ")
     action, name = action.rstrip(_TRAIL).lower(), name.strip()
-    if action in ANSWERS or action.isdigit():
+    if action in ANSWERS + ACCOUNTS or action.isdigit() or (action in ("from", "in") and name.lower() in ACCOUNTS):
         return ("run", ["contacts-reply", "--text", rest])
     if action == "birthday":
         period = name.lower().rstrip(_TRAIL) or "week"
@@ -2876,6 +3081,8 @@ async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
                 proc.kill()
             except ProcessLookupError:
                 pass
+            if val[0] == "contacts-reply":  # an ok: some of it may be written
+                return "Google Contacts is slow right now, so this may be done only in part. Ask for it again to see."
             return "Google Contacts is slow right now; try again."
     except Exception:
         logger.warning("/gc failed", exc_info=True)
@@ -2974,6 +3181,8 @@ async def _calendar(raw_args: str = "", source=None, platform: str = "", **_kw):
                 proc.kill()
             except ProcessLookupError:
                 pass
+            if val[2].split()[0].lower() not in ("list", "add", "move", "delete"):  # an ok: it may be done already
+                return "Google Calendar is slow right now, so the change may be made or not. Check with /gcal list."
             return "Google Calendar is slow right now; try again."
     except Exception:
         logger.warning("/gcal failed", exc_info=True)
@@ -3147,12 +3356,15 @@ def main(argv):
         else:
             s.add_argument("--from", dest="source", required=True)
             s.add_argument("--to", dest="target", required=True)
-        if n != "contacts-sync-all":
+        if n == "contacts-sync-all":
+            s.add_argument("--later", help=argparse.SUPPRESS)
+        else:
             s.add_argument("--query", required=True, action="append",
                            help="a name, phone or email; several people: repeat it, or \"A, B and C\"")
             s.add_argument("--pick", type=int)
             s.add_argument("--decide", action="append", help=argparse.SUPPRESS)
             s.add_argument("--codes", help=argparse.SUPPRESS)
+            s.add_argument("--exact", action="store_true", help=argparse.SUPPRESS)  # never split --query
         if n in ("contacts-sync", "contacts-load"):
             g = s.add_mutually_exclusive_group()
             g.add_argument("--into", type=int)
@@ -3230,7 +3442,7 @@ def main(argv):
              "mail": cmd_mail}
     try:
         if a.cmd in ("contacts-sync", "contacts-load", "contacts-delete"):
-            people = [x for q in a.query for x in re.split(r"\s*(?:,|&|\band\b)\s*", q.strip()) if x]
+            people = _several(a)
             if len(people) > 1:
                 a.query = people
                 return _batch(a, funcs[a.cmd]) or 0
@@ -3247,8 +3459,9 @@ def main(argv):
     except Transient:
         return _unreachable(a)
     except Fail as e:
+        who = next((x for x in (getattr(e, "account", None), getattr(a, "account", None), getattr(a, "source", None))
+                    if isinstance(x, str)), "")
         e = str(e)
-        who = next((x for x in (getattr(a, "account", None), getattr(a, "source", None)) if isinstance(x, str)), "")
         fix = "On the Proxmox host run setup-hermes.sh: Google > Connect"
         if e == "APP_DEAD":
             print(f"Hermes' Google app was deleted or its secret changed. {fix}, and give it the new JSON.")
