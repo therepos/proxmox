@@ -28,7 +28,10 @@ class DriveMount(TempCase):
         esc = str(self.mnt).replace("/", r"\/")
         base = {
             "pveversion": "", "pvs": "echo /dev/sda3", "systemctl": "", "pvesm": "", "apt": "",
-            "findmnt": f'[ "$1" = -M ] || {{ echo /dev/mapper/pve-root; exit 0; }}\ngrep -qx "$2" "{self.mounted}"',
+            "findmnt": f"""case "$1 $2" in
+                -M*) grep -qx "$2" "{self.mounted}" ;;
+                "-nro TARGET") p="$4"; until grep -qx "$p" "{self.mounted}" || [ "$p" = / ]; do p=$(dirname "$p"); done; echo "$p" ;;
+                *) echo /dev/mapper/pve-root ;; esac""",
             "lsblk": f"case \"$*\" in *PKNAME*) {parent} ;; esac\ncat <<'X'\n{lsblk}\nX", "blkid": f"echo {UUID}",
             "mount": "", "umount": "", "df": "printf 'h\\nx 10G 1G 9G\\n'",
         }
@@ -167,6 +170,15 @@ class Unmount(DriveMount):
         self.assertEqual(r.rc, 0, r)
         self.assertIn("pvesm remove sec", r.calls)
         self.assertEqual(self.fstab.read_text(), self.keep)
+
+    def test_a_folder_on_a_drive_is_not_reported_as_unmounted(self):
+        self.cfg.write_text(f"dir: vm\n\tpath {self.mnt}/sec/vm\n")
+        before = self.fstab.read_text()
+        r = self.unmount("sec/vm")
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertIn(f"{self.mnt}/sec/vm is a folder on the drive at {self.mnt}/sec.", r.err)
+        self.assertFalse([c for c in r.calls if c.startswith(("pvesm", "umount"))], r)
+        self.assertEqual(self.fstab.read_text(), before)
 
     def test_nothing_changes_without_a_typed_yes(self):
         before = self.fstab.read_text()

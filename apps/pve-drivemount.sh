@@ -468,6 +468,11 @@ case "$action" in
                 done ;;
         esac
 
+        # A storage can also be a folder on a drive. Nothing to unmount there: never say that drive can be pulled out.
+        ON=$(findmnt -nro TARGET -T "$MNT_PATH" 2>/dev/null || true)
+        [[ "$ON" != /mnt/* || "$ON" == "${MNT_PATH%/}" ]] \
+            || status_message "error" "$MNT_PATH is a folder on the drive at $ON."
+
         echo ""
         read -p "Type 'yes' to unmount and remove ${MNT_PATH}: " confirm </dev/tty
         [[ "$confirm" != "yes" ]] && { status_message "info" "Cancelled."; exit 0; }
