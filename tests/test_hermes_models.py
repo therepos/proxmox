@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+# Purpose: Tests for hermes-models: the rules for uncensored models, the switch watch and the AI fix
+# =============================================================================
+# Usage:
+#   python3 -m unittest discover -s tests -p test_hermes_models.py
+# =============================================================================
+
+import io
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+import types
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+from harness import Script, TempCase, load_py
+
+BASE = "http://192.0.2.9:8080/v1"
+CLOUD = {"model": "claude-x", "provider": "anthropic", "base_url": "https://api.anthropic.com"}
+LOCAL = {"model": "qwen3-30b", "provider": "local", "base_url": BASE}
+NAMED = ("Qwen-Uncensored", "qwen-uncensor", "qwen-Un-Censored", "gpt-oss-20b-decensored", "GLM-4.5-Air-Derestricted",
+         "x-ABLITERATED", "gemma-ablated", "llama-lorablated", "Heretic-8b", "obliterated", "unbound-7b", "dealigned")
+NORMAL = ("qwen3.6-35b-a3b", "claude-sonnet", "gpt-oss-20b", "gemma-4-31b-it", "GLM-4.5-Air", "kimi-k2", "deepseek-v4",
+          "mistral-small", "nemotron-nano", "devstral",
+          # public names as their makers write them: none may be taken for an uncensored one
+          "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen2.5-VL-7B-Instruct", "QwQ-32B", "gemma-3-27b-it-qat",
+          "gemma-3n-E4B-it", "shieldgemma-2b", "Llama-3.3-70B-Instruct", "Llama-4-Scout-17B-16E", "Llama-Guard-4-12B",
+          "Mistral-Small-3.2-24B-Instruct-2506", "Magistral-Small", "Ministral-8B", "Mixtral-8x7B", "Codestral-22B",
+          "DeepSeek-V3.2", "DeepSeek-R1-Distill-Qwen-32B", "DeepSeek-Coder-V2-Lite", "gpt-oss-120b",
+          "gpt-oss-safeguard-20b", "phi-4", "Phi-4-mini-reasoning", "Phi-3.5-MoE-instruct", "GLM-4.7-Flash",
+          "GLM-Z1-32B", "glm-4v-9b", "Hermes-4-70B", "granite-4.0-h-small", "Seed-OSS-36B", "OLMo-3-32B", "Falcon-H1-34B",
+          "command-r-plus", "MiniMax-M2", "ERNIE-4.5-21B-A3B", "Hunyuan-A13B", "LFM2-8B-A1B", "EXAONE-4.0-32B",
+          "Dolphin3.0-Llama3.1-8B", "gemini-pro", "gpt-6.1-sol", "claude-opus", "grok-4")
+
+
+class GuardCase(TempCase):
+    """The guard as install writes it, with its folder, Hermes' settings and the GPU VM replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.mod = load_py("apps/hermes-models.py")
+        self.drop = self.tmp / "drop"
+        self.drop.mkdir()
+        self.home = self.tmp / "home"
+        (self.home / "cache" / "images").mkdir(parents=True)
+        self.write("outside/secret.txt", "x")
+        self.cfg = {"providers": {"local": {"base_url": BASE}},
+                    "model": {"default": "claude-x", "provider": "anthropic"}}
+        fake = types.ModuleType("hermes_cli.config")
+        fake.load_config = self.load_config
+        env = {"HERMES_HOME": str(self.home), "LLAMA_API_KEY": "k"}
+        for patch in (mock.patch.dict(sys.modules, {"hermes_cli": types.ModuleType("hermes_cli"),
+                                                    "hermes_cli.config": fake}),
+                      mock.patch.dict(os.environ, env)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.g = types.ModuleType("guard")
+        source = self.mod._guard_py().replace(self.mod.DROP_DIR, str(self.drop))
+        exec(compile(source, "guard", "exec"), self.g.__dict__)
+        self.loaded, self.asked = None, 0  # None: the VM does not answer
+        patch = mock.patch.object(self.g.urllib.request, "urlopen", self.urlopen)
+        patch.start()
+        self.addCleanup(patch.stop)
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def load_config(self):
+        if isinstance(self.cfg, Exception):
+            raise self.cfg
+        return self.cfg
+
+    def urlopen(self, req, timeout=None):
+        self.asked += 1
+        if self.loaded is None:
+            raise OSError("no route")
+        return io.BytesIO(json.dumps({"data": [{"id": self.loaded}]}).encode())
+
+    def note(self, who, sid="s"):
+        self.g._note_model(session_id=sid, **who)
+
+    def runs(self, tool, args=None, sid="s"):
+        """True when the guard lets the call through."""
+        got = self.g._guard(tool_name=tool, args=args or {}, session_id=sid)
+        if got is not None:
+            self.assertEqual(got["action"], "block")
+            self.assertTrue(got["message"])
+        return got is None
+
+
+class PathLimit(GuardCase):
+    """An uncensored model reaches the web and its one folder, by no other path or tool."""
+
+    def setUp(self):
+        super().setUp()
+        self.note({"model": "x-uncensored", "provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"})
+        self.inside = str(self.write("drop/a.txt", "a"))
+        self.secret = str(self.tmp / "outside" / "secret.txt")
+        os.symlink(self.secret, self.drop / "link.txt")
+        os.symlink(self.tmp / "outside", self.drop / "linkdir")
+
+    def bad_paths(self):
+        d = str(self.drop)
+        return (self.secret, "/etc/passwd", "/", d + "/../outside/secret.txt", d + "/none/../../outside/secret.txt",
+                d + "x/f", d + "/link.txt", d + "/linkdir", d + "/linkdir/new.txt", d.upper() + "/a.txt",
+                "~/x", "a.txt", "./a.txt", "../outside/secret.txt", " " + self.inside, "file://" + self.inside, "",
+                None, [self.inside], {"path": self.inside}, 7, True, "/x\0", self.inside + "\0", "/x\ud800")
+
+    def test_files_in_the_folder_are_read_and_written(self):
+        for path in (self.inside, str(self.drop), str(self.drop / "new" / "b.txt"), str(self.drop) + "/new/../b.txt"):
+            with self.subTest(path):
+                self.assertTrue(self.runs("read_file", {"path": path}))
+                self.assertTrue(self.runs("search_files", {"path": path, "pattern": "x"}))
+                self.assertTrue(self.runs("write_file", {"path": path, "content": "x"}))
+                self.assertTrue(self.runs("patch", {"path": path, "old_string": "a", "new_string": "b"}))
+
+    def test_no_path_leaves_the_folder(self):
+        for path in self.bad_paths():
+            with self.subTest(repr(path)):
+                self.assertFalse(self.runs("read_file", {"path": path}))
+                self.assertFalse(self.runs("search_files", {"path": path, "pattern": "x"}))
+                self.assertFalse(self.runs("write_file", {"path": path, "content": "x"}))
+                self.assertFalse(self.runs("patch", {"path": path, "old_string": "a", "new_string": "b"}))
+
+    def test_no_path_at_all_is_blocked(self):
+        for tool in ("read_file", "search_files", "write_file", "patch"):
+            for args in ({}, None, [], "x", {"pattern": "x"}):
+                with self.subTest(tool=tool, args=args):
+                    self.assertFalse(self.runs(tool, args))
+
+    def test_a_patch_body_is_blocked(self):
+        ok = {"path": self.inside, "old_string": "a", "new_string": "b"}
+        self.assertTrue(self.runs("patch", {**ok, "mode": "replace", "replace_all": True}))
+        body = "*** Begin Patch\n*** Delete File: /etc/passwd\n*** End Patch"
+        for args in ({"patch": body}, {"mode": "patch", "patch": body}, {**ok, "patch": body}, {**ok, "mode": "patch"},
+                     {**ok, "patch": [body]}):
+            with self.subTest(args=args):
+                self.assertFalse(self.runs("patch", args))
+
+    def test_an_unknown_argument_or_another_machine_is_blocked(self):
+        ok = {"path": self.inside, "content": "x"}
+        for extra in ({"file_path": "/etc/passwd"}, {"device": "mac"}, {"cross_profile": True}, {"paths": ["/etc/x"]}):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.runs("write_file", {**ok, **extra}))
+        self.assertTrue(self.runs("read_file", {"path": self.inside, "device": "agent"}))
+        self.assertFalse(self.runs("read_file", {"path": self.inside, "device": "mac"}))
+
+    def test_only_named_tools_run(self):
+        for tool in ("web_search", "web_extract", "clarify", "todo"):
+            self.assertTrue(self.runs(tool, {"query": "x"}), tool)
+        for tool in ("terminal", "execute_code", "delegate_task", "browser_navigate", "send_message", "memory",
+                     "session_search", "skill_view", "process", "delete_file", "Read_File", "read_file ", "web_searches",
+                     "mcp__mail__send", "", None):
+            with self.subTest(repr(tool)):
+                self.assertFalse(self.runs(tool, {"path": self.inside}))
+
+    def test_images_come_from_the_web_the_chat_or_the_folder(self):
+        cache = self.home / "cache" / "images"
+        for src in ("https://example.com/a.png", "HTTP://example.com/a.png", "data:image/png;base64,AA", str(cache / "a.png"),
+                    "file://" + str(cache / "a.png"), str(self.home / "cache/documents/native-inputs/a.png"), self.inside):
+            with self.subTest(src):
+                self.assertTrue(self.runs("vision_analyze", {"image_url": src}))
+        for src in ("/etc/passwd", "file:///etc/passwd", "ftp://example.com/a", str(cache) + "/../../.env",
+                    str(cache) + "x/a.png", str(self.drop / "link.txt"), "a.png", "/x\0", "file:///x\0", "/x\ud800",
+                    ["https://example.com/a.png"], None):
+            with self.subTest(repr(src)):
+                self.assertFalse(self.runs("vision_analyze", {"image_url": src}))
+
+
+class WhichModel(GuardCase):
+    """Which sessions the limits hold for, also when the GPU VM is off."""
+
+    def test_names(self):
+        for name in NAMED:
+            with self.subTest(name):
+                self.note({"model": name, "provider": "openrouter"})
+                self.assertFalse(self.runs("terminal"))
+                self.assertTrue(self.mod._note({"name": "m", "label": name}))
+        for name in NORMAL:
+            with self.subTest(name):
+                self.note({"model": name, "provider": "openrouter"})
+                self.assertTrue(self.runs("terminal"))
+
+    def test_the_vm_script_marks_the_same_names(self):
+        vm = Script("apps/setup-llama.sh")
+        text = vm.var("UNCENSORED_RE").split("=", 1)[1].strip().strip("'\"")
+        self.assertEqual(text, self.mod.UNCENSORED)
+        code = ('IFS=; while read -r n; do if [[ "${n,,}" =~ $UNCENSORED_RE ]]; then echo 1; else echo 0; fi; done')
+        r = vm.run(code, vars=("UNCENSORED_RE",), stdin="\n".join(NAMED + NORMAL) + "\n")
+        self.assertEqual(r.out.split(), ["1"] * len(NAMED) + ["0"] * len(NORMAL), r)
+
+    def test_a_cloud_model_keeps_every_tool_while_the_vm_is_off(self):
+        self.note(CLOUD)
+        for tool in ("terminal", "send_message", "browser_navigate"):
+            self.assertTrue(self.runs(tool))
+        self.assertTrue(self.runs("write_file", {"path": "/etc/x", "content": "x"}))
+        self.assertTrue(self.runs("terminal", sid="never-seen"))  # judged by the default, a cloud model
+        self.assertEqual(self.asked, 0, "a cloud session must not wait for the GPU VM")
+
+    def test_the_fallback_keeps_every_tool_when_the_local_model_is_the_default(self):
+        self.cfg["model"] = {"default": "qwen3-30b", "provider": "local"}
+        self.note(LOCAL)  # the try that fails
+        self.note(CLOUD)  # then the fallback answers
+        self.assertTrue(self.runs("terminal"))
+        self.assertEqual(self.asked, 0)
+
+    def test_a_normal_local_model_keeps_every_tool(self):
+        self.loaded = "qwen3-30b"
+        self.note(LOCAL)
+        self.assertTrue(self.runs("terminal"))
+        self.assertTrue(self.runs("send_message"))
+        self.assertEqual(self.asked, 1, "one question to the VM serves the calls that follow")
+
+    def test_an_old_name_does_not_hide_the_uncensored_model_the_vm_runs(self):
+        self.loaded = "x-abliterated"
+        for who in (LOCAL, {**LOCAL, "provider": "custom"}):
+            self.note(who)
+            self.assertFalse(self.runs("terminal"))
+
+    def test_a_local_session_is_limited_while_the_vm_does_not_say_what_it_runs(self):
+        self.note(LOCAL)
+        self.assertFalse(self.runs("terminal"))
+        self.assertTrue(self.runs("web_search"))
+        self.assertTrue(self.runs("read_file", {"path": str(self.drop / "a")}))
+        self.loaded = "qwen3-30b"
+        self.g._LOADED["failed"] -= 5  # a moment later
+        self.assertTrue(self.runs("terminal"))
+
+    def test_an_old_answer_does_not_count_once_the_vm_is_silent(self):
+        self.loaded = "qwen3-30b"
+        self.note(LOCAL)
+        self.assertTrue(self.runs("terminal"))
+        self.loaded = None
+        self.g._LOADED["at"] -= 60
+        self.assertFalse(self.runs("terminal"))
+
+    def test_an_answer_without_a_model_is_no_answer(self):
+        self.loaded = ""
+        self.note(LOCAL)
+        self.assertFalse(self.runs("terminal"))
+
+    def test_two_sessions_at_once_both_wait_for_the_answer(self):
+        self.loaded = "x-uncensored"
+        asked, answer = threading.Event(), threading.Event()
+        quick = self.urlopen
+
+        def slow(req, timeout=None):
+            asked.set()
+            answer.wait(5)
+            return quick(req)
+
+        got = {}
+        self.note(LOCAL, "a")
+        self.note(LOCAL, "b")
+        with mock.patch.object(self.g.urllib.request, "urlopen", slow):
+            first = threading.Thread(target=lambda: got.update(a=self.runs("terminal", sid="a")))
+            first.start()
+            asked.wait(5)
+            second = threading.Thread(target=lambda: got.update(b=self.runs("terminal", sid="b")))
+            second.start()
+            second.join(0.2)
+            answer.set()
+            first.join(5)
+            second.join(5)
+        self.assertEqual(got, {"a": False, "b": False})
+        self.assertEqual(self.asked, 1)
+
+    def test_an_active_session_is_remembered_among_many(self):
+        self.note({"model": "x-uncensored", "provider": "openrouter"})
+        for i in range(700):
+            self.note(CLOUD, f"a{i}")
+        self.note({"model": "x-uncensored", "provider": "openrouter"})
+        for i in range(700):
+            self.note(CLOUD, f"b{i}")
+        self.assertFalse(self.runs("terminal"))
+        self.assertLessEqual(len(self.g._SESSIONS), 1000)
+
+    def test_a_mixture_of_agents_is_judged_by_the_model_that_calls_the_tools(self):
+        slot = {"aggregator": {"provider": "openrouter", "model": "x-abliterated"}}
+        self.cfg["moa"] = {"default_preset": "two", "presets": {"one": slot, "two": {"aggregator": {
+            "provider": "anthropic", "model": "claude-x"}}, "three": {"aggregator": {"provider": "local", "model": "qwen"}}}}
+        for preset, runs in (("one", False), ("two", True), ("three", False)):
+            with self.subTest(preset):
+                self.note({"model": preset, "provider": "moa"})
+                self.assertEqual(self.runs("terminal"), runs)
+        self.loaded = "qwen3-30b"
+        self.g._LOADED["failed"] -= 5
+        self.assertTrue(self.runs("terminal"))
+
+    def test_odd_settings_do_not_break_or_open_it(self):
+        for cfg in ({"providers": "bad", "model": ["bad"]}, {"providers": {"local": "bad"}, "model": None},
+                    {"providers": {"local": {"base_url": 7}}, "moa": "bad"}):
+            with self.subTest(cfg=cfg):
+                self.cfg = cfg
+                self.note(CLOUD)
+                self.assertTrue(self.runs("terminal"))
+                self.note(LOCAL)
+                self.assertFalse(self.runs("terminal"))
+        self.cfg = {"model": "x-uncensored"}
+        self.assertFalse(self.runs("terminal", sid="never-seen"))
+
+    def test_unreadable_settings_limit_only_what_could_be_the_local_model(self):
+        self.cfg = OSError("gone")
+        self.note(CLOUD)
+        self.assertTrue(self.runs("terminal"))
+        self.note({**LOCAL, "provider": "custom"})
+        self.assertFalse(self.runs("terminal"))
+        self.assertFalse(self.runs("terminal", sid="never-seen"))
+
+    def test_a_failure_inside_the_guard_blocks(self):
+        for name in ("_uncensored", "_allowed"):
+            with self.subTest(name), mock.patch.object(self.g, name, side_effect=RuntimeError):
+                self.note({"model": "x-uncensored", "provider": "openrouter"})
+                self.assertFalse(self.runs("terminal"))
+
+
+class GuardState(TempCase):
+    """hermes-models guard: on, waiting, off."""
+
+    def setUp(self):
+        super().setUp()
+        self.mod = load_py("apps/hermes-models.py")
+        self.enabled = [self.mod.GUARD]
+        self.started = None
+        for patch in (mock.patch.object(self.mod, "HOME", str(self.tmp)),
+                      mock.patch.object(self.mod, "_config", lambda: {"plugins": {"enabled": self.enabled}})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def state(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = self.mod.cmd_guard([])
+        self.assertEqual(rc, 0 if out.getvalue().strip() == "on" else 1)
+        return out.getvalue().strip()
+
+    def test_states(self):
+        self.assertEqual(self.state(), "off")
+        plugin = self.write("plugins/uncensored-guard/__init__.py", self.mod._guard_py())
+        with mock.patch.object(self.mod, "_gateway_started", lambda: self.started):
+            self.assertEqual(self.state(), "waiting")
+            loaded = types.ModuleType("guard")
+            loaded.__file__ = str(plugin)
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.tmp)}):
+                exec(compile(plugin.read_text(), str(plugin), "exec"), loaded.__dict__)
+                hooks = []
+                loaded.register(types.SimpleNamespace(register_hook=lambda name, _f: hooks.append(name)))
+            self.assertEqual(sorted(hooks), ["pre_api_request", "pre_tool_call"])
+            self.assertEqual(self.state(), "on")
+            # another Hermes process loaded the new rules; the gateway has run since before they were written
+            self.started = os.path.getmtime(plugin) - 600
+            self.assertEqual(self.state(), "waiting")
+            self.started = os.path.getmtime(plugin) + 5
+            self.assertEqual(self.state(), "on")
+            self.enabled = []
+            self.assertEqual(self.state(), "off")
+
+    def test_finds_when_the_gateway_started(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "/x/hermes", "gateway", "run"])
+        try:
+            end = time.time() + 5
+            while self.mod._gateway_started() is None and time.time() < end:  # its command line shows a moment later
+                time.sleep(0.01)
+            self.assertAlmostEqual(self.mod._gateway_started() or 0, time.time(), delta=10)
+        finally:
+            p.kill()
+            p.wait()
+
+
+class Watch(TempCase):
+    """The message and settings at the end of a /local switch."""
+
+    def setUp(self):
+        super().setUp()
+        self.mod = load_py("apps/hermes-models.py")
+        self.pointed, self.rounds = [], []
+        done = (200, {"rc": 0, "server": "running", "model": {"model_alias": "qwen", "model_label": "Qwen"}})
+        self.answers = [done]
+        for name, new in (("_config", lambda: {}), ("_api", self.api), ("_hermes_cli", lambda: "hermes"),
+                          ("_point", lambda cfg, st: self.pointed.append(st["model"]["model_alias"]) or ""),
+                          ("_effort_name", lambda cfg, model: "")):
+            patch = mock.patch.object(self.mod, name, new)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(self.mod.time, "sleep", lambda s: None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def api(self, *_a, **_kw):
+        got = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    def test_a_message_that_cannot_be_sent_does_not_stop_it(self):
+        slow = subprocess.TimeoutExpired("hermes", 120)
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=slow):
+            self.assertEqual(self.mod.cmd_watch(["--to", "telegram:1"]), 0)
+        self.assertEqual(self.pointed, ["qwen"])
+
+    def test_a_garbled_answer_is_tried_again(self):
+        self.answers.insert(0, ValueError("half a reply"))
+        with mock.patch.object(self.mod, "_send"):
+            self.assertEqual(self.mod.cmd_watch(["--to", "telegram:1"]), 0)
+        self.assertEqual(self.pointed, ["qwen"])
+
+    def test_it_gives_up_when_the_vm_stays_silent(self):
+        self.answers = [self.mod.Fail("off", 3)]
+        with mock.patch.object(self.mod, "_send") as send:
+            self.assertEqual(self.mod.cmd_watch(["--to", "telegram:1"]), 3)
+        self.assertEqual(send.call_count, 1)
+
+    def test_a_setting_that_hangs_is_a_plain_failure(self):
+        slow = subprocess.TimeoutExpired("hermes", 60)
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=slow), self.assertRaises(self.mod.Fail):
+            self.mod._set({}, "a.b", "c")
+
+
+class AiFix(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_py("apps/hermes-models.py")
+
+    def ask(self, style, reply):
+        sent = []
+
+        def urlopen(req, timeout=None):
+            sent.append(json.loads(req.data))
+            return io.BytesIO(json.dumps(reply).encode())
+
+        with mock.patch.object(self.mod.urllib.request, "urlopen", urlopen):
+            return self.mod._ask_model(("p", "m", "https://example.com", "k", style), "s", "u"), sent[0]
+
+    def test_an_answer_cut_off_while_thinking_says_so(self):
+        for style, reply in (("openai-new", {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}),
+                             ("openai", {"choices": [{"message": {"content": None}, "finish_reason": "length"}]}),
+                             ("anthropic", {"content": [], "stop_reason": "max_tokens"})):
+            with self.subTest(style), self.assertRaises(self.mod.Fail):
+                self.ask(style, reply)
+
+    def test_a_reasoning_model_gets_room_to_think(self):
+        text = '{"cause": "x"}'
+        for style, key in (("openai-new", "max_completion_tokens"), ("openai", "max_tokens")):
+            got, sent = self.ask(style, {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+            self.assertEqual(got, text)
+            self.assertGreaterEqual(sent[key], 2000)
+        got, sent = self.ask("anthropic", {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"})
+        self.assertEqual(got, text)
+
+    def test_flags_from_a_model_are_checked(self):
+        for flags in ("-ngl 99", "-ot blk.[0-9]=CPU", "--jinja"):
+            self.assertTrue(self.mod._flags_ok(flags), flags)
+        for flags in ("--port 1", "--jinja;rm", "$(x)", "-ngl '9'", "-ngl *", "", None, "-ngl " + "9" * 300, "--host 0.0.0.0"):
+            self.assertFalse(self.mod._flags_ok(flags), flags)
+
+    def test_both_scripts_allow_the_same_flags(self):
+        text = Script("apps/setup-llama.sh").var("EXTRA_FLAGS").split("=", 1)[1].strip().strip('"')
+        self.assertEqual(set(text.split()), self.mod.EXTRA_FLAGS)
+
+
+class Picking(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_py("apps/hermes-models.py")
+
+    def test_a_model_is_picked_by_number_name_or_part(self):
+        rows = [{"name": "qwen-a", "label": "Qwen A"}, {"name": "qwen-b", "label": "Qwen B"}]
+        for want, name in (("1", "qwen-a"), ("qwen-b", "qwen-b"), ("Qwen A", "qwen-a"), ("en-b", "qwen-b"),
+                           ("qwen", None), ("0", None), ("3", None), ("", None)):
+            with self.subTest(want):
+                got = self.mod._pick(rows, want)
+                self.assertEqual(got and got["name"], name)
+
+    def test_a_repo_is_read_from_a_name_or_link(self):
+        for text in ("a/b", " a/b/ ", "https://huggingface.co/a/b", "https://huggingface.co/a/b/tree/main",
+                     "https://huggingface.co/a/b/blob/main/x.gguf"):
+            self.assertEqual(self.mod._repo(text), "a/b")
+        for text in ("a", "a b/c", "a/b;c", ""):
+            with self.assertRaises(self.mod.Fail):
+                self.mod._repo(text)
+
+
+if __name__ == "__main__":
+    unittest.main()
