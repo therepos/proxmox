@@ -777,6 +777,7 @@ load_copy() {
     dbd=$(db_dir)
     if [[ -e "${dbd}.loading" ]]; then db_aside "$dbd" unfinished || return 1; fi
     { mkdir -p "$(dirname "$dbd")" && : >"${dbd}.loading"; } || return 1
+    docker stop immich >/dev/null 2>&1 || true   # a running Immich would write to the new database during the load
     step "Load database copy" db_load "$1" && { rm -f "${dbd}.loading"; return 0; }
     dc down >>"$LOG" 2>&1 || true
     rm -rf "${dbd:?}"; rm -f "${dbd}.loading"

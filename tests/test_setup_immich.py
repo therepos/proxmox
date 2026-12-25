@@ -253,6 +253,10 @@ class LoadCopy(Case):
         self.assertIn("--single-transaction", call)
         self.assertIn("ON_ERROR_STOP=on", call)
 
+    def test_immich_does_not_run_during_the_load(self):
+        calls = self.load().calls
+        self.assertLess(calls.index("docker stop immich"), next(i for i, c in enumerate(calls) if "up -d immich-db" in c))
+
     def test_failed_load_leaves_no_database(self):
         for env in ({"LOAD_RC": "3"}, {"LOAD_RC": "1", "LOAD_ERR": "ERROR:  no space left on device"}):
             r = self.load(env=env)
