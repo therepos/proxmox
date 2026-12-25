@@ -435,9 +435,21 @@ class Reads(HermesCase):
                 self.assertIn("THE-END", r.out, r)
                 self.assertNotIn("subscript", r.text)
 
+    def head(self, uid):
+        """The lines before the shared blocks, run as this user."""
+        return SETUP.text.split("\n# --- Helpers", 1)[0].replace("$EUID", str(uid)).replace("exec > >(", ": > >(")
+
+    def test_another_user_reaches_the_root_check(self):
+        no_log = self.write("file") / "log"  # cannot be made, as /var/log/... for another user
+        for uid, out in ((1000, "sudo next\n"), (0, "")):
+            with self.subTest(uid):
+                p = subprocess.run(["bash", "-c", self.head(uid).replace("/var/log", str(no_log)) + "\necho sudo next"],
+                                   text=True, capture_output=True)
+                self.assertEqual(p.stdout, out, p)
+
     def test_the_log_is_private_and_kept(self):
         log = self.write("log/hermes-install-old.log", "old\n", 0o644)
-        head = SETUP.text.split("\n[[ -t 1 ]] && export FORCE_COLOR", 1)[0].replace("/var/log", str(self.tmp / "log"))
+        head = self.head(0).replace("/var/log", str(self.tmp / "log"))
         for _ in range(2):
             subprocess.run(["bash", "-c", head + '\necho line >>"$LOG_FILE"'], check=True)
         today = [f for f in log.parent.iterdir() if f != log][0]

@@ -13,9 +13,12 @@ set -euo pipefail
 
 LOG_DIR="/var/log"
 LOG_FILE="$LOG_DIR/hermes-install-$(date +%F).log"
-mkdir -p "$LOG_DIR"; : >>"$LOG_FILE"; chmod 0600 "$LOG_DIR"/hermes-install-*.log
-[[ -t 1 ]] && export FORCE_COLOR=1
-exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
+# Another user cannot write there; that run only starts this script again with sudo (root check below).
+if [[ $EUID -eq 0 ]]; then
+    mkdir -p "$LOG_DIR"; : >>"$LOG_FILE"; chmod 0600 "$LOG_DIR"/hermes-install-*.log
+    [[ -t 1 ]] && export FORCE_COLOR=1
+    exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
+fi
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
