@@ -22,6 +22,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -86,7 +87,8 @@ def _kept(key, ttl, make):
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
     val = make()
-    if not busy():  # a list read during a switch is out of date as soon as it ends
+    # Not kept: an empty answer (the next try may work) and a list read during a switch (out of date when it ends)
+    if val and not busy():
         _KEPT[key] = (time.time(), val)
     return val
 
@@ -104,6 +106,8 @@ def models():
 def _fits(repo):
     """Files of a repo that fit: {"gpu", "ram", "files": [{file, gb, rec}]}; None for a bad or empty repo."""
     rc, out = llama("fits", repo, timeout=120)
+    if rc not in (0, 2, 3):  # 2 no model files, 3 nothing fits
+        raise RuntimeError("fits failed")
     lines = out.decode("utf-8", "replace").splitlines()
     head = lines[0].split() if lines and lines[0].startswith("@@fit") else []
     res = {"gpu": head[1] if len(head) > 2 else "", "ram": head[2] if len(head) > 2 else "", "files": []}
@@ -116,13 +120,18 @@ def _fits(repo):
 
 def _models():
     """setup-llama.sh presets, from the latest script: [{name, label, state}]."""
-    _rc, out = llama("presets")
+    rc, out = llama("presets")
+    if rc:
+        raise RuntimeError("presets failed")
     rows = []
     for line in out.decode("utf-8", "replace").splitlines():
         parts = line.split("|")
         if len(parts) >= 2 and NAME_RE.match(parts[0]):
             rows.append({"name": parts[0], "label": parts[1], "state": parts[2] if len(parts) > 2 else ""})
     return rows
+
+
+_STARTING = threading.Lock()  # one request at a time checks busy() and starts, or a second one empties the log
 
 
 def start_switch(args, extra=""):
@@ -278,6 +287,7 @@ def status():
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "llama-remote"
+    timeout = 30  # seconds a silent connection is kept
 
     def log_message(self, *_a):
         pass  # requests are not logged: nothing secret, nothing useful
@@ -294,6 +304,15 @@ class Handler(BaseHTTPRequestHandler):
         key = env().get("LLAMA_API_KEY", "")
         got = self.headers.get("Authorization", "")
         return bool(key) and hmac.compare_digest(got.encode(), f"Bearer {key}".encode())
+
+    def _start(self, args, extra, downloaded):
+        with _STARTING:
+            if busy():
+                return self._send(409, {"error": "busy"})
+            started = start_switch(args, extra)
+        if not started:
+            return self._send(500, {"error": "could not start"})
+        return self._send(202, {"started": True, "downloaded": downloaded})
 
     def do_GET(self):
         if self.path == "/health":
@@ -325,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(min(size, 4096)) or b"{}")
+            body = json.loads(self.rfile.read(max(0, min(size, 4096))) or b"{}")
             name, repo, file, extra = (str(body.get(k, "")) for k in ("model", "repo", "file", "extra"))
         except (ValueError, AttributeError):
             return self._send(400, {"error": "bad request"})
@@ -342,9 +361,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(502, {"error": type(exc).__name__})
             if not res or not any(f["file"] == file for f in res["files"]):
                 return self._send(404, {"error": "file does not fit or is not in the repo"})
-            if not start_switch(f"{repo} {file}", extra):
-                return self._send(500, {"error": "could not start"})
-            return self._send(202, {"started": True, "downloaded": False})
+            return self._start(f"{repo} {file}", extra, False)
         try:
             found = next((m for m in models() if m["name"] == name), None)
         except Exception as exc:
@@ -353,9 +370,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "unknown model"})
         if found["state"] == "running" and not extra:
             return self._send(200, {"started": False, "running": True})
-        if not start_switch(found["name"], extra):
-            return self._send(500, {"error": "could not start"})
-        return self._send(202, {"started": True, "downloaded": found["state"] == "downloaded"})
+        return self._start(found["name"], extra, found["state"] == "downloaded")
 
 
 def main():
