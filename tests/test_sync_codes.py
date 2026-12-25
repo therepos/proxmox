@@ -8,6 +8,7 @@
 import os
 import re
 import shutil
+import stat
 import subprocess
 import unittest
 
@@ -161,6 +162,81 @@ class Shortcut(TempCase):
                 self.assertEqual(self.run_block("shortcut_toggle >/dev/null; shortcut_state", env, root=True, stubs=stubs).out, "on")
                 self.assertIn("setup-pve() {", rc.read_text())
                 self.assertFalse((bob / ".bashrc").exists())
+
+
+class Autofix(TempCase):
+    """autofix_run changes groups through a stub, because a test user may own only one group."""
+
+    def setUp(self):
+        super().setUp()
+        self.share = self.tmp / "share"
+        self.rules = self.tmp / "rules"
+        self.cron = self.tmp / "cron"
+        self.share.mkdir()
+        self.rules.mkdir()
+
+    def go(self, code, stubs=None):
+        script = Script("apps/pve-smb.sh")
+        text = "set -euo pipefail\n" + script.block("autofix") + "\n" + code + "\n"
+        r = Script._go(text, [], stubs, {"AUTOFIX_DIR": str(self.rules), "AUTOFIX_CRON": str(self.cron)}, "", 30)
+        self.assertEqual(r.rc, 0, r)
+        return r
+
+    def mode(self, path):
+        return stat.S_IMODE(path.lstat().st_mode)
+
+    def test_a_link_never_changes_the_file_it_points_to(self):
+        self.write("outside", "secret")
+        (self.share / "link").symlink_to(self.tmp / "outside")
+        self.write("rules/a.group", f"{self.share} 1\n")
+        before = (self.tmp / "outside").stat()
+        r = self.go("autofix_run", {"chgrp": ""})
+        changed = [c for c in r.calls if c.startswith("chgrp") and "link" in c]
+        self.assertTrue(changed and all(c.startswith("chgrp -h ") for c in changed), r)
+        after = (self.tmp / "outside").stat()
+        self.assertEqual((before.st_gid, before.st_mode), (after.st_gid, after.st_mode))
+
+    @unittest.skipUnless(os.geteuid() == 0, "changing a file's group needs root")
+    def test_a_link_never_changes_the_file_it_points_to_as_root(self):
+        self.write("outside", "secret", 0o4755)
+        self.write("share/file", "x", 0o600)
+        (self.share / "link").symlink_to(self.tmp / "outside")
+        self.write("rules/a.group", f"{self.share} 1\n")
+        self.go("autofix_run")
+        self.assertEqual(((self.tmp / "outside").stat().st_gid, self.mode(self.tmp / "outside")), (0, 0o4755))
+        self.assertEqual((self.share / "file").stat().st_gid, 1)
+
+    def test_a_group_rule_opens_files_to_the_group(self):
+        gid = self.share.stat().st_gid
+        self.write("share/sub/file", "x", 0o600)
+        os.chmod(self.share / "sub", 0o700)
+        self.write("rules/a.group", f"{self.tmp}/gone {gid}\n{self.share} {gid}\n")
+        self.go("autofix_run")
+        self.assertEqual(self.mode(self.share / "sub/file"), 0o660)
+        self.assertEqual(self.mode(self.share / "sub"), 0o2770)
+
+    def test_a_private_rule_closes_files_and_then_changes_nothing(self):
+        f = self.write("share/sub/file", "x", 0o644)
+        self.write("rules/a.rule", f"{self.share} {f.stat().st_uid} {f.stat().st_gid}\n")
+        self.go("autofix_run")
+        self.assertEqual((self.mode(f), self.mode(f.parent)), (0o600, 0o700))
+        r = self.go("autofix_run", {"chown": "", "chmod": "", "chgrp": ""})
+        self.assertEqual(r.calls, [])
+
+    def test_the_cron_file_follows_the_rules(self):
+        self.write("rules/a.group", f"{self.share} 1\n")
+        self.go("autofix_sync 7")
+        self.go("autofix_sync")
+        text = self.cron.read_text()
+        job = [line for line in text.splitlines() if not line.startswith("#")]
+        self.assertEqual(len(job), 1)
+        self.assertTrue(job[0].startswith("*/7 * * * * root "))
+        self.assertNotIn("%", job[0])            # cron reads % as a new line
+        self.assertLess(len(job[0]), 1000)       # and cuts a command at about that length
+        self.assertEqual(self.mode(self.cron), 0o644)
+        (self.rules / "a.group").unlink()
+        self.go("autofix_sync")
+        self.assertFalse(self.cron.exists())
 
 
 if __name__ == "__main__":

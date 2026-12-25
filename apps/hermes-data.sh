@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -405,7 +405,7 @@ AUTOFIX_DIR="${AUTOFIX_DIR:-/etc/smb-share-autofix.d}"
 _autofix_sh() {
   printf '%s' "for f in ${AUTOFIX_DIR}/*.group ${AUTOFIX_DIR}/*.rule; do [ -f \"\$f\" ] || continue;" \
     " while read -r p u g; do [ -d \"\$p\" ] || continue; case \"\$f\" in" \
-    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
+    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp -h \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
     " , \\( -type d ! -perm -g=s -exec chmod g+s {} + \\) ;;" \
     " *) find \"\$p\" \\( ! -user \"\$u\" -o ! -group \"\$g\" \\) -exec chown -h \"\$u:\$g\" {} +" \
     " , \\( ! -type l \\( -perm /077 -o ! -perm -u=rw -o -type d ! -perm -u=x \\) -exec chmod go-rwx,u+rwX {} + \\) ;;" \

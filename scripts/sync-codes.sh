@@ -548,8 +548,8 @@ BLOCK
 # Rules are files in AUTOFIX_DIR, read at run time: <name>.group lines "<path> <group>" (group, g+w, setgid
 # on dirs: folders shared with VM users) and <name>.rule lines "<path> <uid> <gid>" (owner, and private:
 # go-rwx). Only entries that are wrong change, so a steady-state run changes nothing; a missing path is
-# skipped. autofix_sync [minutes] writes the cron file while any rule exists and removes it otherwise, so
-# neither script overwrites the other's rules.
+# skipped, and a link itself is changed, never the file it points to. autofix_sync [minutes] writes the cron
+# file while any rule exists and removes it otherwise, so neither script overwrites the other's rules.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_autofix=$(cat <<'BLOCK'
 AUTOFIX_CRON="${AUTOFIX_CRON:-/etc/cron.d/smb-share-autofix}"
@@ -557,7 +557,7 @@ AUTOFIX_DIR="${AUTOFIX_DIR:-/etc/smb-share-autofix.d}"
 _autofix_sh() {
   printf '%s' "for f in ${AUTOFIX_DIR}/*.group ${AUTOFIX_DIR}/*.rule; do [ -f \"\$f\" ] || continue;" \
     " while read -r p u g; do [ -d \"\$p\" ] || continue; case \"\$f\" in" \
-    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
+    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp -h \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
     " , \\( -type d ! -perm -g=s -exec chmod g+s {} + \\) ;;" \
     " *) find \"\$p\" \\( ! -user \"\$u\" -o ! -group \"\$g\" \\) -exec chown -h \"\$u:\$g\" {} +" \
     " , \\( ! -type l \\( -perm /077 -o ! -perm -u=rw -o -type d ! -perm -u=x \\) -exec chmod go-rwx,u+rwX {} + \\) ;;" \
