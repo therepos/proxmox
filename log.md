@@ -6,7 +6,7 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
-## 2026-12-25 · Scheduled backups ran nothing and reported success (#PRNUM)
+## 2026-12-25 · Scheduled backups ran nothing and reported success (#292)
 
 1. **Problem:** since the rename to `setup-recovery.sh` (#236) the timer and plug-in units held `printf %s`. In a unit `%s` is systemd's name for the user's shell, so the unit ran an empty shell and ended well: no backup, no email, nothing in History.
 2. **Fix:** the units say `printf %%s`, and every start of the script rewrites units that differ from today's text. A test expands the written units as systemd does.
