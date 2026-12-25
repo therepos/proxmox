@@ -1430,7 +1430,7 @@ llm_download() {
 
 # Asks, then runs setup-llama.sh switch in the VM and points Hermes at the new model.
 llm_switch_to() {
-    local id="$1" args="$2" label="$3" fb c rc=0
+    local id="$1" args="$2" label="$3" fb c
     echo ""
     info "${label}"
     fb="$(backup_model_get "$EXISTING_CTID")"
@@ -1441,9 +1441,8 @@ llm_switch_to() {
 
     info "Switching VM ${id}. This runs in the VM; you can watch it here."
     LLM_PRESET=""
-    llm_run "$id" "$args" || rc=$?
-    if (( rc )); then
-        (( rc == 2 )) || warn "Could not switch; the previous model is running again."
+    # llm_run and the lines from the VM say why, and whether the previous model runs again
+    if ! llm_run "$id" "$args"; then
         llm_refresh "$id"
         return 1
     fi

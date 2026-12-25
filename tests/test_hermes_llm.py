@@ -230,13 +230,16 @@ rc=0; llm_run 5 "switch A" || rc=$?; echo "rc=$rc"''', stubs={"qm": ""})
         self.assertTrue(r.out.endswith("rc=1\n"), r)
         self.assertEqual(len(r.calls), 2)
 
-    def test_a_busy_switch_does_not_touch_hermes(self):
-        r = self.sh('''backup_model_get() { :; }; llm_refresh() { :; }; llm_point_hermes() { echo pointed; }
-llm_run() { return 2; }
+    def test_a_switch_that_did_not_happen_leaves_hermes_alone(self):
+        for rc in (1, 2):  # 1 also when contact is lost: what the VM runs then is not known here
+            with self.subTest(rc):
+                r = self.sh(f'''backup_model_get() {{ :; }}; llm_refresh() {{ echo read again; }}
+llm_point_hermes() {{ echo pointed; }}
+llm_run() {{ return {rc}; }}
 llm_switch_to 5 "switch A" A || echo "rc=$?"''', answer="y")
-        self.assertIn("rc=1", r.out, r)
-        self.assertNotIn("pointed", r.out)
-        self.assertNotIn("previous model", r.err)
+                self.assertIn("read again\nrc=1", r.out, r)
+                self.assertNotIn("pointed", r.out)
+                self.assertNotIn("previous model", r.err)
 
     def poll(self, *answers):
         for i, a in enumerate(answers):
