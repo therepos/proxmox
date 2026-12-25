@@ -61,17 +61,26 @@ jobs:
             fi
 
             reason=""
-            ahead=$(gh api "repos/$REPO/compare/$DEFAULT...$name" --jq '.ahead_by' 2>/dev/null || echo "unknown")
+            # gh prints GitHub's error text on stdout, so a failed call must not leave it in the answer
+            ahead=$(gh api "repos/$REPO/compare/$DEFAULT...$name" --jq '.ahead_by' 2>/dev/null) || ahead="unknown"
             if [ "$ahead" = "0" ]; then
               reason="everything is in $DEFAULT"
             else
               merged=$(gh api "repos/$REPO/pulls?state=closed&head=$OWNER:$name&per_page=30" \
-                --jq "[.[] | select(.merged_at != null and .head.sha == \"$sha\")] | length" 2>/dev/null || echo 0)
-              if [ "${merged:-0}" != "0" ]; then reason="its pull request was merged"; fi
+                --jq "[.[] | select(.merged_at != null and .head.sha == \"$sha\")] | length" 2>/dev/null) || merged=""
+              if [[ "$merged" =~ ^[1-9][0-9]*$ ]]; then reason="its pull request was merged"; fi
             fi
 
             if [ -z "$reason" ]; then
               echo "keep    $name (unmerged work, ahead by $ahead)"
+              kept=$((kept + 1))
+              continue
+            fi
+
+            # work pushed since the list was read keeps the branch
+            now=$(gh api "repos/$REPO/git/ref/heads/$name" --jq '.object.sha' 2>/dev/null) || now=""
+            if [ "$now" != "$sha" ]; then
+              echo "keep    $name (changed during this run, or could not be checked)"
               kept=$((kept + 1))
               continue
             fi
