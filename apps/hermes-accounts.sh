@@ -906,12 +906,14 @@ action_github_connect() {
 
 action_github_disconnect() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    local id="$EXISTING_CTID" c slug
+    local id="$EXISTING_CTID" c out slug
     github_ready "$id"
     read -r -p "  Remove the GitHub App from Hermes and your repos? [y/N]: " c </dev/tty
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
-    slug="$(hgh "$id" disconnect 2>/dev/null || true)"
+    out="$(hgh "$id" disconnect 2>>"$LOG_FILE")" || fail "Could not remove the GitHub App. See $LOG_FILE"
+    slug="${out%%$'\n'*}"
     ok "GitHub App removed from Hermes."
+    [[ "$out" != *STILL_INSTALLED* ]] || warn "GitHub did not uninstall it from your repos: delete the app there."
     [[ -n "$slug" ]] && info "Delete the app itself: https://github.com/settings/apps/${slug}/advanced"
     return 0
 }

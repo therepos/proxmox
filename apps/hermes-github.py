@@ -6,7 +6,8 @@
   hermes-github status              one line: CONNECTED ... / NO_APP / NOT_INSTALLED ... / ERROR ...
   hermes-github check               app, permissions, installation, repos
   hermes-github repos               repos the app can reach: name private protected
-  hermes-github disconnect          uninstall the app from the account and delete local files
+  hermes-github disconnect          uninstall the app from the account and delete local files; prints the
+                                    app's name, then STILL_INSTALLED when GitHub did not uninstall it
   hermes-github install-gh          download the gh CLI and put the app-token wrapper in front of it
   hermes-github setup-git           commit as <app>[bot] and push with app tokens
   hermes-github token               print an installation token (for the gh wrapper; do not run by hand)
@@ -176,7 +177,7 @@ def cmd_repos():
 
 
 def cmd_disconnect():
-    slug = ""
+    slug, left = "", False
     if CONF.exists() and KEY.exists():
         slug = conf().get("app_slug", "")
         try:
@@ -184,12 +185,14 @@ def cmd_disconnect():
             iid = installation_id(jwt, refresh=True)
             if iid:
                 api("DELETE", f"/app/installations/{iid}", f"Bearer {jwt}")
-        except (urllib.error.HTTPError, OSError, subprocess.CalledProcessError):
-            pass
+        except (OSError, subprocess.CalledProcessError) as e:
+            left = getattr(e, "code", 0) != 404  # 404: the app is already deleted on GitHub
     for p in (KEY, CONF, CACHE):
         if p.exists():
             p.unlink()
     print(slug)
+    if left:
+        print("STILL_INSTALLED")
 
 
 def cmd_install_gh():
