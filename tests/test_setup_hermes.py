@@ -537,6 +537,21 @@ class HostFolder(HermesCase):
         st = self.host.stat()
         self.assertTrue(self.called(r, f"setpriv --reuid {st.st_uid} --regid {st.st_gid} --clear-groups"), r)
 
+    def test_permissions_change_scripts_as_hermes_never_as_root(self):
+        self.write("apps/hermes/bin/tool", "#!/bin/sh\r\necho\r\n", 0o644)
+        self.write("apps/hermes/scripts/a b.py", "x\r\n")
+        self.write("apps/hermes/scripts/notes.txt", "x\r\n")
+        note = 'echo "${AS_HERMES:-root}: $*" >> "$WHO"; exec /bin/'
+        who = self.tmp / "who"
+        r = self.data(f"fix_perms {os.getuid()} quiet", env={"WHO": who},
+                      stubs={"setpriv": 'shift 5; AS_HERMES=hermes exec "$@"', "sed": note + 'sed "$@"',
+                             "head": note + 'head "$@"', "chmod": note + 'chmod "$@"'})
+        by_root = [x for x in who.read_text().splitlines() if x.startswith("root: ")]
+        self.assertEqual([x for x in by_root if "/bin" in x or "/scripts" in x], [], r)
+        self.assertEqual((self.host / "scripts/a b.py").read_bytes(), b"x\n")
+        self.assertEqual((self.host / "scripts/notes.txt").read_bytes(), b"x\r\n")
+        self.assertEqual((self.host / "bin/tool").stat().st_mode & 0o777, 0o700)
+
 
 if __name__ == "__main__":
     unittest.main()

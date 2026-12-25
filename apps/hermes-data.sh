@@ -520,36 +520,47 @@ mp_attached() {
     return 1
 }
 
-# Written as Hermes' own user from inside the folder: Hermes can put links there, and root would follow them out of it.
+# as_owner <command>...: runs in the folder as Hermes' own user. Hermes can put links there, and root would follow
+# them to the host's files. No command may name the folder by its full path: that user may not enter its parents.
+as_owner() {
+    local o; o="$(stat -c '%u %g' "$HOST_DATA")"
+    ( cd "$HOST_DATA" && setpriv --reuid "${o% *}" --regid "${o#* }" --clear-groups "$@" )
+}
+
 write_tags() {
-    local u g
-    u="$(stat -c %u "$HOST_DATA")"; g="$(stat -c %g "$HOST_DATA")"
     # shellcheck disable=SC2016  # expanded by the inner shell
-    ( cd "$HOST_DATA" && setpriv --reuid "$u" --regid "$g" --clear-groups sh -c '
+    as_owner sh -c '
         umask 077; s="Signature: 8a477f597d28d172789f06886806bc55"
         for d in $1; do
             t="$d/CACHEDIR.TAG"
             [ -d "$d" ] && [ ! -L "$d" ] && [ ! -L "$t" ] || continue
             [ "$(head -c 43 "$t" 2>/dev/null)" != "$s" ] || continue
             printf "%s\n%s\n" "$s" "# Cache folder: setup-recovery skips it." > "$t"
-        done' sh "$CACHE_DIRS" ) || warn "Could not mark the cache folders; backups may be larger."
+        done' sh "$CACHE_DIRS" || warn "Could not mark the cache folders; backups may be larger."
+}
+
+# Files edited from Windows: text scripts get LF line ends, #! files in bin/ the owner's exec bit.
+fix_scripts() {
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    as_owner bash -c '
+        cr="$(printf "\r")"
+        find bin scripts -type f -print0 2>/dev/null | while IFS= read -r -d "" f; do
+            grep -Iq . "$f" || continue
+            if [[ "$(head -c 2 "$f")" == "#!" || "$f" == *.py || "$f" == *.sh ]]; then
+                ! grep -q "$cr" "$f" || sed -i "s/$cr\$//" "$f"
+                [[ "$f" != bin/* || "$(head -c 2 "$f")" != "#!" ]] || chmod u+x "$f"
+            fi
+        done' || warn "Could not check the scripts in bin and scripts."
 }
 
 # fix_perms <host uid> [quiet]: Hermes owns everything, nobody else can read it, scripts stay runnable.
 fix_perms() {
-    local u="$1" d="$HOST_DATA" f
+    local u="$1" d="$HOST_DATA"
     [[ -d "$d" ]] || { warn "No Hermes data in ${d}."; return 1; }
     chown -R -h "$u:$u" "$d" || { warn "Could not change the owner in ${d}."; return 1; }
     if command -v setfacl >/dev/null; then setfacl -bR "$d" 2>/dev/null || true; fi
     chmod -R go-rwx,u+rwX "$d" || { warn "Could not change the modes in ${d}."; return 1; }
-    # Files edited from Windows: text scripts get LF line ends, #! files in bin/ the owner's exec bit.
-    while IFS= read -r -d '' f; do
-        grep -Iq . "$f" || continue
-        if [[ "$(head -c 2 "$f")" == '#!' || "$f" == *.py || "$f" == *.sh ]]; then
-            grep -q $'\r' "$f" && sed -i 's/\r$//' "$f"
-            [[ "$f" == "$d/bin/"* && "$(head -c 2 "$f")" == '#!' ]] && chmod u+x "$f"
-        fi
-    done < <(find "$d/bin" "$d/scripts" -type f -print0 2>/dev/null)
+    fix_scripts
     write_tags
     if [[ "$d" == *[[:space:]]* ]]; then
         warn "No auto-fix rule: the folder name has a space."
