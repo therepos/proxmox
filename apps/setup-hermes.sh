@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.24.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -550,7 +550,8 @@ preflight() {
 
     local free_mb
     free_mb=$(free -m | awk '/^Mem:/ {print $7}')
-    if (( free_mb < MEMORY )); then
+    # Reinstall: the old container still runs and gives back the same amount.
+    if [[ -z "$EXISTING_CTID" ]] && (( free_mb < MEMORY )); then
         warn "Only ${free_mb}MB RAM free; this container requests ${MEMORY}MB."
         read -p "  Continue anyway? [y/N]: " c </dev/tty
         [[ "$c" =~ ^[Yy]$ ]] || fail "Cancelled."
@@ -1016,9 +1017,10 @@ smoke_test() {
 # --- Actions -----------------------------------------------------------------
 KEEP_DATA=""
 action_install() {
-    local keep_share="" rc=0
+    local keep_share="" rc=0 fresh=""
     if [[ -n "$EXISTING_CTID" ]]; then
         warn "Hermes is already installed at CTID $EXISTING_CTID."
+        need_removable "$EXISTING_CTID"
         run_data reinstall || rc=$?
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
@@ -1030,8 +1032,6 @@ action_install() {
         read -p "  Type 'reinstall' to continue: " c </dev/tty
         [[ "$c" == "reinstall" ]] || { info "Cancelled."; exit 0; }
         keep_share="$(share_path "$EXISTING_CTID")"
-        action_uninstall_silent
-        EXISTING_CTID=""
     fi
 
     preflight
@@ -1045,13 +1045,20 @@ action_install() {
     setup_dashboard
     confirm_plan
 
-    local ctid=$CTID_DEFAULT
-    while pct status "$ctid" &>/dev/null; do ctid=$((ctid + 1)); done
-    info "Using CTID $ctid"
-
-    local template pw
+    local ctid template pw
     template="$(pick_template)"
     pw="$(openssl rand -base64 16)"
+
+    # Reinstall: the old container goes only now, with every question answered and the template here.
+    if [[ -n "$EXISTING_CTID" ]]; then
+        info "Removing the old container..."
+        action_uninstall_silent
+        EXISTING_CTID=""
+    fi
+    # nextid sees VMs and the whole cluster; pct status sees only containers of this host.
+    ctid=$(pvesh get /cluster/nextid --vmid "$CTID_DEFAULT" 2>/dev/null) \
+        || ctid=$(pvesh get /cluster/nextid) || fail "Proxmox gave no free container ID."
+    info "Using CTID $ctid"
 
     info "Creating the container..."
     pct create "$ctid" "${TEMPLATE_STORAGE}:vztmpl/${template}" \
@@ -1064,7 +1071,8 @@ action_install() {
         --password "$pw" >/dev/null || fail "Container creation failed. See $LOG_FILE"
 
     echo "$pw" > "/root/.hermes-lxc-${ctid}.pw"; chmod 600 "/root/.hermes-lxc-${ctid}.pw"
-    run_data attach "$ctid" || fail "Could not attach ${HOST_DATA} to CT ${ctid}."
+    [[ -n "$KEEP_DATA" ]] || fresh="fresh"
+    run_data attach "$ctid" "$fresh" || fail "Could not attach ${HOST_DATA} to CT ${ctid}."
 
     pct start "$ctid" || fail "Container would not start."
 
@@ -1390,20 +1398,48 @@ google_deps() {  # google_deps <ctid>
     fi
 }
 
-action_uninstall_silent() {
-    if [[ -n "$EXISTING_CTID" ]]; then
-        pct stop "$EXISTING_CTID" 2>/dev/null || true
-        # Take the data folder off first, so destroying the container can never reach it.
-        local n
-        n=$(pct config "$EXISTING_CTID" 2>/dev/null | sed -n "s|^\(mp[0-9]*\): ${HOST_DATA},.*|\1|p" | head -1 || true)
-        [[ -z "$n" ]] || pct set "$EXISTING_CTID" -delete "$n" >/dev/null 2>&1 || true
-        pct destroy "$EXISTING_CTID" --purge 2>/dev/null || true
-        rm -f "/root/.hermes-lxc-${EXISTING_CTID}.pw"
+# Stops the script, before anything is changed, when Proxmox would refuse to delete the container.
+need_removable() {
+    local conf; conf="$(sed '/^\[/,$d' "/etc/pve/lxc/$1.conf" 2>/dev/null || true)"
+    ! grep -qE '^lock: (backup|snapshot|rollback|migrate|disk|mounted|fstrim)' <<<"$conf" \
+        || fail "CT $1 is locked (a backup?). Nothing was changed; try again later."
+    ! grep -q '^protection: 1' <<<"$conf" || fail "CT $1 has Protection on. Turn it off in Proxmox first."
+}
+
+data_mount() { pct config "$1" 2>/dev/null | sed -n "s|^\(mp[0-9]*\): ${HOST_DATA},.*|\1|p" | head -1 || true; }
+
+# True when deleting the container leaves Hermes' data: the folder it runs on counts, a mount alone does not.
+data_on_host() {
+    local yml
+    if yml="$(pct exec "$1" -- cat "${DATA_DIR}/docker-compose.yml" 2>/dev/null)"; then
+        grep -qF -- "- ${HOST_DATA}:/opt/data" <<<"$yml"
+    else  # stopped, or an install that did not finish
+        [[ -n "$(data_mount "$1")" && -f "$HOST_DATA/config.yaml" ]]
     fi
+}
+
+# Deletes the container, or puts it back to work and stops the script.
+action_uninstall_silent() {
+    [[ -n "$EXISTING_CTID" ]] || return 0
+    local id="$EXISTING_CTID" n out=""
+    pct stop "$id" >/dev/null 2>&1 || true
+    [[ "$(pct status "$id" 2>/dev/null || true)" != "status: running" ]] || fail "CT $id would not stop. It was not deleted."
+    # Take the data folder off first, so destroying the container can never reach it.
+    n="$(data_mount "$id")"
+    [[ -z "$n" ]] || out="$(pct set "$id" -delete "$n" 2>&1)" || true
+    [[ -n "$(data_mount "$id")" ]] || out="$(pct destroy "$id" --purge 2>&1)" || true
+    if [[ -e "/etc/pve/lxc/${id}.conf" ]]; then
+        [[ -z "$n" || -n "$(data_mount "$id")" ]] || pct set "$id" "-$n" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null 2>&1 || true
+        pct start "$id" >/dev/null 2>&1 || true
+        [[ -z "$out" ]] || tail -n 2 <<<"$out" | sed 's/^/       /'
+        fail "CT $id was not deleted and starts again."
+    fi
+    rm -f "/root/.hermes-lxc-${id}.pw"
 }
 
 action_uninstall() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed."
+    need_removable "$EXISTING_CTID"
 
     # Read the bot name out before the container is destroyed, so we can tell
     # the user exactly which bot to delete afterwards.
@@ -1428,7 +1464,7 @@ action_uninstall() {
         read -rp "  Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
-    if pct config "$EXISTING_CTID" 2>/dev/null | grep -q "^mp[0-9]*: ${HOST_DATA},"; then
+    if data_on_host "$EXISTING_CTID"; then
         echo "  This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
         echo "  sessions, jobs and API keys stay in ${HOST_DATA}."
     else
@@ -1479,7 +1515,7 @@ action_uninstall() {
     echo ""
     hr
     ok "Hermes fully removed."
-    [[ ! -d "$HOST_DATA" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
+    [[ -z "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
     hr
     echo ""
     echo "  One last step, on your phone:"
