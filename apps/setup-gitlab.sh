@@ -434,17 +434,29 @@ fi
 need_vm Docker
 
 # --- Settings ----------------------------------------------------------------
-DATA_DIR="${GITLAB_DATA_DIR:-/mnt/sec/apps/gitlab}"
-COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
-RUNNER_CONF="${DATA_DIR}/runner/config/config.toml"
+set_paths() {  # set_paths <data folder>
+    DATA_DIR="$1"
+    COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
+    RUNNER_CONF="${DATA_DIR}/runner/config/config.toml"
+}
+set_paths "${GITLAB_DATA_DIR:-/mnt/sec/apps/gitlab}"
 PORT_WEB=3028; PORT_SSH=2224; PORT_REGISTRY=5050; PORT_PAGES=8090
 DOCKER_SETUP_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh"
 HUB_TAGS="https://hub.docker.com/v2/repositories/gitlab/gitlab-ce/tags"
 
 have_tty()  { { true </dev/tty; } 2>/dev/null; }
 installed() { [[ -f "$COMPOSE_FILE" ]]; }
+ours()      { grep -qs '^# Written by setup-gitlab.sh' "$1"; }  # ours <compose file>
 dc()        { docker compose -p gitlab -f "$COMPOSE_FILE" "$@"; }
 random_str() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
+
+# A data folder chosen at Install is found again from GitLab's own container.
+locate() {
+    local f
+    f=$(docker inspect gitlab --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' 2>/dev/null || true)
+    if [[ "$f" == */compose/docker-compose.yml ]] && ours "$f"; then set_paths "${f%/compose/docker-compose.yml}"; fi
+}
+[[ -n "${GITLAB_DATA_DIR:-}" ]] || installed || locate
 
 # The quoted value of a "<setting> '<value>'" line in the compose file.
 conf_val() { sed -n "s/^ *$1 '\([^']*\)'.*/\1/p" "$COMPOSE_FILE" 2>/dev/null | head -n 1 || true; }
@@ -710,9 +722,39 @@ configure_gitlab() {
     revoke_token
 }
 
+# --- Data folder -------------------------------------------------------------
+# use_folder <dir>: makes it the data folder and sets action_install's tag, host, web and pages. GitLab data already
+# there keeps its version (Upgrade moves it up in safe steps), its domain, and its address when this VM still has it.
+# 1 with a warning, and nothing changed, when the folder cannot be used.
+use_folder() {
+    local f="$1/compose/docker-compose.yml" v h
+    [[ -f "$f" ]] || f+=".removed"
+    if [[ -f "$f" ]]; then ours "$f"
+    else [[ -e "$1/config/gitlab.rb" || -d "$1/data/postgresql" || -z "$(find "$1" ! -type d -print -quit 2>/dev/null)" ]]
+    fi || { warn "$1 holds other files. Choose an empty folder."; return 1; }
+
+    v=$(cat "$1/data/gitlab-rails/VERSION" 2>/dev/null || true)
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || v=$(COMPOSE_FILE="$f" image_tag)
+    if [[ ! -d "$1/data/postgresql" ]]; then v=""
+    elif [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then v="${BASH_REMATCH[0]}-ce.0"
+    else warn "$1 holds GitLab data of an unknown version."; return 1; fi
+
+    set_paths "$1"
+    web=""; pages=""
+    if [[ -f "$f" ]]; then
+        h=$(COMPOSE_FILE="$f" gitlab_host)
+        if [[ -z "${GITLAB_HOST:-}" ]] && host_ok "$h"; then host="$h"; fi
+        if COMPOSE_FILE="$f" has_domain; then web=$(COMPOSE_FILE="$f" web_url); pages=$(COMPOSE_FILE="$f" pages_url); fi
+    fi
+    tag="$v"
+    [[ -z "$tag" ]] || return 0
+    info "Looking up the newest GitLab version..."
+    tag=$(hub_tag) || { warn "Could not reach Docker Hub for the version list; using 'latest'."; tag="latest"; }
+}
+
 # --- Actions -----------------------------------------------------------------
 action_install() {
-    local host tag c
+    local host tag web pages c
     ensure_docker
     if installed; then
         banner "Repair GitLab"
@@ -726,11 +768,11 @@ action_install() {
     banner "Install GitLab"
     precheck_install
     host=$(gitlab_host)
-    info "Looking up the newest GitLab version..."
-    tag=$(hub_tag) || { warn "Could not reach Docker Hub for the version list; using 'latest'."; tag="latest"; }
+    use_folder "$DATA_DIR" || fail "Set GITLAB_DATA_DIR to another folder, then Install again."
 
     echo ""
     echo "  Address      http://${host}:${PORT_WEB}"
+    [[ -z "$web" ]] || echo "  Domain       ${web}"
     echo "  Data folder  ${DATA_DIR}"
     echo "  Version      ${tag%-ce.0}"
     echo ""
@@ -760,10 +802,7 @@ action_install() {
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" == /?* ]]; then
-                            DATA_DIR="$c"
-                            COMPOSE_FILE="${DATA_DIR}/compose/docker-compose.yml"
-                            RUNNER_CONF="${DATA_DIR}/runner/config/config.toml"
-                            menu_back
+                            if use_folder "$c"; then menu_stay; fi
                         else warn "Use a full path, like /mnt/sec/apps/gitlab."; fi ;;
                 esac
             done
@@ -772,9 +811,12 @@ action_install() {
     echo ""
 
     trust_registry "$host"
-    write_compose "$tag" "$host"
+    # The old file stays until the download worked: it holds the address and domain
+    if installed; then mv -f "$COMPOSE_FILE" "${COMPOSE_FILE}.removed"; fi
+    write_compose "$tag" "$host" "$web" "$pages"
     info "Downloading GitLab (about 1.5 GB)..."
     dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    rm -f "${COMPOSE_FILE}.removed"
     info "Starting GitLab..."
     start_gitlab "GitLab did not start. Check: docker logs gitlab. Then Install again."
     configure_gitlab || true
@@ -981,7 +1023,7 @@ action_uninstall() {
         left=$(docker ps -a --format '{{.Names}}' 2>/dev/null) && ! grep -qxE 'gitlab(-runner)?' <<<"$left" \
             || fail "Could not remove the containers. GitLab is still installed."
     fi
-    rm -f "$COMPOSE_FILE"
+    mv -f "$COMPOSE_FILE" "${COMPOSE_FILE}.removed"  # Install reads the version, address and domain from it
     ok "GitLab removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every repository, user and setting for good."
