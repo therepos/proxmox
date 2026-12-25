@@ -600,6 +600,22 @@ def has_files(root):
         if fs: return True
     return False
 
+def own(path):                              # what this script itself puts in the apps folder
+    return path in (os.path.join(APPS, "proxmox"), E.get("MIRROR_DIR", "").rstrip("/"))
+
+def apps_gone(ds):
+    """The apps folder holds nothing, yet a destination has a copy of an app still chosen: its disk is not mounted."""
+    here = [os.path.join(APPS, n) for n in os.listdir(APPS)] if os.path.isdir(APPS) else []
+    if any(os.path.isdir(p) and not own(p) and has_files(p) for p in here): return False
+    for d in ds:
+        if d == "usb" and not usb_present(): continue
+        try: ss = json.loads(restic(d, "snapshots", "--json", "--no-lock").stdout or "[]")
+        except (Fail, ValueError): continue       # its own error follows
+        skip = E.get(f"SKIP_APPS_{d}", "").split("|")
+        for p in {p for s in ss for p in s.get("paths", [])}:
+            if os.path.dirname(p) == APPS.rstrip("/") and not own(p) and os.path.basename(p) not in skip: return True
+    return False
+
 def excl_args(path):
     a = ["--exclude-caches"]
     for x in EXCL:
@@ -888,7 +904,7 @@ def line(action, mb, detail):
     """A History line; a long reason wraps under the detail column, so History shows its first line."""
     return wrap(f"{action:<8} {mb:.1f} MB  {detail}", 17)
 
-def backup_dest(dest):
+def backup_dest(dest, gone=False):
     reachable(dest)
     restic(dest, "unlock", check=False)
     added = total = n = 0; errors = []; empty = []
@@ -896,10 +912,12 @@ def backup_dest(dest):
     def bad(name, why): errors.append((name, why)); det.append(["!", name, why])
     its = items(dest)
     apps = [p for n, p in its if p.startswith(APPS.rstrip("/") + "/")]
-    if not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
+    if gone or not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
         raise Fail(f"{APPS} is empty or missing; is /mnt/sec mounted?")
+    if not its: raise Fail("nothing is chosen; open Source")
     for name, path in its:
-        if not os.path.isdir(path) or not has_files(path):
+        if not os.path.isdir(path): bad(name, "folder is missing"); continue
+        if not has_files(path):
             empty.append(name); det.append(["-", name, "empty, skipped"]); continue   # never the latest backup
         frozen = []
         try:
@@ -915,6 +933,7 @@ def backup_dest(dest):
         det.append(["!" if rc == 3 else "+", name, f"{s.get('data_added', 0) / 1e6:.1f} MB" + (", some files unreadable" if rc == 3 else "")])
         added += s.get("data_added", 0); total += s.get("total_bytes_processed", 0); n += 1
     for x in _blind: det.append(["!", x, "not checked: its apps may be copied while running"])
+    if not n and not errors: raise Fail("nothing saved, every chosen folder is empty")
     keep = ["--host", E["SNAP_HOST"], *keep_args(retain(dest))]
     prune = E.get("PRUNE") == "1" or time.time() - state().get(f"pruned_{dest}", 0) > 6.5 * 86400   # weekly
     if prune: keep.append("--prune")
@@ -973,9 +992,10 @@ def a_run(only=""):
         ls = line(action, mb, detail); lines.extend(ls); hist(action, mb, detail, list(its))
         if nightly: print("\n".join(ls), flush=True)
         elif show: show(detail)
-    try: pve_settings()
+    unmounted = apps_gone(ds)                # then nothing may be written there either
+    try: unmounted or pve_settings()
     except Exception as e: warn(f"Proxmox settings not copied: {e}")
-    if E.get("GITHUB_BACKUP_TOKEN"):        # first, so the copies are in this backup
+    if E.get("GITHUB_BACKUP_TOKEN") and not unmounted:        # first, so the copies are in this backup
         try:
             detail, gone = mirror()
             log("Saved", 0.0, f"GitHub: {detail}", ok)
@@ -988,7 +1008,7 @@ def a_run(only=""):
                 lambda m: info(m + ("; it backs up when plugged in" if usb_sched != "off" else ", skipped")))
             continue
         try:
-            mb, n, empty = backup_dest(d)
+            mb, n, empty = backup_dest(d, unmounted)
             save_state(**{f"{d}_last_ok": time.time(), f"{d}_result": "ok"})
             verify(d)
             saved += 1
@@ -1012,6 +1032,7 @@ def a_run(only=""):
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-recovery → Backup → OneDrive → Reconnect.")
+            elif "folder is missing" in msg: hints.append("Mount its disk, or turn it off: Backup → its destination → Source.")
             elif "monthly check" in msg: hints += ["Run setup-recovery → Backup.",
                                                    "Failing again means it is damaged: replace it and set it up again."]
             elif "password" in msg.lower(): hints.append("Run setup-recovery → Settings → Backup password.")
