@@ -508,7 +508,7 @@ DEF_STATUS_PORT=3403
 DEF_BATCH=50
 PAUSE_UNIT="llama.service"
 PW_FILE="/etc/immich/admin.pw"
-DB_LOCAL="/var/lib/immich/postgres"   # the database, when the data folder is on a shared drive
+DB_LOCAL="/var/lib/immich/postgres"   # the database, when the data folder is on a shared drive (db_own)
 LOG="/var/log/setup-immich.log"
 CONTAINERS=(immich immich-mod immich-ml immich-ml-gpu immich-redis immich-db)
 TOKEN=""; USER_ID=""
@@ -800,17 +800,33 @@ db_aside() {
 db_dir() { local d; d=$(env_get DB_DATA); printf '%s' "${d:-${DATA_DIR}/postgres}"; }
 moved_copy() { local d; d=$(env_get IMMICH_DATA); [[ -n "$d" && "${d%/}" != "$DATA_DIR" ]]; }
 has_db() { local d; d=$(db_dir); [[ ! -e "${d}.loading" && -d "$d" && -n "$(ls -A "$d" 2>/dev/null)" ]]; }
+# Each data folder has its own database on the VM's disk, named after the folder, so two never share one.
+# Installs from before that have DB_LOCAL itself in their .env, and keep it.
+db_own() { local n="${DATA_DIR#/}"; printf '%s-%s' "$DB_LOCAL" "${n//\//-}"; }
+# db_part <restored>: an .env from a backup, or copied from another folder, may name a database on this VM that
+# is not this folder's. That one stays as it is, and this folder gets its own from the database copy.
+db_part() {
+    local d
+    d=$(db_dir)
+    [[ "$d/" != "$DATA_DIR/"* ]] && has_db || return 0
+    if ! { (( $1 )) && [[ -n "$(db_copy)" ]]; }; then
+        moved_copy && grep -qxF "DB_DATA='${d}'" "$(env_get IMMICH_DATA)/compose/.env" 2>/dev/null || return 0
+    fi
+    [[ "$d" == "$(db_own)" ]] || info "The database already on this VM stays in ${d}"
+    env_set DB_DATA ""
+}
 db_place() {
-    local fs
+    local fs d
     [[ -z "$(env_get DB_DATA)" ]] || return 0
     fs=$(findmnt -no FSTYPE -T "$DATA_DIR" 2>/dev/null || true)
     case "$fs" in ext2|ext3|ext4|xfs|btrfs|zfs|f2fs) return 0 ;; esac
     case "$fs" in fuse*|virtiofs|nfs*|cifs|9p) ;; *) has_db && return 0 ;; esac
-    # A database already there belongs to another data folder: this one has no password for it.
-    if [[ -n "$(ls -A "$DB_LOCAL" 2>/dev/null || true)" ]]; then
-        db_aside "$DB_LOCAL" kept || fail "Could not move the old database ${DB_LOCAL}."
+    d=$(db_own)
+    # A database already there is from before this folder was emptied or restored. One cut off: load_copy moves it.
+    if [[ ! -e "${d}.loading" && -n "$(ls -A "$d" 2>/dev/null || true)" ]]; then
+        db_aside "$d" kept || fail "Could not move the old database ${d}."
     fi
-    env_set DB_DATA "$DB_LOCAL"
+    env_set DB_DATA "$d"
     info "Database goes on this VM's disk (the data folder is a shared drive)"
     rmdir "${DATA_DIR}/postgres" 2>/dev/null || true
 }
@@ -982,6 +998,7 @@ action_install() {
     while [[ "$sport" == "$port" ]] || port_used "$sport"; do sport=$((sport + 1)); done
     precheck_install "$port" "$sport"
 
+    db_part 0
     if has_db; then
         [[ -n "$(env_get DB_PASSWORD)" ]] \
             || fail "The data folder has a database but no compose/.env file."
@@ -1010,10 +1027,7 @@ action_install() {
     fi
 
     # A restore brings the database as a raw folder (old installs) or as Immich's nightly copy.
-    if (( restored )) && has_db && [[ -n "$(db_copy)" && "$(db_dir)/" != "$DATA_DIR/"* ]]; then
-        # A database outside the data folder was on this VM before, so it is not the backup's.
-        db_aside "$(db_dir)" pre-restore || fail "Could not move the old database $(db_dir)."
-    fi
+    (( ! restored )) || db_part 1
     if (( restored )) && ! has_db; then
         dump=$(db_copy)
         [[ -n "$dump" ]] || warn "No database copy in the backup: accounts and albums start empty"
@@ -1055,7 +1069,7 @@ action_install() {
     if (( gpu )); then env_set COMPOSE_PROFILES gpu; else env_set COMPOSE_PROFILES ""; fi
     prepare_folders
     # The raw folder is not used when the database moved to this VM's disk.
-    [[ -z "$dump" ]] && (( restored )) && ! has_db && dump=$(db_copy)
+    [[ -z "$dump" ]] && ! has_db && dump=$(db_copy)
     ! has_db || dump=""
     # Started fresh over a load that was cut off: not on that half-filled database.
     if [[ -z "$dump" && -e "$(db_dir).loading" ]]; then db_aside "$(db_dir)" unfinished || fail "Could not move $(db_dir)."; fi
@@ -1131,20 +1145,18 @@ action_status() {
 }
 
 action_update() {
-    local before after dump=""
+    local before after dump="" dbd
     installed || fail "Immich is not installed. Choose Install."
     banner "Update Immich"
     before=$(versions)
     # A copy restored into this install's folder names the folder it was backed up from.
     if moved_copy; then
+        dbd=$(db_dir)
+        db_part 1
+        [[ "$(db_dir)" == "$dbd" ]] || dc down >>"$LOG" 2>&1 || true
+        has_db || env_set DB_DATA ""
         [[ "$(env_get PHOTOS_DIR)" != "$(env_get IMMICH_DATA)/no-photos" ]] || env_set PHOTOS_DIR "$NO_PHOTOS"
         env_set IMMICH_DATA "$DATA_DIR"
-        # A database outside the data folder is the one this install made, not the backup's.
-        if has_db && [[ -n "$(db_copy)" && "$(db_dir)/" != "$DATA_DIR/"* ]]; then
-            dc down >>"$LOG" 2>&1 || true
-            mv "$(db_dir)" "$(db_dir).pre-restore-$(date +%Y%m%d-%H%M)"
-            info "This install's own database kept as $(basename "$(db_dir)").pre-restore-*"
-        fi
     fi
     prepare_folders
     # Data put back by the backup tool's own Restore: load its database copy before the start.
@@ -1212,9 +1224,14 @@ action_uninstall() {
         rm -rf "${DATA_DIR:?}"/{library,postgres,postgres.loading,model-cache,no-photos,mod} "$DATA_DIR"/postgres.unfinished-*
         rm -f "$ENV_FILE" "${ENV_FILE}.removed"
         rmdir "${DATA_DIR}/compose" "$DATA_DIR" 2>/dev/null || true
-        [[ "$dbd" == "$DB_LOCAL" ]] && rm -rf "$DB_LOCAL" "${DB_LOCAL}.loading"
+        # Older versions gave every data folder the same database: not when the default folder's Immich names it.
+        if [[ "$dbd" == "$(db_own)" || "$dbd" == "$DB_LOCAL" ]] \
+            && { [[ "$DATA_DIR" == "${DEF_DATA%/}" ]] || ! grep -qxF "DB_DATA='${dbd}'" "${DEF_DATA}/compose/.env" 2>/dev/null; }; then
+            rm -rf "${dbd:?}" "${dbd}.loading" "$dbd".unfinished-*
+        fi
         rm -f "$PW_FILE"
         ok "Data deleted."
+        [[ ! -d "$dbd" ]] || info "Database kept, it may be another folder's: ${dbd}"
         [[ ! -d "$DATA_DIR" ]] || info "Other files in ${DATA_DIR} were kept"
     else
         info "Data kept. Install with the same data folder brings Immich back."

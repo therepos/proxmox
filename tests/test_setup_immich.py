@@ -7,6 +7,7 @@
 
 import gzip
 import os
+import shutil
 import time
 import unittest
 
@@ -28,8 +29,12 @@ CURL = '''case "$*" in *ping*) echo pong ;; *config*) echo '{"isInitialized":tru
 class Case(TempCase):
     def setUp(self):
         super().setUp()
-        self.data, self.db = self.tmp / "data", self.tmp / "vm/postgres"
+        self.data, self.db = self.tmp / "data", self.tmp / "vm/postgres"        # db: as older versions placed it
+        self.own = self.own_db(self.data)
         self.env = self.data / "compose/.env"
+
+    def own_db(self, data):
+        return self.tmp / f"vm/postgres-{str(data)[1:].replace('/', '-')}"
 
     def kept(self, *lines, compose=False):
         """The .env an earlier install left in the data folder."""
@@ -115,14 +120,23 @@ class Install(Case):
         self.assertIn("DB_PASSWORD='real'", self.env.read_text())
         self.assertTrue((self.data / "library/upload/a.jpg").exists())
 
-    def test_database_of_another_data_folder_is_moved_aside(self):
-        self.write("vm/postgres/PG_VERSION", "other")
+    def test_a_leftover_database_of_this_folder_is_moved_aside(self):
+        (self.own).mkdir(parents=True)
+        (self.own / "PG_VERSION").write_text("before")
         r = self.go("action_install")
         self.assertEqual(r.rc, 0, r)
-        self.assertFalse((self.db / "PG_VERSION").exists())
-        kept = list(self.tmp.glob("vm/postgres.kept-*/PG_VERSION"))
-        self.assertEqual([k.read_text() for k in kept], ["other"])
-        self.assertIn(f"DB_DATA='{self.db}'", self.env.read_text())
+        self.assertFalse((self.own / "PG_VERSION").exists())
+        kept = list(self.tmp.glob("vm/postgres-*.kept-*/PG_VERSION"))
+        self.assertEqual([k.read_text() for k in kept], ["before"])
+        self.assertIn(f"DB_DATA='{self.own}'", self.env.read_text())
+
+    def test_raw_database_on_a_shared_drive_gives_way_to_the_copy(self):
+        self.kept("DB_PASSWORD='real'")
+        self.write("data/postgres/PG_VERSION", "raw")
+        self.dump()
+        r = self.go("action_install")
+        self.assertEqual(r.rc, 0, r)
+        self.assertTrue(any("exec -i immich-db psql" in c for c in r.calls), r)
 
     def test_status_page_takes_a_free_port(self):
         r = self.go("action_install", stubs={"ss": "echo a b c 0.0.0.0:3403; echo a b c '[::]:3404'"})
@@ -210,8 +224,9 @@ class Restore(Case):
         r = self.go(self.TOOL + "action_install", answers=["y", "Restore from backup"])
         self.assertEqual(r.rc, 0, r)
         self.assertTrue(any("exec -i immich-db psql" in c for c in r.calls), r)
-        self.assertEqual([p.read_text() for p in self.tmp.glob("vm/postgres.*/PG_VERSION")], ["stale"])
+        self.assertEqual((self.db / "PG_VERSION").read_text(), "stale")
         text = self.env.read_text()
+        self.assertIn(f"DB_DATA='{self.own}'", text)
         self.assertIn("DB_PASSWORD='backup'", text)
         self.assertIn(f"IMMICH_DATA='{self.data}'", text)
 
@@ -224,7 +239,8 @@ class Restore(Case):
         self.assertEqual(r.rc, 0, r)
         self.assertIn(f"IMMICH_DATA='{self.data}'", self.env.read_text())
         self.assertIn(f"PHOTOS_DIR='{self.data}/no-photos'", self.env.read_text())
-        self.assertEqual(len(list(self.tmp.glob("vm/postgres.pre-restore-*/PG_VERSION"))), 1)
+        self.assertEqual((self.db / "PG_VERSION").read_text(), "stale")
+        self.assertIn(f"DB_DATA='{self.own}'", self.env.read_text())
         self.assertTrue(any("exec -i immich-db psql" in c for c in r.calls), r)
 
 
@@ -324,7 +340,7 @@ class Placement(Case):
         for fs, moved in (("ext4", False), ("xfs", False), ("virtiofs", True), ("cifs", True), ("nfs4", True), ("fuseblk", True)):
             with self.subTest(fs):
                 r = self.go("env_set TZ UTC; db_place; env_get DB_DATA", fs=fs)
-                self.assertEqual(r.out.endswith(str(self.db) + "\n"), moved, r)
+                self.assertEqual(r.out.endswith(str(self.own) + "\n"), moved, r)
                 self.env.unlink()
 
     def test_a_place_already_set_stays(self):
@@ -333,6 +349,121 @@ class Placement(Case):
         r = self.go("db_place; env_get DB_DATA")
         self.assertEqual(r.out, "/srv/pg\n", r)
         self.assertTrue((self.db / "PG_VERSION").exists())
+
+
+class TwoFolders(Case):
+    """Two data folders on a shared drive: each keeps its own database, whatever is done in the other."""
+    # the container writes the database password into the database folder that its .env names
+    PG = {"docker": 'case "$*" in *" up -d"*) db=$(sed -n "s/^DB_DATA=\'\\(.*\\)\'$/\\1/p" "$5"); mkdir -p "$db"\n'
+                    '[ -e "$db/PG_VERSION" ] || grep DB_PASSWORD= "$5" >"$db/PG_VERSION" ;; esac\n' + DOCKER}
+
+    def install(self, data, *answers, before=""):
+        # The stub's "copy loaded" flag lives in a new HOME each time, so no account is counted beforehand.
+        r = self.go(before + "action_install", stubs=self.PG, answers=["n", "Data folder", data, "Install", *answers])
+        self.assertEqual(r.rc, 0, r)
+        return r
+
+    def db_of(self, data):
+        env = (data / "compose/.env").read_text()
+        line = next(x for x in env.split("\n") if x.startswith("DB_DATA="))
+        pw = next(x for x in env.split("\n") if x.startswith("DB_PASSWORD="))
+        db = self.tmp / line[9:-1]
+        self.assertEqual((db / "PG_VERSION").read_text().strip(), pw)
+        return db
+
+    def uninstall(self, data, answer):
+        r = self.go(f"DATA_DIR='{data}'; set_paths; action_uninstall", answers=["y", answer])
+        self.assertEqual(r.rc, 0, r)
+        return r
+
+    def test_back_to_the_first_folder(self):
+        a, b = self.tmp / "a", self.tmp / "b"
+        for data in (a, b):
+            self.install(data, "Start fresh", "a@b.c", "secret")
+            self.uninstall(data, "")
+        self.install(a)
+        self.assertNotEqual(self.db_of(a), self.db_of(b))
+        self.uninstall(a, "DELETE")
+        self.assertFalse(self.own_db(a).exists())
+        self.db_of(b)
+
+    def test_an_install_of_an_older_version_keeps_its_database(self):
+        self.kept("DB_PASSWORD='old'", f"DB_DATA='{self.db}'")
+        self.write("vm/postgres/PG_VERSION", "DB_PASSWORD='old'")
+        b = self.tmp / "b"
+        self.install(b, "Start fresh", "a@b.c", "secret")
+        self.uninstall(b, "DELETE")
+        self.assertEqual(self.go("action_install", stubs=self.PG).rc, 0)
+        self.assertEqual(self.db_of(self.data), self.db)
+
+    def test_a_backup_restored_into_a_second_folder(self):
+        self.kept("DB_PASSWORD='old'", f"DB_DATA='{self.db}'")
+        self.write("vm/postgres/PG_VERSION", "DB_PASSWORD='old'")
+        b = self.tmp / "b"
+        tool = f'''backup_restore() {{ mkdir -p "$DATA_DIR/library/backups" "$DATA_DIR/compose"
+            echo x | gzip >"$DATA_DIR/library/backups/b.sql.gz"; cp '{self.env}' "$ENV_FILE"; }}
+        '''
+        self.install(b, "Restore from backup", before=tool)
+        self.assertEqual((self.db_of(self.data), self.db_of(b)), (self.db, self.own_db(b)))
+        self.uninstall(b, "DELETE")
+        self.db_of(self.data)
+
+    def test_a_folder_copied_by_hand(self):
+        self.kept("DB_PASSWORD='old'", f"DB_DATA='{self.db}'")
+        self.write("vm/postgres/PG_VERSION", "DB_PASSWORD='old'")
+        self.dump()
+        b = self.tmp / "b"
+        shutil.copytree(self.data, b)
+        r = self.install(b)
+        self.assertTrue(any("exec -i immich-db psql" in c for c in r.calls), r)
+        self.assertEqual((self.db_of(self.data), self.db_of(b)), (self.db, self.own_db(b)))
+
+    def test_a_folder_that_was_moved_keeps_its_database(self):
+        self.kept("DB_PASSWORD='old'", f"DB_DATA='{self.db}'")
+        self.write("vm/postgres/PG_VERSION", "DB_PASSWORD='old'")
+        self.dump()
+        b = self.tmp / "b"
+        self.data.rename(b)
+        r = self.install(b)
+        self.assertFalse(any("exec -i immich-db psql" in c for c in r.calls), r)
+        self.assertEqual(self.db_of(b), self.db)
+
+    def test_delete_spares_a_database_that_older_versions_shared(self):
+        self.kept("DB_PASSWORD='old'", f"DB_DATA='{self.db}'")
+        self.write("vm/postgres/PG_VERSION", "DB_PASSWORD='old'")
+        self.write("b/compose/.env", f"IMMICH_DATA='{self.tmp}/b'\nDB_PASSWORD='b'\nDB_DATA='{self.db}'\n")
+        self.write("b/compose/docker-compose.yml", "x")
+        r = self.uninstall(self.tmp / "b", "DELETE")
+        self.assertIn("Database kept", r.out)
+        self.db_of(self.data)
+
+
+class HealthyInstall(Case):
+    """An install made by an older version: Update, Install and a restart of the script leave its files as they are."""
+
+    def test_nothing_changes(self):
+        for fs, db in (("virtiofs", self.db), ("ext4", self.data / "postgres")):
+            with self.subTest(fs):
+                self.kept("DB_PASSWORD='p'", *([f"DB_DATA='{db}'"] if fs == "virtiofs" else []), compose=True)
+                db.mkdir(parents=True)
+                (db / "PG_VERSION").write_text("16")
+                self.dump()
+                before = self.env.read_text()
+                for code in ("action_update", "action_install"):
+                    r = self.go(code, fs=fs)
+                    self.assertEqual(r.rc, 0, r)
+                    self.assertFalse(any("exec" in c or "stop" in c or "down" in c for c in r.calls), r)
+                    self.assertEqual(self.env.read_text(), before)
+                    self.assertEqual((db / "PG_VERSION").read_text(), "16")
+                    self.assertEqual([p for p in self.files() if "loading" in p or "kept" in p], [])
+
+    def test_a_slash_after_the_folder_is_not_another_folder(self):
+        self.kept("DB_PASSWORD='p'", f"DB_DATA='{self.db}'", compose=True)
+        self.env.write_text(self.env.read_text().replace(f"'{self.data}'", f"'{self.data}/'"))
+        self.write("vm/postgres/PG_VERSION", "16")
+        self.dump()
+        r = self.go("DEF_DATA+=/; locate; echo \"$DATA_DIR\"; moved_copy || echo same")
+        self.assertEqual(r.out, f"{self.data}\nsame\n", r)
 
 
 class Uninstall(Case):
