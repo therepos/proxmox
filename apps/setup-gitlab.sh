@@ -669,22 +669,29 @@ PY
 }
 
 # --- First-time settings inside GitLab ---------------------------------------
-api() { curl -fsS --max-time 60 -H "PRIVATE-TOKEN: ${API_TOKEN}" "$@"; }
+# Tokens and passwords go through stdin or the environment, never on a command line, where `ps` shows them.
+api() { curl -fsS --max-time 60 -H @- "$@" <<<"PRIVATE-TOKEN: ${API_TOKEN}"; }
 
 # Turns Auto DevOps off and registers the CI runner, through a one-day admin token that is revoked at the end.
 API_TOKEN=""
+revoke_token() {
+    trap - EXIT
+    api -X DELETE "http://127.0.0.1:${PORT_WEB}/api/v4/personal_access_tokens/self" >/dev/null 2>&1 || true
+    API_TOKEN=""
+}
 configure_gitlab() {
     local base out rtoken
     runner_registered && { ok "CI runner already registered."; return 0; }
     info "Finishing setup inside GitLab (a minute or two)..."
     base="http://127.0.0.1:${PORT_WEB}/api/v4"
     API_TOKEN="$(random_str 40)"
-    docker exec -e SETUP_TOKEN="$API_TOKEN" gitlab gitlab-rails runner '
+    trap revoke_token EXIT  # also when stopped halfway
+    SETUP_TOKEN="$API_TOKEN" docker exec -e SETUP_TOKEN gitlab gitlab-rails runner '
         user = User.find_by_username("root")
         token = user.personal_access_tokens.create(scopes: ["api"], name: "setup-gitlab", expires_at: 1.day.from_now)
         token.set_token(ENV["SETUP_TOKEN"])
         token.save!' >/dev/null 2>&1 \
-        || { warn "Could not sign in to GitLab to finish setup; choose Install again"; return 1; }
+        || { revoke_token; warn "Could not sign in to GitLab to finish setup; choose Install again"; return 1; }
 
     api -X PUT "${base}/application/settings?auto_devops_enabled=false" >/dev/null 2>&1 \
         || warn "Could not turn Auto DevOps off (Admin > Settings > CI/CD)."
@@ -692,16 +699,15 @@ configure_gitlab() {
     out=$(api -X POST "${base}/user/runners" --data "runner_type=instance_type" \
         --data "description=gitlab-runner" --data "run_untagged=true" 2>/dev/null || true)
     rtoken=$(grep -oE '"token":"[^"]+"' <<<"$out" | cut -d'"' -f4 || true)
-    if [[ -n "$rtoken" ]] && docker exec gitlab-runner gitlab-runner register --non-interactive \
-            --url "$(lan_url)" --clone-url "$(lan_url)" --token "$rtoken" --executor docker --docker-image "docker:latest" \
-            --docker-privileged --docker-volumes "/var/run/docker.sock:/var/run/docker.sock" >/dev/null 2>&1; then
+    if [[ -n "$rtoken" ]] && CI_SERVER_TOKEN="$rtoken" docker exec -e CI_SERVER_TOKEN gitlab-runner \
+            gitlab-runner register --non-interactive --url "$(lan_url)" --clone-url "$(lan_url)" --executor docker \
+            --docker-image "docker:latest" --docker-privileged --docker-volumes "/var/run/docker.sock:/var/run/docker.sock" >/dev/null 2>&1; then
         docker restart gitlab-runner >/dev/null 2>&1 || true
         ok "CI runner registered: pipelines work out of the box."
     else
         warn "The CI runner was not registered; choose Install again to retry"
     fi
-    api -X DELETE "${base}/personal_access_tokens/self" >/dev/null 2>&1 || true
-    API_TOKEN=""
+    revoke_token
 }
 
 # --- Actions -----------------------------------------------------------------
@@ -947,7 +953,7 @@ admin_menu() {
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 pw="$(random_str 20)"
                 info "Saving (about a minute)..."
-                if docker exec -e NEW_PW="$pw" gitlab gitlab-rails runner '
+                if NEW_PW="$pw" docker exec -e NEW_PW gitlab gitlab-rails runner '
                         user = User.find_by_username("root")
                         user.password = ENV["NEW_PW"]
                         user.password_confirmation = ENV["NEW_PW"]
