@@ -699,13 +699,18 @@ def containers_using(path):
 def docker(c, *args):
     return gexec(c[0], "docker " + " ".join(shlex.quote(x) for x in (*args, c[1])), timeout=180) is not None
 
+def running(c):
+    """Its state: "true false" runs, "true true" paused, "false false" stopped, "gone" removed, "" unknown."""
+    return (gexec(c[0], "docker inspect -f '{{.State.Running}} {{.State.Paused}}' " + shlex.quote(c[1]) +
+                  " 2>/dev/null || { docker ps -q >/dev/null && echo gone; }") or "").strip()
+
 def freeze(cs, mode, frozen):
     """Stop or pause each container; returns those that did not. Each is in frozen first, so resume knows it."""
     bad = []
     for c in cs:
         frozen.append([c, mode, False])
         frozen[-1][2] = docker(c, *(("stop", "-t", "60") if mode == "stop" else ("pause",)))
-        if not frozen[-1][2]: bad.append(c[1])
+        if not frozen[-1][2] and not (mode == "stop" and running(c) in ("false false", "gone")): bad.append(c[1])
     return bad
 
 def quiesce(path, frozen):
@@ -725,8 +730,9 @@ def resume(frozen):
             cmd = ("unpause",) if mode == "pause" else ("start",) if done else ("restart", "-t", "60")
             for again in (True, False):
                 if docker(c, *cmd): break
-                now = (gexec(c[0], "docker inspect -f '{{.State.Running}} {{.State.Paused}}' " + shlex.quote(c[1])) or "").strip()
-                if now == "true false" or (mode == "pause" and not done and now != "true true"): break   # runs, or never paused
+                now = running(c)
+                if now == "true false" or (not done and (now == "gone" or mode == "pause" and now == "false false")):
+                    break                    # it runs, or was removed or had ended before this run touched it
                 if again: time.sleep(1)
                 else: bad.append(c[1])
     finally:

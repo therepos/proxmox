@@ -154,6 +154,20 @@ class Freezing(Engine):
         self.docker.update(pause="exit 1", unpause="exit 1")
         self.assertEqual(self.run_code("engine run usb").rc, 0)
 
+    def test_an_app_removed_meanwhile_is_no_failure(self):
+        self.docker.update(stop='[ "$4" != web ]', restart="exit 1")
+        self.docker["inspect"] = self.docker_inspect("").replace('echo ""', "exit 1")
+        r = self.run_code("engine run usb")
+        self.assertEqual((r.rc, self.result(), self.dockers(r)[-2:]), (0, "ok", ["start db", "restart -t 60 web"]), r)
+
+    def test_a_pause_that_cannot_be_checked_afterwards_is_reported(self):
+        self.containers = self.containers[1:]
+        self.docker.update(pause="exit 1", unpause="exit 1")
+        self.docker["ps"] = f'[ ! -e {self.tmp}/asked ] || exit 1; : >{self.tmp}/asked; echo 1'
+        self.docker["inspect"] = self.docker_inspect("").replace('echo ""', "exit 1")
+        r = self.run_code("engine run usb")
+        self.assertEqual((r.rc, self.result()), (1, "failed"), r)
+
     def docker_inspect(self, state):
         lines = " ".join(f"'{c}'" for c in self.containers)
         return f'''case "$*" in *State*) echo "{state}" ;; *) printf '%s\\n' {lines} ;; esac'''
@@ -277,6 +291,7 @@ class Restore(Engine):
 
     def test_nothing_is_overwritten_under_a_running_app(self):
         self.docker["stop"] = "exit 1"
+        self.docker["inspect"] = f'''case "$*" in *State*) echo "true false" ;; *) echo "{self.containers[0]}" ;; esac'''
         r = self.run_code(f"engine restore {self.restore}")
         self.assertEqual((r.rc, self.content()), (1, "old"), r)
         self.assertEqual(self.dockers(r)[-1], "restart -t 60 db")       # its stop may still be under way
