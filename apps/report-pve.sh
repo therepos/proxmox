@@ -1638,7 +1638,7 @@ guest_report() {
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/report-pve.sh"
 # shellcheck disable=SC2016  # expanded inside the guest
 _guest_cmd='src=$(cat); f=$(mktemp); l=$(mktemp)
-SECTION_TIMEOUT="$1" bash <(printf "%s" "$src") guest "$f" >"$l" 2>&1 || true
+SECTION_TIMEOUT="$1" bash <(printf "%s" "$src") guest /dev/fd/3 3>"$f" >"$l" 2>&1 || true
 if [ -s "$f" ]; then cat "$f"; else echo "GUEST-ERROR: $(grep . "$l" | tail -1)"; fi
 rm -f "$f" "$l"'
 
@@ -1737,6 +1737,13 @@ fi
 # <<< root
 MODE=host
 [[ "${1:-}" == guest ]] && { MODE=guest; shift; }
+case "${1:-}" in
+    -h|--help)
+        echo "report-pve.sh [output-file]        this host and every running guest"
+        echo "report-pve.sh guest [output-file]  inside one VM/LXC: that guest only"
+        exit 0 ;;
+    -*) fail "Unknown option: $1" ;;
+esac
 if [[ "$MODE" == host ]] && ! is_pve_host; then
     fail "Run this on the Proxmox host, or add 'guest' for this machine only."
 fi
@@ -1747,24 +1754,42 @@ REPORT_DIR="${REPORT_DIR:-/mnt/sec/media/shared}"
 _HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)
 _HOST=$(printf '%s' "${_HOST:-unknown}" | tr -c 'A-Za-z0-9._-' '_')
 OUT="${1:-$REPORT_DIR/report-${_HOST}.txt}"
-_OUTDIR=$(dirname -- "$OUT")
-[[ -d "$_OUTDIR" ]] || fail "Output directory does not exist: $_OUTDIR"
-[[ -w "$_OUTDIR" ]] || fail "Output directory is not writable: $_OUTDIR"
-[[ ! -e "$OUT" || -w "$OUT" ]] || fail "Output file is not writable: $OUT"
-
 _WORKDIR=$(mktemp -d)
 trap 'rm -rf "$_WORKDIR"' EXIT
 
+# The report is built in the work folder and put in place at the end. The shared folder is writable by guests, so
+# nothing there is opened or followed: a new file replaces whatever has the report's name, a symlink too.
+_DEST=""
+if [[ "$OUT" != /dev/* ]]; then   # /dev/stdout, /dev/fd/3: written as it goes
+    _DEST="$OUT"; OUT="$_WORKDIR/report"
+    _OUTDIR=$(dirname -- "$_DEST")
+    [[ -d "$_OUTDIR" ]] || fail "Output directory does not exist: $_OUTDIR"
+    [[ -w "$_OUTDIR" ]] || fail "Output directory is not writable: $_OUTDIR"
+    [[ -L "$_DEST" || -f "$_DEST" || ! -e "$_DEST" ]] || fail "Not a file: $_DEST"
+fi
+save_report() {
+    local tmp mode="" owner=""
+    [[ -n "$_DEST" ]] || return 0
+    [[ -L "$_DEST" || ! -f "$_DEST" ]] || read -r mode owner < <(stat -c '%a %u:%g' "$_DEST" 2>/dev/null) || true
+    tmp=$(mktemp -u "$_OUTDIR/.report.XXXXXX")
+    # noclobber creates the file or fails; it gets the mode and owner of the report it replaces
+    ( [[ -z "$mode" ]] || umask "$(printf '%03o' $(( 0777 & ~8#$mode )))"; set -C; cat "$OUT" >"$tmp" ) ||
+        { rm -f "$tmp"; fail "Could not save the report in $_OUTDIR."; }
+    [[ -z "$owner" ]] || chown -h "$owner" "$tmp" 2>/dev/null || true
+    mv -fT "$tmp" "$_DEST" || { rm -f "$tmp"; fail "Could not save the report in $_OUTDIR."; }
+}
+
 # --- Generate report ---------------------------------------------------------
 if [[ "$MODE" == guest ]]; then
-    info "Writing guest report to: $OUT"
+    info "Writing guest report to: ${_DEST:-$OUT}"
     guest_report
-    [[ -n "${SUDO_USER:-}" ]] && chown "$SUDO_USER" "$OUT" 2>/dev/null || true
-    ok "Report complete: $(realpath "$OUT" 2>/dev/null || echo "$OUT")"
+    save_report
+    [[ -n "${SUDO_USER:-}" && -n "$_DEST" ]] && chown -h "$SUDO_USER" "$_DEST" 2>/dev/null || true
+    ok "Report complete: $(realpath "${_DEST:-$OUT}" 2>/dev/null || echo "${_DEST:-$OUT}")"
     exit 0
 fi
 
-info "Writing Proxmox report to: $OUT"
+info "Writing Proxmox report to: ${_DEST:-$OUT}"
 {
     echo "==================== PVE REPORT: $(date) ===================="
     echo "Hostname: $(hostname)"
@@ -1810,5 +1835,6 @@ done
 
 { echo ""; echo "==================== END OF REPORT ===================="; } >>"$OUT"
 
-ok "Report complete: $OUT"
+save_report
+ok "Report complete: ${_DEST:-$OUT}"
 info "Contains hostnames, IPs, MACs and serials — review before sharing."
