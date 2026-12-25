@@ -10,12 +10,14 @@
 
 Examples: "tomorrow 3pm", "Fri 3pm", "next friday 10am", "18 Dec 3pm", "Dec 18 3pm", "2026-12-18 15:00",
 "today 9:30am", "in 3 days 9am". A bare weekday means the next such day that is not in the past.
+An end follows its start: "10pm" --until "1am" ends the next day, "5 Jan" --until "Thu" is the Thursday after 5 Jan.
 Numeric dates like 18/12 are refused (day/month or month/day?): write "18 Dec".
 Time zone: `timezone:` in $HERMES_HOME/config.yaml, else the system zone (TZ, /etc/localtime), else UTC.
 JSON keys: start, end, show, tz, and all_day / warning / note when they apply.
 Bad input: one plain line on stderr, exit 1.
 hermes-google loads this file and calls parse_event() / parse_day() / user_zone() / local_text().
 """
+import functools
 import json
 import os
 import re
@@ -38,8 +40,23 @@ NAMES = {"Asia/Singapore": "SGT", "Asia/Kuala_Lumpur": "MYT"}  # zones whose tz 
 TRY = 'Try like "Fri 18 Dec 3pm" or "2026-12-18 15:00"'
 
 
+NIGHT = timedelta(hours=16)  # an end time earlier than the start is the next day's, up to this length
+MAX_MINUTES = 366 * 24 * 60
+
+
 class Bad(Exception):
     pass
+
+
+def _dates_only(fn):
+    """fn, with a result past the last year a computer date can hold refused in one plain line."""
+    @functools.wraps(fn)
+    def run(*args, **kw):
+        try:
+            return fn(*args, **kw)
+        except OverflowError:
+            raise Bad(f"That date is out of range. {TRY}")
+    return run
 
 
 # --- time zone -----------------------------------------------------------------
@@ -53,7 +70,7 @@ def _zone(name):
 def _config_zone():
     path = os.path.join(os.environ.get("HERMES_HOME") or "/opt/data", "config.yaml")
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
     except OSError:
         return ""
@@ -153,12 +170,12 @@ def take(pattern, text):
 
 def parse_time(text):
     """Return (time or None, remaining text)."""
-    m, rest = take(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b", text)
+    m, rest = take(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\b", text)
     if m:
         h, mi = int(m.group(1)), int(m.group(2) or 0)
         if not 1 <= h <= 12 or mi > 59:
             raise Bad(f'"{m.group(0)}" is not a real time')
-        h = h % 12 + (12 if m.group(3) == "pm" else 0)
+        h = h % 12 + (12 if m.group(3) == "p" else 0)
         return time(h, mi), rest
     m, rest = take(r"\b(\d{1,2})[:.](\d{2})(?::\d{2})?\b(?![./-]\d)", text)
     if m:
@@ -182,14 +199,17 @@ def make_date(y, mo, d, phrase):
         raise Bad(f'"{phrase}" is not a real date')
 
 
-def roll_forward(mo, d, phrase, today):
-    """Day + month with no year: this year, or next year if already past."""
+def roll_forward(mo, d, phrase, today, start=None):
+    """Day + month with no year: this year, or next year if already past; for an end, the first one from start on."""
     dt = make_date(today.year, mo, d, phrase)
-    return dt if dt >= today else make_date(today.year + 1, mo, d, phrase)
+    dt = dt if dt >= today else make_date(today.year + 1, mo, d, phrase)
+    return dt if start is None or dt >= start else roll_forward(mo, d, phrase, start)
 
 
-def parse_date(text, today, phrase):
-    """Return (date or None, weekday asked or None, date came from a bare weekday, remaining text)."""
+def parse_date(text, today, phrase, start=None):
+    """Return (date or None, weekday asked or None, date came from a bare weekday, remaining text).
+
+    start: for an end, the day the event starts; a weekday or a date without a year is never before it."""
     found = None
     m, text = take(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", text)
     if m:
@@ -198,15 +218,17 @@ def parse_date(text, today, phrase):
     if num:
         raise Bad(f'"{num.group(0)}" could be day/month or month/day; write the month as a word, like "18 Dec"')
     if found is None:
-        m, text = take(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({MONTH_RE})\b(?:\s+(\d{{4}}))?", text)
+        m, text = take(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({MONTH_RE})\b(?:\.?\s+(\d{{4}}))?", text)
         if m:
             d, mo = int(m.group(1)), MONTHS[m.group(2)]
-            found = make_date(int(m.group(3)), mo, d, phrase) if m.group(3) else roll_forward(mo, d, phrase, today)
+            found = (make_date(int(m.group(3)), mo, d, phrase) if m.group(3)
+                     else roll_forward(mo, d, phrase, today, start))
     if found is None:
-        m, text = take(rf"\b({MONTH_RE})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:\s+(\d{{4}}))?", text)
+        m, text = take(rf"\b({MONTH_RE})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:\s+(\d{{4}}))?", text)
         if m:
             mo, d = MONTHS[m.group(1)], int(m.group(2))
-            found = make_date(int(m.group(3)), mo, d, phrase) if m.group(3) else roll_forward(mo, d, phrase, today)
+            found = (make_date(int(m.group(3)), mo, d, phrase) if m.group(3)
+                     else roll_forward(mo, d, phrase, today, start))
     for pattern, days in ((r"\bday after tomorrow\b", 2), (r"\b(tomorrow|tmrw|tmr|tomorow)\b", 1),
                           (r"\b(today|tonight)\b", 0)):
         if found is None:
@@ -226,19 +248,23 @@ def parse_date(text, today, phrase):
         if nxt and ahead == 0:
             ahead = 7
         found = today + timedelta(days=ahead)
+        if start is not None and found < start:
+            found = start + timedelta(days=(weekday - start.weekday()) % 7)
     elif nxt and found is not None:
         raise Bad(f'"{phrase}": use either "next <weekday>" or a date, not both')
     return found, weekday, from_weekday, text
 
 
-def parse_when(phrase, today, need_time=True, default_date=None):
+def parse_when(phrase, today, need_time=True, default_date=None, start=None):
     """Return (date, time or None, from_weekday). Raises Bad on anything it does not understand."""
     raw = " ".join(str(phrase or "").split())
     text = " " + re.sub(r"(\d{4}-\d{2}-\d{2})t(?=\d)", r"\1 ", raw.lower()) + " "
     text = text.replace(",", " ")
     t, text = parse_time(text)
-    d, weekday, from_weekday, text = parse_date(text, today, raw)
+    d, weekday, from_weekday, text = parse_date(text, today, raw, start)
     leftover = [w for w in re.findall(r"[a-z0-9]+", text) if w not in FILLER]
+    if leftover == ["12"] and re.search(r"\b12 (noon|midday|midnight)\b", raw.lower()):
+        leftover = []
     if leftover:
         raise Bad(f'Could not understand "{raw}" (stuck on "{" ".join(leftover)}"). {TRY}')
     if d is None:
@@ -259,7 +285,11 @@ def parse_duration(s):
     m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)(?:h|hr|hrs|hour|hours))?(?:(\d+)(?:m|min|mins|minute|minutes))?", v)
     if not v or not m or not (m.group(1) or m.group(2)):
         raise Bad(f'Bad length "{s}"; use like 1h, 30m, 90m or 2h30m')
+    if len(v) > 20:
+        raise Bad(f'Bad length "{str(s)[:20]}..."; use like 1h, 30m, 90m or 2h30m')
     mins = round(float(m.group(1) or 0) * 60) + int(m.group(2) or 0)
+    if mins > MAX_MINUTES:
+        raise Bad(f'Bad length "{s}"; it must be a year at most')
     if mins <= 0:
         raise Bad(f'Bad length "{s}"; it must be longer than 0 minutes')
     return timedelta(minutes=mins)
@@ -273,11 +303,18 @@ def day_text(d):
     return d.strftime("%a %-d %b %Y")
 
 
+def _check_year(d, last, until):
+    """Refuse "30 Dec" until "20 Dec", which would run for almost a year, unless the end's year was given."""
+    if until and last.year > d.year and last - d > timedelta(days=183) and not re.search(r"\b\d{4}\b", str(until)):
+        raise Bad(f'The end ("{until}") is before the start; add the year if you mean {last.year}')
+
+
 def _now(now, z):
     now = now or datetime.now(z)
     return (now if now.tzinfo else now.replace(tzinfo=z)).astimezone(z)
 
 
+@_dates_only
 def parse_day(text, days=1, now=None, tz=None):
     """{start, end, show, tz}: midnight to midnight for a day (or N days) in the owner's zone."""
     z, name = user_zone(tz)
@@ -290,6 +327,7 @@ def parse_day(text, days=1, now=None, tz=None):
             "show": show, "tz": name}
 
 
+@_dates_only
 def parse_event(text, for_=None, until=None, all_day=False, now=None, tz=None):
     """{start, end, show, tz} (+ all_day, warning, note) for an event starting at `text`."""
     z, name = user_zone(tz)
@@ -300,10 +338,13 @@ def parse_event(text, for_=None, until=None, all_day=False, now=None, tz=None):
     if all_day:
         if for_:
             raise Bad('A length does not go with an all-day event; give the last day instead (--until "<day>")')
-        d, _, _ = parse_when(text, today, need_time=False)
-        last = parse_when(until, today, need_time=False, default_date=d)[0] if until else d
+        d, t, _ = parse_when(text, today, need_time=False)
+        last, ut, _ = parse_when(until, today, need_time=False, default_date=d, start=d) if until else (d, None, None)
+        if t is not None or ut is not None:
+            raise Bad(f'An all-day event has no time; leave it out of "{until if t is None else text}"')
         if last < d:
             raise Bad("The last day is before the first day")
+        _check_year(d, last, until)
         show = (day_text(d) if last == d else f"{day_text(d)} – {day_text(last)}") + " (all day)"
         out = {"start": d.isoformat(), "end": (last + timedelta(days=1)).isoformat(), "show": show,
                "tz": name, "all_day": True}
@@ -318,7 +359,12 @@ def parse_event(text, for_=None, until=None, all_day=False, now=None, tz=None):
         d += timedelta(days=7)
     s = _local(d, t, z, " ".join(str(text).split()), note)
     if until:
-        ud, ut, _ = parse_when(until, today, default_date=d)
+        ud, ut, _ = parse_when(until, today, default_date=d, start=d)
+        if datetime.combine(ud, ut) <= datetime.combine(d, t):  # "10pm until 1am": a time alone moves to the next day
+            nd = parse_when(until, today, default_date=d + timedelta(days=1), start=d)[0]
+            if datetime.combine(nd, ut) - datetime.combine(d, t) <= NIGHT:
+                ud = nd
+        _check_year(d, ud, until)
         e = _local(ud, ut, z, " ".join(str(until).split()), note)
         if e <= s:
             raise Bad(f'The end ("{until}") is not after the start ("{text}")')
