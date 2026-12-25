@@ -13,7 +13,7 @@ from harness import Script, TempCase
 SCRIPT = "apps/hermes-sandbox.sh"
 VARS = ("VM_NAME", "BRIDGE", "HERMES_HOSTNAME", "HERMES_DATA", "HERMES_KEY", "HERMES_KEY_IN", "CDP_PORT", "IMG_RELEASE",
         "IMG_FILE", "HOST_IP", "CTID", "VMID", "SETTINGS_BACK")
-NET = 'HOST_IP=192.168.1.2; PREFIX=24; GW=192.168.1.1; NET_CIDR=192.168.1.0/24; HERMES_IP=192.168.1.30; '
+NET = 'HOST_IP=192.168.222.2; PREFIX=24; GW=192.168.222.1; NET_CIDR=192.168.222.0/24; HERMES_IP=192.168.222.30; '
 # Runs a command "in" the container on the temp files; docker is a stub of its own.
 PCT = '''case "$1" in
   exec) shift 3; exec "$@" ;;
@@ -28,9 +28,9 @@ DOCKER = '''case "$1" in
   exec) while [ "$1" != hermes ]; do shift; done ;;
 esac'''
 IP = '''case "$*" in
-  *"addr show"*) echo "2: vmbr0 inet 192.168.1.2/24 scope global vmbr0" ;;
-  *"route show default"*) echo "default via 192.168.1.1 dev vmbr0" ;;
-  *"route get"*) echo "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.30 uid 0" ;;
+  *"addr show"*) echo "2: vmbr0 inet 192.168.222.2/24 scope global vmbr0" ;;
+  *"route show default"*) echo "default via 192.168.222.1 dev vmbr0" ;;
+  *"route get"*) echo "1.1.1.1 via 192.168.222.1 dev eth0 src 192.168.222.30 uid 0" ;;
 esac'''
 
 
@@ -40,16 +40,16 @@ class SandboxCase(TempCase):
         self.write("pve/.version")
         self.write("pve/lxc/101.conf", "hostname: hermes\n")
         self.vm = self.write("pve/qemu-server/220.conf",
-                             "ciuser: toor\nipconfig0: ip=192.168.1.250/24,gw=192.168.1.1\nname: hermes-sb\n")
+                             "ciuser: toor\nipconfig0: ip=192.168.222.250/24,gw=192.168.222.1\nname: hermes-sb\n")
         (self.tmp / "pve/firewall").mkdir()
         (self.tmp / "ssh").mkdir()
-        self.write("resolv.conf", "nameserver 192.168.1.53\n")
+        self.write("resolv.conf", "nameserver 192.168.222.53\n")
         self.config = self.write("data/config.yaml",
-                                 "terminal:\n  backend: local\nbrowser:\n  cdp_url: http://192.168.1.250:9223\n")
+                                 "terminal:\n  backend: local\nbrowser:\n  cdp_url: http://192.168.222.250:9223\n")
         self.env = self.write("data/.env", "")
         self.write("state/ct", "running\n")
         self.write("state/hermes", "running\n")
-        self.write("state/ct.conf", "net0: name=eth0,ip=192.168.1.30/24\n")
+        self.write("state/ct.conf", "net0: name=eth0,ip=192.168.222.30/24\n")
         self.tty = self.write("tty", "yes\n")
 
     def go(self, code, vars=VARS, **stubs):
@@ -75,7 +75,7 @@ class Uninstall(SandboxCase):
     def test_a_stopped_hermes_is_started_and_lets_go_first(self):
         for ct in ("running", "stopped"):
             with self.subTest(container=ct):
-                self.config.write_text("browser:\n  cdp_url: http://192.168.1.250:9223\n")
+                self.config.write_text("browser:\n  cdp_url: http://192.168.222.250:9223\n")
                 self.write("state/ct", ct + "\n")
                 self.write("state/hermes", "exited\n")
                 r = self.go("action_uninstall")
@@ -130,8 +130,8 @@ class Disconnect(SandboxCase):
 
     def test_a_terminal_folder_of_a_vm_that_is_gone_is_dropped(self):
         self.vm.unlink()
-        self.config.write_text("terminal:\n  backend: ssh\n  cwd: /home/toor\nbrowser:\n  cdp_url: http://192.168.1.250:9223\n")
-        self.env.write_text("TERMINAL_ENV=ssh\nTERMINAL_SSH_HOST=192.168.1.250\nTERMINAL_SSH_USER=toor\n")
+        self.config.write_text("terminal:\n  backend: ssh\n  cwd: /home/toor\nbrowser:\n  cdp_url: http://192.168.222.250:9223\n")
+        self.env.write_text("TERMINAL_ENV=ssh\nTERMINAL_SSH_HOST=192.168.222.250\nTERMINAL_SSH_USER=toor\n")
         self.tty.write_text("y\n")
         r = self.go("action_disconnect")
         self.assertEqual(r.rc, 0, r)
@@ -149,9 +149,9 @@ class Disconnect(SandboxCase):
         self.assertIn("cdp_url", self.config.read_text())
 
     def test_a_terminal_elsewhere_is_left_alone(self):
-        for backend, env in (("docker", ""), ("ssh", "TERMINAL_SSH_HOST=192.168.1.77\n")):
+        for backend, env in (("docker", ""), ("ssh", "TERMINAL_SSH_HOST=192.168.222.77\n")):
             with self.subTest(backend):
-                self.config.write_text(f"terminal:\n  backend: {backend}\nbrowser:\n  cdp_url: http://192.168.1.250:9223\n")
+                self.config.write_text(f"terminal:\n  backend: {backend}\nbrowser:\n  cdp_url: http://192.168.222.250:9223\n")
                 self.env.write_text(env)
                 self.tty.write_text("y\n")
                 r = self.go("action_disconnect")
@@ -160,8 +160,8 @@ class Disconnect(SandboxCase):
                 self.assertFalse([c for c in r.calls if "terminal.backend" in c], r)
 
     def test_a_terminal_in_the_sandbox_moves_back(self):
-        self.config.write_text("terminal:\n  backend: ssh\nbrowser:\n  cdp_url: http://192.168.1.250:9223\n")
-        self.env.write_text("TERMINAL_ENV=ssh\nTERMINAL_SSH_HOST=192.168.1.250\n")
+        self.config.write_text("terminal:\n  backend: ssh\nbrowser:\n  cdp_url: http://192.168.222.250:9223\n")
+        self.env.write_text("TERMINAL_ENV=ssh\nTERMINAL_SSH_HOST=192.168.222.250\n")
         self.tty.write_text("y\n")
         r = self.go("action_disconnect")
         self.assertEqual(r.rc, 0, r)
@@ -188,21 +188,21 @@ class HandBuilt(SandboxCase):
         return self.go(NET + "CTID=101; load_existing 220 || { echo \"no [$SB_IP] [$VM_USER]\"; exit 0; }; sb_ssh true")
 
     def test_plain_settings_are_used(self):
-        r = self.load("hermes", "192.168.1.250")
+        r = self.load("hermes", "192.168.222.250")
         self.assertEqual((r.rc, r.out), (0, ""), r)
         call = next(c for c in r.calls if c.startswith("ssh "))
-        self.assertTrue(call.endswith("-- hermes@192.168.1.250 true"), call)
+        self.assertTrue(call.endswith("-- hermes@192.168.222.250 true"), call)
 
     def test_a_user_that_is_an_option_never_reaches_ssh(self):
         for user in ("-oProxyCommand=touch /tmp/x #", "a b", "root", "$(id)", "a;b", "A", ""):
             with self.subTest(user):
-                r = self.load(user, "192.168.1.250")
+                r = self.load(user, "192.168.222.250")
                 self.assertTrue(r.out.startswith("no "), r)
                 self.assertFalse([c for c in r.calls if c.startswith("ssh ")], r)
 
     def test_only_another_machine_on_the_lan_is_an_address(self):
-        for ip in ("-oX", "example.com", "8.8.8.8", "192.168.1.2", "192.168.1.1", "192.168.1.30", "192.168.1.255",
-                   "192.168.1.999", ""):
+        for ip in ("-oX", "example.com", "8.8.8.8", "192.168.222.2", "192.168.222.1", "192.168.222.30", "192.168.222.255",
+                   "192.168.222.999", ""):
             with self.subTest(ip):
                 r = self.load("hermes", ip)
                 self.assertTrue(r.out.startswith("no []"), r)
@@ -211,19 +211,19 @@ class HandBuilt(SandboxCase):
 
 class Dns(SandboxCase):
     def test_a_resolver_only_the_host_reaches_is_not_given_to_the_vm(self):
-        for text, dns in (("nameserver 100.100.100.100\n", "192.168.1.1"), ("nameserver 127.0.0.53\n", "192.168.1.1"),
-                          ("nameserver 192.168.1.53\n", "192.168.1.53"), ("nameserver 9.9.9.9\n", "9.9.9.9"),
-                          ("", "192.168.1.1")):
+        for text, dns in (("nameserver 100.100.100.100\n", "192.168.222.1"), ("nameserver 127.0.0.53\n", "192.168.222.1"),
+                          ("nameserver 192.168.222.53\n", "192.168.222.53"), ("nameserver 9.9.9.9\n", "9.9.9.9"),
+                          ("", "192.168.222.1")):
             with self.subTest(text):
                 self.write("resolv.conf", text)
                 self.assertEqual(self.go('detect_host; echo "$DNS"').out.strip(), dns)
 
     def test_a_repair_lets_through_the_server_the_vm_asks(self):
-        self.vm.write_text(self.vm.read_text() + "nameserver: 192.168.1.9\n")
-        r = self.go("detect_host; CTID=101; HERMES_IP=192.168.1.30; load_existing 220; write_firewall")
+        self.vm.write_text(self.vm.read_text() + "nameserver: 192.168.222.9\n")
+        r = self.go("detect_host; CTID=101; HERMES_IP=192.168.222.30; load_existing 220; write_firewall")
         self.assertEqual(r.rc, 0, r)
         rules = (self.tmp / "pve/firewall/220.fw").read_text()
-        self.assertIn("OUT ACCEPT -dest 192.168.1.9 -p udp -dport 53", rules)
+        self.assertIn("OUT ACCEPT -dest 192.168.222.9 -p udp -dport 53", rules)
 
 
 class Firewall(SandboxCase):
@@ -250,20 +250,20 @@ class Firewall(SandboxCase):
         self.assertEqual((r.rc, r.text), (0, ""), r)
 
     def test_a_new_firewall_lets_everything_in_but_to_the_sandbox(self):
-        code = NET + "VMID=220; SB_IP=192.168.1.250; DNS=192.168.1.53; write_firewall"
+        code = NET + "VMID=220; SB_IP=192.168.222.250; DNS=192.168.222.53; write_firewall"
         self.assertEqual(self.go(code).rc, 0)
         cluster, rules = (self.tmp / "pve/firewall/cluster.fw"), (self.tmp / "pve/firewall/220.fw")
         self.assertEqual(cluster.read_text().split("\n")[:4],
                          ["[OPTIONS]", "enable: 1", "policy_in: ACCEPT", "policy_out: ACCEPT"])
         lines = rules.read_text().splitlines()
-        for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "192.168.1.0/24", "100.64.0.0/10", "169.254.0.0/16",
+        for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "192.168.222.0/24", "100.64.0.0/10", "169.254.0.0/16",
                     "::/0"):
             self.assertTrue([x for x in lines if x.startswith(f"OUT DROP -dest {net}")], net)
-        self.assertLess(next(i for i, x in enumerate(lines) if "OUT ACCEPT -dest 192.168.1.53" in x),
+        self.assertLess(next(i for i, x in enumerate(lines) if "OUT ACCEPT -dest 192.168.222.53" in x),
                         next(i for i, x in enumerate(lines) if x.startswith("OUT DROP")))
         self.assertEqual([x for x in lines if x.startswith("IN ")],
-                         ["IN ACCEPT -source 192.168.1.0/24 -p tcp -dport 22 # ssh from LAN (key only)",
-                          "IN ACCEPT -source 192.168.1.30 -p tcp -dport 9223 # browser, Hermes only"])
+                         ["IN ACCEPT -source 192.168.222.0/24 -p tcp -dport 22 # ssh from LAN (key only)",
+                          "IN ACCEPT -source 192.168.222.30 -p tcp -dport 9223 # browser, Hermes only"])
         before = (cluster.read_text(), rules.read_text())
         r = self.go(code)
         self.assertEqual((cluster.read_text(), rules.read_text()), before)
@@ -271,17 +271,17 @@ class Firewall(SandboxCase):
 
     def test_a_firewall_that_was_off_keeps_its_rules_and_policy(self):
         cluster = self.write("pve/firewall/cluster.fw", "[OPTIONS]\nenable: 0\npolicy_in: DROP\n\n[RULES]\nIN ACCEPT -p tcp\n")
-        self.go(NET + "VMID=220; SB_IP=192.168.1.250; DNS=9.9.9.9; write_firewall")
+        self.go(NET + "VMID=220; SB_IP=192.168.222.250; DNS=9.9.9.9; write_firewall")
         self.assertEqual(cluster.read_text(),
                          "[OPTIONS]\nenable: 1\npolicy_out: ACCEPT\npolicy_in: DROP\n\n[RULES]\nIN ACCEPT -p tcp\n")
 
     def test_addresses(self):
-        r = self.go(NET + 'for i in 192.168.1.9 192.168.1.0 192.168.1.255 192.168.2.9; do in_subnet $i && echo 1 || echo 0; done\n'
+        r = self.go(NET + 'for i in 192.168.222.9 192.168.222.0 192.168.222.255 192.168.2.9; do in_subnet $i && echo 1 || echo 0; done\n'
                     'PREFIX=22; for i in 192.168.3.254 192.168.4.1; do in_subnet $i && echo 1 || echo 0; done\n'
                     'for i in 100.64.0.1 100.128.0.1 172.31.0.1 172.32.0.1 10.1.1.1 8.8.8.8; do is_private $i && echo 1 || echo 0; done\n'
                     'for i in 1.2.3.4 256.1.1.1 1.2.3 1.2.3.4.5 x -1.2.3.4; do valid_ip "$i" && echo 1 || echo 0; done\n'
-                    'int2ip "$(ip2int 192.168.1.250)"')
-        self.assertEqual(" ".join(r.out.split()), "1 0 0 0 1 0 1 0 1 0 1 0 1 0 0 0 0 0 192.168.1.250", r)
+                    'int2ip "$(ip2int 192.168.222.250)"')
+        self.assertEqual(" ".join(r.out.split()), "1 0 0 0 1 0 1 0 1 0 1 0 1 0 0 0 0 0 192.168.222.250", r)
 
 
 class Snapshot(SandboxCase):
@@ -305,7 +305,7 @@ class Provision(SandboxCase):
         paths = {"/etc/systemd": etc / "systemd", "/etc/apt": etc / "apt", "/etc/ssh": etc / "ssh"}
         stubs = {"ssh": 'eval "${@: -1}"', "sudo": 'exec "$@"', "google-chrome": "", "curl": "echo '\"Browser\"'",
                  **{n: "" for n in ("apt-get", "systemctl", "cloud-init", "usermod", "sshd", "sleep", "wget")}}
-        r = Script(SCRIPT).run("LOG_FILE=log; VM_USER=toor; SB_IP=192.168.1.250; provision", vars=("CDP_PORT",),
+        r = Script(SCRIPT).run("LOG_FILE=log; VM_USER=toor; SB_IP=192.168.222.250; provision", vars=("CDP_PORT",),
                                stubs=stubs, paths=paths)
         self.assertEqual(r.rc, 0, r)
         self.assertTrue([c for c in r.calls if c.startswith("apt-get") and c.endswith("google-chrome-stable")], r)
