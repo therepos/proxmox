@@ -598,10 +598,30 @@ CHECK=0
 TMP_BLOCK=$(mktemp)
 trap 'rm -f "$TMP_BLOCK"' EXIT
 
+# Copying skips from a start marker to its end marker, so a lost end marker would drop the rest of the script:
+# every block needs one start and one end, in that order, before a file is touched.
+markers_bad() {
+    awk -v names="${BLOCK_NAMES[*]}" '
+        BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) known[a[i]] = 1 }
+        /^# (>>>|<<<) / && ($3 in known) {
+            if ($2 == ">>>") { if (open != "" || seen[$3]++) { print $3; bad = 1; exit }; open = $3 }
+            else if (open != $3) { print $3; bad = 1; exit }
+            else open = ""
+        }
+        END { if (!bad && open != "") { print open; bad = 1 }; exit !bad }
+    ' "$1"
+}
+
 drift=0
 changed=0
+broken=0
 for f in "$ROOT"/apps/*.sh; do
     [[ -f "$f" ]] || continue
+    if b="$(markers_bad "$f")"; then
+        echo "BROKEN: $(basename "$f"): $b block has a lost or extra marker; file left as it is"
+        broken=1
+        continue
+    fi
     cp "$f" "$f.new"
     for b in "${BLOCK_NAMES[@]}"; do
         grep -qE "^# >>> $b( |$)" "$f.new" || continue
@@ -628,6 +648,7 @@ for f in "$ROOT"/apps/*.sh; do
     fi
 done
 
+[[ $broken -eq 0 ]] || { echo "Put the '# >>> <name>' and '# <<< <name>' lines back by hand, then run this again."; exit 1; }
 if [[ $CHECK -eq 1 ]]; then
     [[ $drift -eq 0 ]] && { echo "All in sync."; exit 0; } || { echo "Out of sync — run scripts/sync-codes.sh"; exit 1; }
 fi
