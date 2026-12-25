@@ -998,6 +998,7 @@ def _people(name, method, path, data=None):
     except Fail as e:
         if "HTTP 403" in str(e) and "scope" in str(e).lower():
             raise Fail(f"{name} was connected without Contacts; Google > Connect again and answer y to contacts")
+        e.account = name  # so main names the account whose sign-in failed, not the first one of the command
         raise
 
 
@@ -1323,7 +1324,7 @@ def _code(state):
 
 FLAGS = (("--pair", "pair"), ("--account", "account"), ("--from", "source"), ("--to", "target"), ("--check-in", "check_in"),
          ("--query", "query"), ("--pick", "pick"), ("--into", "into"), ("--as-new", "as_new"), ("--tag", "tag"),
-         ("--no-tag", "no_tag"))
+         ("--no-tag", "no_tag"), ("--exact", "exact"))
 EXCLUSIVE = ({"--into", "--as-new"}, {"--tag", "--no-tag"})
 
 
@@ -1391,6 +1392,8 @@ def cmd_contacts_reply(a):
         pick = opts["different"]
     elif t in opts and t not in ("#",):
         pick = opts[t]
+    elif re.sub(r"^(from|in) ", "", t) in opts:  # "from primary"
+        pick = opts[t.split(" ", 1)[1]]
     if pick is None:
         print("Sorry, I didn't get that; nothing changed. Reply with one of: "
               + ", ".join(sorted("a number" if k == "#" else k for k in opts)) + ".")
@@ -1419,6 +1422,11 @@ def _confirm(a, code, what):
         return False
     print(APPLIED, end="")
     return True
+
+
+def _fatal(e):
+    """A failure the next contact would meet too: Google out of reach, a sign-in gone, the API switched off."""
+    return isinstance(e, (Transient, *NETWORK)) or str(e) in STATES or str(e).startswith("API_OFF ")
 
 
 def _source(a, name):
@@ -1588,6 +1596,43 @@ def cmd_contacts_load(a):
     _done(f"Done: {_name(src)} loaded into {a.target}; {a.source} unchanged.")
 
 
+def _lost(p, twin):
+    """What would be gone with p although _plan has nothing to add to twin: adding never replaces a different name,
+    birthday or job, nor repeats a note line twin already has under another heading."""
+    def words(v):
+        return " ".join(str(v or "").split()).lower()
+
+    def lines(x):
+        sec, out = "", set()
+        for line in (x.get("biographies") or [{}])[0].get("value", "").splitlines():
+            m = HEAD.match(line)
+            if m:
+                sec = words(m.group(1))
+            elif _content(line):
+                out.add((sec, _norm(line)))
+        return out
+
+    def day(b):
+        d = b.get("date") or {}
+        return "/".join(str(d[k]) for k in ("day", "month", "year") if d.get(k)) or b.get("text", "")
+
+    out = []
+    if not set(words(_name(p)).split()) <= set(words(_name(twin)).split()):
+        out.append(f"name: {_name(p) or 'none'} (there: {_name(twin) or 'none'})")
+    b, t = ((x.get("birthdays") or [{}])[0] for x in (p, twin))
+    d, td = b.get("date") or {}, t.get("date") or {}
+    if any(d.get(k) and d[k] != td.get(k) for k in ("day", "month", "year")) or (not d and day(b) and day(b) != day(t)):
+        out.append(f"birthday: {day(b)} (there: {day(t) or 'none'})")
+    for o in p.get("organizations", []):
+        there = [x for x in twin.get("organizations", [])
+                 if not o.get("name") or _key("organizations", x) == _key("organizations", o)]
+        out += [f"{label}: {o[k]}" for k, label in (("title", "job title"), ("department", "department"),
+                                                    ("jobDescription", "job description"))
+                if words(o.get(k)) and not any(words(x.get(k)) == words(o[k]) for x in there)]
+    moved = sum(1 for sec, _ in lines(p) - lines(twin) if sec)
+    return out + ([f"notes: the heading of {moved} line(s)"] if moved else [])
+
+
 def cmd_contacts_delete(a):
     pair = [x.strip() for x in (a.pair or "").split(",") if x.strip()]
     if pair and len(pair) != 2:
@@ -1602,7 +1647,7 @@ def cmd_contacts_delete(a):
     p = _source(a, a.account)
     if p is None:
         return
-    safe = ""
+    safe, lost = "", []
     if a.check_in:
         by_ids, cands = _candidates(p, _all(a.check_in))
         twin = by_ids[0] if len(by_ids) == 1 else (cands[0] if not by_ids and len(cands) == 1 else None)
@@ -1611,7 +1656,7 @@ def cmd_contacts_delete(a):
             print(f"Not deleted: {_brief(p)} {why} in {a.check_in}.")
             sync = "contacts-sync --from {} --to {} --query {}".format(
                 shlex.quote(a.account), shlex.quote(a.check_in),
-                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p)))
+                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p))) + " --exact"
             _ask(f"Sync it to {a.check_in} first? Reply ok to see what would be synced (then delete it again).", {"ok": sync})
             return
         _, fields, changes = _plan(p, twin)
@@ -1620,20 +1665,45 @@ def cmd_contacts_delete(a):
             print("".join(f"    {c}\n" for c in changes), end="")
             sync = "contacts-sync --from {} --to {} --query {}".format(
                 shlex.quote(a.account), shlex.quote(a.check_in),
-                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p)))
+                shlex.quote((p.get("names") or [{}])[0].get("displayName", "") or _name(p))) + " --exact"
             _ask(f"Sync it to {a.check_in} first? Reply ok to see what would be synced (then delete it again).", {"ok": sync})
             return
-        safe = f"  {a.check_in} keeps everything: {_brief(twin)}"
+        lost = _lost(p, twin)
+        safe = f"  {a.check_in} keeps everything: {_brief(twin)}" if not lost else (
+            f"  {a.check_in} has: {_brief(twin)}\n  Only in {a.account}, so gone when you delete it:"
+            + "".join(f"\n    - {x}" for x in lost))
     print(f"Delete from {a.account}: {_brief(p)}")
     if safe:
         print(safe)
-    if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete", a.check_in]), "delete"):
+    if _confirm(a, _code([p["resourceName"], p.get("etag"), "delete", a.check_in, lost]), "delete"):
         _people(a.account, "DELETE", f"{p['resourceName']}:deleteContact")
         _done(f"Done: deleted {_name(p)} from {a.account}.")
 
 
 DECIDE = {"--pick": ("pick", int), "--into": ("into", int), "--as-new": ("as_new", None), "--tag": ("tag", int),
           "--no-tag": ("no_tag", None), "--account": ("account", str)}
+
+
+def _several(a):
+    """The people --query names: "A, B and C" is three, but one when a contact is saved as exactly that ("Tan & Co").
+    After this the names are settled, so every follow-up command carries --exact and is not split again."""
+    global _READS
+    out, _READS = [], None
+    for q in a.query:
+        q = q.strip()
+        people = [q] if a.exact else [x for x in re.split(r"\s*(?:,|&|\band\b)\s*", q) if x]
+        if len(people) > 1:
+            if a.yes is None and _READS is None:
+                _READS = {}  # the preview that follows uses the same read
+            names = [getattr(a, "source", None) or getattr(a, "account", None)]
+            names = names if names[0] else [x.strip() for x in (a.pair or "").split(",") if x.strip()]
+            if any(" ".join(q.split()).lower() in (" ".join(n.split()).lower() for n in
+                                                   (_name(p), (p.get("names") or [{}])[0].get("displayName", "")))
+                   for name in names for p in _all(name)):
+                people = [q]
+        out += people
+    a.exact = True
+    return out
 
 
 def _person(a, i, q):
@@ -1669,9 +1739,9 @@ def _batch(a, fn):
         names = ", ".join(a.query[:-1]) + " and " + a.query[-1]
         return _ask(f"Delete {names} from {pair[0]} or {pair[1]}?", {x: f"{cmd} --account {shlex.quote(x)}" for x in pair})
     codes = dict(x.split("=", 1) for x in (a.codes or "").split(",") if "=" in x)
-    previews, ready, outs = [], {}, []
+    previews, ready, outs, failed = [], {}, [], None
     global _READS
-    _READS = None if codes else {}  # a preview changes nothing, so every person shares one read; an apply reads live
+    _READS = None if codes else (_READS or {})  # a preview changes nothing, so all share one read; an apply reads live
     for i, q in enumerate(a.query, 1):
         b = _person(a, i, q)
         if codes:
@@ -1680,14 +1750,26 @@ def _batch(a, fn):
             b.yes = codes[str(i)]
         BATCH.clear()
         BATCH["on"] = True
-        buf = io.StringIO()
+        buf, err = io.StringIO(), None
         try:
             with contextlib.redirect_stdout(buf):
                 fn(b)
+        except (Fail, *NETWORK) as e:
+            if not codes:
+                raise
+            err = e
         finally:
             ask = BATCH.pop("ask", None)
             BATCH.clear()
         text = buf.getvalue()
+        if err and _fatal(err):  # main says why, after what was already done
+            rest = ", ".join(x for n, x in enumerate(a.query, 1) if n >= i and str(n) in codes)
+            print(APPLIED + "".join(outs) + f"Not finished: {rest}.")
+            raise err
+        if err:
+            outs.append(f"Not finished for {q}: {err}\n")
+            failed = 1
+            continue
         if codes:
             out = text.split(APPLIED, 1)[1] if APPLIED in text else (
                 text.strip() + f"\n(Nothing was done for {q}: it changed since the preview. Ask for it again.)\n")
@@ -1706,7 +1788,7 @@ def _batch(a, fn):
             previews.append(text)
     if codes:
         print(APPLIED + "".join(outs), end="")
-        return
+        return failed
     print("".join(previews), end="")
     if not ready:
         return _done("Nothing to do for any of them.")
@@ -1847,7 +1929,7 @@ def cmd_contacts_birthdays(a):
         d = next((b["date"] for b in p.get("birthdays", []) if b.get("date", {}).get("month")
                   and b["date"].get("day")), None)
         when = _next_birthday(d, start) if d else None
-        if when and when <= end:
+        if when and when <= end and when.year >= d.get("year", 0):
             name = (p.get("names") or [{}])[0].get("displayName", "") or _name(p) or "(no name)"
             age = f" ({when.year - d['year']})" if d.get("year") else ""
             hits.append((when, name.lower(), f"  {when:%a} {when.day} {when:%b}  {name}{age}"))
@@ -2803,7 +2885,7 @@ def _route(rest: str):
         return ("reply", USAGE)
     action, _, name = rest.partition(" ")
     action, name = action.rstrip(_TRAIL).lower(), name.strip()
-    if action in ANSWERS or action.isdigit():
+    if action in ANSWERS + ACCOUNTS or action.isdigit() or (action in ("from", "in") and name.lower() in ACCOUNTS):
         return ("run", ["contacts-reply", "--text", rest])
     if action == "birthday":
         period = name.lower().rstrip(_TRAIL) or "week"
@@ -2876,6 +2958,8 @@ async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
                 proc.kill()
             except ProcessLookupError:
                 pass
+            if val[0] == "contacts-reply":  # an ok: some of it may be written
+                return "Google Contacts is slow right now, so this may be done only in part. Ask for it again to see."
             return "Google Contacts is slow right now; try again."
     except Exception:
         logger.warning("/gc failed", exc_info=True)
@@ -3153,6 +3237,7 @@ def main(argv):
             s.add_argument("--pick", type=int)
             s.add_argument("--decide", action="append", help=argparse.SUPPRESS)
             s.add_argument("--codes", help=argparse.SUPPRESS)
+            s.add_argument("--exact", action="store_true", help=argparse.SUPPRESS)  # never split --query
         if n in ("contacts-sync", "contacts-load"):
             g = s.add_mutually_exclusive_group()
             g.add_argument("--into", type=int)
@@ -3230,7 +3315,7 @@ def main(argv):
              "mail": cmd_mail}
     try:
         if a.cmd in ("contacts-sync", "contacts-load", "contacts-delete"):
-            people = [x for q in a.query for x in re.split(r"\s*(?:,|&|\band\b)\s*", q.strip()) if x]
+            people = _several(a)
             if len(people) > 1:
                 a.query = people
                 return _batch(a, funcs[a.cmd]) or 0
@@ -3247,8 +3332,9 @@ def main(argv):
     except Transient:
         return _unreachable(a)
     except Fail as e:
+        who = next((x for x in (getattr(e, "account", None), getattr(a, "account", None), getattr(a, "source", None))
+                    if isinstance(x, str)), "")
         e = str(e)
-        who = next((x for x in (getattr(a, "account", None), getattr(a, "source", None)) if isinstance(x, str)), "")
         fix = "On the Proxmox host run setup-hermes.sh: Google > Connect"
         if e == "APP_DEAD":
             print(f"Hermes' Google app was deleted or its secret changed. {fix}, and give it the new JSON.")
