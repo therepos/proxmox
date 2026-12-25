@@ -579,17 +579,24 @@ read-only library of the photo folder (`/mnt/photos` in Immich) through Immich's
 line. A password Install generated is kept in `/etc/immich/admin.pw`; one the owner typed is not stored. No photo
 folder mounts the empty `<data>/no-photos`. `model-cache` carries a `CACHEDIR.TAG`, so backups skip it.
 The database image refuses a data folder that is not on a Linux filesystem (VirtIO-FS, NTFS, network shares), so
-`db_place` then sets `DB_DATA=/var/lib/immich/postgres` (on Install, and on Update while no database exists yet);
+`db_place` then sets `DB_DATA` to a folder on the VM's disk named after the data folder (`db_own`:
+`/var/lib/immich/postgres-mnt-sec-apps-immich`), on Install, and on Update while no database exists yet, so two data
+folders never share or take over a database. Older installs have the plain `/var/lib/immich/postgres` in their `.env` and
+keep it. A database already at that name (the data folder was emptied) is kept as `<db>.kept-<time>`.
 Immich's nightly dump in `library/backups` keeps the database in the app backups. Install > Restore from backup
-restores into the data folder chosen for this install (`RESTORE_TO` when it is not the default) and, when the copy
+restores into the data folder chosen for this install (`RESTORE_TO`, always set) and, when the copy
 brings no usable database folder, loads the newest dump into a new database before Immich starts (`db_load`: database
 `immich`, or `postgres` for an older dump of every database); a failed load removes the new database and the compose
-file, so Install can run again. With no dump it warns and installs fresh. Update (and `install` on an existing
-install) does the same load when the compose files exist but no database does, which is the state after a restore
-from setup-recovery's own menu; `db_load` never loads over a database that already has accounts. A copy restored into
-the folder Immich runs from names another `IMMICH_DATA` (`moved_copy`): the main screen says Restored from backup,
-and Update sets `IMMICH_DATA` (and a `no-photos` `PHOTOS_DIR`) to the folder, moves a database outside it (the install's
-own) to `<db>.pre-restore-<time>` and loads the copy.
+file, so Install can run again, and one cut off leaves `<db>.loading`, so the next run loads it again. With no dump it
+warns and installs fresh. Install over kept photos without a database loads the newest dump without asking. Update (and
+`install` on an existing install) does the same load when the compose files exist but no database does, which is the
+state after a restore from setup-recovery's own menu; `db_load` never loads over a database that already has accounts. A
+copy restored into the folder Immich runs from names another `IMMICH_DATA` (`moved_copy`): the main screen says Restored
+from backup, and Update sets `IMMICH_DATA` (and a `no-photos` `PHOTOS_DIR`) to the folder. An `.env` from a backup, or
+copied from another folder, may name a database on this VM that is not this folder's: `db_part` leaves that one where it
+is and gives the folder its own, loaded from the dump.
+The `.env` is edited in place, never emptied: it holds the only copy of the database password, and Uninstall keeps it.
+Uninstall > DELETE removes only the folders Immich made and the folder's own database.
 
 `vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
 runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with
