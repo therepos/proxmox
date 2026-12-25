@@ -101,6 +101,7 @@ class Disconnect(GitHub):
         wrapper = self.write("bin/gh", "#!/bin/sh\nexec hermes-github\n")
         r = subprocess.run([sys.executable, "-B", str(ROOT / "apps/hermes-github.py"), "disconnect"], text=True,
                            capture_output=True, env={**os.environ, "HOME": str(self.tmp / "home"),
+                                                     "GIT_CONFIG_GLOBAL": str(self.tmp / "gitconfig"),
                                                      "HERMES_SECRETS": str(self.tmp / "none"),
                                                      "HERMES_BIN": str(self.tmp / "bin")})
         self.assertEqual((r.returncode, r.stdout), (0, "\n"), r.stderr)
