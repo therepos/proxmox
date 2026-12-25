@@ -617,8 +617,8 @@ markers_bad() {
     awk -v names="${BLOCK_NAMES[*]}" '
         BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) known[a[i]] = 1 }
         /^# (>>>|<<<) / && ($3 in known) {
-            if ($2 == ">>>") { if (open != "" || seen[$3]++) { print $3; bad = 1; exit }; open = $3 }
-            else if (open != $3) { print $3; bad = 1; exit }
+            if ($2 == ">>>") { if (open != "" || seen[$3]++) { print (open != "" ? open : $3); bad = 1; exit }; open = $3 }
+            else if (open != $3) { print (open != "" ? open : $3); bad = 1; exit }
             else open = ""
         }
         END { if (!bad && open != "") { print open; bad = 1 }; exit !bad }
