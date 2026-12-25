@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -266,9 +266,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0

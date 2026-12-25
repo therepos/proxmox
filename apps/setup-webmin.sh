@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -150,9 +150,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -408,6 +410,12 @@ fi
 
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
+# Started again as root by the root block: the shortcut belongs in the shell of the user who ran it (not under
+# sudo -i, whose shell is root's)
+if [[ $EUID -eq 0 && "${SUDO_USER:-root}" != root && "${SUDO_COMMAND:-}" == *"bash -c src="* ]]; then
+  _SH="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+  [[ -z "$_SH" || ! -d "$_SH" ]] || SHORTCUT_RC="$_SH/.bashrc"
+fi
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
@@ -415,17 +423,24 @@ shortcut_line() {
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_add() {
+  # A last line without a newline would run into the shortcut
+  if [[ -s "$SHORTCUT_RC" && -n "$(tail -c1 "$SHORTCUT_RC")" ]]; then echo >> "$SHORTCUT_RC"; fi
+  if [[ -e "$SHORTCUT_RC" ]]; then printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; return; fi
+  printf '%s\n' "$(shortcut_line)" > "$SHORTCUT_RC"
+  chown --reference="${SHORTCUT_RC%/*}" "$SHORTCUT_RC" 2>/dev/null || true
+}
 shortcut_info() { info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"; }
 shortcut_toggle() {
   local was=0; shortcut_on && was=1
   [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
   if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  shortcut_add
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
 # A shortcut of the older bash -c form moves to the current one.
 if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
-  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && shortcut_add; } || true
 fi
 # <<< shortcut
 
@@ -443,7 +458,8 @@ RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
 CLAUDE_UNIT="/etc/systemd/system/claude-rc.service"
 
-is_installed() { dpkg -s webmin &>/dev/null; }
+# dpkg -s also succeeds for a removed package whose settings are still there
+is_installed() { [[ "$(dpkg-query -W -f='${Status}' webmin 2>/dev/null || true)" == *" installed" ]]; }
 is_running() { systemctl is-active --quiet webmin 2>/dev/null; }
 web_url() {
     local port ip
@@ -451,11 +467,14 @@ web_url() {
     ip=$(hostname -I 2>/dev/null | awk '{ print $1 }' || true)
     printf 'https://%s:%s' "${ip:-<this-machine>}" "${port:-10000}"
 }
+# referer=<anything> switches Webmin's check for requests from other sites off; referers=<site> trusts one site
+any_site() { grep -qE '^referer=.*[^0[:space:]]' /etc/webmin/config 2>/dev/null; }
 tmp_on_ram() { [[ "$(findmnt -n -o FSTYPE /tmp 2>/dev/null || true)" == tmpfs ]]; }
 tmp_moved() { grep -qx "tempdir=${WEBMIN_TMP}" /etc/webmin/config 2>/dev/null; }
 
 # --- Install -----------------------------------------------------------------
 do_install() {
+    local src
     if is_installed; then
         ok "Webmin already installed."
     else
@@ -463,8 +482,9 @@ do_install() {
         info "Updating package index..."
         apt-get update -qq
         info "Adding the Webmin repository..."
-        bash <(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh) --force \
-            >/dev/null 2>&1 || fail "Webmin repository not added. Check the internet, then Install again."
+        src=$(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh 2>/dev/null) \
+            && [[ -n "$src" ]] && bash <(printf '%s' "$src") --force >/dev/null 2>&1 \
+            || fail "Webmin repository not added. Check the internet, then Install again."
         info "Installing Webmin..."
         apt-get install -y -qq webmin --install-recommends >/dev/null 2>&1 \
             || fail "Webmin install failed. Install again, or run: apt-get install webmin"
@@ -484,12 +504,13 @@ do_install() {
         else
             echo "tempdir=${WEBMIN_TMP}" >> /etc/webmin/config
         fi
-        systemctl restart webmin
+        systemctl restart webmin 2>/dev/null || true   # checked below
         ok "Webmin temp files: ${WEBMIN_TMP}"
     fi
 
     is_running || { systemctl start webmin 2>/dev/null || true; }
     refresh_buttons
+    is_running || fail "Webmin does not start. To see why: journalctl -u webmin"
     ok "Webmin ready: $(web_url) (log in as root)"
 }
 
@@ -520,9 +541,10 @@ shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || but
 llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'llama.cpp is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
 
 # A report button also saves its output, like report-pve.sh: report-<what>-<machine>.txt in the shared folder, else /root.
+# Guests can write to that folder, so the saved file replaces what is there and never writes through a link.
 save_cmd() {
     # shellcheck disable=SC2016  # expanded when the button runs
-    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; f="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; { %s; } 2>&1 | tee "$f"; echo; echo "[ OK ] Report complete: $f"' "$1" "$2"
+    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; f="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; t=$(mktemp); { %s; } 2>&1 | tee "$t"; chmod 644 "$t"; echo; if cp --remove-destination -T "$t" "$f"; then echo "[ OK ] Report complete: $f"; else echo "[FAIL] Report not saved: $f"; fi; rm -f "$t"' "$1" "$2"
 }
 
 # The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
@@ -751,6 +773,9 @@ action_status() {
     else bad "Webmin is not running" "Choose Install to start and repair it."; fi
     if tmp_moved || ! tmp_on_ram; then good "Webmin temp files are on disk"
     else soso "Webmin temp files are on a RAM disk: Webmin warns about it" "Choose Install to move them to disk."; fi
+    if any_site; then
+        soso "Webmin accepts requests from any website" "In /etc/webmin/config, change referer= to referers=."
+    fi
     if button_on "Report Network" && ! command -v arp-scan &>/dev/null; then
         soso "Report Network is on but arp-scan is missing" "Choose Install to install arp-scan."
     fi
@@ -778,7 +803,7 @@ action_guide() {
     echo "              A self-signed certificate warning is expected."
     echo "  Commands    Tools > Custom Commands. Add or remove them under Custom Commands here."
     echo ""
-    echo "  Behind a domain   add referer=<domain> to /etc/webmin/config"
+    echo "  Behind a domain   add referers=<domain> to /etc/webmin/config"
     echo "  Terminal behind a proxy"
     echo "              add redirect_host=<domain> and redirect_port=443 to /etc/webmin/miniserv.conf,"
     echo "              then: systemctl restart webmin"

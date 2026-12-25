@@ -175,9 +175,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -430,6 +432,12 @@ BLOCK
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_shortcut=$(cat <<'BLOCK'
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
+# Started again as root by the root block: the shortcut belongs in the shell of the user who ran it (not under
+# sudo -i, whose shell is root's)
+if [[ $EUID -eq 0 && "${SUDO_USER:-root}" != root && "${SUDO_COMMAND:-}" == *"bash -c src="* ]]; then
+  _SH="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+  [[ -z "$_SH" || ! -d "$_SH" ]] || SHORTCUT_RC="$_SH/.bashrc"
+fi
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
@@ -437,17 +445,24 @@ shortcut_line() {
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_add() {
+  # A last line without a newline would run into the shortcut
+  if [[ -s "$SHORTCUT_RC" && -n "$(tail -c1 "$SHORTCUT_RC")" ]]; then echo >> "$SHORTCUT_RC"; fi
+  if [[ -e "$SHORTCUT_RC" ]]; then printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; return; fi
+  printf '%s\n' "$(shortcut_line)" > "$SHORTCUT_RC"
+  chown --reference="${SHORTCUT_RC%/*}" "$SHORTCUT_RC" 2>/dev/null || true
+}
 shortcut_info() { info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"; }
 shortcut_toggle() {
   local was=0; shortcut_on && was=1
   [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
   if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  shortcut_add
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
 # A shortcut of the older bash -c form moves to the current one.
 if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
-  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && shortcut_add; } || true
 fi
 BLOCK
 )
@@ -535,8 +550,8 @@ BLOCK
 # Rules are files in AUTOFIX_DIR, read at run time: <name>.group lines "<path> <group>" (group, g+w, setgid
 # on dirs: folders shared with VM users) and <name>.rule lines "<path> <uid> <gid>" (owner, and private:
 # go-rwx). Only entries that are wrong change, so a steady-state run changes nothing; a missing path is
-# skipped. autofix_sync [minutes] writes the cron file while any rule exists and removes it otherwise, so
-# neither script overwrites the other's rules.
+# skipped, and a link itself is changed, never the file it points to. autofix_sync [minutes] writes the cron
+# file while any rule exists and removes it otherwise, so neither script overwrites the other's rules.
 # shellcheck disable=SC2034  # read via ${!var} below
 BLOCK_autofix=$(cat <<'BLOCK'
 AUTOFIX_CRON="${AUTOFIX_CRON:-/etc/cron.d/smb-share-autofix}"
@@ -544,7 +559,7 @@ AUTOFIX_DIR="${AUTOFIX_DIR:-/etc/smb-share-autofix.d}"
 _autofix_sh() {
   printf '%s' "for f in ${AUTOFIX_DIR}/*.group ${AUTOFIX_DIR}/*.rule; do [ -f \"\$f\" ] || continue;" \
     " while read -r p u g; do [ -d \"\$p\" ] || continue; case \"\$f\" in" \
-    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
+    " *.group) find \"\$p\" \\( ! -group \"\$u\" -exec chgrp -h \"\$u\" {} + \\) , \\( ! -perm -g=w -exec chmod g+rwX {} + \\)" \
     " , \\( -type d ! -perm -g=s -exec chmod g+s {} + \\) ;;" \
     " *) find \"\$p\" \\( ! -user \"\$u\" -o ! -group \"\$g\" \\) -exec chown -h \"\$u:\$g\" {} +" \
     " , \\( ! -type l \\( -perm /077 -o ! -perm -u=rw -o -type d ! -perm -u=x \\) -exec chmod go-rwx,u+rwX {} + \\) ;;" \
@@ -598,10 +613,30 @@ CHECK=0
 TMP_BLOCK=$(mktemp)
 trap 'rm -f "$TMP_BLOCK"' EXIT
 
+# Copying skips from a start marker to its end marker, so a lost end marker would drop the rest of the script:
+# every block needs one start and one end, in that order, before a file is touched.
+markers_bad() {
+    awk -v names="${BLOCK_NAMES[*]}" '
+        BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) known[a[i]] = 1 }
+        /^# (>>>|<<<) / && ($3 in known) {
+            if ($2 == ">>>") { if (open != "" || seen[$3]++) { print (open != "" ? open : $3); bad = 1; exit }; open = $3 }
+            else if (open != $3) { print (open != "" ? open : $3); bad = 1; exit }
+            else open = ""
+        }
+        END { if (!bad && open != "") { print open; bad = 1 }; exit !bad }
+    ' "$1"
+}
+
 drift=0
 changed=0
+broken=0
 for f in "$ROOT"/apps/*.sh; do
     [[ -f "$f" ]] || continue
+    if b="$(markers_bad "$f")"; then
+        echo "BROKEN: $(basename "$f"): $b block has a lost or extra marker; file left as it is"
+        broken=1
+        continue
+    fi
     cp "$f" "$f.new"
     for b in "${BLOCK_NAMES[@]}"; do
         grep -qE "^# >>> $b( |$)" "$f.new" || continue
@@ -628,6 +663,7 @@ for f in "$ROOT"/apps/*.sh; do
     fi
 done
 
+[[ $broken -eq 0 ]] || { echo "Put the '# >>> <name>' and '# <<< <name>' lines back by hand, then run this again."; exit 1; }
 if [[ $CHECK -eq 1 ]]; then
     [[ $drift -eq 0 ]] && { echo "All in sync."; exit 0; } || { echo "Out of sync — run scripts/sync-codes.sh"; exit 1; }
 fi
