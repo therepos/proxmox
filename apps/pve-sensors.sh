@@ -10,7 +10,7 @@
 #
 # Note: skips I2C/SMBus probe (flagged risky)
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -418,7 +418,9 @@ do_install() {
     info "Updating package index and upgrading system..."
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get -y -qq dist-upgrade > /dev/null 2>&1 || fail "System upgrade failed."
+    # Keep config files that were edited here: dpkg would ask about them on a screen that shows nothing
+    apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        dist-upgrade > /dev/null 2>&1 || fail "System upgrade failed."
     ok "System updated."
 
     info "Installing lm-sensors..."
@@ -431,7 +433,11 @@ do_install() {
         info "Loading CPU temperature driver ($mod)..."
         modprobe "$mod" || fail "Failed to load module: $mod"
         touch /etc/modules
-        grep -qxF "$mod" /etc/modules || echo "$mod" >> /etc/modules
+        if ! grep -qxF "$mod" /etc/modules; then
+            # A last line without a newline would swallow the name
+            [[ ! -s /etc/modules || -z "$(tail -c1 /etc/modules)" ]] || echo >> /etc/modules
+            echo "$mod" >> /etc/modules
+        fi
         ok "$mod loaded and set to load on boot."
     else
         info "Unknown CPU vendor - skipping CPU driver (NVMe temps will still work)."

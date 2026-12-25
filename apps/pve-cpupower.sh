@@ -9,7 +9,7 @@
 #   pve-cpupower.sh off      back to the mode the host had before
 #   pve-cpupower.sh status   mode, driver, CPU temperature
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -449,6 +449,11 @@ UNIT
 # --- Actions -----------------------------------------------------------------
 do_on() {
     precheck
+    # Only these drivers still boost in powersave; with any other one it means the lowest speed, always.
+    case "$(driver)" in
+        intel_pstate|amd-pstate-epp) ;;
+        *) fail "Powersave would lock this CPU at its lowest speed ($(driver))." ;;
+    esac
     if [[ "$(governor)" == powersave ]] && at_boot && [[ "$(cat "$UNIT" 2>/dev/null)" == "$(unit_text)" ]]; then
         ok "Powersave is already on."
         return 0
