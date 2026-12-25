@@ -226,6 +226,14 @@ class MoveOutOfTheVolume(Case):
         self.assertEqual((self.vol / "portainer.db").read_text(), "users")
         self.assertFalse(self.data.exists())
 
+    def test_one_that_does_not_answer_gives_way_to_the_old_container(self):
+        r = self.go("DOWN=1\n" + UP + "do_update")
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertEqual(self.state(), "running")
+        self.assertEqual([p.name for p in (self.d / "c").iterdir()], ["portainer"])
+        self.assertEqual((self.vol / "portainer.db").read_text(), "users")
+        self.assertFalse(self.data.exists())
+
     def test_copy_mismatch_keeps_the_volume(self):
         r = self.go(UP + 'tree_sum(){ echo "$1"; }\ndo_update')
         self.assertNotEqual(r.rc, 0, r)

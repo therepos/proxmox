@@ -937,6 +937,7 @@ move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the vo
   mv "$tmp" "$DATA_DIR"
   if ! run_portainer "$DATA_DIR" || { (( token )) && ! engine check-token 2>/dev/null; }; then
     ts="$(date +%Y%m%d-%H%M)"
+    (( WENT_BACK )) || go_back "$DATA_DIR" || true      # slow is no reason to wait here: it works on a copy
     (( WENT_BACK )) || docker rm -f "$NAME" >/dev/null 2>&1 || true
     mv "$DATA_DIR" "$parent/.portainer-failed-$ts"
     (( WENT_BACK )) || run_portainer "$OLD_VOLUME" || true
