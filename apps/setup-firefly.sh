@@ -628,7 +628,7 @@ precheck_install() {  # precheck_install <port>
         [[ "$proj" == "firefly" ]] && continue
         fail "Another app already has a container named ${ctr}. Remove it first."
     done
-    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${1}\$"; then
+    if ss -ltn 2>/dev/null | awk '{print $4}' | grep ":${1}\$" >/dev/null; then
         fail "Another app already uses port ${1} on this VM. Choose another port."
     fi
     share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
