@@ -170,6 +170,17 @@ class HalfDone(Kasm):
         self.assertIn("UPGRADE", r.out)
         self.assertNotIn("ASKED", r.out)
 
+    def test_going_back_starts_the_old_version(self):
+        self.go()
+        off, start = "systemctl disable kasm.service", f"bash {self.kasm}/1.17.0/bin/start"
+        r = self.go()               # 1.17 has nothing the new version's service can start
+        self.assertIn(off, r.out)
+        self.assertLess(r.out.index("ln -sfn"), r.out.index(start))
+        self.write("opt/kasm/1.17.0/bin/start_network_plugin")
+        r = self.go()
+        self.assertNotIn(off, r.out)
+        self.assertIn(start, r.out)
+
     def test_failed_fresh_install_points_to_uninstall(self):
         (self.kasm / "current").unlink()
         r = self.go()

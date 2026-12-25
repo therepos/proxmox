@@ -954,6 +954,10 @@ check_half_done(){
   [[ -n "$from" && -d "/opt/kasm/$from" ]] || fail "Kasm is not complete. Choose Uninstall, then Install"
   info "Kasm $from and its data are still there. To go back to it, run:"
   echo "       ln -sfn /opt/kasm/$from /opt/kasm/current"
+  # Kasm 1.18 and newer start from a service that 1.17 and older do not have the files for
+  [[ -f "/opt/kasm/$from/bin/start_network_plugin" ]] || ! systemctl is-enabled --quiet kasm.service 2>/dev/null \
+    || echo "       systemctl disable kasm.service kasm-network-plugin.service"
+  echo "       bash /opt/kasm/$from/bin/start"
   echo "       and restart this VM. Then choose Update to try again."
   fail "Kasm $EXISTING_VERSION is not complete. Nothing changed"
 }
