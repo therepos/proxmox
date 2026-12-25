@@ -1,0 +1,21 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      # Python standard library only: nothing is installed
+      - name: Run the tests
+        run: python3 -m unittest discover -s tests

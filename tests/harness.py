@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# Purpose: Run single functions of a script, or a whole script, against stub commands and temp paths
+# =============================================================================
+# Usage:
+#   python3 -m unittest discover -s tests                 run every test
+#   python3 -m unittest discover -s tests -p test_x.py    run one file
+# =============================================================================
+
+import importlib.machinery
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+
+_FUNC = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)")
+_VAR = re.compile(r"^(?:(?:declare|readonly|local|export)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)\+?=")
+
+
+def _parses(text):
+    return subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True).returncode == 0
+
+
+def _blocks(lines, pattern):
+    """Top-level blocks that start with pattern, each cut where bash first accepts it as complete."""
+    found, i = {}, 0
+    while i < len(lines):
+        m = pattern.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        end = None
+        for j in range(i, len(lines)):
+            # a function ends on a line that closes it; only those lines are worth asking bash about
+            if pattern is _FUNC and not re.search(r"^[})]|[})]\s*(#.*)?$", lines[j]):
+                continue
+            if _parses("\n".join(lines[i:j + 1]) + "\n"):
+                end = j
+                break
+        if end is None:
+            i += 1
+            continue
+        found.setdefault(m.group(1), []).append("\n".join(lines[i:end + 1]))
+        i = end + 1
+    return found
+
+
+class Result:
+    def __init__(self, proc, calls):
+        self.rc, self.out, self.err = proc.returncode, proc.stdout, proc.stderr
+        self.text = proc.stdout + proc.stderr
+        self.calls = calls          # one "name arg arg" line per stub command that ran
+
+    def __repr__(self):
+        return f"rc={self.rc}\n--- out\n{self.out}\n--- err\n{self.err}\n--- calls\n" + "\n".join(self.calls)
+
+
+class Script:
+    """A bash script whose functions can be run without running the script."""
+
+    _cache = {}
+
+    def __new__(cls, path):
+        if path not in cls._cache:
+            self = super().__new__(cls)
+            self.path = ROOT / path
+            self.text = self.path.read_text(encoding="utf-8")
+            lines = self.text.split("\n")
+            self.funcs = _blocks(lines, _FUNC)
+            self._lines, self._vars = lines, None
+            cls._cache[path] = self
+        return cls._cache[path]
+
+    def func(self, name):
+        """Source of a function; the last definition wins, as in bash."""
+        return self.funcs[name][-1]
+
+    def var(self, name):
+        """Source of a top-level assignment (the first one)."""
+        for i, line in enumerate(self._lines):
+            m = _VAR.match(line)
+            if m and m.group(1) == name:
+                for j in range(i, len(self._lines)):
+                    text = "\n".join(self._lines[i:j + 1])
+                    if _parses(text + "\n"):
+                        return text
+        raise KeyError(name)
+
+    def block(self, name):
+        """A shared block, e.g. admonition, with the variables its functions need."""
+        return self.text.split(f"\n# >>> {name}\n", 1)[1].split(f"\n# <<< {name}\n", 1)[0]
+
+    def run(self, code, vars=(), stubs=None, env=None, paths=None, stdin="", strict=True, timeout=60):
+        """Run code with every function of the script defined, and nothing else of it run.
+
+        vars:  names of top-level assignments to define too
+        stubs: {"qm": "echo running"}: commands put first on PATH; each call is logged in .calls
+        paths: {"/etc/pve": tmp}: paths rewritten in the script's own code
+        """
+        parts = ["set -euo pipefail"] if strict else []
+        parts += [self.block(b) for b in ("admonition", "menu", "steps") if f"\n# >>> {b}\n" in self.text]
+        parts += [self.var(v) for v in vars]
+        parts += [blocks[-1] for blocks in self.funcs.values()]
+        return self._go(_swap("\n".join(parts), paths) + "\n" + code + "\n", [], stubs, env, stdin, timeout)
+
+    def main(self, *args, stubs=None, env=None, paths=None, stdin="", timeout=60):
+        """Run the whole script (no terminal) with arguments."""
+        return self._go(_swap(self.text, paths), list(args), stubs, env, stdin, timeout)
+
+    @staticmethod
+    def _go(text, args, stubs, env, stdin, timeout):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_, log = Path(tmp, "bin"), Path(tmp, "calls")
+            bin_.mkdir()
+            log.touch()
+            for name, body in (stubs or {}).items():
+                f = bin_ / name
+                f.write_text(f'#!/bin/bash\nprintf "%s\\n" "{name}${{*:+ $*}}" >> "{log}"\n{body}\n')
+                f.chmod(0o755)
+            script = Path(tmp, "script.sh")
+            script.write_text(text, encoding="utf-8")
+            full = {"PATH": f"{bin_}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "HOME": tmp, "LANG": "C.UTF-8", "TERM": "dumb", "TMPDIR": tmp, **(env or {})}
+            # its own session has no terminal, so /dev/tty reads fail as in an unattended run
+            proc = subprocess.run(["bash", str(script), *args], input=stdin, text=True, capture_output=True,
+                                  env=full, cwd=tmp, timeout=timeout, start_new_session=True)
+            return Result(proc, log.read_text().splitlines())
+
+
+def _swap(text, paths):
+    for old, new in (paths or {}).items():
+        text = text.replace(old, str(new))
+    return text
+
+
+def load_py(path, name=None):
+    """Import a Python helper from its file, without running its main."""
+    name = name or re.sub(r"\W", "_", Path(path).stem)
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+class TempCase(unittest.TestCase):
+    """A test case with a temp folder in self.tmp."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def write(self, name, text="", mode=None):
+        f = self.tmp / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+        if mode is not None:
+            os.chmod(f, mode)
+        return f
