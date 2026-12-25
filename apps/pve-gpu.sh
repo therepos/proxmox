@@ -1931,6 +1931,13 @@ download_branch() {
   apt-get install -y -qq --download-only "${pkgs[@]}" > /dev/null 2>&1
 }
 
+# True when apt knows this branch but cannot fit it beside the NVIDIA packages already here (other versions of them).
+branch_is_blocked() {
+  local pkgs
+  read -r -a pkgs <<<"$(profile_packages "$1" "$2")"
+  ! apt-get install -s "${pkgs[@]}" > /dev/null 2>&1 && apt-cache show "${pkgs[0]}" > /dev/null 2>&1
+}
+
 # Attempt to install one profile+branch. Returns apt's success/failure.
 try_install_branch() {
   local profile="$1" n="$2" pkgs
@@ -1967,6 +1974,12 @@ install_driver_selfhealing() {
     for n in $candidates; do
       BRANCH="$n"
       info "Trying NVIDIA driver branch ${n} (${profile} profile)..."
+      # Only for packages that block it, not a failed download. No working driver is lost: this runs when the
+      # present one failed its check.
+      if branch_is_blocked "$profile" "$n"; then
+        warn "Other NVIDIA packages are in the way. Removing them..."
+        purge_nvidia_packages
+      fi
       if ! download_branch "$profile" "$n"; then
         warn "Branch ${n} could not be downloaded."
         continue
@@ -2244,8 +2257,13 @@ mode_driver_update() {
   if [[ -n "$newest" && "$newest" -gt "$cur_branch" ]]; then
     # A newer branch exists → clean cross-branch switch (purge old, install new).
     info "Newer driver branch: ${newest} (now ${cur_branch}). Updating..."
-    download_branch "$GPU_PROFILE" "${NVIDIA_DRIVER_VERSION:-$newest}" \
-      || die "Could not download the new driver. The present driver stays."
+    local n found=""
+    for n in ${NVIDIA_DRIVER_VERSION:-$(list_candidate_branches "$GPU_PROFILE")}; do
+      [[ -n "${NVIDIA_DRIVER_VERSION:-}" || "$n" -gt "$cur_branch" ]] || break
+      if download_branch "$GPU_PROFILE" "$n"; then found="$n"; break; fi
+      warn "Branch ${n} could not be downloaded."
+    done
+    [[ -n "$found" ]] || die "Could not download a newer driver. The present driver stays."
     purge_nvidia_packages keep-deps  # the download left out what is installed now
     install_driver_selfhealing
     say "Updated to ${DRIVER_PKG}."

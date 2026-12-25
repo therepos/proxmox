@@ -391,7 +391,7 @@ class Driver(TempCase):
         for d in ("apt", "sources", "keys", "lib", "bin"):
             (self.tmp / d).mkdir(exist_ok=True)
         base = {"lspci": 'echo "01:00.0 VGA compatible controller: NVIDIA Corporation AD102"', "apt-get": "",
-                "add-apt-repository": "", "systemctl": "", "reboot": "", "ldconfig": "", "sleep": "",
+                "apt-cache": "", "add-apt-repository": "", "systemctl": "", "reboot": "", "ldconfig": "", "sleep": "",
                 "gpg": "cat >/dev/null", "curl": "exit 22", "docker": "echo nvidia", "dpkg": DPKG,
                 "nvidia-smi": "echo 580.1", "ubuntu-drivers": "echo nvidia-driver-580"}
         base.update({k.replace("_", "-"): v for k, v in stubs.items()})
@@ -412,7 +412,7 @@ class Driver(TempCase):
         self.assertIn("nvidia-headless-590", self.apt(r, "install")[-1])
 
     def test_failed_download_keeps_the_present_driver(self):
-        offline = 'case "$*" in install*nvidia-*) exit 100 ;; esac'
+        offline = 'case "$*" in "install -s"*) ;; install*nvidia-*) exit 100 ;; esac'
         r = self.go("--update", "-y", ubuntu_drivers="echo nvidia-driver-590; echo nvidia-driver-580", apt_get=offline)
         self.assertEqual((r.rc, self.apt(r, "purge")), (1, []), r)
         self.assertIn("[FAIL]", r.text)
@@ -422,9 +422,23 @@ class Driver(TempCase):
     def test_driver_that_does_not_build_falls_back_to_an_older_one(self):
         r = self.go("--compute", "-y", nvidia_smi="exit 9",
                     ubuntu_drivers="echo nvidia-driver-580; echo nvidia-driver-590",
-                    apt_get='case "$*" in *download-only*) ;; *headless-590*) exit 100 ;; esac')
+                    apt_get='case "$*" in *download-only*|*" -s "*) ;; *headless-590*) exit 100 ;; esac')
         self.assertEqual(r.rc, 10, r)
         self.assertIn("nvidia-headless-580 (REBOOT", r.text)
+
+    def test_repair_removes_packages_that_block_the_driver(self):
+        purged = self.tmp / "purged"
+        blocked = f'case "$*" in purge*) touch "{purged}" ;; install*headless*) [ -e "{purged}" ] || exit 100 ;; esac'
+        r = self.go("--compute", "-y", nvidia_smi="exit 9", apt_get=blocked, apt_cache="exit 100")  # no such package
+        self.assertEqual((r.rc, self.apt(r, "purge")), (1, []), r)
+        r = self.go("--compute", "-y", nvidia_smi="exit 9", apt_get=blocked)
+        self.assertEqual((r.rc, len(self.apt(r, "purge"))), (10, 1), r)
+
+    def test_update_takes_the_next_branch_when_the_newest_is_not_there(self):
+        r = self.go("--update", "-y", ubuntu_drivers="echo nvidia-driver-590; echo nvidia-driver-585",
+                    apt_get='case "$*" in install*headless-590*) exit 100 ;; esac', apt_cache="exit 100")
+        self.assertEqual(r.rc, 10, r)
+        self.assertIn("nvidia-headless-585 (REBOOT", r.text)
 
     def test_no_driver_listed_tries_the_ppa_and_says_so(self):
         r = self.go("--compute", "-y", nvidia_smi="exit 9", ubuntu_drivers="")
