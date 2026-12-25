@@ -13,7 +13,7 @@ set -euo pipefail
 
 LOG_DIR="/var/log"
 LOG_FILE="$LOG_DIR/hermes-install-$(date +%F).log"
-mkdir -p "$LOG_DIR"; : >"$LOG_FILE"; chmod 0644 "$LOG_FILE"
+mkdir -p "$LOG_DIR"; : >>"$LOG_FILE"; chmod 0600 "$LOG_DIR"/hermes-install-*.log
 [[ -t 1 ]] && export FORCE_COLOR=1
 exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
 
@@ -590,10 +590,10 @@ choose_provider() {
     if [[ "$PROVIDER_ENVVAR" == "ANTHROPIC_API_KEY" ]]; then
         info "Checking the key with Anthropic..."
         local code
-        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-            https://api.anthropic.com/v1/models \
-            -H "x-api-key: ${PROVIDER_KEY}" \
-            -H "anthropic-version: 2023-06-01" 2>/dev/null || echo 000)
+        # The key reaches curl on stdin, never on a command line.
+        code=$(printf 'header = "x-api-key: %s"\n' "$PROVIDER_KEY" | curl -s -o /dev/null -w '%{http_code}' \
+            --max-time 20 -K - -H "anthropic-version: 2023-06-01" \
+            https://api.anthropic.com/v1/models 2>/dev/null || echo 000)
         case "$code" in
             200)     ok "API key accepted." ;;
             401|403) fail "Anthropic rejected that key (HTTP $code). Copy it again and re-run." ;;
@@ -603,7 +603,6 @@ choose_provider() {
     elif [[ "$PROVIDER_ENVVAR" == "OPENAI_API_KEY" ]]; then
         info "Checking the key with OpenAI..."
         local code
-        # The key reaches curl on stdin, never on a command line.
         code=$(printf 'header = "Authorization: Bearer %s"\n' "$PROVIDER_KEY" | curl -s -o /dev/null -w '%{http_code}' \
             --max-time 20 -K - https://api.openai.com/v1/models 2>/dev/null || echo 000)
         case "$code" in
@@ -616,6 +615,9 @@ choose_provider() {
         info "Key saved. It gets tested at the end of the install."
     fi
 }
+
+# tg_api <token> <method> [seconds]: asks Telegram; the token reaches curl on stdin, never on a command line.
+tg_api() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$1" "$2" | curl -fsS --max-time "${3:-20}" -K - 2>/dev/null; }
 
 setup_telegram() {
     banner "Step 2 of 4 - Connect Telegram"
@@ -652,7 +654,7 @@ tg_connect() {
         if [[ -z "$TG_TOKEN" ]]; then warn "Nothing entered."; continue; fi
 
         local resp
-        resp=$(curl -fsS --max-time 20 "https://api.telegram.org/bot${TG_TOKEN}/getMe" 2>/dev/null || echo '')
+        resp=$(tg_api "$TG_TOKEN" getMe || echo '')
         if [[ -z "$resp" ]] || [[ "$(echo "$resp" | jq -r '.ok // false' 2>/dev/null)" != "true" ]]; then
             warn "Telegram did not accept that token."
             read -p "  Try again? [Y/n]: " c </dev/tty
@@ -709,12 +711,17 @@ setup_dashboard() {
 }
 
 dash_login() {
-    read -p "  Dashboard username [admin]: " DASH_USER </dev/tty
-    DASH_USER="${DASH_USER:-admin}"
     while :; do
-        read -rsp "  Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
-        (( ${#DASH_PASS} >= 8 )) && break
-        warn "Too short."
+        read -rp "  Dashboard username [admin]: " DASH_USER </dev/tty
+        DASH_USER="${DASH_USER:-admin}"
+        [[ "$DASH_USER" =~ ^[A-Za-z0-9._@-]+$ ]] && break
+        warn "Use only letters, digits and . _ @ - in the username."
+    done
+    while :; do
+        IFS= read -rsp "  Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
+        if (( ${#DASH_PASS} < 8 )); then warn "Too short."
+        elif [[ "$DASH_PASS" == *[\'\\]* ]]; then warn "Any character but ' and \\ works; choose another."
+        else break; fi
     done
 }
 
@@ -906,11 +913,10 @@ write_dashboard_env() {
     local ctid="$1" secret
     secret="$(openssl rand -hex 32)"
     if [[ -n "$DASH_ENABLE" ]]; then
-        pct exec "$ctid" -- bash -c "umask 077; cat > ${DATA_DIR}/dashboard.env <<EOF
-HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${DASH_PASS}
-HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}
-EOF
+        # On stdin, so the password is on no command line and no shell reads it; compose takes '...' as typed.
+        printf '%s\n' "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}" \
+            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='${DASH_PASS}'" "HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}" \
+            | pct exec "$ctid" -- bash -c "f=${DATA_DIR}/dashboard.env; umask 077; cat > \$f && chmod 600 \$f &&
 sed -i 's/127\.0\.0\.1:${DASH_PORT}:/0.0.0.0:${DASH_PORT}:/' ${DATA_DIR}/docker-compose.yml"
     else
         pct exec "$ctid" -- bash -c "umask 077; : > ${DATA_DIR}/dashboard.env
@@ -1196,7 +1202,7 @@ tg_bot_name() {
     local tok
     tok=$(pct exec "$1" -- bash -c "grep -m1 '^TELEGRAM_BOT_TOKEN=' ${DATA_DIR}/data/.env 2>/dev/null | cut -d= -f2-" 2>/dev/null || true)
     [[ -n "$tok" ]] || return 0
-    curl -fsS --max-time 10 "https://api.telegram.org/bot${tok}/getMe" 2>/dev/null | jq -r '.result.username // empty' 2>/dev/null || true
+    tg_api "$tok" getMe 10 | jq -r '.result.username // empty' 2>/dev/null || true
 }
 
 # Telegram is asked once per visit, and again after Connect.
@@ -1346,7 +1352,9 @@ action_logs() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     echo "  Live logs. Press Ctrl+C to stop."
     echo ""
-    pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes
+    # On a terminal only: they can hold chat text, which stays out of this script's own log.
+    if { true >/dev/tty; } 2>/dev/null; then pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes >/dev/tty 2>&1
+    else pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes; fi
 }
 
 # --- Old GitHub backup -------------------------------------------------------
@@ -1470,8 +1478,7 @@ action_uninstall() {
     botname=$(pct exec "$EXISTING_CTID" -- bash -c \
         "grep -m1 '^TELEGRAM_BOT_TOKEN=' ${DATA_DIR}/data/.env 2>/dev/null | cut -d= -f2-" 2>/dev/null || true)
     if [[ -n "$botname" ]] && command -v curl >/dev/null && command -v jq >/dev/null; then
-        botname=$(curl -fsS --max-time 10 "https://api.telegram.org/bot${botname}/getMe" 2>/dev/null \
-            | jq -r '.result.username // empty' 2>/dev/null || true)
+        botname=$(tg_api "$botname" getMe 10 | jq -r '.result.username // empty' 2>/dev/null || true)
     else
         botname=""
     fi
