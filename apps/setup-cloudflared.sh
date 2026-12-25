@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -435,17 +435,64 @@ EXISTING_CTID=""
 
 # --- Actions -----------------------------------------------------------------
 
+# Protection or a lock makes pct refuse to delete the container, so look before anything is stopped
+check_removable() {
+    local why
+    why=$(awk '/^\[/ { exit } $1 == "protection:" && $2 == 1 { print "protected"; exit } $1 == "lock:" { print $2; exit }' \
+        "/etc/pve/lxc/$1.conf" 2>/dev/null || true)
+    case "$why" in
+        "")        return 0 ;;
+        protected) fail "LXC $1 is protected. Turn that off in its Options first." ;;
+        *)         fail "LXC $1 is locked ($why). Try again when that is done." ;;
+    esac
+}
+
+remove_lxc() {
+    local id="$1" out
+    pct stop "$id" >/dev/null 2>&1 || true
+    out=$(pct destroy "$id" --purge 2>&1) || {
+        printf '%s\n' "$out" >&2
+        fail "Could not delete LXC $id. Try: pct destroy $id --purge"
+    }
+    rm -f "/root/.cloudflared-lxc-${id}.pw"
+}
+
+# Reinstall builds the new container beside the old one. NEW_CTID is set only once pct created it, so when the build
+# fails or is stopped, only that new container is deleted and the old one keeps running.
+NEW_CTID=""
+drop_new() {
+    local id="$NEW_CTID"
+    [[ -n "$id" ]] || return 0
+    trap '' HUP INT
+    set +e
+    NEW_CTID=""
+    info "Deleting the unfinished LXC $id..."
+    pct stop "$id" >/dev/null 2>&1
+    pct destroy "$id" --purge >/dev/null 2>&1 || warn "Could not delete LXC $id. Try: pct destroy $id --purge"
+    rm -f "/root/.cloudflared-lxc-${id}.pw"
+    info "LXC $EXISTING_CTID was kept as it was."
+}
+
 action_reinstall() {
     local confirm=""
-    warn "Reinstall deletes LXC $EXISTING_CTID and builds a new one."
+    check_removable "$EXISTING_CTID"
+    warn "Reinstall builds a new LXC, then deletes LXC $EXISTING_CTID."
     read -rp "Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0
     fi
-    action_uninstall_silent
-    EXISTING_CTID=""
+    trap drop_new EXIT
     action_install
+    NEW_CTID=""
+    trap - EXIT
+    # This session may run through the old tunnel: finish even when it is cut off
+    trap '' HUP
+    info "Deleting the old LXC $EXISTING_CTID..."
+    pct exec "$EXISTING_CTID" -- cloudflared service uninstall >/dev/null 2>&1 || true
+    remove_lxc "$EXISTING_CTID"
+    trap - HUP
+    ok "Old LXC $EXISTING_CTID deleted."
 }
 
 action_install() {
@@ -461,21 +508,23 @@ action_install() {
     if [[ -z "$cf_token" ]]; then
         status_message "error" "No token provided."
     fi
-    if [[ ! "$cf_token" =~ ^eyJ ]]; then
+    # The dashboard's copy button gives a whole command that ends with the token
+    if [[ ! "$cf_token" =~ (^|[[:space:]=])(eyJ[A-Za-z0-9+/=_-]+) ]]; then
         status_message "error" "Token doesn't look valid (should start with 'eyJ')."
     fi
+    cf_token="${BASH_REMATCH[2]}"
     status_message "success" "Token accepted"
     echo ""
 
     # Pick free CTID
-    local ctid=$CTID_DEFAULT
-    while pct status "$ctid" &>/dev/null; do
-        ctid=$((ctid + 1))
-    done
+    # nextid checks VMs and containers cluster-wide (pct status only sees containers)
+    local ctid
+    ctid=$(pvesh get /cluster/nextid --vmid "$CTID_DEFAULT" 2>/dev/null) \
+        || ctid=$(pvesh get /cluster/nextid)
     status_message "info" "Using CTID $ctid"
 
     # Template
-    pveam update >/dev/null
+    pveam update >/dev/null || fail "Could not update the template list. Check the internet."
     local template
     template=$(pveam available --section system | awk '/debian-12-standard/ {print $2}' | sort -V | tail -1)
     if [[ -z "$template" ]]; then
@@ -483,7 +532,8 @@ action_install() {
     fi
     if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$template"; then
         status_message "info" "Downloading template..."
-        pveam download "$TEMPLATE_STORAGE" "$template" >/dev/null
+        pveam download "$TEMPLATE_STORAGE" "$template" >/dev/null \
+            || fail "Could not download the container template."
     fi
 
     local lxc_password
@@ -498,15 +548,24 @@ action_install() {
         --rootfs "${STORAGE}:${DISK}" \
         --unprivileged 1 --features nesting=1 --onboot 1 \
         --password "$lxc_password" >/dev/null
+    # Reinstall: from here a failure deletes this new container (drop_new)
+    if [[ -n "$EXISTING_CTID" ]]; then NEW_CTID="$ctid"; fi
 
     echo "$lxc_password" > "/root/.cloudflared-lxc-${ctid}.pw"
     chmod 600 "/root/.cloudflared-lxc-${ctid}.pw"
 
     pct start "$ctid"
-    sleep 5
+    info "Waiting for the container network..."
+    for _ in $(seq 1 30); do
+        pct exec "$ctid" -- getent hosts pkg.cloudflare.com &>/dev/null && break
+        sleep 2
+    done
+    pct exec "$ctid" -- getent hosts pkg.cloudflare.com &>/dev/null \
+        || fail "Container has no network/DNS after 60s (CTID $ctid)."
 
     status_message "info" "Installing cloudflared..."
     pct exec "$ctid" -- bash -c "
+        set -euo pipefail
         export LC_ALL=C
         export LANG=C
         echo 'LC_ALL=C' > /etc/default/locale
@@ -519,10 +578,14 @@ action_install() {
             > /etc/apt/sources.list.d/cloudflared.list
         apt update -qq >/dev/null 2>&1
         apt install -y -qq cloudflared >/dev/null 2>&1
-    "
+    " || fail "cloudflared install failed inside CTID $ctid."
 
     status_message "info" "Registering tunnel..."
-    pct exec "$ctid" -- cloudflared service install "$cf_token" >/dev/null 2>&1
+    local out
+    out=$(pct exec "$ctid" -- cloudflared service install "$cf_token" 2>&1) || {
+        printf '%s\n' "${out//"$cf_token"/<token>}" | tail -n 5 >&2
+        fail "Could not register the tunnel. Check the token."
+    }
     unset cf_token
     unset CF_TOKEN
 
@@ -543,30 +606,28 @@ action_update() {
     if [[ -z "$EXISTING_CTID" ]]; then
         status_message "error" "No Cloudflared LXC installed."
     fi
+    local before
+    before=$(pct exec "$EXISTING_CTID" -- cloudflared --version 2>/dev/null | head -1 || true)
     status_message "info" "Updating cloudflared in CTID $EXISTING_CTID..."
+    # Error-Mode=any: apt otherwise calls an unreachable or unsigned package list a success
     pct exec "$EXISTING_CTID" -- bash -c "
+        set -e
         export LC_ALL=C
-        apt update -qq >/dev/null 2>&1
+        apt-get update -qq -o APT::Update::Error-Mode=any >/dev/null
         apt install -y -qq --only-upgrade cloudflared
-    "
-    pct exec "$EXISTING_CTID" -- systemctl restart cloudflared
+    " || fail "Update failed, cloudflared stays on its old version."
+    pct exec "$EXISTING_CTID" -- systemctl restart cloudflared || true
     sleep 3
     if pct exec "$EXISTING_CTID" -- systemctl is-active --quiet cloudflared; then
         local version
         version=$(pct exec "$EXISTING_CTID" -- cloudflared --version | head -1)
-        status_message "success" "Updated and restarted. $version"
+        if [[ "$version" == "$before" ]]; then
+            status_message "success" "Already the newest, restarted. $version"
+        else
+            status_message "success" "Updated and restarted. $version"
+        fi
     else
         status_message "error" "Service failed to restart after update."
-    fi
-}
-
-action_uninstall_silent() {
-    if [[ -n "$EXISTING_CTID" ]]; then
-        # Cleanly remove the connector from Cloudflare's side
-        pct exec "$EXISTING_CTID" -- cloudflared service uninstall 2>/dev/null || true
-        pct stop "$EXISTING_CTID" 2>/dev/null || true
-        pct destroy "$EXISTING_CTID" --purge 2>/dev/null
-        rm -f "/root/.cloudflared-lxc-${EXISTING_CTID}.pw"
     fi
 }
 
@@ -575,6 +636,7 @@ action_uninstall() {
         status_message "error" "No Cloudflared LXC installed."
     fi
     local confirm=""
+    check_removable "$EXISTING_CTID"
     warn "Uninstall deletes LXC $EXISTING_CTID and unregisters the connector."
     read -rp "Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
@@ -582,7 +644,8 @@ action_uninstall() {
         return 0
     fi
     status_message "info" "Removing connector and destroying LXC $EXISTING_CTID..."
-    action_uninstall_silent
+    pct exec "$EXISTING_CTID" -- cloudflared service uninstall >/dev/null 2>&1 || true
+    remove_lxc "$EXISTING_CTID"
     status_message "success" "Cloudflared LXC removed."
     info "The tunnel stays in Cloudflare. Delete it there if unused."
 }
