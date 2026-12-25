@@ -502,7 +502,7 @@ NEW_ROUTE=""
 drop_new() {
     local id="$NEW_CTID"
     [[ -n "$id" ]] || return 0
-    trap '' HUP INT
+    trap '' HUP INT TERM
     set +e
     NEW_CTID=""
     info "Deleting the unfinished LXC $id..."
@@ -525,6 +525,15 @@ route_approved() {
     return 1
 }
 
+# Each signal deletes the new container by itself: one that comes just as the script ends would skip the EXIT trap
+undo_on() {
+    trap drop_new EXIT
+    trap 'drop_new; exit 130' INT
+    trap 'drop_new; exit 129' HUP
+    trap 'drop_new; exit 143' TERM
+}
+undo_off() { NEW_CTID=""; trap - EXIT INT HUP TERM; }
+
 action_reinstall() {
     local confirm="" answer="" addr
     check_removable "$EXISTING_CTID"
@@ -535,7 +544,7 @@ action_reinstall() {
         cancelled "Cancelled"
         return 0
     fi
-    trap drop_new EXIT
+    undo_on
     action_install
     addr=$(pct exec "$NEW_CTID" -- tailscale ip -4 </dev/null 2>/dev/null | head -1 || true)
     info "Do this for the new device${addr:+, address $addr}, not the old one."
@@ -548,8 +557,7 @@ action_reinstall() {
         if [[ "$answer" == DELETE ]]; then break; fi
         warn "Not approved yet. DELETE instead of Enter goes on anyway."
     done
-    NEW_CTID=""
-    trap - EXIT
+    undo_off
     # This session may run through the old router: finish even when it is cut off
     trap '' HUP
     info "Deleting the old LXC $EXISTING_CTID..."
@@ -606,8 +614,7 @@ action_install() {
         --unprivileged 1 --features nesting=1 --onboot 1 \
         --password "$lxc_password" >/dev/null
     # Reinstall: from here a failure deletes this new container (drop_new)
-    if [[ -n "$EXISTING_CTID" ]]; then NEW_CTID="$ctid"; NEW_ROUTE="$lan_subnet"; fi
-    trap - HUP
+    if [[ -n "$EXISTING_CTID" ]]; then NEW_CTID="$ctid"; NEW_ROUTE="$lan_subnet"; undo_on; else trap - HUP; fi
 
     (umask 077; printf '%s\n' "$lxc_password" > "/root/.tailscale-lxc-${ctid}.pw")
 

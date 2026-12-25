@@ -10,7 +10,7 @@ import unittest
 
 from harness import Script, TempCase
 
-VARS = ("HOSTNAME", "CTID_DEFAULT", "MEMORY", "CORES", "DISK", "STORAGE", "TEMPLATE_STORAGE", "BRIDGE")
+VARS = ("HOSTNAME", "CTID_DEFAULT", "MEMORY", "CORES", "DISK", "STORAGE", "TEMPLATE_STORAGE", "BRIDGE", "NEW_CTID")
 OLD, NEW = "110", "111"
 TOKEN = "eyJhIjoiMSJ9"
 
@@ -104,6 +104,12 @@ class Shared:
         for sig in ("INT", "HUP", "TERM"):
             with self.subTest(sig):
                 self.assertUntouched(self.go("action_reinstall", stubs={"pct": pct}, SIG=sig, FAIL="*install -y*"))
+            with self.subTest(sig, at="clean-up"):   # the build failed and the signal comes as the clean-up starts
+                r = self.go(f'NEW_CTID={NEW}; echo x > "$LXC/{NEW}.conf"; undo_on\n'
+                            f'local() {{ builtin local "$@"; [[ -e "$LXC/hit" ]] || {{ : > "$LXC/hit"; kill -{sig} $$; }}; }}\n'
+                            'false')
+                (self.tmp / "lxc/hit").unlink()
+                self.assertUntouched(r)
 
     def test_a_session_cut_off_while_pct_creates_leaves_nothing_behind(self):
         # pct finishes the container on its own; the script must live on to know about it
