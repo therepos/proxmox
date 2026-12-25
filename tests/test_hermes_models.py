@@ -26,7 +26,16 @@ LOCAL = {"model": "qwen3-30b", "provider": "local", "base_url": BASE}
 NAMED = ("Qwen-Uncensored", "qwen-uncensor", "qwen-Un-Censored", "gpt-oss-20b-decensored", "GLM-4.5-Air-Derestricted",
          "x-ABLITERATED", "gemma-ablated", "llama-lorablated", "Heretic-8b", "obliterated", "unbound-7b", "dealigned")
 NORMAL = ("qwen3.6-35b-a3b", "claude-sonnet", "gpt-oss-20b", "gemma-4-31b-it", "GLM-4.5-Air", "kimi-k2", "deepseek-v4",
-          "mistral-small", "nemotron-nano", "devstral")
+          "mistral-small", "nemotron-nano", "devstral",
+          # public names as their makers write them: none may be taken for an uncensored one
+          "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen2.5-VL-7B-Instruct", "QwQ-32B", "gemma-3-27b-it-qat",
+          "gemma-3n-E4B-it", "shieldgemma-2b", "Llama-3.3-70B-Instruct", "Llama-4-Scout-17B-16E", "Llama-Guard-4-12B",
+          "Mistral-Small-3.2-24B-Instruct-2506", "Magistral-Small", "Ministral-8B", "Mixtral-8x7B", "Codestral-22B",
+          "DeepSeek-V3.2", "DeepSeek-R1-Distill-Qwen-32B", "DeepSeek-Coder-V2-Lite", "gpt-oss-120b",
+          "gpt-oss-safeguard-20b", "phi-4", "Phi-4-mini-reasoning", "Phi-3.5-MoE-instruct", "GLM-4.7-Flash",
+          "GLM-Z1-32B", "glm-4v-9b", "Hermes-4-70B", "granite-4.0-h-small", "Seed-OSS-36B", "OLMo-3-32B", "Falcon-H1-34B",
+          "command-r-plus", "MiniMax-M2", "ERNIE-4.5-21B-A3B", "Hunyuan-A13B", "LFM2-8B-A1B", "EXAONE-4.0-32B",
+          "Dolphin3.0-Llama3.1-8B", "gemini-pro", "gpt-6.1-sol", "claude-opus", "grok-4")
 
 
 class GuardCase(TempCase):
