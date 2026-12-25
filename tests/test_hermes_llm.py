@@ -190,7 +190,7 @@ class Jobs(LlmCase):
 
     def launch(self, args, running):
         return self.sh(f'''LLM_ARGS="{running}" sleep 20 >/dev/null 2>&1 & echo $! > "{self.tmp}/pid"
-sleep 0.2; rc=0
+until tr '\\0' '\\n' < /proc/$!/environ | grep -q '^LLM_ARGS='; do sleep 0.05; done; rc=0
 bash -c "$LLM_LAUNCH" _ runner url "" "" "{args}" || rc=$?; kill $!; echo "rc=$rc"''', vars=("LLM_LAUNCH",), stubs={
             "systemctl": f'[ "$1" = show ] && cat "{self.tmp}/pid"; exit 0', "systemd-run": ""},
             paths={"/var/lib/hermes-llama": self.tmp / "state", "/var/log/hermes-llama.log": self.tmp / "log"})
