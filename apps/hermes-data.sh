@@ -7,14 +7,14 @@
 #   hermes-data.sh                     Backups menu
 #   hermes-data.sh save                save the data to a file in /root
 #   hermes-data.sh reinstall           before Reinstall: offer to move data off the container's disk
-#   hermes-data.sh detect              before Install: keep the data in the host folder or set it aside
-#   hermes-data.sh attach <ctid>       new container: create the host folder and mount it
+#   hermes-data.sh detect              before Install: keep the data in the host folder or start fresh
+#   hermes-data.sh attach <ctid> [fresh]  new container: create the host folder and mount it (fresh: old data aside)
 #   hermes-data.sh fix [<ctid>] [quiet]  fix permissions in the host folder and keep them fixed
 # Note:
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -493,7 +493,18 @@ mp_add() {
     local n=0
     [[ -n "$(data_mp "$1")" ]] && return 0
     while grep -q "^mp${n}:" <<<"$(pct config "$1")"; do n=$((n + 1)); done
-    pct set "$1" "-mp${n}" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null
+    pct set "$1" "-mp${n}" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null || return 1
+    MP_NEW=1
+}
+
+# mp_drop <ctid>: takes off the mount this run added, when the data did not move after all.
+MP_NEW=0
+mp_drop() {
+    local n
+    (( MP_NEW )) || return 0
+    n="$(data_mp "$1")"
+    [[ -z "$n" ]] || pct set "$1" -delete "$n" >/dev/null 2>&1 || true
+    MP_NEW=0
 }
 
 # mp_attached <ctid>: the folder is mounted in the running container; reboots it once when not.
@@ -509,34 +520,47 @@ mp_attached() {
     return 1
 }
 
+# as_owner <command>...: runs in the folder as Hermes' own user. Hermes can put links there, and root would follow
+# them to the host's files. No command may name the folder by its full path: that user may not enter its parents.
+as_owner() {
+    local o; o="$(stat -c '%u %g' "$HOST_DATA")"
+    ( cd "$HOST_DATA" && setpriv --reuid "${o% *}" --regid "${o#* }" --clear-groups "$@" )
+}
+
 write_tags() {
-    local d t u g
-    u="$(stat -c %u "$HOST_DATA")"; g="$(stat -c %g "$HOST_DATA")"
-    for d in $CACHE_DIRS; do
-        t="$HOST_DATA/$d/CACHEDIR.TAG"
-        [[ -d "$HOST_DATA/$d" && ! -L "$HOST_DATA/$d" ]] || continue
-        [[ "$(head -c 43 "$t" 2>/dev/null)" == 'Signature: 8a477f597d28d172789f06886806bc55' ]] && continue
-        printf '%s\n%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
-            '# Cache folder: setup-recovery skips it.' > "$t"
-        chown "$u:$g" "$t"; chmod 600 "$t"
-    done
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    as_owner sh -c '
+        umask 077; s="Signature: 8a477f597d28d172789f06886806bc55"
+        for d in $1; do
+            t="$d/CACHEDIR.TAG"
+            [ -d "$d" ] && [ ! -L "$d" ] && [ ! -L "$t" ] || continue
+            [ "$(head -c 43 "$t" 2>/dev/null)" != "$s" ] || continue
+            printf "%s\n%s\n" "$s" "# Cache folder: setup-recovery skips it." > "$t"
+        done' sh "$CACHE_DIRS" || warn "Could not mark the cache folders; backups may be larger."
+}
+
+# Files edited from Windows: text scripts get LF line ends, #! files in bin/ the owner's exec bit.
+fix_scripts() {
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    as_owner bash -c '
+        cr="$(printf "\r")"
+        find bin scripts -type f -print0 2>/dev/null | while IFS= read -r -d "" f; do
+            grep -Iq . "$f" || continue
+            if [[ "$(head -c 2 "$f")" == "#!" || "$f" == *.py || "$f" == *.sh ]]; then
+                ! grep -q "$cr" "$f" || sed -i "s/$cr\$//" "$f"
+                [[ "$f" != bin/* || "$(head -c 2 "$f")" != "#!" ]] || chmod u+x "$f"
+            fi
+        done' || warn "Could not check the scripts in bin and scripts."
 }
 
 # fix_perms <host uid> [quiet]: Hermes owns everything, nobody else can read it, scripts stay runnable.
 fix_perms() {
-    local u="$1" d="$HOST_DATA" f
+    local u="$1" d="$HOST_DATA"
     [[ -d "$d" ]] || { warn "No Hermes data in ${d}."; return 1; }
     chown -R -h "$u:$u" "$d" || { warn "Could not change the owner in ${d}."; return 1; }
     if command -v setfacl >/dev/null; then setfacl -bR "$d" 2>/dev/null || true; fi
     chmod -R go-rwx,u+rwX "$d" || { warn "Could not change the modes in ${d}."; return 1; }
-    # Files edited from Windows: text scripts get LF line ends, #! files in bin/ the owner's exec bit.
-    while IFS= read -r -d '' f; do
-        grep -Iq . "$f" || continue
-        if [[ "$(head -c 2 "$f")" == '#!' || "$f" == *.py || "$f" == *.sh ]]; then
-            grep -q $'\r' "$f" && sed -i 's/\r$//' "$f"
-            [[ "$f" == "$d/bin/"* && "$(head -c 2 "$f")" == '#!' ]] && chmod u+x "$f"
-        fi
-    done < <(find "$d/bin" "$d/scripts" -type f -print0 2>/dev/null)
+    fix_scripts
     write_tags
     if [[ "$d" == *[[:space:]]* ]]; then
         warn "No auto-fix rule: the folder name has a space."
@@ -563,6 +587,7 @@ move_undo() {
     (( s >= 4 )) && { pct exec "$id" -- find "$HOST_DATA" -mindepth 1 -delete 2>/dev/null || true; }
     (( s >= 3 )) && { pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || true; }
     if pct exec "$id" -- sh -c "[ -d ${DATA_DIR}/data ] && [ ! -L ${DATA_DIR}/data ]" 2>/dev/null && ! on_host "$id"; then
+        mp_drop "$id"
         warn "Hermes runs on its old data again; nothing was lost."
     else
         warn "Could not put everything back. Check CT $id: ${DATA_DIR}"
@@ -608,7 +633,7 @@ data_move() {
     stamp="$(date +%Y%m%d-%H%M)"; old="${DATA_DIR}/data.pre-host-${stamp}"
     host_prepare "$hu" || return 1
     mp_add "$id" || { warn "Could not add ${HOST_DATA} to CT ${id}."; return 1; }
-    mp_attached "$id" || { warn "${HOST_DATA} is not mounted in CT ${id}. Nothing moved."; return 1; }
+    mp_attached "$id" || { mp_drop "$id"; warn "${HOST_DATA} is not mounted in CT ${id}. Nothing moved."; return 1; }
 
     info "Stopping Hermes..."
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose stop" >/dev/null 2>&1 || { move_undo 3; return 1; }
@@ -627,6 +652,8 @@ data_move() {
     pct exec "$id" -- sed -i "s|^\( *- \)${DATA_DIR}/data:/opt/data\$|\1${HOST_DATA}:/opt/data|" "${DATA_DIR}/docker-compose.yml" \
         && on_host "$id" || { warn "Could not switch docker-compose.yml."; move_undo 6 "$old"; return 1; }
     info "Starting Hermes on ${HOST_DATA}..."
+    # A new container lacks the Google libraries: setup-hermes.sh puts them back when this file exists.
+    [[ -z "${HERMES_RECREATED:-}" ]] || touch "$HERMES_RECREATED" || true
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || { move_undo 6 "$old"; return 1; }
     for i in $(seq 1 12); do
         if [[ "$(pct exec "$id" -- docker inspect -f '{{.State.Running}}' hermes 2>/dev/null)" == true ]] \
@@ -662,7 +689,9 @@ drop_old() {
 # Before Reinstall destroys the container: 0 data is safe on the host, 3 the owner declined the move.
 before_reinstall() {
     local c
-    if on_host "$EXISTING_CTID"; then
+    # An install that stopped halfway has the mount but no compose file and no data of its own yet.
+    if on_host "$EXISTING_CTID" || { [[ -n "$(data_mp "$EXISTING_CTID")" ]] \
+            && pct exec "$EXISTING_CTID" -- sh -c "[ ! -d ${DATA_DIR}/data ] || [ -L ${DATA_DIR}/data ]" 2>/dev/null; }; then
         info "Hermes data stays in ${HOST_DATA}; next you keep it or start fresh."
         return 0
     fi
@@ -675,10 +704,10 @@ before_reinstall() {
 
 newest() { find "$1" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 | cut -d. -f1; }
 
-# Before a new container: 10 keeps the data in the host folder, 11 starts fresh (old data set aside, never
-# deleted). Any other exit (Back, Esc, 0 Exit, no terminal) stops the install.
+# Before a new container: 10 keeps the data in the host folder, 11 starts fresh (attach sets old data aside, once
+# the install really starts). Any other exit (Back, Esc, 0 Exit, no terminal) stops the install.
 detect() {
-    local aside t sz
+    local t sz
     [[ -n "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || return 11
     if [[ -f "$HOST_DATA/config.yaml" ]]; then
         t="$(newest "$HOST_DATA")"; t="$(date -d "@${t:-0}" '+%Y-%m-%d %H:%M')"
@@ -694,16 +723,25 @@ detect() {
     else
         info "${HOST_DATA} has files but no Hermes settings."
     fi
-    # Dot name: setup-recovery skips it, so it does not stay in every backup.
-    aside="${HOST_DATA%/*}/.${HOST_DATA##*/}-old-$(date +%Y%m%d-%H%M)"
-    mv "$HOST_DATA" "$aside" || fail "Could not move ${HOST_DATA} aside."
-    ok "Old data moved to ${aside}; delete it yourself when sure."
+    ! mountpoint -q "$HOST_DATA" || fail "${HOST_DATA} is a drive of its own. Empty it to start fresh."
     return 11
 }
 
-# attach <ctid>: new container (stopped) gets the host folder at the same path.
+# set_aside: old data gives way to a fresh start; never deleted.
+set_aside() {
+    local aside
+    [[ -n "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || return 0
+    # Dot name: setup-recovery skips it, so it does not stay in every backup.
+    aside="${HOST_DATA%/*}/.${HOST_DATA##*/}-old-$(date +%Y%m%d-%H%M)"
+    [[ ! -e "$aside" ]] || aside+="-$(date +%S)"
+    mv -T "$HOST_DATA" "$aside" || { warn "Could not move ${HOST_DATA} aside."; return 1; }
+    ok "Old data moved to ${aside}; delete it yourself when sure."
+}
+
+# attach <ctid> [fresh]: new container (stopped) gets the host folder at the same path.
 attach() {
     local u=110000
+    [[ "${2:-}" != fresh ]] || set_aside || return 1
     if [[ -d "$HOST_DATA" ]]; then u="$(stat -c %u "$HOST_DATA")"; (( u >= 100000 )) || u=110000; fi
     host_prepare "$u" || return 1
     mp_add "$1" || { warn "Could not add ${HOST_DATA} to CT ${1}."; return 1; }
@@ -740,7 +778,7 @@ backups_menu() {
 
 # --- Main --------------------------------------------------------------------
 case "${1:-}" in
-    attach) attach "${2:?ctid}"; exit ;;
+    attach) attach "${2:?ctid}" "${3:-}"; exit ;;
     detect) detect; exit ;;
     fix)    EXISTING_CTID="${2:-$EXISTING_CTID}" ;;
 esac
@@ -749,5 +787,5 @@ case "${1:-}" in
     "")        backups_menu ;;
     reinstall) before_reinstall ;;
     fix)       fix_perms "$(host_uid "$EXISTING_CTID")" "${3:-}" ;;
-    *)         fail "Usage: hermes-data.sh [reinstall|detect|attach <ctid>|fix <ctid>]" ;;
+    *)         fail "Use: hermes-data.sh [reinstall|detect|attach <ctid> [fresh]|fix <ctid>]" ;;
 esac

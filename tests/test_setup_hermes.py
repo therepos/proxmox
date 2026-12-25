@@ -1,0 +1,575 @@
+#!/usr/bin/env python3
+# Purpose: Tests for setup-hermes.sh and hermes-data.sh against a pretend container in a temp folder
+# =============================================================================
+# Usage:
+#   python3 -m unittest discover -s tests -p test_setup_hermes.py
+# =============================================================================
+
+import json
+import os
+import subprocess
+import unittest
+
+from harness import Script, TempCase
+
+SETUP, DATA = Script("apps/setup-hermes.sh"), Script("apps/hermes-data.sh")
+
+# One container, 120: its config is $PVE/lxc/120.conf, its files are this machine's temp folder.
+PCT = r'''
+conf="$PVE/lxc/$2.conf"
+if [[ -f "$PVE/locked" ]]; then case "$1" in stop|destroy|set) echo "CT is locked (backup)" >&2; exit 25;; esac; fi
+case "$1" in
+  config)  sed '/^\[/,$d' "$conf" 2>/dev/null ;;
+  status)  [[ -f "$conf" ]] || exit 2; echo "status: $(cat "$PVE/state")" ;;
+  stop)    echo stopped > "$PVE/state" ;;
+  start|reboot) echo running > "$PVE/state" ;;
+  create)  printf 'hostname: hermes\nunprivileged: 1\n' > "$conf"; echo stopped > "$PVE/state" ;;
+  destroy) [[ -f "$PVE/keep" ]] && { echo "destroy failed" >&2; exit 1; }; rm -f "$conf" ;;
+  set)     if [[ "$3" == -delete ]]; then sed -i "/^$4:/d" "$conf"; else echo "${3#-}: $4" >> "$conf"; fi ;;
+  exec)    [[ "$(cat "$PVE/state")" == running ]] || exit 255; shift 3; exec "$@" ;;
+esac
+'''
+
+
+class HermesCase(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.pve, self.ct, self.apps = self.tmp / "pve", self.tmp / "opt", self.tmp / "apps"
+        self.host = self.apps / "hermes"
+        for d in (self.pve / "lxc", self.ct, self.apps, self.tmp / "root", self.tmp / "log"):
+            d.mkdir(parents=True)
+        self.conf = self.pve / "lxc/120.conf"
+        self.state("running")
+
+    def state(self, value):
+        (self.pve / "state").write_text(value + "\n")
+
+    def installed(self, on_host=True, mount=True, compose=True):
+        """An install in CT 120 with its data in the host folder or on the container's own disk."""
+        self.conf.write_text("hostname: hermes\nunprivileged: 1\n"
+                             + (f"mp0: {self.host},mp={self.host}\n" if mount else ""))
+        self.host.mkdir(exist_ok=True)
+        data = self.ct / "data"
+        if on_host:
+            self.write("apps/hermes/config.yaml", "model:\n")
+            data.symlink_to(self.host)
+        else:
+            self.write("opt/data/config.yaml", "model:\n")
+        if compose:
+            self.write("opt/docker-compose.yml", f"services:\n  hermes:\n    volumes:\n"
+                                                 f"      - {self.host if on_host else data}:/opt/data\n")
+        self.write("root/.hermes-lxc-120.pw", "x\n")
+
+    def wipe(self):
+        subprocess.run(["rm", "-rf", self.host, self.ct / "data", self.ct / "docker-compose.yml"], check=True)
+
+    def sh(self, script, code, stubs=None, env=None, paths=None, **kw):
+        base = {"pct": PCT, "docker": "", "sleep": "", "mountpoint": "", "chown": "", "qm": "", "pvesh": "echo 120",
+                "curl": "cat >/dev/null; exit 22", "wget": "exit 1", "apt-get": "exit 1", "setfacl": ""}
+        full = {"PVE": self.pve, "DATA_DIR": self.ct, "HOST_DATA": self.host, "EXISTING_CTID": "120",
+                "HOSTNAME": "hermes", "CTID_DEFAULT": "120", "IMAGE": "img:latest", "DASH_PORT": "9119",
+                "SHARE_CT": "/mnt/shared", "SHARE_SKILL": "/opt/data/skills/x", "TEMPLATE_STORAGE": "local",
+                "LOG_FILE": self.tmp / "log/hermes-install-today.log", "HERMES_LLM_CACHE": self.tmp / "llm",
+                "GHB_CONF": self.tmp / "none", "GHB_CRON": self.tmp / "none", "CHAT_DEFAULTS_MARK": self.tmp,
+                "LINK_CARDS_MARK": self.tmp, "CYAN": "", "RESET": "", "TG_TOKEN": "", "TG_USERID": "",
+                "TG_PAUSED": "", "KEEP_DATA": "", "DASH_ENABLE": "", "BACKUP_MODEL": "some/model"}
+        swap = {"/etc/pve": self.pve, "/root/.hermes-lxc-": self.tmp / "root/.hermes-lxc-",
+                "/var/log": self.tmp / "log", "find /root": f"find {self.tmp / 'root'}", "/dev/tty": "/dev/stdin"}
+        return script.run(code, stubs={**base, **(stubs or {})}, paths={**swap, **(paths or {})},
+                          env={k: str(v) for k, v in {**full, **(env or {})}.items()}, **kw)
+
+    def called(self, r, text):
+        return [c for c in r.calls if text in c]
+
+
+class Template(HermesCase):
+    AVAILABLE = 'available) echo "system debian-12-standard_12.7-1_amd64.tar.zst";;'
+
+    def test_a_download_leaves_only_the_name(self):
+        r = self.sh(SETUP, 'pick_template',
+                    stubs={"pveam": f'case "$1" in {self.AVAILABLE} list) echo NAME;; esac'})
+        self.assertEqual((r.rc, r.out), (0, "debian-12-standard_12.7-1_amd64.tar.zst\n"), r)
+        self.assertTrue(self.called(r, "pveam download local debian-12"), r)
+
+    def test_no_template_stops(self):
+        self.assertEqual(self.sh(SETUP, 'pick_template', stubs={"pveam": ""}).rc, 1)
+
+
+class Dashboard(HermesCase):
+    PASSWORDS = ("Pa$$w0rd1", "a`id`b$(id)c", 'x #y "z" ', "$HOME${HOME}", "%s%d%%%n")
+
+    def save(self, password):
+        self.write("opt/docker-compose.yml", '"127.0.0.1:9119:9119"\n')
+        return self.sh(SETUP, 'webapp_config() { :; }; write_dashboard_env 120',
+                       env={"DASH_ENABLE": "1", "DASH_USER": "admin", "DASH_PASS": password})
+
+    def test_password_is_saved_as_typed_and_on_no_command_line(self):
+        for pw in self.PASSWORDS:
+            with self.subTest(pw):
+                r = self.save(pw)
+                text = (self.ct / "dashboard.env").read_text()
+                self.assertEqual(r.rc, 0, r)
+                self.assertIn(f"_PASSWORD='{pw}'\n", text)
+                self.assertFalse(self.called(r, pw), r)
+                self.assertEqual((self.ct / "dashboard.env").stat().st_mode & 0o077, 0)
+                self.assertIn("0.0.0.0:9119:", (self.ct / "docker-compose.yml").read_text())
+
+    def test_compose_reads_the_password_back(self):
+        if subprocess.run("docker compose version", shell=True, capture_output=True).returncode:
+            self.skipTest("no docker compose")
+        for pw in self.PASSWORDS:
+            with self.subTest(pw):
+                self.save(pw)
+                self.write("opt/c.yml", "services:\n  x:\n    image: x\n    env_file: [dashboard.env]\n")
+                p = subprocess.run(["docker", "compose", "-f", str(self.ct / "c.yml"), "config", "--format", "json"],
+                                   text=True, capture_output=True, env={**os.environ, "HOME": str(self.tmp)})
+                env = json.loads(p.stdout)["services"]["x"]["environment"]
+                self.assertEqual(env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"].replace("$$", "$"), pw)
+
+    def test_login_refuses_what_the_file_cannot_hold(self):
+        r = self.sh(SETUP, 'dash_login >/dev/null; echo "[$DASH_USER][$DASH_PASS]"',
+                    stdin="a b\nadmin\nshort\nit's-long\nback\\slash\ngood$pass`1`\n")
+        self.assertEqual(r.out, "[admin][good$pass`1`]\n", r)
+
+    def test_off_closes_the_port(self):
+        self.write("opt/docker-compose.yml", '"0.0.0.0:9119:9119"\n')
+        r = self.sh(SETUP, 'webapp_config() { :; }; write_dashboard_env 120')
+        self.assertEqual((self.ct / "dashboard.env").read_text(), "", r)
+        self.assertIn("127.0.0.1:9119:", (self.ct / "docker-compose.yml").read_text())
+
+
+class Telegram(HermesCase):
+    ENV = "ANTHROPIC_API_KEY=k\nTELEGRAM_BOT_TOKEN=1:OLD\nTELEGRAM_ALLOWED_USERS=42\nTELEGRAM_HOME_CHANNEL=42\nTELEGRAM_X=y\n"
+    CURL = r'''all="$* $(cat)"; case "$all" in
+      *getMe*) echo '{"ok":true,"result":{"username":"mybot"}}';;
+      *getUpdates*) [[ -s "$UPDATES" ]] && cat "$UPDATES" || exit 22;; esac'''
+
+    def setUp(self):
+        super().setUp()
+        self.env = self.write("opt/data/.env", self.ENV)
+        self.updates = self.write("updates")
+
+    def message(self, *people):
+        self.updates.write_text('{"ok":true,"result":[%s]}' % ",".join(
+            '{"message":{"from":{"id":%d,"first_name":"%s"}}}' % p for p in people))
+
+    def connect(self, answers, code=None):
+        return self.sh(SETUP, code or 'run_llm() { :; }; enable_telegram_platform() { :; }; hx() { :; }; '
+                                      'ensure_host_deps() { :; }; action_add_telegram mybot',
+                       stubs={"curl": self.CURL}, env={"UPDATES": self.updates}, stdin=answers)
+
+    def values(self):
+        return dict(line.split("=", 1) for line in self.env.read_text().splitlines())
+
+    def test_no_message_keeps_the_pairing_of_the_same_bot(self):
+        r = self.connect("y\n1:NEW\n")
+        self.assertEqual(self.values(), {"ANTHROPIC_API_KEY": "k", "TELEGRAM_BOT_TOKEN": "1:NEW", "TELEGRAM_X": "y",
+                                         "TELEGRAM_ALLOWED_USERS": "42", "TELEGRAM_HOME_CHANNEL": "42"}, r)
+        self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
+
+    def test_hermes_does_not_read_the_same_bot_while_pairing(self):
+        self.message((7, "Ann"))
+        r = self.connect("y\n1:NEW\ny\n")
+        order = [c for c in r.calls if c in ("docker stop hermes", "docker start hermes") or c.startswith("curl")]
+        first = order.index("docker stop hermes")
+        self.assertEqual((len(order[:first]), len(order[first + 1:-1]), order[-1]), (1, 1, "docker start hermes"), r)
+
+    def test_hermes_starts_again_when_the_script_ends_early(self):
+        r = self.connect("", code="trap tg_resume EXIT; TG_PAUSED=120; exit 3")
+        self.assertEqual((r.rc, "docker start hermes" in r.calls), (3, True), r)
+
+    def test_another_bot_is_left_running_and_starts_clean(self):
+        r = self.connect("y\n2:NEW\n")
+        self.assertFalse(self.called(r, "docker stop"), r)
+        self.assertEqual(self.values(), {"ANTHROPIC_API_KEY": "k", "TELEGRAM_BOT_TOKEN": "2:NEW"})
+
+    def test_a_stranger_is_not_paired_without_a_yes(self):
+        self.message((7, "Ann"), (666, "Eve\\u001b[2J"))
+        r = self.connect("y\n1:NEW\nn\ny\n")
+        self.assertEqual((self.values()["TELEGRAM_ALLOWED_USERS"], self.values()["TELEGRAM_HOME_CHANNEL"]), ("7", "7"), r)
+        self.assertNotIn("\x1b", r.text)
+
+    def test_tokens_and_keys_are_on_no_command_line(self):
+        self.message((7, "Ann"))
+        r = self.connect("y\n1:SECRET\ny\n")
+        r2 = self.connect("SECRET\n", code='menu() { CHOICE=Anthropic; }; menu_sub() { :; }; choose_provider')
+        r3 = self.sh(SETUP, 'tg_bot_name 120', stubs={"curl": self.CURL}, env={"UPDATES": self.updates})
+        self.assertEqual((self.values()["TELEGRAM_BOT_TOKEN"], r3.out), ("1:SECRET", "mybot\n"), r)
+        self.assertTrue(self.called(r2, "curl"), r2)
+        self.assertFalse(self.called(r, "SECRET") + self.called(r2, "SECRET") + self.called(r3, "SECRET"))
+
+    def test_provider_key_replaces_only_itself(self):
+        self.sh(SETUP, 'PROVIDER_ENVVAR=ANTHROPIC_API_KEY PROVIDER_KEY=new; write_env 120')
+        self.assertEqual(self.values(), {**dict(x.split("=") for x in self.ENV.split()), "ANTHROPIC_API_KEY": "new"})
+
+
+class Uninstall(HermesCase):
+    RUN = 'sandbox_vmid() { :; }; share_path() { :; }; tg_bot_name() { :; }; action_uninstall; echo THE-END'
+
+    def test_text_follows_the_folder_hermes_runs_on(self):
+        for on_host, mount, state, stays in ((True, True, "running", True), (False, True, "running", False),
+                                             (False, False, "running", False), (True, True, "stopped", True),
+                                             (False, True, "stopped", False)):
+            with self.subTest(on_host=on_host, mount=mount, state=state):
+                self.wipe()
+                self.installed(on_host, mount)
+                self.state(state)
+                r = self.sh(SETUP, self.RUN, stdin="no\n")
+                self.assertEqual("stay in" in r.out, stays, r)
+                self.assertEqual("everything inside" in r.out, not stays, r)
+                self.assertFalse(self.called(r, "pct stop") + self.called(r, "pct destroy"), r)
+
+    def test_mount_goes_before_the_container(self):
+        self.installed()
+        r = self.sh(SETUP, self.RUN, stdin="yes\n")
+        acts = [c for c in r.calls if c.startswith(("pct stop", "pct set", "pct destroy"))]
+        self.assertEqual(acts, ["pct stop 120", "pct set 120 -delete mp0", "pct destroy 120 --purge"], r)
+        self.assertIn("THE-END", r.out)
+        self.assertTrue((self.host / "config.yaml").exists())
+        self.assertFalse((self.tmp / "root/.hermes-lxc-120.pw").exists())
+
+    def test_refused_by_proxmox_is_never_called_removed(self):
+        for how in ("lock: backup", "protection: 1", "locked", "keep"):
+            with self.subTest(how):
+                self.wipe()
+                self.installed()
+                for f in ("locked", "keep"):
+                    (self.pve / f).unlink(missing_ok=True)
+                if ":" in how:
+                    self.conf.write_text(self.conf.read_text() + how + "\n")
+                else:
+                    (self.pve / how).touch()
+                before = sorted(self.conf.read_text().splitlines())
+                r = self.sh(SETUP, self.RUN, stdin="yes\n")
+                self.assertEqual(r.rc, 1, r)
+                self.assertNotIn("[ OK ] Container removed", r.text)
+                self.assertTrue((self.tmp / "root/.hermes-lxc-120.pw").exists())
+                self.assertEqual(sorted(self.conf.read_text().splitlines()), before)
+                self.assertEqual((self.pve / "state").read_text(), "running\n")
+
+    def test_deleting_logs_keeps_todays_and_reaches_the_end(self):
+        self.installed()
+        today = self.write("log/hermes-install-today.log")
+        r = self.sh(SETUP, self.RUN, stdin="yes\ny\n")
+        self.assertIn("THE-END", r.out, r)
+        old = self.write("log/hermes-install-old.log")
+        self.installed_again()
+        self.sh(SETUP, self.RUN, stdin="yes\ny\n")
+        self.assertEqual((today.exists(), old.exists()), (True, False))
+
+    def installed_again(self):
+        self.wipe()
+        self.installed()
+        self.state("running")
+
+
+class Install(HermesCase):
+    PRE = ('preflight() { :; }; run_data() { echo "data $*" >> "$STEPS"; case "$1" in reinstall) return 0;; '
+           'detect) return "$DETECT";; attach) return 1;; esac; }; banner() { :; }; share_path() { :; }; '
+           'menu() { CHOICE=OpenRouter; }; tg_connect() { :; }; ')
+
+    def go(self, stdin, detect=10, code="", **kw):
+        self.installed()
+        kw["stubs"] = {"pveam": 'case "$1" in available) echo "system debian-12-standard_1.tar";; esac',
+                       **kw.get("stubs", {})}
+        r = self.sh(SETUP, self.PRE + code + 'action_install', stdin=stdin,
+                    env={"STEPS": self.tmp / "steps", "DETECT": detect, "STORAGE": "x", "MEMORY": 1, "CORES": 1,
+                         "SWAP": 1, "DISK": 1, "BRIDGE": "b", "TIMEZONE": "UTC"}, **kw)
+        r.steps = (self.tmp / "steps").read_text().splitlines()
+        return r
+
+    def test_the_old_container_stays_until_everything_is_answered(self):
+        for name, stdin, kw in (("no at Review", "reinstall\nn\nn\n", {}),
+                                ("Back at the data question", "reinstall\n", {"detect": 20}),
+                                ("no key", "reinstall\n\n", {"detect": 11}),
+                                ("no template", "reinstall\nn\ny\n", {"stubs": {"pveam": ""}})):
+            with self.subTest(name):
+                self.wipe()
+                r = self.go(stdin, **kw)
+                self.assertTrue(self.conf.exists(), r)
+                self.assertFalse(self.called(r, "pct stop") + self.called(r, "pct create"), r)
+                self.assertIn("data detect", r.steps)
+
+    def test_yes_removes_the_old_one_then_creates(self):
+        r = self.go("reinstall\nn\ny\n")
+        acts = [c.split()[1] for c in r.calls if c.startswith(("pct stop", "pct destroy", "pct create"))]
+        self.assertEqual(acts, ["stop", "destroy", "create"], r)
+        self.assertIn("data attach 120 ", r.steps)
+
+    def test_a_container_that_cannot_be_deleted_is_not_doubled(self):
+        (self.pve / "keep").touch()
+        r = self.go("reinstall\nn\ny\n")
+        self.assertEqual((r.rc, self.called(r, "pct create")), (1, []), r)
+
+    def test_container_id_comes_from_the_cluster(self):
+        r = self.go("reinstall\nn\ny\n", stubs={"pvesh": '[[ "$*" != *--vmid* ]] && echo 105'})
+        self.assertTrue(self.called(r, "pct create 105 "), r)
+
+    def test_start_fresh_is_handed_to_attach(self):
+        r = self.go("reinstall\nkey\nn\nn\ny\n", detect=11)
+        self.assertIn("data attach 120 fresh", r.steps, r)
+
+    def test_every_provider_sets_a_model(self):
+        for name in ("Anthropic", "Google", "OpenAI", "OpenRouter"):
+            with self.subTest(name):
+                r = self.sh(SETUP, f'menu() {{ CHOICE={name}; }}; banner() {{ :; }}; choose_provider >/dev/null; '
+                                   'echo "[$PROVIDER_MODEL]"', stdin="key\n", env={"GEMINI_MODEL": "g", "OPENAI_MODEL": "o"})
+                self.assertRegex(r.out, r"^\[.+\]$", r)
+
+
+class Update(HermesCase):
+    # Docker with a tag, a running image and a "broken" list; every other command is logged only.
+    DOCKER = r'''
+tag="$PVE/tag" run="$PVE/run"
+case "$1 ${2:-} ${3:-}" in
+  "inspect -f "*) img="$(cat "$run")"; st="true false 0"; [[ -n "$img" ]] || exit 1
+                  grep -qx "$img" "$PVE/broken" && st="true true $RANDOM"
+                  case "$3" in *Config*) read -r a b _ <<<"$st"; echo "$img img:latest $a/$b";; *) echo "$st";; esac ;;
+  "compose pull "*) [[ -z "$NEW" ]] || echo "$NEW" > "$tag"; [[ -n "$NEW" ]] ;;
+  "compose up "*)  [[ "$(cat "$tag")" != noup ]] || { echo "" > "$run"; exit 1; }; cat "$tag" > "$run" ;;
+  "tag old hermes-before-update") echo old > "$PVE/kept" ;;
+  "image inspect "*) cat "$PVE/kept" 2>/dev/null || exit 1 ;;
+  "tag hermes-before-update "*) echo old > "$tag" ;;
+  "image prune "*) exit "${PRUNE:-0}" ;;
+esac'''
+
+    def update(self, new, broken="", running="old", **env):
+        self.wipe()
+        self.installed()
+        for name, text in (("tag", "old"), ("run", running), ("broken", broken)):
+            (self.pve / name).write_text(text + "\n")
+        r = self.sh(SETUP, 'container_online() { :; }; ghb_remove() { :; }; dash_migrate() { :; }; run_llm() { :; }; '
+                           'google_deps() { :; }; run_accounts() { :; }; action_update',
+                    stubs={"docker": self.DOCKER}, env={"NEW": new, **env})
+        return r, (self.pve / "run").read_text().strip()
+
+    def test_a_working_version_stays_and_the_old_one_goes(self):
+        r, run = self.update("new")
+        self.assertEqual((r.rc, run), (0, "new"), r)
+        self.assertTrue(self.called(r, "docker image prune"), r)
+
+    def test_a_failed_cleanup_is_still_an_update(self):
+        self.assertEqual(self.update("new", PRUNE=1)[0].rc, 0)
+
+    def test_a_version_that_keeps_restarting_is_taken_back(self):
+        for new, broken in (("new", "new"), ("noup", "")):
+            with self.subTest(new):
+                r, run = self.update(new, broken)
+                self.assertEqual((r.rc, run), (1, "old"), r)
+                self.assertIn("still running", r.text)
+                self.assertFalse(self.called(r, "prune"), r)
+
+    def test_an_update_after_an_interrupted_one_can_still_go_back(self):
+        (self.pve / "kept").write_text("old\n")
+        r, run = self.update("newer", "new\nnewer", running="new")
+        self.assertEqual((r.rc, run), (1, "old"), r)
+
+    def test_never_says_running_when_nothing_runs(self):
+        r, _ = self.update("new", "new\nold")
+        self.assertEqual(r.rc, 1, r)
+        self.assertNotIn("still running", r.text)
+
+    def test_a_failed_download_leaves_the_old_version(self):
+        r, run = self.update("")
+        self.assertEqual((r.rc, run), (1, "old"), r)
+
+
+class ConnectionTest(HermesCase):
+    def smoke(self, reply):
+        return self.sh(SETUP, 'hx() { shift; echo "Query: ${*: -1}"; %s; }; smoke_test 120' % reply)
+
+    def test_the_question_is_not_taken_for_the_answer(self):
+        r = self.smoke('echo "Error: HTTP 401 invalid x-api-key"; return 1')
+        self.assertEqual((r.rc, "is working" in r.text), (1, False), r)
+
+    def test_a_reply_passes(self):
+        self.assertEqual(self.smoke('echo "Hermes-OK"').rc, 0)
+
+
+class Shared(HermesCase):
+    def test_a_different_folder_restarts_the_container(self):
+        new, old = self.tmp / "new", self.tmp / "old"
+        new.mkdir(), old.mkdir()
+        self.installed()
+        for mounted, reboots in ((old, 1), (new, 0)):
+            with self.subTest(mounted=mounted.name):
+                r = self.sh(SETUP, f'share_acl() {{ :; }}; share_skill() {{ :; }}; google_deps() {{ :; }}; share_on 120 "{new}"',
+                            paths={"(mnt|media|srv)": "(tmp|mnt)"}, env={"SHARE_CT": mounted})
+                self.assertEqual(len(self.called(r, "pct reboot")), reboots, r)
+
+    def test_only_data_folders(self):
+        for path in ("/etc", "/mnt", "/root"):
+            with self.subTest(path):
+                r = self.sh(SETUP, f'share_on 120 {path}')
+                self.assertEqual((r.rc, self.called(r, "pct set")), (1, []), r)
+
+    def test_share_path(self):
+        for conf, want in (("mp0: /mnt/a,mp=/mnt/shared", "/mnt/a"), ("mp3: /mnt/a,mp=/mnt/shared,backup=0", "/mnt/a"),
+                           ("mp0: /mnt/sec/apps/hermes,mp=/mnt/sec/apps/hermes", "")):
+            with self.subTest(conf):
+                self.conf.write_text(conf + "\n")
+                self.assertEqual(self.sh(SETUP, 'share_path 120').out.strip(), want)
+
+
+class Reads(HermesCase):
+    def test_find_ctid(self):
+        for conf, want in (("hostname: hermes\n", "120"), ("hostname: hermes2\n", ""),
+                           ("hostname: web\n[old]\nhostname: hermes\n", "")):
+            with self.subTest(conf):
+                self.conf.write_text(conf)
+                r = self.sh(SETUP, 'find_ctid')
+                self.assertEqual((r.rc, r.out.strip()), (0, want), r)
+
+    def test_fallback_model_in_any_order(self):
+        for cfg, want in (("fallback_providers:\n  - provider: p\n    model: m\n", "m (p)"),
+                          ("fallback_providers:\n  - model: m\n    provider: 'p'\n  - model: x\n    provider: y\n", "m (p)"),
+                          ("fallback_providers:\n- provider: p\n  model: m\n- provider: y\n  model: x\n", "m (p)"),
+                          ("fallback_model:\n  provider: p\n  model: m\nother:\n  model: z\n", "m (p)"),
+                          ("fallback_providers: []\nmodel:\n  default: z\n", "")):
+            with self.subTest(cfg):
+                self.write("opt/data/config.yaml", cfg)
+                self.assertEqual(self.sh(SETUP, 'backup_model_get 120').out.strip(), want)
+
+    def test_status_survives_settings_without_a_provider(self):
+        self.installed()
+        for cfg in ("model: name\n", "model:\n  default: m\nfallback_providers:\n  - model: x\n"):
+            with self.subTest(cfg):
+                self.write("apps/hermes/config.yaml", cfg)
+                r = self.sh(SETUP, 'ct_ip() { :; }; hx() { :; }; google_status() { :; }; status_switches() { :; }; '
+                                   'menu() { CHOICE=Back; }; banner() { :; }; ST_PASS=0; action_status; echo THE-END',
+                            stubs={"docker": 'echo "Up 2 hours"'})
+                self.assertIn("THE-END", r.out, r)
+                self.assertNotIn("subscript", r.text)
+
+    def head(self, uid):
+        """The lines before the shared blocks, run as this user."""
+        return SETUP.text.split("\n# --- Helpers", 1)[0].replace("$EUID", str(uid)).replace("exec > >(", ": > >(")
+
+    def test_another_user_reaches_the_root_check(self):
+        no_log = self.write("file") / "log"  # cannot be made, as /var/log/... for another user
+        for uid, out in ((1000, "sudo next\n"), (0, "")):
+            with self.subTest(uid):
+                p = subprocess.run(["bash", "-c", self.head(uid).replace("/var/log", str(no_log)) + "\necho sudo next"],
+                                   text=True, capture_output=True)
+                self.assertEqual(p.stdout, out, p)
+
+    def test_the_log_is_private_and_kept(self):
+        log = self.write("log/hermes-install-old.log", "old\n", 0o644)
+        head = self.head(0).replace("/var/log", str(self.tmp / "log"))
+        for _ in range(2):
+            subprocess.run(["bash", "-c", head + '\necho line >>"$LOG_FILE"'], check=True)
+        today = [f for f in log.parent.iterdir() if f != log][0]
+        self.assertEqual(today.read_text(), "line\nline\n")
+        self.assertEqual({f.stat().st_mode & 0o777 for f in log.parent.iterdir()}, {0o600})
+
+
+class HostFolder(HermesCase):
+    def data(self, code, **kw):
+        kw["env"] = {"MP_NEW": 0, "CACHE_DIRS": "cache home/.cache logs", "AUTOFIX_DIR": self.tmp / "af",
+                     "AUTOFIX_CRON": self.tmp / "cron", **kw.get("env", {})}
+        kw["stubs"] = {"setpriv": 'shift 5; exec "$@"', "du": 'echo "10 x"', **kw.get("stubs", {})}
+        return self.sh(DATA, code, **kw)
+
+    def disk_install(self):
+        self.installed(on_host=False, mount=False)
+        self.host.rmdir()
+
+    def test_an_undone_move_takes_its_mount_off_again(self):
+        for name, stubs in (("copy fails", {"rsync": "exit 11"}), ("not mounted", {"mountpoint": "exit 1"}),
+                            ("start fails", {"docker": '[[ "$*" != "compose up"* ]] || exit 1'})):
+            with self.subTest(name):
+                self.wipe()
+                self.disk_install()
+                before = (self.conf.read_text(), (self.ct / "docker-compose.yml").read_text())
+                r = self.data("data_move noask", stubs=stubs)
+                self.assertEqual(r.rc, 1, r)
+                self.assertEqual((self.conf.read_text(), (self.ct / "docker-compose.yml").read_text()), before, r)
+                self.assertEqual((self.ct / "data/config.yaml").read_text(), "model:\n")
+                self.assertFalse((self.ct / "data").is_symlink())
+
+    def test_a_move_switches_the_folder_and_reports_the_new_container(self):
+        self.disk_install()
+        mark = self.tmp / "recreated"
+        r = self.data("fix_perms() { :; }; data_move noask", env={"HERMES_RECREATED": mark},
+                      stubs={"rsync": 'cp -a "${@: -2:1}." "${@: -1}"', "docker": '[[ "$1" != inspect ]] || echo true'})
+        self.assertEqual((r.rc, mark.exists(), (self.ct / "data").is_symlink()), (0, True, True), r)
+        self.assertIn(f"- {self.host}:/opt/data", (self.ct / "docker-compose.yml").read_text())
+        self.assertIn("mp0:", self.conf.read_text())
+
+    def test_google_libraries_come_back_after_a_move(self):
+        r = self.sh(SETUP, 'DATA_SRC=\'touch "$HERMES_RECREATED"; exit 20\'; google_deps() { echo deps; }; rc=0; '
+                           'run_data || rc=$?; DATA_SRC="exit 21"; run_data || echo "$rc $?"',
+                    env={"HERMES_LLM_CACHE": self.tmp / "llm"})
+        self.assertEqual(r.out, "deps\n20 21\n", r)
+
+    def test_move_refuses_a_folder_in_use(self):
+        self.installed(on_host=False, mount=False)
+        self.write("apps/hermes/other", "x")
+        r = self.data("data_move noask")
+        self.assertEqual((r.rc, self.called(r, "pct set")), (1, []), r)
+
+    def test_before_reinstall(self):
+        for name, state, rc in (("on the host", {}, 0), ("stopped halfway", {"compose": False}, 0),
+                                ("on disk", {"on_host": False}, 3), ("on disk, no mount", {"on_host": False, "mount": False}, 3)):
+            with self.subTest(name):
+                self.wipe()
+                self.installed(**state)
+                if name == "stopped halfway":
+                    (self.ct / "data").unlink()
+                self.assertEqual(self.data("before_reinstall", stdin="n\n").rc, rc)
+
+    def test_start_fresh_moves_nothing_until_the_install_starts(self):
+        self.write("apps/hermes/config.yaml", "model:\n")
+        r = self.data('menu() { CHOICE="Start fresh"; }; detect', stubs={"mountpoint": "exit 1"})
+        self.assertEqual((r.rc, [p.name for p in self.apps.iterdir()]), (11, ["hermes"]), r)
+        self.conf.write_text("hostname: hermes\n")
+        r = self.data("attach 120 fresh")
+        self.assertEqual((r.rc, list(self.host.iterdir())), (0, []), r)
+        old = [p for p in self.apps.iterdir() if p.name.startswith(".hermes-old-")]
+        self.assertEqual([(p / "config.yaml").read_text() for p in old], ["model:\n"])
+
+    def test_keep_data_moves_nothing(self):
+        self.write("apps/hermes/config.yaml", "model:\n")
+        self.conf.write_text("hostname: hermes\n")
+        self.assertEqual(self.data('menu() { CHOICE="Keep data"; }; detect').rc, 10)
+        self.assertEqual(self.data("attach 120").rc, 0)
+        self.assertEqual([p.name for p in self.apps.iterdir()], ["hermes"])
+
+    def test_detect_without_data(self):
+        self.assertEqual(self.data("detect").rc, 11)
+
+    def test_permissions_never_follow_a_link_out_of_the_folder(self):
+        outside = self.write("outside/passwd", "root\n")
+        for d in ("cache", "logs"):
+            (self.host / d).mkdir(parents=True)
+        (self.host / "cache/CACHEDIR.TAG").symlink_to(outside)
+        (self.host / "home").symlink_to(self.tmp / "outside")
+        (self.tmp / "outside/.cache").mkdir()
+        self.write("apps/hermes/bin/tool", "#!/bin/sh\r\necho\r\n", 0o644)
+        r = self.data(f"fix_perms {os.getuid()} quiet")
+        self.assertEqual(outside.read_text(), "root\n", r)
+        self.assertIn("Signature: 8a477f597d28d172789f06886806bc55\n", (self.host / "logs/CACHEDIR.TAG").read_text())
+        self.assertEqual((self.host / "bin/tool").read_text(), "#!/bin/sh\necho\n")
+        self.assertEqual((self.host / "bin/tool").stat().st_mode & 0o777, 0o700)
+        # as the folder's owner, never as root
+        st = self.host.stat()
+        self.assertTrue(self.called(r, f"setpriv --reuid {st.st_uid} --regid {st.st_gid} --clear-groups"), r)
+
+    def test_permissions_change_scripts_as_hermes_never_as_root(self):
+        self.write("apps/hermes/bin/tool", "#!/bin/sh\r\necho\r\n", 0o644)
+        self.write("apps/hermes/scripts/a b.py", "x\r\n")
+        self.write("apps/hermes/scripts/notes.txt", "x\r\n")
+        note = 'echo "${AS_HERMES:-root}: $*" >> "$WHO"; exec /bin/'
+        who = self.tmp / "who"
+        r = self.data(f"fix_perms {os.getuid()} quiet", env={"WHO": who},
+                      stubs={"setpriv": 'shift 5; AS_HERMES=hermes exec "$@"', "sed": note + 'sed "$@"',
+                             "head": note + 'head "$@"', "chmod": note + 'chmod "$@"'})
+        by_root = [x for x in who.read_text().splitlines() if x.startswith("root: ")]
+        self.assertEqual([x for x in by_root if "/bin" in x or "/scripts" in x], [], r)
+        self.assertEqual((self.host / "scripts/a b.py").read_bytes(), b"x\n")
+        self.assertEqual((self.host / "scripts/notes.txt").read_bytes(), b"x\r\n")
+        self.assertEqual((self.host / "bin/tool").stat().st_mode & 0o777, 0o700)
+
+
+if __name__ == "__main__":
+    unittest.main()
