@@ -29,15 +29,15 @@ class StaticIp(TempCase):
 
     apply = ":"
 
-    def go(self, try_, got=DHCP, ip="", gw="192.168.77.1", yes=0):
+    def go(self, try_, got=DHCP, ip="", gw="192.0.2.1", yes=0):
         """Answer the questions with ip (default: the current one) and gw; try_ is what `netplan try` does."""
         code = (f'ask(){{ case "$1" in "Static IP") echo "{ip}" | grep . || echo "$2" ;; Gateway) echo "{gw}" ;;'
                 f' *) echo "$2" ;; esac; }}\nconfirm(){{ return {yes}; }}\ndo_static_ip')
-        shown = ip or "192.168.77.50"
+        shown = ip or "192.0.2.50"
         stubs = {"netplan": f'case "$1" in get) cat <<"X"\n{got}X\n;; try) {try_} ;; apply) {self.apply} ;; esac', "ping": "exit 1",
-                 "ip": 'case "$*" in "route show default") echo "default via 192.168.77.1 dev eth9 proto dhcp" ;;\n'
-                       f' *) if [[ -e "{self.new}" ]]; then a={shown}; else a=192.168.77.50; fi\n'
-                       '   echo "2: eth9    inet $a/24 brd 192.168.77.255 scope global dynamic eth9" ;; esac'}
+                 "ip": 'case "$*" in "route show default") echo "default via 192.0.2.1 dev eth9 proto dhcp" ;;\n'
+                       f' *) if [[ -e "{self.new}" ]]; then a={shown}; else a=192.0.2.50; fi\n'
+                       '   echo "2: eth9    inet $a/24 brd 192.0.2.255 scope global dynamic eth9" ;; esac'}
         paths = {"/etc/netplan": self.tmp / "netplan", "/root/netplan": f"{self.tmp}/root/netplan",
                  "/sys/class/net": self.tmp / "net", "/etc/cloud/cloud.cfg.d": self.tmp / "cloud",
                  "</dev/tty": "</dev/null"}
@@ -51,10 +51,10 @@ class StaticIp(TempCase):
         self.assertEqual(r.calls[-1], "netplan apply")
 
     def test_accepted_address_is_kept(self):
-        r = self.go(self.accept, ip="192.168.77.200")
+        r = self.go(self.accept, ip="192.0.2.200")
         self.assertEqual(r.rc, 0, r)
         text = self.new.read_text()
-        for part in ("addresses: [192.168.77.200/24]", "via: 192.168.77.1", "macaddress: aa:bb", "192.168.77.1, 1.1.1.1"):
+        for part in ("addresses: [192.0.2.200/24]", "via: 192.0.2.1", "macaddress: aa:bb", "192.0.2.1, 1.1.1.1"):
             self.assertIn(part, text)
         self.assertEqual(stat.S_IMODE(self.new.stat().st_mode), 0o600)
         backup = next((self.tmp / "root").iterdir())
@@ -62,10 +62,10 @@ class StaticIp(TempCase):
         self.assertNotIn("netplan apply", r.calls)
 
     def test_reverted_with_the_current_address_puts_the_old_files_back(self):
-        self.assertUndone(self.go(self.revert, gw="192.168.77.111"))
+        self.assertUndone(self.go(self.revert, gw="192.0.2.111"))
 
     def test_rejected_settings_put_the_old_files_back(self):
-        self.assertUndone(self.go("exit 78", gw="192.168.77.111"))
+        self.assertUndone(self.go("exit 78", gw="192.0.2.111"))
 
     def test_a_lost_session_puts_the_old_files_back(self):
         self.assertUndone(self.go("kill -HUP $PPID; sleep 0.3"))
@@ -78,7 +78,7 @@ class StaticIp(TempCase):
     def test_an_earlier_fixed_address_comes_back(self):
         old = self.write("netplan/01-static.yaml", "earlier\n")
         self.old.unlink()
-        r = self.go(self.revert, ip="192.168.77.200")
+        r = self.go(self.revert, ip="192.0.2.200")
         self.assertNotEqual(r.rc, 0, r)
         self.assertEqual(old.read_text(), "earlier\n")
 
