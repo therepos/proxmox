@@ -33,7 +33,7 @@ class DriveMount(TempCase):
                 "-nro TARGET") p="$4"; until grep -qx "$p" "{self.mounted}" || [ "$p" = / ]; do p=$(dirname "$p"); done; echo "$p" ;;
                 *) echo /dev/mapper/pve-root ;; esac""",
             "lsblk": f"case \"$*\" in *PKNAME*) {parent} ;; esac\ncat <<'X'\n{lsblk}\nX", "blkid": f"echo {UUID}",
-            "mount": "", "umount": "", "df": "printf 'h\\nx 10G 1G 9G\\n'",
+            "mount": "", "umount": "", "findfs": "exit 1", "df": "printf 'h\\nx 10G 1G 9G\\n'",
         }
         return Script("apps/pve-drivemount.sh").main(
             stubs={**base, **stubs}, stdin="\n".join(answers) + "\n",
@@ -84,6 +84,20 @@ class Mount(DriveMount):
         r = self.mount("sec", "other")
         self.assertIn(f"mount /dev/sdb1 {self.mnt}/other", r.calls, r)
         self.assertNotIn(f"mount /dev/sdb1 {self.mnt}/sec", r.calls)
+
+    def test_empty_folders_that_proxmox_made_do_not_count(self):
+        (self.mnt / "sec/template/iso").mkdir(parents=True)
+        r = self.mount("sec")
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn(f"mount /dev/sdb1 {self.mnt}/sec", r.calls)
+
+    def test_its_own_line_may_use_a_label(self):
+        text = f"UUID=root / ext4 defaults 0 1\nLABEL=data {self.mnt}/sec ext4 nofail 0 2\n"
+        for dev, ok in (("/dev/sdb1", True), ("/dev/sdc1", False)):
+            with self.subTest(dev):
+                self.fstab.write_text(text)
+                r = self.mount("sec", "other", findfs=f"echo {dev}")
+                self.assertEqual(f"mount /dev/sdb1 {self.mnt}/sec" in r.calls, ok, r)
 
     def test_a_drive_can_go_back_to_its_own_folder(self):
         text = f"UUID=root / ext4 defaults 0 1\nUUID={UUID} {self.mnt}/sec ext4 nofail 0 2\n"

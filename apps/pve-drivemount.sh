@@ -541,8 +541,12 @@ name_problem() {
     findmnt -M "$path" >/dev/null 2>&1 && { echo "$path is in use by a mounted drive."; return 0; }
     owner=$(awk -v p="$path" '!/^[[:space:]]*#/ && ($2 == p || $2 == p "/") { print $1; exit }' /etc/fstab)
     if [[ -n "$owner" ]]; then
-        [[ "$owner" == *"$UUID"* || "$owner" == "$DEV" ]] || echo "$path belongs to another drive in /etc/fstab."
-    elif [[ -n "$(ls -A "$path" 2>/dev/null)" ]]; then
+        # The line may name the drive another way (LABEL=, /dev/disk/by-id/...)
+        [[ "$owner" != *=* ]] || owner=$(findfs "$owner" 2>/dev/null || echo "$owner")
+        [[ "$owner" == *"$UUID"* || "$(readlink -f "$owner" || true)" == "$DEV" ]] \
+            || echo "$path belongs to another drive in /etc/fstab."
+    # Proxmox makes empty folders (dump, images) there while a drive is missing: those do not count.
+    elif [[ -n "$(find "$path" -mindepth 1 ! -type d -print -quit 2>/dev/null)" ]]; then
         echo "$path has files in it."
     fi
 }
