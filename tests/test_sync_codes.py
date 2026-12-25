@@ -8,7 +8,6 @@
 import os
 import re
 import shutil
-import stat
 import subprocess
 import unittest
 
@@ -87,6 +86,81 @@ class Copying(TempCase):
         self.write("apps/setup-b.sh", sample("menu").replace("# <<< menu\n", ""))
         self.sync()
         self.assertEqual(sorted(p.name for p in (self.tmp / "apps").iterdir()), ["setup-a.sh", "setup-b.sh"])
+
+
+class Shortcut(TempCase):
+    URL = "https://github.com/therepos/proxmox/raw/main/apps/setup-pve.sh"
+
+    def run_block(self, code, env=None, root=False, stubs=None):
+        """The shortcut block with HOME in self.tmp/home; root=True: as the root block's second run."""
+        script = Script("apps/setup-pve.sh")
+        (self.tmp / "home").mkdir(exist_ok=True)
+        block = script.block("shortcut")
+        if root:
+            block = block.replace("$EUID", "0")
+        text = "\n".join(["set -euo pipefail", script.block("admonition"), f'SCRIPT_URL="{self.URL}"', block, code]) + "\n"
+        return Script._go(text, [], stubs, {"HOME": str(self.tmp / "home"), **(env or {})}, "", 30)
+
+    def rc(self, text=None):
+        f = self.tmp / "home/.bashrc"
+        if text is not None:
+            f.parent.mkdir(exist_ok=True)
+            f.write_text(text)
+        return f
+
+    def test_on_adds_one_line_and_off_removes_it(self):
+        rc = self.rc("alias ll='ls -l'\n# mine\n")
+        r = self.run_block("shortcut_state; shortcut_toggle >/dev/null; shortcut_state")
+        self.assertEqual((r.rc, r.out), (0, "offon"), r)
+        lines = rc.read_text().splitlines()
+        self.assertEqual(lines[:2], ["alias ll='ls -l'", "# mine"])
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[2].startswith("setup-pve() { ") and self.URL in lines[2])
+        r = self.run_block("shortcut_state; shortcut_toggle >/dev/null; shortcut_state")
+        self.assertEqual((r.rc, r.out), (0, "onoff"), r)
+        self.assertEqual(rc.read_text(), "alias ll='ls -l'\n# mine\n")
+
+    def test_a_last_line_without_a_newline_stays_whole(self):
+        rc = self.rc("alias ll='ls -l'")
+        r = self.run_block("shortcut_toggle >/dev/null; shortcut_state")
+        self.assertEqual(r.out, "on", r)
+        self.assertEqual(rc.read_text().splitlines()[0], "alias ll='ls -l'")
+        self.assertEqual(subprocess.run(["bash", "-n", str(rc)]).returncode, 0)
+
+    def test_an_older_line_is_replaced_once(self):
+        rc = self.rc('x=1\nsetup-pve() { bash -c "$(wget -qLO- old)" -- "$@"; }\n')
+        self.assertEqual(self.run_block("shortcut_state").out, "on")
+        self.assertEqual(self.run_block("shortcut_state").out, "on")
+        text = rc.read_text()
+        self.assertEqual(text.count("setup-pve() {"), 1)
+        self.assertNotIn("bash -c", text)
+        self.assertTrue(text.startswith("x=1\n"))
+
+    def test_a_sudo_user_gets_it_in_their_own_shell(self):
+        root_rc = self.rc("# root\n")
+        bob = self.tmp / "bob"
+        bob.mkdir()
+        stubs = {"getent": f'[ "$2" = bob ] && echo "bob:x:1000:1000::{bob}:/bin/bash"'}
+        # what sudo sets when the root block runs the script again
+        again = re.search(r"exec sudo (bash -c '.*?') ", Script("apps/setup-pve.sh").block("root"), re.S).group(1)
+        env = {"SUDO_USER": "bob", "SUDO_COMMAND": "/usr/bin/" + again.replace("'", "")}
+        r = self.run_block("shortcut_toggle >/dev/null; shortcut_state", env, root=True, stubs=stubs)
+        self.assertEqual(r.out, "on", r)
+        self.assertIn("setup-pve() {", (bob / ".bashrc").read_text())
+        self.assertEqual((bob / ".bashrc").stat().st_uid, bob.stat().st_uid)
+        self.assertEqual(root_rc.read_text(), "# root\n")
+
+    def test_a_root_shell_from_sudo_keeps_its_own(self):
+        bob = self.tmp / "bob"
+        bob.mkdir()
+        rc = self.rc("# root\n")
+        stubs = {"getent": f'echo "bob:x:1000:1000::{bob}:/bin/bash"'}
+        for env in ({"SUDO_USER": "bob", "SUDO_COMMAND": "/bin/bash"}, {"SUDO_USER": "root"}, {}):
+            with self.subTest(env):
+                rc.write_text("# root\n")
+                self.assertEqual(self.run_block("shortcut_toggle >/dev/null; shortcut_state", env, root=True, stubs=stubs).out, "on")
+                self.assertIn("setup-pve() {", rc.read_text())
+                self.assertFalse((bob / ".bashrc").exists())
 
 
 if __name__ == "__main__":
