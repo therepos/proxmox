@@ -277,7 +277,7 @@ class Firewall(SandboxCase):
 
     def test_addresses(self):
         r = self.go(NET + 'for i in 192.168.222.9 192.168.222.0 192.168.222.255 192.168.2.9; do in_subnet $i && echo 1 || echo 0; done\n'
-                    'PREFIX=22; for i in 192.168.3.254 192.168.4.1; do in_subnet $i && echo 1 || echo 0; done\n'
+                    'PREFIX=22; for i in 192.168.223.254 192.168.224.1; do in_subnet $i && echo 1 || echo 0; done\n'
                     'for i in 100.64.0.1 100.128.0.1 172.31.0.1 172.32.0.1 10.1.1.1 8.8.8.8; do is_private $i && echo 1 || echo 0; done\n'
                     'for i in 1.2.3.4 256.1.1.1 1.2.3 1.2.3.4.5 x -1.2.3.4; do valid_ip "$i" && echo 1 || echo 0; done\n'
                     'int2ip "$(ip2int 192.168.222.250)"')
