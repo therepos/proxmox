@@ -83,6 +83,7 @@ class Plan(TempCase):
         r = self.run_vm('install_resume_hook; bash "$RESUME_SCRIPT"', stubs={"wget": "exit 4"})
         self.assertNotEqual(r.rc, 0, r)
         self.assertIn("[FAIL]", (self.tmp / "setup-vm.log").read_text())
+        self.assertTrue(all("-T 20 -t 1" in c for c in r.calls if c.startswith("wget")))
 
 
 class RunSub(unittest.TestCase):

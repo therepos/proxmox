@@ -653,7 +653,7 @@ INNEREOF
     cat >> "$RESUME_SCRIPT" <<'INNEREOF'
 src=""
 for _ in {1..30}; do
-    src=$(wget -qLO- "$url?$(date +%s)") && [ -n "$src" ] && break
+    src=$(wget -qLO- -T 20 -t 1 "$url?$(date +%s)") && [ -n "$src" ] && break   # or one try could take an hour
     src=""; sleep 10
 done
 if [ -z "$src" ]; then
