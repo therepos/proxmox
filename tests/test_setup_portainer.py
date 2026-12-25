@@ -174,6 +174,7 @@ class Update(Case):
         self.assertNotEqual(r.rc, 0, r)
         self.assertEqual(self.state(), "running-new")
         self.assertEqual((self.data / "portainer.db").read_text(), "new-schema\n")
+        self.assertIn("runs but does not answer yet", r.err)
 
     def test_run_options(self):
         run = next(c for c in self.go(UP + "do_update").calls if c.startswith("docker run"))

@@ -854,6 +854,9 @@ go_back(){ # go_back <data dir>: the container from before again, with its datab
   for f in "$1/portainer.db" "$1/portainer.edb"; do [[ ! -f "$f.before-update" ]] || mv -f "$f.before-update" "$f"; done
   docker rename "$BEFORE" "$NAME" && docker update --restart=always "$NAME" >/dev/null && docker start "$NAME" >/dev/null && WENT_BACK=1
 }
+still_starting(){ # it runs and never crashed, so it may still be converting its database
+  [[ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$NAME" 2>/dev/null)" == "running 0" ]]
+}
 run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it does not answer
   local src="$1" dir f sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
   WENT_BACK=0
@@ -886,8 +889,7 @@ run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it 
     "${IMAGE}" \
     -H unix:///var/run/docker.sock >/dev/null || { go_back "$dir"; return 1; }
   if ! engine wait-up >/dev/null; then
-    # One that runs without a crash may still be converting its database: never stop that halfway
-    [[ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$NAME" 2>/dev/null)" == "running 0" ]] || go_back "$dir"
+    still_starting || go_back "$dir"      # never stop a conversion halfway
     return 1
   fi
   docker rm -f "$BEFORE" >/dev/null 2>&1 || true
@@ -897,6 +899,7 @@ run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it 
 start_portainer(){
   if ! run_portainer "$(data_mount)"; then
     (( ! WENT_BACK )) || fail "The new Portainer did not start; the one from before runs again"
+    ! still_starting || fail "Portainer runs but does not answer yet; wait before you update again"
     fail "Container failed to start"
   fi
   local ip; ip=$(hostname -I | awk '{print $1}')
