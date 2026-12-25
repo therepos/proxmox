@@ -397,6 +397,13 @@ class Sections(TempCase):
         self.assertLess(took, 10)
         self.assertEqual(subprocess.run(["pgrep", "-f", f"^sleep {mark}"], capture_output=True, text=True).stdout, "")
 
+    def test_failed_masking_costs_one_section_not_the_report(self):
+        r, out, _ = self.collect(f"eval \"real$(declare -f _redact)\"; _redact() {{ return 2; }}; collect A echo {X}; "
+                                 "_redact() { real_redact; }; collect B echo two", 20)
+        self.assertEqual(r.rc, 0, r)
+        self.assertNotIn(X, out)
+        self.assertRegex(out, r"== A ==+\n\(masking failed.*\)\n\n=+ B =+\ntwo\n")
+
     def test_memo(self):
         r = R.run(f"_WORKDIR='{self.tmp}'; SECTION_TIMEOUT=5; for i in 1 2; do _memo foo a && rc=0 || rc=$?; echo $rc; done",
                   stubs={"foo": "echo out; echo err >&2; exit 4"})

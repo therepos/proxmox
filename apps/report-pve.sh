@@ -241,7 +241,7 @@ collect() {
     pid=$!
     set +m
     _await "$pid" "$SECTION_TIMEOUT" || rc=$?
-    _redact <"$tmp" >>"$OUT"
+    _redact <"$tmp" >>"$OUT" || echo "(masking failed — the rest of this section is left out)" >>"$OUT"
     case "$rc" in
         0)   ok "$label" ;;
         124) echo "(timed out after ${SECTION_TIMEOUT}s — output above may be partial)" >>"$OUT"
