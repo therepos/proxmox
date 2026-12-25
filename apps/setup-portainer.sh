@@ -790,6 +790,10 @@ def a_add(names):
     failed += settle(sent)
     if failed: fail(f"{len(failed)} app(s) failed: {', '.join(failed)}")
 
+def running(name):   # Portainer runs on this machine, so its Docker can be asked
+    import subprocess
+    return bool(subprocess.run(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={name.lower()}"],
+                               capture_output=True, text=True).stdout.strip())
 def a_redeploy_all():
     eid = endpoint_id(); failed, sent = [], {}
     st = sorted(stacks(), key=lambda s: s["Name"])
@@ -800,7 +804,9 @@ def a_redeploy_all():
             else:
                 try: api("POST", f"/stacks/{s['Id']}/start?endpointId={eid}")
                 except urllib.error.HTTPError as e:
-                    if e.code != 400: raise          # 400 = already running
+                    # Already active: 400 in older versions, 409 since. A restored database says so on a new server too,
+                    # where nothing runs, so a 409 counts only when its containers are there
+                    if e.code != 400 and not (e.code == 409 and running(s["Name"])): raise
             sent[s["Id"]] = s["Name"]
         except urllib.error.HTTPError as e:
             failed.append(s["Name"]); warn(f"{s['Name']} FAILED {e.code}: {errtext(e)}")

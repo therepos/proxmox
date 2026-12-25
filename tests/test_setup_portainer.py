@@ -22,6 +22,7 @@ DOCKER = r"""
 c="${D:?}/c"; mkdir -p "$c"
 case "$1 $2" in
   "ps -a") ls "$c" ;;
+  "ps -q") [[ ! -f "$D/project" || "$*" != *"compose.project=$(cat "$D/project")" ]] || echo 0123abcd ;;
   "volume inspect") [[ -d "$VOL" ]] || exit 1; echo "$VOL" ;;
   "volume rm") mv "$VOL" "$VOL.removed" ;;
   "container inspect") [[ -f "$c/$3" ]] ;;
@@ -395,6 +396,16 @@ class Stacks(Case):
         r = self.go("engine redeploy-all", {"PORTAINER_TOKEN": "t"})
         self.assertNotEqual(r.rc, 0, r)
         self.assertNotIn("[ OK ]", r.out)
+
+    def test_an_active_stack_made_by_hand_is_ok_only_when_it_runs(self):
+        for runs in (True, False):
+            with self.subTest(runs=runs):
+                self.serve(self.answers([self.stack(1)], **{
+                    "POST /api/stacks/7/start": (409, {"message": "Unable to start stack", "details": "Stack is already active"})}))
+                self.write("docker/project", "demo" if runs else "other")
+                r = self.go("engine redeploy-all", {"PORTAINER_TOKEN": "t"})
+                self.assertEqual(r.rc == 0, runs, r)
+                self.assertEqual("[ OK ] demo" in r.out, runs, r)
 
     def test_deployed_is_skipped_and_unknown_makes_nothing(self):
         srv = self.serve(self.answers([{"Id": 2, "Name": "used", "Status": 1}]))
