@@ -29,6 +29,8 @@ set -euo pipefail
 # Parsing below greps for English keywords ("overall-health", "active",
 # "Not affected"), so pin the locale rather than trusting the caller's.
 export LC_ALL=C
+# The QEMU guest agent runs commands without HOME.
+export HOME="${HOME:-/root}"
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
@@ -549,8 +551,13 @@ sec_summary() {
     # Kernel newer than the running one
     info_line=$(pending_reboot) && issues+=("Reboot pending: $info_line")
 
-    # No backup job defined
-    grep -qs '^vzdump:' /etc/pve/jobs.cfg || issues+=("No vzdump backup job configured — see BACKUP & REPLICATION")
+    # No backup job, or none that is on
+    if ! grep -qs '^vzdump:' /etc/pve/jobs.cfg; then
+        issues+=("No vzdump backup job configured — see BACKUP & REPLICATION")
+    elif ! awk '/^[^ \t#]/ { if (job) on = 1; job = /^vzdump:/ } job && $1 == "enabled" && $2 == "0" { job = 0 }
+                END { exit !(on || job) }' /etc/pve/jobs.cfg; then
+        issues+=("Every vzdump backup job is turned off — see BACKUP & REPLICATION")
+    fi
 
     # Certificate about to expire
     days=$(cert_days /etc/pve/local/pveproxy-ssl.pem || cert_days /etc/pve/local/pve-ssl.pem || true)
@@ -795,6 +802,14 @@ sec_backup() {
     pvesr status 2>/dev/null || echo "(no replication configured)"
 }
 
+_apt_upgrades() {
+    local body
+    has apt || { echo "(apt not installed)"; return 0; }
+    compgen -G '/var/lib/apt/lists/*Packages*' >/dev/null || { echo "(unknown — no package lists, apt update has not run)"; return 0; }
+    body=$(_memo apt list --upgradable 2>/dev/null) || { echo "(unknown — apt list failed)"; return 0; }
+    show "$(tail -n +2 <<<"$body")" "(none — system up to date)"
+}
+
 sec_repos() {
     local f body
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
@@ -808,8 +823,7 @@ sec_repos() {
     pvesubscription get 2>/dev/null | grep -Ei 'status|level' || echo "(unavailable)"
     echo ""
     echo "---- Pending upgrades ----"
-    body=$(_memo apt list --upgradable 2>/dev/null | tail -n +2 || true)
-    echo "${body:-(none — system up to date)}"
+    _apt_upgrades
 }
 
 sec_services() {
@@ -855,8 +869,8 @@ sec_logs() {
     recent=$(journalctl -p 3 -b --no-pager 2>/dev/null | grep -v '^-- ' | tail -10 || true)
     echo "${recent:-(none)}"
     echo ""
-    echo "---- Recent non-OK tasks (may include still-running) ----"
-    recent=$(grep -v ':OK:' /var/log/pve/tasks/index 2>/dev/null | tail -25 || true)
+    echo "---- Recent non-OK tasks ----"
+    recent=$(grep -vE ' OK$' /var/log/pve/tasks/index 2>/dev/null | tail -25 || true)
     echo "${recent:-(none)}"
 }
 
@@ -991,10 +1005,17 @@ guest_summary() {
 
     # GPU passed through but no driver
     if gpu_present && ! is_container; then
-        line=$(lspci -k 2>/dev/null | grep -A3 -iE 'VGA|3D controller' | grep -i 'Kernel driver in use' | head -1 || true)
-        [[ -z "$line" ]] && issues+=("GPU present but no kernel driver bound — see GPU")
+        # every card counts, except the emulated display Proxmox gives a VM
+        lspci -k 2>/dev/null | awk '
+            /^[0-9a-f]/ { if (gpu) bad = 1; l = tolower($0)
+                gpu = l ~ /vga|3d controller|display controller/ && l !~ /virtio|qxl|bochs|cirrus|vmware|1234:1111/ }
+            /Kernel driver in use/ { gpu = 0 }
+            END { exit !(gpu || bad) }' && issues+=("GPU present but no kernel driver bound — see GPU")
         lspci 2>/dev/null | grep -qi nvidia && ! has nvidia-smi && issues+=("NVIDIA GPU present but nvidia-smi missing — see GPU")
     fi
+
+    has nvidia-smi && lspci 2>/dev/null | grep -qi nvidia && ! timeout 20 nvidia-smi -L &>/dev/null &&
+        issues+=("NVIDIA driver not working (nvidia-smi fails) — see GPU")
 
     # Guest agent (VMs only)
     if ! is_container && [[ "$(virt_type)" == "kvm" ]]; then
@@ -1006,8 +1027,10 @@ guest_summary() {
         timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes || issues+=("Clock not NTP-synchronised — see OS")
     fi
 
-    # Docker containers not healthy
-    if has docker; then
+    # Docker down, or containers not healthy
+    if has docker && ! _memo docker info &>/dev/null; then
+        issues+=("Docker is installed but not running — see SERVICES")
+    elif has docker; then
         while read -r line; do
             [[ -n "$line" ]] && issues+=("Docker container $line — see DOCKER")
         done < <(docker ps -a --format '{{.Names}} {{.Status}}' 2>/dev/null |
@@ -1312,7 +1335,7 @@ g = p.get("default_generation_settings") or {}
 for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_alias")),
              ("n_ctx", g.get("n_ctx", p.get("n_ctx"))), ("slots", p.get("total_slots")),
              ("modalities", p.get("modalities")), ("build_info", p.get("build_info"))):
-    if v is not None: print(f"{k + ":":<14} {v}")
+    if v is not None: print((k + ":").ljust(14), v)
 ' 2>&1
     if has nvidia-smi && [[ -n "$pid" ]]; then
         local gmem; gmem=$(nvidia-smi --query-gpu=memory.total,memory.free --format=csv,noheader 2>/dev/null | head -1 || true)
@@ -1432,7 +1455,7 @@ PY_ACCOUNTS
     done
     echo ""
     echo "---- Warnings and errors (last 500 log lines) ----"
-    has docker && show "$(docker logs --tail 500 hermes 2>/dev/null | grep -iE 'error|warn|fail|exception|traceback|critical' | tail -20)" "(none)"
+    has docker && show "$(docker logs --tail 500 hermes 2>&1 | grep -iE 'error|warn|fail|exception|traceback|critical' | tail -20)" "(none)"
     return 0
 }
 
@@ -1479,7 +1502,7 @@ guest_apt() {
     show "$(grep -Ehv '^\s*(//|$)' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null)" "(not configured)"
     echo ""
     echo "---- Pending upgrades ----"
-    show "$(_memo apt list --upgradable 2>/dev/null | tail -n +2)" "(none — system up to date)"
+    _apt_upgrades
     echo ""
     echo "---- Last apt activity ----"
     show "$(grep -hE '^(Start-Date|Commandline)' /var/log/apt/history.log 2>/dev/null | tail -4)" "(no history)"
@@ -1672,11 +1695,18 @@ if j.get("out-truncated"): print("\n(output truncated by the guest agent)")
     grep -q '^==================== GUEST REPORT' "$file" 2>/dev/null
 }
 
+# The guest's report ran to its end, and so did its health check.
+_guest_whole() { grep -q '^==================== END OF REPORT' "$1" && grep -qE '^(!! |No issues detected by)' "$1"; }
+
 # Overview entry for a finished guest: its GPU / llama.cpp / Hermes lines and failed checks.
 _guest_row() { # label file
-    local n
+    local n what
     n=$(grep -c '^!! ' "$2" || true)
-    if (( n )); then echo "$1  —  $n issue(s), full report below"; else echo "$1  —  no issues, full report below"; fi
+    if (( n )); then what="$n issue(s)"; else what="no issues"; fi
+    if _guest_whole "$2"; then what+=", full report below"
+    elif (( n )); then what+=", report below is not complete"
+    else what="report is not complete, see below"; fi
+    echo "$1  —  $what"
     { awk '/^========== SYSTEM MAP/ {m=1; next} /^==========/ {m=0} m' "$2" |
           sed -n 's/^[^ ]* \(\(gpu\|llama\.cpp\|hermes\): .*\)/\1/p' || true
       grep '^!! ' "$2" || true; } | sed 's/^/    /'
@@ -1720,7 +1750,7 @@ run_guest_reports() {
     done < <({ _memo pct list 2>/dev/null | awk 'NR>1 {print "CT", $1}'; _memo qm list 2>/dev/null | awk 'NR>1 {print "VM", $1}'; } | sort -k2n || true)
     for i in "${!pids[@]}"; do
         if wait "${pids[i]}"; then
-            ok "Guest: ${labels[i]}"
+            if _guest_whole "${files[i]}"; then ok "Guest: ${labels[i]}"; else warn "Guest report not complete: ${labels[i]}"; fi
             rows[slots[i]]=$(_guest_row "${labels[i]}" "${files[i]}")
             GUEST_FILES+=("${files[i]}"); GUEST_LABELS+=("${labels[i]}")
         else
