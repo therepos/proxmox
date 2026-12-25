@@ -281,6 +281,10 @@ class EnableAndRevert(HostCase):
         self.assertEqual((r.rc, conf.read_text()), (0, "hostpci0: 0000:01:00\n"), r)
         self.assertEqual(self.grub.read_text(), GRUB)
 
+    def test_enable_after_revert_in_the_same_menu(self):
+        r = GPU.run(f'STATE_DIR="{self.tmp}/gone"; STATE_FILE="$STATE_DIR/state.env"; TS=1; ensure_state; echo fine')
+        self.assertEqual(r.out, "fine\n", r)
+
     def test_without_a_terminal_nothing_is_confirmed(self):
         r = self.go("enable")
         self.assertEqual((r.rc, self.grub.read_text()), (0, GRUB), r)

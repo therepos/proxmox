@@ -606,6 +606,7 @@ load_state() {
 }
 
 write_state() {
+  mkdir -p "$STATE_DIR" || return 1  # Revert removes it, and the menu goes on
   write_file_atomic "$STATE_FILE" <<EOF
 # gpu-setup state (auto-generated). Remove only via: gpu-setup revert
 STATE_VERSION="1"
