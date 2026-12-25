@@ -702,7 +702,7 @@ list_vms() {
 
 vm_running() {
   local vmid="$1"
-  qm status "$vmid" 2>/dev/null | grep -q 'status: running'
+  qm status "$vmid" 2>/dev/null | grep 'status: running' >/dev/null
 }
 
 vm_exists() {
@@ -1124,7 +1124,7 @@ add_funcs_to_vm() {
   used="$(qm config "$vmid" 2>/dev/null | awk -F: '/^hostpci[0-9]+:/{gsub("hostpci","",$1); print $1}' | sort -n | paste -sd, -)"
   local slots=() i
   for i in $(seq 0 9); do
-    if ! echo ",$used," | grep -q ",$i,"; then slots+=("$i"); fi
+    if ! echo ",$used," | grep ",$i," >/dev/null; then slots+=("$i"); fi
   done
 
   # pcie=1 on another machine type (i440fx) stops the VM from starting
@@ -1844,7 +1844,7 @@ verify_gpu_stack() {
     # to stderr and are irrelevant — grep only for enumerated deviceName lines.
     local devices
     devices=$(vulkaninfo --summary 2>/dev/null | grep -oP 'deviceName\s+=\s+\K.*' || true)
-    echo "$devices" | grep -viE 'llvmpipe|lavapipe' | grep -q . || return 1
+    echo "$devices" | grep -viE 'llvmpipe|lavapipe' | grep . >/dev/null || return 1
 
     # glibc symbol compatibility (silent CPU fallback otherwise).
     check_glibc_compat || return 1
@@ -1885,9 +1885,9 @@ list_candidate_branches() {
 detect_installed_profile() {
   local pkgs
   pkgs=$(dpkg -l 2>/dev/null | awk '/^ii/ {print $2}' || true)
-  if echo "$pkgs" | grep -qE '^nvidia-driver-[0-9]+$'; then
+  if echo "$pkgs" | grep -E '^nvidia-driver-[0-9]+$' >/dev/null; then
     echo "desktop"
-  elif echo "$pkgs" | grep -qE '^nvidia-headless-[0-9]+'; then
+  elif echo "$pkgs" | grep -E '^nvidia-headless-[0-9]+' >/dev/null; then
     echo "compute"
   else
     echo ""
@@ -2053,7 +2053,7 @@ mode_driver_install() {
 
   # Check for NVIDIA GPU
   info "Checking for NVIDIA GPU..."
-  if ! lspci | grep -qi nvidia; then
+  if ! lspci | grep -i nvidia >/dev/null; then
     say "No NVIDIA GPU present — skipping NVIDIA driver."
     return 0
   fi
@@ -2104,7 +2104,7 @@ mode_driver_install() {
   local HAS_CONTAINER_TK=false
 
   if has_cmd docker && dpkg -s nvidia-container-toolkit &>/dev/null \
-     && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
+     && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep nvidia >/dev/null; then
     # Already set up: reinstalling would restart Docker and every container
     HAS_DOCKER=true
     HAS_CONTAINER_TK=true
@@ -2138,7 +2138,7 @@ mode_driver_install() {
     HAS_CONTAINER_TK=true
 
     # Restart Kasm agent if it happens to be running
-    if docker ps --format '{{.Names}}' | grep -q kasm_agent; then
+    if docker ps --format '{{.Names}}' | grep kasm_agent >/dev/null; then
       info "Kasm agent detected. Restarting..."
       docker restart kasm_agent > /dev/null 2>&1
       say "Kasm agent restarted."
@@ -2208,7 +2208,7 @@ mode_driver_update() {
   echo ""
 
   info "Checking for NVIDIA GPU..."
-  if ! lspci | grep -qi nvidia; then
+  if ! lspci | grep -i nvidia >/dev/null; then
     say "No NVIDIA GPU present — nothing to update."
     return 0
   fi
@@ -2273,7 +2273,7 @@ mode_driver_update() {
     info "On the newest branch (${cur_branch}). Checking for point updates..."
     local pkgs
     read -r -a pkgs <<<"$(profile_packages "$GPU_PROFILE" "$cur_branch")"
-    if apt-get -s install --only-upgrade "${pkgs[@]}" 2>/dev/null | grep -qE '^Inst '; then
+    if apt-get -s install --only-upgrade "${pkgs[@]}" 2>/dev/null | grep -E '^Inst ' >/dev/null; then
       info "Applying point-release update for branch ${cur_branch}..."
       apt-get install -y -qq --only-upgrade "${pkgs[@]}" > /dev/null 2>&1 \
         || die "Point-release update failed."
