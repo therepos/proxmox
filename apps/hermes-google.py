@@ -32,6 +32,7 @@ Never prints secrets.
   hermes-google contacts --account N [--query Q] [--max 25]           name, emails, phones per contact
   hermes-google contacts-sync --from A --to B --query Q          preview: copy/merge contacts into B; A unchanged
   hermes-google contacts-sync-all --from A --to B                 preview: the same for every contact in A
+                    (copies for a minute, then asks to go on with the rest)
   hermes-google contacts-load --from B --to A --query Q           preview: copy contacts back into A; B unchanged
   hermes-google contacts-delete --account A --query Q [--check-in B]   preview: delete contacts from A
                     (--query takes several people: "A, B and C" -> one preview, one question)
@@ -1411,14 +1412,14 @@ def cmd_contacts_reply(a):
     return rc
 
 
-def _confirm(a, code, what):
+def _confirm(a, code, what, more=None):
     """Stop at the preview, or check the code the owner approved still matches what would happen now."""
     if a.yes is None:
         _ask("Nothing has changed yet. OK to go ahead?", {"ok": _again(a, "--yes", code)})
         return False
     if a.yes != code:
         print("This changed since the last preview, so nothing was done. Above is the up-to-date version.")
-        _ask("OK to go ahead?", {"ok": _again(a, "--yes", code)})
+        _ask("OK to go ahead?", {"ok": _again(a, "--yes", code), **(more or {})})
         return False
     print(APPLIED, end="")
     return True
@@ -1947,11 +1948,15 @@ def cmd_contacts_birthdays(a):
         print(line)
 
 
+SYNC_SECS = 60  # sync-all writes this long, then asks to carry on: /gc stops a command after 90 s
+
+
 def cmd_contacts_sync_all(a):
     src_all, tgt_all = _all(a.source), _all(a.target)
     index, by_name = _index(tgt_all)
     groups = _month_groups(a.target)
     plan, skipped = [], []
+    used, new = set(), set()  # targets already changed, and emails/phones already created, by this plan
     for src in src_all:
         if not _name(src) and not _ids(src):
             continue
@@ -1964,8 +1969,15 @@ def cmd_contacts_sync_all(a):
         if how == "name only" and (fields or lab):  # same name, no shared email/phone: maybe someone else
             skipped.append(src)
             continue
+        if (fields or lab) and (tgt["resourceName"] in used if tgt else _ids(src) & new):
+            skipped.append(src)  # a second contact for one person: a later run merges it into what this one saves
+            continue
         if fields or lab:
             plan.append((src, tgt, how, body, fields, changes + ([f"+ label {lab[0]}"] if lab else [])))
+            if tgt:
+                used.add(tgt["resourceName"])
+            else:
+                new |= _ids(src)
     for src, tgt, how, _, _, changes in plan:
         print(f"{_brief(src)}")
         print(f"  {a.target}: " + (f"merge into {_brief(tgt)}" if tgt else f'create "{_name(src)}"'))
@@ -1975,33 +1987,52 @@ def cmd_contacts_sync_all(a):
           f"{len(skipped)} need the owner, {len(src_all) - len(plan) - len(skipped)} already complete. "
           f"Nothing is deleted from {a.source}.")
     if skipped:
-        print(f"These need your decision (same name in {a.target}, nothing else matches):")
+        print(f"These need your decision (not certain which contact in {a.target} they are):")
         for i, src in enumerate(skipped, 1):
             print(f"  {i}. {_brief(src)}")
     decide = {str(i): "contacts-sync --from {} --to {} --query {}".format(
         shlex.quote(a.source), shlex.quote(a.target),
-        shlex.quote((src.get("names") or [{}])[0].get("displayName", "") or _name(src))) for i, src in enumerate(skipped, 1)}
+        shlex.quote((src.get("names") or [{}])[0].get("displayName", "") or _name(src))) + " --exact"
+        for i, src in enumerate(skipped, 1)}
     if not plan:
         if skipped:
             _ask("Nothing else to copy. Reply with a number to decide that person, or \"stop\".", decide)
         else:
             _done("Nothing to copy; secondary already has everyone.".replace("secondary", a.target))
         return
-    code = _code([[s["resourceName"], s.get("etag"), t and t["resourceName"], t and t.get("etag"), f]
-                  for s, t, _, _, f, _ in plan])
+
+    def code_of(rows):
+        return _code([[s["resourceName"], s.get("etag"), t and t["resourceName"], t and t.get("etag"), f]
+                      for s, t, _, _, f, _ in rows])
+
+    code = code_of(plan)
     if a.yes is None:
         _ask("Nothing has changed yet. OK to go ahead?" + (" (Reply with a number instead to decide one of the "
              "people above first.)" if skipped else ""), {"ok": _again(a, "--yes", code), **decide})
         return
-    _confirm(a, code, "backfill")
-    done = 0
-    for src, tgt, how, body, fields, _ in plan:
-        after = _apply(a.target, tgt, body, fields, groups)
-        if not _verify(src, after):
-            raise Fail(f"{_name(src)} did not save completely; stopped after {done} of {len(plan)}")
-        done += 1
+    if not _confirm(a, code, "backfill", decide):
+        return None
+    failed, todo, start = [], list(plan), time.monotonic()
+    while todo and time.monotonic() - start < SYNC_SECS:
+        src, tgt, _, body, fields, _ = todo[0]
+        try:
+            if not _verify(src, _apply(a.target, tgt, body, fields, groups)):
+                raise Fail("it did not save completely")
+        except (Fail, *NETWORK) as e:
+            if _fatal(e):
+                print(f"Stopped after {len(plan) - len(todo) - len(failed)} of {len(plan)} contacts.")
+                raise
+            print(f"Not finished for {_name(src) or '(no name)'}: {e}")
+            failed.append(todo[0])
+        todo.pop(0)
         time.sleep(1)  # People API: keep writes under the per-minute limit
-    _done(f"Done: synced {done} contacts into {a.target}.")
+    done = len(plan) - len(todo) - len(failed)
+    if todo:
+        _ask(f"Synced {done} of {len(plan)} contacts into {a.target} so far. OK to go on with the other {len(todo)}?",
+             {"ok": _again(a, "--yes", code_of(failed + todo))})
+    else:
+        _done(f"Done: synced {done} contacts into {a.target}." + (f" Not finished: {len(failed)}." if failed else ""))
+    return 1 if failed else None
 
 
 # --- times (hermes-time) -------------------------------------------------------
