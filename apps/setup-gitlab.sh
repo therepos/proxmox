@@ -967,21 +967,31 @@ admin_menu() {
 }
 
 action_uninstall() {
-    local c
+    local c left
     installed || { info "GitLab is not installed. Nothing to do."; return 0; }
     banner "Uninstall GitLab"
+    if command -v docker >/dev/null 2>&1; then
+        docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start it: systemctl start docker"
+    fi
     warn "This stops GitLab and removes its containers."
     read -rp "  Uninstall GitLab? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
-    dc down >/dev/null 2>&1 || warn "Could not remove the containers cleanly."
+    if command -v docker >/dev/null 2>&1 && ! dc down >/dev/null 2>&1; then
+        docker rm -f gitlab gitlab-runner >/dev/null 2>&1 || true
+        left=$(docker ps -a --format '{{.Names}}' 2>/dev/null) && ! grep -qxE 'gitlab(-runner)?' <<<"$left" \
+            || fail "Could not remove the containers. GitLab is still installed."
+    fi
     rm -f "$COMPOSE_FILE"
     ok "GitLab removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every repository, user and setting for good."
     read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
-        rm -rf "${DATA_DIR:?}"
+        # Only what GitLab and this script made: the folder may hold other apps too
+        rm -rf "${DATA_DIR:?}"/{compose,config,logs,data,runner} "${DATA_DIR:?}"/backups/pre-upgrade-*
+        rmdir "${DATA_DIR}/backups" "$DATA_DIR" 2>/dev/null || true
         ok "Data deleted."
+        [[ -z "$(ls -A "$DATA_DIR" 2>/dev/null || true)" ]] || info "Other files in ${DATA_DIR} were left alone."
     else
         info "Data kept. Install with the same data folder brings GitLab back."
     fi
