@@ -13,7 +13,7 @@
   hermes-github token               print an installation token (for the gh wrapper; do not run by hand)
   hermes-github get                 git credential helper
 """
-import base64, io, json, os, platform, subprocess, sys, tarfile, time, urllib.error, urllib.request
+import base64, calendar, io, json, os, platform, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 
 SECRETS = Path(os.environ.get("HERMES_SECRETS", "/opt/data/secrets"))
@@ -34,11 +34,14 @@ RULESET = "protect main"
 
 def _write_private(path, text):
     SECRETS.mkdir(mode=0o700, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=SECRETS, prefix=path.name + ".")  # own name (0600): gh and git may run together
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def b64(b):
@@ -85,7 +88,8 @@ def installation_id(jwt, refresh=False):
 def token():
     if CACHE.exists():
         c = json.loads(CACHE.read_text())
-        if c.get("exp", 0) - 300 > time.time():
+        same = c.get("installation_id") == conf().get("installation_id")  # reinstalled: GitHub revoked the old token
+        if same and c.get("exp", 0) - 300 > time.time():
             return c["token"]
     jwt = app_jwt()
     iid = installation_id(jwt)
@@ -100,8 +104,8 @@ def token():
         if not iid:
             raise SystemExit("NOT_INSTALLED: the GitHub App is not installed on any repository yet")
         t = api("POST", f"/app/installations/{iid}/access_tokens", f"Bearer {jwt}")
-    exp = time.mktime(time.strptime(t["expires_at"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
-    _write_private(CACHE, json.dumps({"token": t["token"], "exp": exp}))
+    exp = calendar.timegm(time.strptime(t["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+    _write_private(CACHE, json.dumps({"token": t["token"], "exp": exp, "installation_id": iid}))
     return t["token"]
 
 
