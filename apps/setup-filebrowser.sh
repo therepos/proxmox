@@ -3,7 +3,7 @@
 # Name: Filebrowser
 # Purpose: Installs FileBrowser.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -110,16 +110,27 @@ uninstall_filebrowser() {
 }
 
 # --- Precheck ----------------------------------------------------------------
-if command -v filebrowser &> /dev/null; then
+fb_port() { # the port it listens on, or the saved one while it is stopped (running, it keeps its settings locked)
+    local p
+    p="$(ss -H -ltnp 2>/dev/null | awk '/"filebrowser"/ { n = split($4, a, ":"); print a[n]; exit }' || true)"
+    [[ -n "$p" ]] || p="$(filebrowser config cat -d "$FB_DB" 2>/dev/null | awk '$1 == "Port:" { print $2; exit }' || true)"
+    printf '%s' "$p"
+}
+
+# The service is the last thing an install makes: without it (and nothing running) the install stopped halfway
+if command -v filebrowser &> /dev/null && { systemctl cat filebrowser &> /dev/null || pgrep -x filebrowser &> /dev/null; }; then
     # Older installs listened on 3001; move them to the current port
-    if [[ -f "$FB_DB" ]] && ! grep -qE "Port:[[:space:]]*${PORT}\b" < <(filebrowser config cat -d "$FB_DB" 2>/dev/null); then
+    if [[ -f "$FB_DB" && "$(fb_port)" == 3001 ]]; then
         systemctl stop filebrowser 2>/dev/null || true
         filebrowser config set -d "$FB_DB" -p "$PORT" >/dev/null
         systemctl start filebrowser 2>/dev/null || true
         ok "FileBrowser moved to port ${PORT}"
     fi
     echo "FileBrowser is already installed."
-    read -p "Do you want to uninstall it? [y/N]: " uninstall_response
+    uninstall_response=""
+    if { : </dev/tty; } 2>/dev/null; then
+        read -rp "Do you want to uninstall it? [y/N]: " uninstall_response </dev/tty || true
+    fi
     if [[ "$uninstall_response" =~ ^[Yy]$ ]]; then
         uninstall_filebrowser
     else
@@ -137,6 +148,8 @@ status_message "success" "FileBrowser binary installed."
 
 # --- Configure ---------------------------------------------------------------
 mkdir -p "$FB_CONFIG_DIR"
+# Settings of an install that stopped halfway: set aside, as a new install makes its own
+[[ ! -e "$FB_DB" ]] || mv "$FB_DB" "$FB_DB.$(date +%Y%m%d-%H%M%S)"
 
 filebrowser config init -d "$FB_DB" >/dev/null
 filebrowser config set -d "$FB_DB" -a "$FB_ADDRESS" -p "$PORT" -r "$FB_ROOT" >/dev/null
