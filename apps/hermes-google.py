@@ -2339,11 +2339,13 @@ CAL_NUMBERS = os.path.join(ACCOUNTS, "calendar.list")     # event ids behind the
 CAL_SPANS = {"week": 7, "month": 30}  # list week|month: that many days from today
 CAL_FIND_DAYS = 62                    # move/delete by words: events from today on, this many days ahead
 CAL_ASK = "Nothing changed yet. OK to go ahead?"
-CAL_KEEP = {"at", "on", "from", "this", "next", "in"}  # words that belong to the time, never to the title
+CAL_KEEP = {"at", "on", "from", "this", "next", "in", "the", "coming"}  # words that belong to the time, never to the title
 CAL_DATE = CAL_KEEP | {"today", "tonight", "tomorrow", "tmrw", "tmr", "tomorow", "day", "days", "week", "weeks", "after",
-                       "noon", "midday", "midnight", "am", "pm"}  # with days, months and numbers: a date or time
-CAL_VAGUE = re.compile(r"(?:^| )((?:next|this|coming) (?:week|weekend|month|year)|"
+                       "noon", "midday", "midnight", "am", "pm", "a.m", "p.m"}  # with days, months and numbers: a date or time
+CAL_VAGUE = re.compile(r"(?:^| )((?:next|this|coming) (?:week|weekend|month|year)|week after|"
                        r"in \w+ (?:day|week|month|year|hour|hr|minute|min)s?)$", re.I)
+CAL_TO = {"to", "till", "til", "-", "–"}
+CAL_GLUE = CAL_TO | {"and", "or", "&", "morning", "afternoon", "evening", "night", "of", "a", "an"}
 CAL_LINE = re.compile(r"Nothing changed yet\. Reply ok to go ahead \(code (\w+)\)\.")
 
 
@@ -2388,7 +2390,23 @@ def _cal_numbered(rows):
 
 def _cal_date_word(w):
     t, w = _time(), w.lower().strip(",.;")
-    return bool(w in CAL_DATE or w in t.DAYS or w in t.MONTHS or re.fullmatch(r"\d[\d:./t-]*(am|pm|st|nd|rd|th)?", w))
+    return bool(w in CAL_DATE or w in t.DAYS or w in t.MONTHS or re.fullmatch(r"\d[\d:./t-]*([ap]\.?m|st|nd|rd|th)?", w))
+
+
+def _cal_stray(title):
+    """The words of a day or time left at the end of title ("dentist fri from 3 to" 4pm): the event would be on the
+    wrong day. "" when there are none; a bare month or number ("lunch with May", "flat 4") is part of the title."""
+    t, k = _time(), len(title)
+    while k and (_cal_date_word(title[k - 1]) or title[k - 1].lower().strip(",.;") in CAL_GLUE):
+        k -= 1
+    while k < len(title) and title[k].lower() in ("a", "an", "and", "or", "&"):
+        k += 1
+    run = " ".join(title[k:])
+    day = rf"\b(?:{t.DAY_RE}|today|tonight|tomorrow|tmrw|tmr|tomorow)\b"
+    date = rf"\b\d+(?:st|nd|rd|th)?\s(?:of\s)?(?:{t.MONTH_RE})\b|\b(?:{t.MONTH_RE})\b\.?\s\d"
+    number = r"\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}\.\d{1,2}\.|\d\s?[ap]\.?m\b|\b\d{1,2}:\d\d\b"
+    half = k and len(title) - k > 1 and title[-1] in CAL_TO and title[-2][0].isdigit()  # "dentist 9 to" 10am
+    return run if half or re.search(f"{day}|{date}|{number}", run.lower()) else ""
 
 
 def _cal_split(words, need_title):
@@ -2432,8 +2450,10 @@ def _cal_split(words, need_title):
                     break
                 i += 1
             vague = CAL_VAGUE.search(" ".join(words[:i]))
-            if vague:  # "lunch next week fri 1pm" is not this Friday
-                raise Fail(f'Could not understand "{vague.group(1)} {" ".join(words[i:])}". {t.TRY}')
+            stray = vague.group(1) if vague else _cal_stray(words[:i])
+            if stray:  # "lunch next week fri 1pm" is not this Friday
+                raise Fail(f'Could not understand "{stray} {" ".join(words[i:])}". {t.TRY}'
+                           + ('. Put "until" before the end' if CAL_TO & set(stray.lower().split()) else ""))
             return words[:i], " ".join(words[i:]), for_, until, whole_day
     return None
 

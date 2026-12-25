@@ -106,6 +106,24 @@ class Words(CalendarCase):
                 self.chat("ok")
                 self.assertEqual(self.log, [])
 
+    def test_a_day_or_time_left_in_the_title_is_refused(self):
+        for words in ("dentist tomorrow morning 9am", "dentist tue from 3 to 4pm", "dentist 3pm to 4pm",
+                      "leave mon to wed", "leave 28 dec - 1 jan", "dentist mon evening 7pm", "dentist sat 3pm mon 9am",
+                      "dentist 4.1.2027 3pm", "dentist 9 to 10am mon", "dentist week after next mon 3pm"):
+            with self.subTest(words):
+                self.assertNotIn("Would add", self.chat("add " + words))
+        self.assertIn('"until"', self.chat("add dentist tue from 3 to 4pm"))
+        for words, title in (("movie night sat 7pm", "movie night"), ("rent feb 9am", "rent feb"),
+                             ("back to school mon 9am", "back to school"), ("class a mon 9am", "class a"),
+                             ("dinner the day after tomorrow 7pm", "dinner"), ("lunch coming mon 1pm", "lunch")):
+            with self.subTest(words):
+                self.assertIn(f'Would add "{title}" ', self.chat("add " + words))
+
+    def test_pm_with_dots_does_not_hide_a_wrong_date(self):
+        for w in ("p.m.", "3p.m."):  # hermes-time may start to read these
+            self.assertTrue(self.m._cal_date_word(w))
+        self.assertNotIn("Would add", self.chat("add dentist 18/12 3 p.m."))
+
     def test_a_time_the_clocks_skip_is_refused(self):
         out = self.chat("add dentist 28 mar 2027 1:30am")
         self.assertIn("clocks skip", out)
