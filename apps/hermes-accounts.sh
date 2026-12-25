@@ -1218,7 +1218,7 @@ google_status_screen() {  # google_status_screen <name>...
 
 hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
     pct exec "$1" -- docker restart hermes >/dev/null && sleep 15 \
-        && pct exec "$1" -- docker ps --filter name=hermes --format '{{.Status}}' | grep -q '^Up'
+        && pct exec "$1" -- docker ps --filter name=hermes --format '{{.Status}}' | grep '^Up' >/dev/null
 }
 
 # The screen reads Hermes and Google once per visit; only an action that changes them reads again.
