@@ -1370,19 +1370,22 @@ action_update() {
     local id="$EXISTING_CTID" image="" name="" state="" keep="hermes-before-update" done=0
     read -r image name state <<<"$(pct exec "$id" -- docker inspect \
         -f '{{.Image}} {{.Config.Image}} {{.State.Running}}/{{.State.Restarting}}' hermes 2>/dev/null || true)"
-    if [[ "$state" != true/false ]] || ! pct exec "$id" -- docker tag "$image" "$keep" >/dev/null 2>&1; then image=""; fi
+    if [[ "$state" != true/false ]] || ! pct exec "$id" -- docker tag "$image" "$keep" >/dev/null 2>&1; then
+        # Not running now: an update stopped halfway may have left the last good version under that name.
+        image="$(pct exec "$id" -- docker image inspect -f '{{.Id}}' "$keep" 2>/dev/null || true)"
+    fi
     if pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose pull && docker compose up -d"; then
         info "Checking that Hermes stays up..."
         if hermes_steady "$id"; then done=1; fi
     fi
     if (( ! done )); then
-        if [[ -n "$image" ]]; then
+        if [[ -n "$image" && -n "$name" ]]; then
             warn "The update did not work; going back to the version before it."
             pct exec "$id" -- bash -c "docker tag $keep '$name'; cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || true
         fi
         hermes_steady "$id" || fail "Update failed and Hermes is not running. See Logs, or Reinstall."
         google_deps "$id" || true
-        fail "Update failed. Your data was not touched and Hermes is still running."
+        fail "Update failed. Hermes is still running and keeps its data."
     fi
     pct exec "$id" -- sh -c "docker rmi $keep; docker image prune -f" >/dev/null 2>&1 || true
     ok "Updated. Memory, skills and scheduled jobs were preserved."

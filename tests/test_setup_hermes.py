@@ -327,7 +327,8 @@ case "$1 ${2:-} ${3:-}" in
                   case "$3" in *Config*) read -r a b _ <<<"$st"; echo "$img img:latest $a/$b";; *) echo "$st";; esac ;;
   "compose pull "*) [[ -z "$NEW" ]] || echo "$NEW" > "$tag"; [[ -n "$NEW" ]] ;;
   "compose up "*)  [[ "$(cat "$tag")" != noup ]] || { echo "" > "$run"; exit 1; }; cat "$tag" > "$run" ;;
-  "tag old hermes-before-update") ;;
+  "tag old hermes-before-update") echo old > "$PVE/kept" ;;
+  "image inspect "*) cat "$PVE/kept" 2>/dev/null || exit 1 ;;
   "tag hermes-before-update "*) echo old > "$tag" ;;
   "image prune "*) exit "${PRUNE:-0}" ;;
 esac'''
@@ -357,6 +358,11 @@ esac'''
                 self.assertEqual((r.rc, run), (1, "old"), r)
                 self.assertIn("still running", r.text)
                 self.assertFalse(self.called(r, "prune"), r)
+
+    def test_an_update_after_an_interrupted_one_can_still_go_back(self):
+        (self.pve / "kept").write_text("old\n")
+        r, run = self.update("newer", "new\nnewer", running="new")
+        self.assertEqual((r.rc, run), (1, "old"), r)
 
     def test_never_says_running_when_nothing_runs(self):
         r, _ = self.update("new", "new\nold")
