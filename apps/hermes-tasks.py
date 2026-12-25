@@ -59,7 +59,7 @@ class Fail(Exception):
 
 
 # --- Google ------------------------------------------------------------------
-def _http(method, url, data=None, headers=None, form=False):
+def _http(method, url, data=None, headers=None, form=False, tries=TRIES):
     body, headers = None, dict(headers or {})
     if data is not None:
         if form:
@@ -69,8 +69,8 @@ def _http(method, url, data=None, headers=None, form=False):
             body = json.dumps(data).encode()
             headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    for attempt in range(TRIES):
-        last = attempt == TRIES - 1
+    for attempt in range(tries):
+        last = attempt == tries - 1
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 raw = r.read()
@@ -167,7 +167,14 @@ class Tasks:
         return out
 
     def insert(self, title):
-        _http("POST", API, {"title": title}, headers=self.auth)
+        try:
+            _http("POST", API, {"title": title}, headers=self.auth, tries=1)
+        except Fail as f:
+            if f.code != 5:
+                raise
+            time.sleep(1)  # Google may have saved it and only the answer got lost: look before sending it again
+            if not any(_key(t["title"]) == _key(title) for t in self.open_tasks()):
+                _http("POST", API, {"title": title}, headers=self.auth, tries=1)
 
     def complete(self, task_id):
         _http("PATCH", f"{API}/{urllib.parse.quote(task_id, safe='')}", {"status": "completed"}, headers=self.auth)
