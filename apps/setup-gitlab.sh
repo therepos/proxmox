@@ -643,7 +643,7 @@ precheck_install() {
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. More memory: on the host, setup-vm.sh > Change VM memory"
     fi
     for p in "$PORT_WEB" "$PORT_SSH" "$PORT_REGISTRY" "$PORT_PAGES"; do
-        ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${p}\$" && busy+="${busy:+, }${p}"
+        ss -ltn 2>/dev/null | awk '{print $4}' | grep ":${p}\$" >/dev/null && busy+="${busy:+, }${p}"
     done
     [[ -z "$busy" ]] || fail "Another app already uses port ${busy} on this VM. Stop it first."
     share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
@@ -849,7 +849,7 @@ action_status() {
         else bad "Web page does not answer at $(lan_url)" "Choose Install to repair it."; fi
     fi
     if [[ "$st" == "healthy" ]]; then
-        if docker exec gitlab gitlab-ctl status sidekiq 2>/dev/null | grep -q '^run:'; then good "Background jobs are running"
+        if docker exec gitlab gitlab-ctl status sidekiq 2>/dev/null | grep '^run:' >/dev/null; then good "Background jobs are running"
         else bad "Background jobs are not running: pipelines and emails will not start" "Choose Install to repair it."; fi
     fi
     if has_domain; then
