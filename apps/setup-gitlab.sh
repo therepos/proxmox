@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -463,6 +463,9 @@ pages_url()  { local u=""; installed && u=$(conf_val pages_external_url); printf
 has_domain() { [[ "$(web_url)" == https://* ]]; }
 image_tag()  { sed -n 's|^ *image: gitlab/gitlab-ce:||p' "$COMPOSE_FILE" 2>/dev/null | head -n 1 || true; }
 
+# 0 when GitLab's links to <host> can work: it is a name, or an address this VM has now.
+host_ok() { [[ ! "$1" =~ ^[0-9.]+$ || " $(hostname -I 2>/dev/null || true) " == *" $1 "* ]]; }
+
 ctr_running() { [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]; }
 health()      { docker inspect --format '{{.State.Health.Status}}' gitlab 2>/dev/null || echo "missing"; }
 version()     { docker exec gitlab cat /opt/gitlab/embedded/service/gitlab-rails/VERSION 2>/dev/null | tr -d '[:space:]' || true; }
@@ -806,7 +809,7 @@ action_status() {
     if registry_trusted; then good "Docker trusts GitLab's registry"
     else soso "Docker does not trust GitLab's registry: image pushes will fail" \
         "Add \"$(gitlab_host):${PORT_REGISTRY}\" to insecure-registries in /etc/docker/daemon.json, then: systemctl restart docker"; fi
-    if [[ "$(hostname -I 2>/dev/null || true)" == *"$(gitlab_host)"* || ! "$(gitlab_host)" =~ ^[0-9.]+$ ]]; then good "This VM still has the address GitLab was installed with"
+    if host_ok "$(gitlab_host)"; then good "This VM still has the address GitLab was installed with"
     else bad "This VM's address changed; GitLab's links point to $(gitlab_host)" \
         "Give this VM the address $(gitlab_host) again (reserve it in your router)."; fi
 
