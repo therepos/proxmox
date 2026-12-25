@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -537,13 +537,16 @@ dc() { docker compose -p firefly --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@";
 # Settings live in the compose .env (mode 600), one KEY='value' per line.
 env_get() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$ENV_FILE" 2>/dev/null | tail -n 1 || true; }
 env_set() {  # env_set KEY VALUE; an empty value removes the key
-    local tmp
+    local tmp="${ENV_FILE}.new"
     mkdir -p "$(dirname "$ENV_FILE")"
-    touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
-    tmp=$(mktemp)
-    grep -v "^$1=" "$ENV_FILE" >"$tmp" || true
-    [[ -n "$2" ]] && printf "%s='%s'\n" "$1" "$2" >>"$tmp"
-    cat "$tmp" >"$ENV_FILE"; rm -f "$tmp"
+    touch "$ENV_FILE" && chmod 600 "$ENV_FILE" || fail "Could not write ${ENV_FILE}."
+    # Written beside the old file and moved over it only when complete, so a full disk can't empty it.
+    if ( umask 077; rm -f "$tmp"; rc=0
+         grep -v "^$1=" "$ENV_FILE" >"$tmp" || rc=$?
+         (( rc < 2 )) || exit 1
+         [[ -z "$2" ]] || printf "%s='%s'\n" "$1" "$2" >>"$tmp" ) && mv -f "$tmp" "$ENV_FILE"; then return 0; fi
+    rm -f "$tmp"
+    fail "Could not save the settings. Is the disk full?"
 }
 
 lan_ip() { local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true); printf '%s' "${ip:-localhost}"; }
@@ -598,6 +601,8 @@ last_line() {
     ok "Last import: ${at}, ${name}, ${added} added"
 }
 
+# The statements folder of an earlier install or of the backup, when it is on this VM.
+old_statements() { local p; p=$(env_get STATEMENTS_DIR); [[ ! -d "$p" ]] || printf '%s' "$p"; }
 short_path() { local p="${1%/}"; printf '%s' "${p#/mnt/sec/media/shared/}"; }
 
 # --- Prechecks ---------------------------------------------------------------
@@ -636,19 +641,48 @@ precheck_install() {  # precheck_install <port>
     fi
 }
 
+# The first thing in a folder that is not Firefly's (empty when there is none).
+other_files() {  # other_files <folder>
+    find "$1/" -mindepth 1 -maxdepth 1 ! -name db ! -name secrets ! -name upload ! -name import-bankstatement \
+        ! -name compose ! \( -name lost+found -empty \) -print -quit 2>/dev/null || true
+}
+# A data folder is Firefly's own: new, empty, or from an earlier install.
+check_data() {  # check_data <path>
+    [[ "$1" == /?* && "$1" != *"'"* ]] || { warn "Use a full path, like ${DEF_DATA}."; return 1; }
+    [[ ! -s "$1/secrets/app_key" ]] || return 0
+    [[ -z "$(other_files "$1")" ]] || { warn "${1} holds other files. Choose a new or empty folder."; return 1; }
+}
+# A restore makes the folder equal to the backup: what the backup does not have is deleted.
+restore_ok() {
+    local c
+    if [[ -n "$(other_files "$DATA_DIR")" ]]; then
+        warn "${DATA_DIR} holds other files; a restore would delete them"
+        info "Move them away, or go Back and choose another data folder"
+        return 1
+    fi
+    [[ -n "$(find "$DATA_DIR"/{db,secrets,upload,import-bankstatement}/ -type f -print -quit 2>/dev/null || true)" ]] || return 0
+    warn "This deletes files in ${DATA_DIR} that the backup lacks"
+    read -rp "  Replace this folder with the backup? [y/N]: " c </dev/tty || c=n
+    [[ "$c" =~ ^[Yy] ]] || { cancelled "Not restored"; return 1; }
+}
+
 # A full path, made if missing. Prints nothing; returns 1 with a warning when unusable.
 check_folder() {  # check_folder <path>
     [[ "$1" == /* ]] || { warn "Use a full path, like ${DEF_STATEMENTS}."; return 1; }
     [[ "$1" != *"'"* ]] || { warn "The folder name can't contain a ' character."; return 1; }
+    # An older install may have it there already; that one keeps working.
+    [[ "${1%/}/" != "${DATA_DIR%/}/"* || "$1" == "$(env_get STATEMENTS_DIR)" ]] \
+        || { warn "Choose a folder outside Firefly's data folder."; return 1; }
     [[ -d "$1" ]] && return 0
     mkdir -p "$1" 2>/dev/null || { warn "Could not make ${1}."; return 1; }
     info "Made ${1}"
 }
 
 # --- Telegram ----------------------------------------------------------------
-tg_send() {  # tg_send <bot token> <chat id> <text>
-    curl -fsS --max-time 20 -o /dev/null "https://api.telegram.org/bot${1}/sendMessage" \
-        --data-urlencode "chat_id=${2}" --data-urlencode "text=${3}" 2>/dev/null
+tg_send() {  # tg_send <bot token> <chat id> <text>; the token never appears in a command line
+    [[ "$1" != *[\"\\]* ]] || return 1
+    curl -fsS --max-time 20 -o /dev/null -K - --data-urlencode "chat_id=${2}" --data-urlencode "text=${3}" \
+        <<<"url = \"https://api.telegram.org/bot${1}/sendMessage\"" 2>/dev/null
 }
 tg_state() { if [[ -n "$(env_get TELEGRAM_BOT_TOKEN)" ]]; then printf on; else printf off; fi; }
 
@@ -719,13 +753,15 @@ wait_account() {
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
-    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?
+    # Backups hold the default data folder; another one gets its copy through RESTORE_TO.
+    if [[ "$DATA_DIR" == "$DEF_DATA" ]]; then MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?
+    else RESTORE_TO="$DATA_DIR" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?; fi
     return "$rc"
 }
 
 # --- Actions -----------------------------------------------------------------
 action_install() {
-    local st port c rc
+    local st port c rc chosen=0
     ensure_docker
     locate
     if installed; then
@@ -738,7 +774,7 @@ action_install() {
     fi
 
     banner "Install Firefly"
-    st="$DEF_STATEMENTS"; port="$DEF_PORT"
+    st=$(old_statements); st="${st:-$DEF_STATEMENTS}"; port="$DEF_PORT"
     echo ""
     echo "  Statements folder  ${st}"
     echo "  Data folder        ${DATA_DIR}"
@@ -759,14 +795,13 @@ action_install() {
                         read -rp "  Statements folder [${st}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
-                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then st="$c"; menu_back
+                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then st="$c"; chosen=1; menu_back
                         else warn "Use a full path, like ${DEF_STATEMENTS}."; fi ;;
                     "Data folder")
                         read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
-                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then DATA_DIR="$c"; set_paths; menu_back
-                        else warn "Use a full path, like /mnt/sec/apps/firefly."; fi ;;
+                        elif check_data "$c"; then DATA_DIR="$c"; set_paths; menu_back; fi ;;
                     Port)
                         read -rp "  Port [${port}]: " c </dev/tty || c=""
                         if [[ -z "$c" ]]; then menu_back
@@ -780,7 +815,7 @@ action_install() {
     precheck_install "$port"
 
     TG_TOKEN=""; TG_CHAT=""
-    if have_tty; then
+    if have_tty && [[ "$(tg_state)" == "off" ]]; then
         read -rp "  Telegram messages after each import? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] && { tg_ask || true; }
     fi
@@ -795,6 +830,7 @@ action_install() {
                 Back)          return 0 ;;
                 "Start fresh") break ;;
                 "Restore from backup")
+                    restore_ok || continue
                     rc=0; backup_restore || rc=$?
                     case "$rc" in
                         0) ok "Firefly's data restored to ${DATA_DIR}"; break ;;
@@ -805,17 +841,17 @@ action_install() {
         done
     fi
 
-    mkdir -p "${DATA_DIR}/compose"
-    : >"$ENV_FILE"; chmod 600 "$ENV_FILE"
+    # The .env of an earlier install or of the backup is kept, with its Telegram and other settings.
+    c=$(old_statements)
+    if (( ! chosen )) && [[ -n "$c" ]]; then st="$c"; fi
     env_set FIREFLY_DATA "$DATA_DIR"
     env_set STATEMENTS_DIR "$st"
     env_set FIREFLY_PORT "$port"
     env_set TZ "$(host_tz)"
-    env_set TELEGRAM_BOT_TOKEN "$TG_TOKEN"
-    env_set TELEGRAM_CHAT_ID "$TG_CHAT"
+    if [[ -n "$TG_TOKEN" ]]; then env_set TELEGRAM_BOT_TOKEN "$TG_TOKEN"; env_set TELEGRAM_CHAT_ID "$TG_CHAT"; fi
 
     steps 3 "$LOG"
-    step "Download Firefly stack" fetch_compose || { rm -f "$ENV_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    step "Download Firefly stack" fetch_compose || fail "Download failed. Check this VM's internet, then Install again."
     step "Download Firefly" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     step "Start Firefly" dc up -d || fail "Could not start Firefly. Check: ${LOG}"
     wait_web || return 1
@@ -912,21 +948,28 @@ action_guide() {
 }
 
 action_uninstall() {
-    local c
+    local c d st
     installed || { info "Firefly is not installed. Nothing to do."; return 0; }
     banner "Uninstall Firefly"
     warn "This stops Firefly and removes its containers."
     read -rp "  Uninstall Firefly? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
     dc down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
-    rm -f "$COMPOSE_FILE" "$ENV_FILE"
+    rm -f "$COMPOSE_FILE"
     ok "Firefly removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every account, transaction and setting."
     read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
-        rm -rf "${DATA_DIR:?}"
+        # Only what Firefly made: the folder may hold other files too, such as the statements.
+        st=$(env_get STATEMENTS_DIR)
+        for d in db secrets upload import-bankstatement; do
+            [[ -n "$st" && "${st%/}/" == "${DATA_DIR}/${d}/"* ]] || rm -rf "${DATA_DIR:?}/${d}"
+        done
+        rm -f "$ENV_FILE"
+        rmdir "${DATA_DIR}/compose" "$DATA_DIR" 2>/dev/null || true
         ok "Data deleted."
+        [[ ! -d "$DATA_DIR" ]] || info "Other files in ${DATA_DIR} were kept"
     else
         info "Data kept. Install with the same data folder brings Firefly back."
     fi
