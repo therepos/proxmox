@@ -116,6 +116,22 @@ class KernelFlags(HostCase):
         self.assertEqual(r.rc, 1, r)
         self.assertNotIn("BIOS", r.text)
 
+    def test_enable_again_finishes_an_interrupted_one(self):
+        for name, f, text, call in (("grub", self.grub, GRUB.replace("quiet", f"quiet {FLAGS}"), "update-grub"),
+                                    ("systemd-boot", self.cmdline, f"{CMDLINE.strip()} {FLAGS}\n",
+                                     "proxmox-boot-tool refresh")):
+            with self.subTest(name):
+                f.write_text(text)  # the flags are in the file, but the boot entries were never rebuilt
+                r = self.go("enable", "-y")
+                self.assertIn(call, r.calls)
+                self.assertEqual((r.rc, f.read_text()), (1, text), r)
+
+    def test_boot_entries_are_never_rebuilt_from_a_line_without_root(self):
+        self.cmdline.write_text(FLAGS + "\n")
+        r = self.go("enable", "-y")
+        self.assertEqual(r.rc, 1, r)
+        self.assertFalse([c for c in r.calls if c.startswith(("proxmox-boot-tool", "update-initramfs"))], r)
+
     def test_flags_in_use_and_no_iommu_is_the_bios(self):
         self.grub.write_text(GRUB.replace("quiet", f"quiet {FLAGS}"))
         self.proc.write_text(f"quiet {FLAGS}\n")

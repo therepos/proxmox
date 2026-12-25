@@ -852,9 +852,16 @@ write_grub_line() {
 
 refresh_boot_entries() {
   local cmd=(update-grub)
-  [[ "$1" == "systemd-boot" ]] && cmd=(proxmox-boot-tool refresh)
+  if [[ "$1" == "systemd-boot" ]]; then
+    cmd=(proxmox-boot-tool refresh)
+    if ! grep -qE '(^|[[:space:]])root=' /etc/kernel/cmdline; then
+      err "/etc/kernel/cmdline has no root=. Repair it before any reboot."
+      return 1
+    fi
+  fi
   "${cmd[@]}" >/dev/null && return 0
   err "Boot entries not updated: '${cmd[*]}' failed."
+  err "Do not reboot before that command runs without an error."
   return 1
 }
 
@@ -1380,6 +1387,8 @@ mode_enable() {
     local t
     for t in $(iommu_flag_tokens_for_cpu); do
       cmdline_has_token "$(cat /proc/cmdline)" "$t" && continue
+      # An earlier run may have ended before the boot entries got the flags
+      refresh_boot_entries "$BOOT_METHOD" || die "IOMMU is not active."
       err "The kernel flags are set, but this start did not use them ($t)."
       info "Reboot and choose Enable again. If this stays, the host starts"
       info "from another boot loader than the one that got the flags."
