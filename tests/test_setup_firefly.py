@@ -103,7 +103,7 @@ class DataFolder(Case):
     def test_restore_goes_to_the_chosen_folder(self):
         tool = {"wget": """echo 'echo "to=${RESTORE_TO-none} $*"; exit 20'"""}
         r = self.go("backup_restore || echo rc=$?", stubs=tool)
-        self.assertEqual(r.out, "to=none restore firefly\nrc=20\n")
+        self.assertEqual(r.out, f"to={self.data} restore firefly\nrc=20\n")
         r = self.go("DATA_DIR=/other; backup_restore || echo rc=$?", stubs=tool)
         self.assertEqual(r.out, "to=/other restore firefly\nrc=20\n")
 

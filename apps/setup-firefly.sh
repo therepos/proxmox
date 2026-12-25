@@ -522,7 +522,7 @@ locate() {
     if [[ "$f" == */compose/docker-compose.yml && -f "$f" ]]; then
         DATA_DIR="${f%/compose/docker-compose.yml}"
     else
-        DATA_DIR="$DEF_DATA"
+        DATA_DIR="${DEF_DATA%/}"
     fi
     set_paths
 }
@@ -753,9 +753,8 @@ wait_account() {
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
-    # Backups hold the default data folder; another one gets its copy through RESTORE_TO.
-    if [[ "$DATA_DIR" == "$DEF_DATA" ]]; then MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?
-    else RESTORE_TO="$DATA_DIR" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?; fi
+    # Without RESTORE_TO the copy would go to the folder it was backed up from.
+    RESTORE_TO="$DATA_DIR" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?
     return "$rc"
 }
 

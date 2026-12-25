@@ -525,7 +525,7 @@ locate() {
     if [[ "$f" == */compose/docker-compose.yml && -f "$f" ]]; then
         DATA_DIR="${f%/compose/docker-compose.yml}"
     else
-        DATA_DIR="$DEF_DATA"
+        DATA_DIR="${DEF_DATA%/}"
     fi
     set_paths
 }
@@ -734,9 +734,8 @@ wait_web() {
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
-    # Backups hold the default data folder; another one gets its copy through RESTORE_TO.
-    if [[ "$DATA_DIR" == "$DEF_DATA" ]]; then MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore immich || rc=$?
-    else RESTORE_TO="$DATA_DIR" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore immich || rc=$?; fi
+    # Without RESTORE_TO the copy would go to the folder it was backed up from.
+    RESTORE_TO="$DATA_DIR" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore immich || rc=$?
     return "$rc"
 }
 
@@ -798,7 +797,7 @@ db_aside() {
 # Folders restic must skip (re-downloadable), and the empty stand-in for "no photo folder".
 # The database image refuses shared and Windows drives (they corrupt a database).
 db_dir() { local d; d=$(env_get DB_DATA); printf '%s' "${d:-${DATA_DIR}/postgres}"; }
-moved_copy() { local d; d=$(env_get IMMICH_DATA); [[ -n "$d" && "$d" != "$DATA_DIR" ]]; }
+moved_copy() { local d; d=$(env_get IMMICH_DATA); [[ -n "$d" && "${d%/}" != "$DATA_DIR" ]]; }
 has_db() { local d; d=$(db_dir); [[ ! -e "${d}.loading" && -d "$d" && -n "$(ls -A "$d" 2>/dev/null)" ]]; }
 db_place() {
     local fs
