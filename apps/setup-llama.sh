@@ -716,10 +716,11 @@ all_models() {
     { known_models; folder_models; } | awk -F'|' -v OFS='|' '$1 != "" { d = $2; sub(/.*\//, "", d)
         if (n[tolower($1)]++) { $1 = $1 "-" d; $4 = $4 " (" d ")" } print }'
 }
-# The model of that name (as all_models prints it). With its folder added it is found too, once the other one is gone.
+# The model of that name (as all_models prints it). With its folder added it is found too, once the other one is gone;
+# a model with exactly that name goes first.
 find_model() {
     all_models | awk -F'|' -v s="${1,,}" '{ d = $2; sub(/.*\//, "", d) }
-        (tolower($1) == s || tolower($1 "-" d) == s) && !n++'
+        tolower($1) == s && !n++; tolower($1 "-" d) == s && !m { m = $0 } END { if (!n && m) print m }'
 }
 # The model a unit file loads, as "folder/file".
 unit_model() { sed -n 's|^ExecStart=[^ ]* -m [^ ]*/\([^/ ]*/[^/ ]*\) .*|\1|p' "$1" 2>/dev/null || true; }

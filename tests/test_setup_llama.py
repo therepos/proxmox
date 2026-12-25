@@ -333,6 +333,11 @@ class Removing(Llama):
         self.assertEqual(self.go("action_remove foo").rc, 0)
         self.assertFalse((self.tmp / "sec/models/foo").exists())
 
+    def test_an_exact_name_goes_before_one_with_its_folder(self):
+        self.write("etc/models", "foo|a/bar|Foo-Q4.gguf|One\nfoo-bar|c/Zed|foo-bar.gguf|Two\n")
+        self.assertEqual(self.go("find_model foo-bar; find_model foo-zed; find_model foo-bar-zed").out,
+                         "foo-bar|c/Zed|foo-bar.gguf|Two\n" * 2)
+
     def test_same_name_in_two_folders_removes_the_one_picked(self):
         self.installed()
         a = self.model("gemma-a", "gemma-9b-Q4_K_M.gguf")
