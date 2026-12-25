@@ -12,7 +12,7 @@
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -409,7 +409,7 @@ asknum() { # asknum "prompt" min max default
             read -rp "$p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number."; continue; }
+        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number." >&2; continue; }
         (( in>=min && in<=max )) && { echo "$in"; return; }
     done
 }
@@ -430,10 +430,11 @@ VMID="${VMID:-200}"            # VM to operate on (host side)
 # The exact in-guest growth recipe. Detects root LV -> VG -> PV -> disk/part on
 # its own, so it works on any standard Ubuntu LVM layout (not just sda3). It is
 # safe to re-run: growpart NOCHANGE and an already-full LV are tolerated.
-# Prints the resulting 'df -h /' line as its last output.
+# Prints the resulting 'df -h /' line as its last output, after NOT_GROWN when root kept its size.
 read -r -d '' GUEST_GROW <<'GROWEOF' || true
 set -e
 root=$(findmnt -no SOURCE /)
+before=$(df -B1 --output=size / | tail -1)
 case "$root" in
   /dev/mapper/*|/dev/*vg*/*) : ;;   # looks like an LVM LV
   *) echo "NOT_LVM $root"; df -h / | tail -1; exit 0 ;;
@@ -441,12 +442,13 @@ esac
 vg=$(lvs --noheadings -o vg_name "$root" 2>/dev/null | tr -d ' ')
 pv=$(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v v="$vg" '$2==v{print $1; exit}')
 disk=$(lsblk -no PKNAME "$pv" 2>/dev/null | head -1)
-pnum=$(echo "$pv" | grep -oE '[0-9]+$')
+pnum=$(echo "$pv" | grep -oE '[0-9]+$' || true)   # none when LVM uses the whole disk
 command -v growpart >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1 || true; apt-get install -y cloud-guest-utils >/dev/null 2>&1 || true; }
 for r in /sys/class/scsi_disk/*/device/rescan; do echo 1 > "$r" 2>/dev/null || true; done
 [ -n "$disk" ] && [ -n "$pnum" ] && growpart "/dev/$disk" "$pnum" 2>/dev/null || true
 pvresize "$pv" >/dev/null 2>&1 || true
 lvextend -r -l +100%FREE "$root" >/dev/null 2>&1 || true
+[ "$(df -B1 --output=size / | tail -1)" -gt "$before" ] || echo NOT_GROWN
 df -h / | tail -1
 GROWEOF
 
@@ -483,16 +485,28 @@ host_detect_disk() {
     order="$(grep -oE '^boot:.*order=[^,[:space:]]*' <<<"$cfg" | sed 's/.*order=//')"
     IFS=';' read -ra _bo <<<"$order"
     for d in "${_bo[@]}"; do
-        grep -qE "^${d}:.*size=" <<<"$cfg" && { echo "$d"; return; }
+        grep -E "^${d}:.*size=" <<<"$cfg" | grep -qv 'media=cdrom' && { echo "$d"; return; }
     done
     # Fallback: first disk-like entry that carries a size=.
     for d in $(grep -oE '^(scsi|virtio|sata|ide)[0-9]+:' <<<"$cfg" | tr -d ':'); do
-        grep -qE "^${d}:.*size=" <<<"$cfg" && { echo "$d"; return; }
+        grep -E "^${d}:.*size=" <<<"$cfg" | grep -qv 'media=cdrom' && { echo "$d"; return; }
     done
+    return 0
 }
 
+# Whole GB, rounded down; empty when unknown. Proxmox writes the largest unit that divides the size (1T, 2252M).
 host_disk_size_gb() { # host_disk_size_gb <disk>
-    qm config "$VMID" 2>/dev/null | grep "^${1}:" | grep -oE 'size=[0-9]+G' | grep -oE '[0-9]+'
+    local s
+    s="$(qm config "$VMID" 2>/dev/null | grep "^${1}:" | grep -oE 'size=[0-9]+[KMGT]?' || true)"
+    s="${s#size=}"
+    case "$s" in
+        "") ;;
+        *T) echo $(( ${s%T} * 1024 )) ;;
+        *G) echo "${s%G}" ;;
+        *M) echo $(( ${s%M} / 1024 )) ;;
+        *K) echo $(( ${s%K} / 1048576 )) ;;
+        *)  echo $(( s / 1073741824 )) ;;
+    esac
 }
 
 host_status() {
@@ -527,6 +541,16 @@ host_expand() {
     echo "  Current disk: ${disk}, ${cur}G"
     echo ""
 
+    # A disk cannot shrink again, so check first that the guest can use the space
+    local layout
+    # shellcheck disable=SC2016  # expanded in the guest
+    layout="$(guest_run 30 'r=$(findmnt -no SOURCE /); if lvs "$r" >/dev/null 2>&1; then echo LVM; else echo "NOT_LVM $r"; fi')" || true
+    case "$layout" in
+        LVM)      ;;
+        NOT_LVM*) fail "The VM's root is not on LVM; Expand cannot grow it. Nothing changed." ;;
+        *)        fail "Could not read the disk layout in the VM. Nothing changed." ;;
+    esac
+
     if [[ -n "${ADD_GB:-}" ]]; then
         [[ "$ADD_GB" =~ ^[0-9]+$ ]] && (( ADD_GB >= 1 )) || fail "ADD_GB='${ADD_GB}' is not a valid number of GB."
         add="$ADD_GB"
@@ -545,7 +569,11 @@ host_expand() {
     local result rc=0
     result="$(guest_run 240 "$GUEST_GROW")" || rc=$?
     if (( rc != 0 )); then
-        fail "In-guest growth failed (exit ${rc}); disk resized. Retry: Expand"
+        # Not Expand here again: that would enlarge the disk once more
+        fail "Growth in the VM failed (exit ${rc}). In the VM: Disk space > Expand"
+    fi
+    if grep -qx NOT_GROWN <<<"$result"; then
+        fail "Root in the VM did not grow. In the VM: Disk space > Expand"
     fi
     ok "[3/4] Guest storage extended."
 
@@ -576,7 +604,8 @@ vm_status() {
     df -h /
 
     section "2. TOP-LEVEL SPACE HOGS"
-    du -h / --max-depth=1 2>/dev/null | sort -rh | head -10
+    # du always misses some of its own /proc entries; other file systems (shared folders) are not this disk
+    { du -xh / --max-depth=1 2>/dev/null || true; } | sort -rh | head -10
 
     if command -v docker >/dev/null 2>&1; then
         section "3. DOCKER STORAGE SPLIT"
@@ -586,12 +615,12 @@ vm_status() {
         du -sh /var/lib/docker /var/lib/containerd 2>/dev/null || true
 
         section "5. CONTAINER WRITABLE LAYERS (data NOT on a mount)"
-        docker ps -s --format '{{.Names}}\t{{.Size}}' 2>/dev/null | sort -t$'\t' -k2 -rh | head -10
+        docker ps -s --format '{{.Names}}\t{{.Size}}' 2>/dev/null | sort -t$'\t' -k2 -rh | head -10 || true
 
         section "6. ORPHANED IMAGES CHECK"
         local imgs active
-        imgs=$(( $(ctr -n moby images ls 2>/dev/null | wc -l) - 1 ))
-        active=$(docker ps -q 2>/dev/null | wc -l)
+        imgs=$(( $(ctr -n moby images ls 2>/dev/null | wc -l || true) - 1 ))
+        active=$(docker ps -q 2>/dev/null | wc -l || true)
         (( imgs < 0 )) && imgs=0
         echo "Stored images: $imgs  |  Active containers: $active"
         if (( imgs <= active )); then
@@ -607,7 +636,7 @@ vm_status() {
     section "7. VG FREE SPACE (room to grow inside the VM)"
     local vfree
     vgs 2>/dev/null || info "No LVM volume group found."
-    vfree=$(vgs --noheadings -o vg_free --units g 2>/dev/null | tr -d ' g<' | cut -d. -f1)
+    vfree=$(vgs --noheadings -o vg_free --units g 2>/dev/null | tr -d ' g<' | cut -d. -f1 || true)
     vfree=${vfree:-0}
 
     section "CONCLUSION"
@@ -640,7 +669,7 @@ vm_expand() {
     vg="$(lvs --noheadings -o vg_name "$root" 2>/dev/null | tr -d ' ')"
     pv="$(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v v="$vg" '$2==v{print $1; exit}')"
     disk="$(lsblk -no PKNAME "$pv" 2>/dev/null | head -1)"
-    pnum="$(echo "$pv" | grep -oE '[0-9]+$')"
+    pnum="$(echo "$pv" | grep -oE '[0-9]+$' || true)"   # none when LVM uses the whole disk
 
     # If the host enlarged the disk, the partition/PV may need to catch up first.
     for r in /sys/class/scsi_disk/*/device/rescan; do echo 1 > "$r" 2>/dev/null || true; done
