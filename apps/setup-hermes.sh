@@ -644,7 +644,22 @@ tg_steps() {
     echo ""
 }
 
+# True when the installed Hermes uses the bot of TG_TOKEN (the ID before the colon stays when BotFather renews a token).
+tg_same_bot() {
+    [[ -n "$EXISTING_CTID" ]] && pct exec "$EXISTING_CTID" -- \
+        grep -q "^TELEGRAM_BOT_TOKEN=[\"']\{0,1\}${TG_TOKEN%%:*}:" "${DATA_DIR}/data/.env" 2>/dev/null
+}
+
+# Telegram gives each message to one reader: Hermes stops while this script waits for one, and starts again on any exit.
+TG_PAUSED=""
+tg_resume() {
+    [[ -n "$TG_PAUSED" ]] || return 0
+    pct exec "$TG_PAUSED" -- docker start hermes >/dev/null 2>&1 || warn "Hermes did not start again. Choose Update."
+    TG_PAUSED=""
+}
+
 # Asks for the bot token, checks it, then pairs the owner's Telegram account (sets TG_TOKEN, TG_BOTNAME, TG_USERID).
+# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env).
 tg_connect() {
     local c
     while :; do
@@ -666,8 +681,13 @@ tg_connect() {
         break
     done
 
-    # Capture the owner's numeric ID automatically. Done before the gateway
-    # starts so nothing else is competing for getUpdates.
+    # Capture the owner's numeric ID automatically, with nothing else reading this bot's messages.
+    local paired=0
+    if tg_same_bot; then
+        pct exec "$EXISTING_CTID" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null && paired=1
+        TG_PAUSED="$EXISTING_CTID"
+        pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
+    fi
     echo ""
     echo -e "${CYAN}  Now open this link on your phone and press START:"
     echo "      https://t.me/${TG_BOTNAME}"
@@ -675,23 +695,34 @@ tg_connect() {
     echo ""
     info "Waiting for your message (up to 3 minutes)..."
 
-    local waited=0 updates who
+    local waited=0 updates who others="[]"
+    TG_USERID=""
     while (( waited < 180 )); do
-        updates=$(curl -fsS --max-time 15 "https://api.telegram.org/bot${TG_TOKEN}/getUpdates" 2>/dev/null || echo '')
-        TG_USERID=$(echo "$updates" | jq -r '[.result[]?.message.from.id] | last // empty' 2>/dev/null || echo '')
-        if [[ -n "$TG_USERID" && "$TG_USERID" != "null" ]]; then
-            who=$(echo "$updates" | jq -r '[.result[]?.message.from.first_name] | last // "you"' 2>/dev/null)
-            ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
-            break
+        updates=$(tg_api "$TG_TOKEN" getUpdates 15 || echo '')
+        IFS=$'\t' read -r TG_USERID who <<<"$(jq -r --argjson no "$others" '
+            [.result[]?.message.from | select(.id != null) | select(.id as $i | $no | index($i) | not)] | last // empty
+            | [(.id | tostring), ((.first_name // "you") | gsub("[[:cntrl:]]"; "") | .[:20])] | @tsv' <<<"$updates" 2>/dev/null || true)"
+        if [[ -n "$TG_USERID" ]]; then
+            # Anyone can write to a bot, and whoever is paired controls Hermes.
+            read -rp "  Pair with ${who} (ID ${TG_USERID})? [Y/n]: " c </dev/tty || c="n"
+            if [[ ! "$c" =~ ^[Nn] ]]; then
+                ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
+                break
+            fi
+            others="$(jq -c --argjson i "$TG_USERID" '. + [$i]' <<<"$others")"; TG_USERID=""
         fi
         sleep 5; waited=$((waited + 5))
         if (( waited % 30 == 0 )); then info "  still waiting... (${waited}s)"; fi
     done
+    if [[ -n "$TG_PAUSED" ]]; then tg_resume; sleep 5; fi
 
-    if [[ -z "$TG_USERID" || "$TG_USERID" == "null" ]]; then
+    if [[ -z "$TG_USERID" ]]; then
+        if [[ "${1:-}" == keep ]] && (( paired )); then
+            warn "No message arrived. The account paired before keeps its access."
+            return 0
+        fi
         warn "No message arrived. Install continues, but the bot is locked to nobody."
         warn "Run this again and choose Telegram to finish pairing."
-        TG_USERID=""
     fi
 }
 
@@ -894,7 +925,13 @@ touch ${DATA_DIR}/data/.env
 sed -i '/^${PROVIDER_ENVVAR}=/d' ${DATA_DIR}/data/.env 2>/dev/null || true
 [ -n '${PROVIDER_KEY}' ] && echo '${PROVIDER_ENVVAR}=${PROVIDER_KEY}' >> ${DATA_DIR}/data/.env
 if [ -n '${TG_TOKEN}' ]; then
-  sed -i '/^TELEGRAM_/d' ${DATA_DIR}/data/.env 2>/dev/null || true
+  # The same bot keeps its other settings, and its pairing when no new one was made; another bot starts clean.
+  if grep -q "^TELEGRAM_BOT_TOKEN=[\"']\{0,1\}${TG_TOKEN%%:*}:" ${DATA_DIR}/data/.env; then
+    sed -i '/^TELEGRAM_BOT_TOKEN=/d' ${DATA_DIR}/data/.env
+    [ -z '${TG_USERID}' ] || sed -i -e '/^TELEGRAM_ALLOWED_USERS=/d' -e '/^TELEGRAM_HOME_CHANNEL=/d' ${DATA_DIR}/data/.env
+  else
+    sed -i '/^TELEGRAM_/d' ${DATA_DIR}/data/.env 2>/dev/null || true
+  fi
   echo 'TELEGRAM_BOT_TOKEN=${TG_TOKEN}' >> ${DATA_DIR}/data/.env
   if [ -n '${TG_USERID}' ]; then
     echo 'TELEGRAM_ALLOWED_USERS=${TG_USERID}' >> ${DATA_DIR}/data/.env
@@ -1243,7 +1280,7 @@ action_add_telegram() {  # action_add_telegram [current bot name]
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
     tg_steps
-    tg_connect
+    tg_connect keep
     [[ -z "$TG_TOKEN" ]] && { cancelled; return; }
     PROVIDER_ENVVAR="_UNUSED_"; PROVIDER_KEY=""
     write_env "$EXISTING_CTID"
@@ -2114,7 +2151,7 @@ main_menu() {
 
 # The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
 HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
-trap 'busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
+trap 'tg_resume; busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
 if [[ "${1:-}" == update ]]; then
     [[ -n "$EXISTING_CTID" ]] || fail "Hermes is not installed yet."
     action_update
