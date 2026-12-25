@@ -390,6 +390,13 @@ class Sections(TempCase):
         self.assertLess(took, 10)      # the output closes at once, not when the sleep ends
         self.assertEqual(subprocess.run(["pgrep", "-f", f"^sleep {mark}"], capture_output=True, text=True).stdout, "")
 
+    def test_what_ignores_a_polite_stop_is_killed(self):
+        mark = f"31.{os.getpid()}"
+        r, out, took = self.collect(f"a() {{ trap '' TERM; echo start; sleep {mark}; sleep {mark}; }}; collect A a; echo end")
+        self.assertIn("start\n(timed out", out)
+        self.assertLess(took, 10)
+        self.assertEqual(subprocess.run(["pgrep", "-f", f"^sleep {mark}"], capture_output=True, text=True).stdout, "")
+
     def test_memo(self):
         r = R.run(f"_WORKDIR='{self.tmp}'; SECTION_TIMEOUT=5; for i in 1 2; do _memo foo a && rc=0 || rc=$?; echo $rc; done",
                   stubs={"foo": "echo out; echo err >&2; exit 4"})
@@ -401,6 +408,9 @@ class Sections(TempCase):
                   stubs={"foo": "exec sleep 30"})
         self.assertEqual(r.out, "rc=124\nfn\n", r)
         self.assertLess(time.monotonic() - t, 10)
+        r = R.run(f"_WORKDIR='{self.tmp}'; SECTION_TIMEOUT=1; _memo bar || echo stopped",
+                  stubs={"bar": "trap '' TERM; for i in {1..40}; do sleep 0.5; done"}, timeout=15)
+        self.assertEqual(r.out, "stopped\n", r)
 
 
 class WholeRun(TempCase):

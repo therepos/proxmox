@@ -197,6 +197,8 @@ _await() {
     while kill -0 "$pid" 2>/dev/null; do
         if (( ticks >= limit * 5 )); then
             kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+            sleep 1
+            kill -KILL -- "-$pid" 2>/dev/null || true   # what ignores TERM, or waits on /etc/pve
             return 124
         fi
         sleep 0.2
@@ -213,7 +215,7 @@ _memo() {
     local f rc=0 limit=()
     f="$_WORKDIR/memo.$(printf '%s\0' "$@" | md5sum | cut -c1-32)"
     if [[ ! -f "$f.rc" ]]; then
-        [[ "$(type -t "$1")" != file ]] || limit=(timeout "$SECTION_TIMEOUT")
+        [[ "$(type -t "$1")" != file ]] || limit=(timeout -k 5 "$SECTION_TIMEOUT")
         ${limit[@]+"${limit[@]}"} "$@" >"$f" 2>"$f.err" || rc=$?
         echo "$rc" >"$f.rc"
     fi
@@ -437,7 +439,7 @@ _guest_line() { # type id
     if [[ "$t" == CT ]]; then
         cfg=$(_memo pct config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^hostname: //p' <<<"$cfg")
-        state=$(timeout 15 pct status "$id" 2>/dev/null | awk '{print $2}')
+        state=$(timeout -k 5 15 pct status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(_kv "$(sed -n 's/^rootfs: //p' <<<"$cfg")" size)
         net0=$(sed -n 's/^net0: //p' <<<"$cfg")
         mode=$(_kv "$net0" ip); [[ "$mode" == dhcp ]] || mode=fixed
@@ -451,7 +453,7 @@ _guest_line() { # type id
     else
         cfg=$(_memo qm config "$id" 2>/dev/null) || return 0
         name=$(sed -n 's/^name: //p' <<<"$cfg")
-        state=$(timeout 15 qm status "$id" 2>/dev/null | awk '{print $2}')
+        state=$(timeout -k 5 15 qm status "$id" 2>/dev/null | awk '{print $2}')
         disk=$(awk -F': ' '/^(scsi|virtio|sata|ide)[0-9]+: / && $2 !~ /media=cdrom|cloudinit/ { print $2; exit }' <<<"$cfg")
         disk=$(_kv "$disk" size)
         net0=$(sed -n 's/^net0: //p' <<<"$cfg")
@@ -1682,9 +1684,9 @@ _self_src() { # this script's text: the -c string, else the file, else the lates
 _guest_report() { # type id file
     local t="$1" id="$2" file="$3" j
     if [[ "$t" == CT ]]; then
-        printf '%s' "$SELF_SRC" | timeout 620 pct exec "$id" -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" >"$file" 2>/dev/null || true
+        printf '%s' "$SELF_SRC" | timeout -k 10 620 pct exec "$id" -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" >"$file" 2>/dev/null || true
     else
-        j=$(printf '%s' "$SELF_SRC" | timeout 620 qm guest exec "$id" --pass-stdin 1 --timeout 600 -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" 2>/dev/null) || true
+        j=$(printf '%s' "$SELF_SRC" | timeout -k 10 620 qm guest exec "$id" --pass-stdin 1 --timeout 600 -- bash -c "$_guest_cmd" _ "$SECTION_TIMEOUT" 2>/dev/null) || true
         printf '%s' "$j" | python3 -c '
 import json, sys
 try: j = json.load(sys.stdin)
@@ -1728,11 +1730,11 @@ run_guest_reports() {
         if [[ "$t" == CT ]]; then
             cfg=$(_memo pct config "$id" 2>/dev/null || true)
             label="LXC $id $(sed -n 's/^hostname: //p' <<<"$cfg")"
-            state=$(timeout 15 pct status "$id" 2>/dev/null) || state="${state:-no answer from pct status}"
+            state=$(timeout -k 5 15 pct status "$id" 2>/dev/null) || state="${state:-no answer from pct status}"
         else
             cfg=$(_memo qm config "$id" 2>/dev/null || true)
             label="VM $id $(sed -n 's/^name: //p' <<<"$cfg")"
-            state=$(timeout 15 qm status "$id" 2>/dev/null) || state="${state:-no answer from qm status}"
+            state=$(timeout -k 5 15 qm status "$id" 2>/dev/null) || state="${state:-no answer from qm status}"
         fi
         if [[ "$state" != *running* ]]; then
             [[ "$state" == "no answer"* ]] || state="not running"
