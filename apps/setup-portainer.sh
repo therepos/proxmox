@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 set -euo pipefail
 
@@ -468,10 +468,11 @@ ask_secret(){ # ask_secret "prompt" -> answer on stdout (hidden)
   read -rsp "$1: " in </dev/tty; echo >/dev/tty
   printf '%s' "$in"
 }
-ask_new_secret(){ # ask_new_secret "prompt" [minlen] -> asks twice
+ask_new_secret(){ # ask_new_secret "prompt" [minlen] -> asks twice; returns 1 for an empty answer
   local a b min="${2:-1}"
   while true; do
-    a="$(ask_secret "$1")"; b="$(ask_secret "Confirm password")"
+    a="$(ask_secret "$1")"; [[ -n "$a" ]] || return 1
+    b="$(ask_secret "Confirm password")"
     [[ "$a" == "$b" ]] || { echo "Passwords do not match." >/dev/tty; continue; }
     (( ${#a} >= min )) || { echo "Must be at least $min characters." >/dev/tty; continue; }
     printf '%s' "$a"; return
@@ -590,6 +591,7 @@ def gh_tree(repo=None):
     repo = repo or REPO
     try: t = http("GET", f"{GHAPI}/repos/{repo}/git/trees/{BRANCH}?recursive=1", headers=ghdr(), timeout=30, ctx=None)
     except urllib.error.HTTPError as e:
+        if e.code == 429 or e.code >= 500: raise          # GitHub's trouble, not the PAT's
         fail(f"GitHub PAT cannot read {repo} ({e.code}). Needs Repository access: {repo}, Contents: Read")
     return {x["path"] for x in t.get("tree", []) if x.get("type") == "blob"}
 def gh_get(path, raw=True, repo=None):
@@ -644,16 +646,25 @@ def a_init_admin():
 def a_make_token():
     try:
         jwt = http("POST", P + "/api/auth", {"username": E["P_USER"], "password": E["P_PASS"]}, timeout=30)["jwt"]
-    except urllib.error.HTTPError as e: fail(f"Portainer login failed ({e.code})")
+    except urllib.error.HTTPError as e:
+        if e.code >= 500: raise
+        fail(f"Portainer login failed ({e.code})")
     h = {"Authorization": "Bearer " + jwt}
     me = http("GET", P + "/api/users/me", headers=h, timeout=30)
     desc = f"portainer-setup {datetime.date.today()}"
     r = http("POST", P + f"/api/users/{me['Id']}/tokens", {"password": E["P_PASS"], "description": desc}, h, timeout=30)
     print(r["rawAPIKey"])
 
-def a_check_token():
-    try: api("GET", "/users/me"); return
-    except Exception: sys.exit(3)
+def a_check_token():   # exit 3: token missing or refused, 4: no answer
+    try: api("GET", "/users/me", timeout=30)
+    except Fail: sys.exit(3)
+    except urllib.error.HTTPError as e: sys.exit(3 if e.code < 500 else 4)
+    except Exception: sys.exit(4)
+
+def a_has_admin():     # exit 3: no admin account yet (303: and Portainer closed itself after 5 minutes without one), 4: no answer
+    try: http("GET", P + "/api/users/admin/check", timeout=30)
+    except urllib.error.HTTPError as e: sys.exit(3 if e.code in (303, 404) else 4)
+    except Exception: sys.exit(4)
 
 def a_check_pat():
     gh_tree(); ok(f"PAT works ({REPO})")
@@ -710,6 +721,28 @@ def a_remove(names):
         except urllib.error.HTTPError as e: failed.append(n); warn(f"{n} FAILED {e.code}: {errtext(e)}")
     if failed: fail(f"{len(failed)} stack(s) not removed: {', '.join(failed)}")
 
+DEPLOY_WAIT = int(E.get("DEPLOY_WAIT", "900"))
+def settle(sent):
+    """Portainer 2.45 and later answers before a deployment ends: wait for the result of each {id: name}; returns the failed names."""
+    left, failed, t0, pause = dict(sent), [], time.time(), 0.25
+    while left:
+        try: now = {s["Id"]: s for s in api("GET", "/stacks", timeout=30) or []}
+        except OSError: now = None                        # busy or restarting: ask again
+        for i, n in list(left.items()) if now is not None else []:
+            s = now.get(i, {"Status": 4})
+            if s.get("Status") == 3: continue             # still deploying
+            del left[i]
+            if s.get("Status") != 4: ok(n); continue
+            why = ((s.get("DeploymentStatus") or [{}])[-1].get("Message") or "see the stack in Portainer").strip()
+            failed.append(n); warn(f"{n} FAILED: {why[-300:]}")
+        if not left: break
+        if time.time() - t0 > DEPLOY_WAIT:
+            for n in left.values(): warn(f"{n} is still being deployed; see Portainer")
+            break
+        if pause == 0.25: info(f"Waiting for {len(left)} app(s) to start")
+        time.sleep(pause); pause = min(pause * 2, 3)
+    return failed
+
 def a_add(names):
     eid = endpoint_id()
     avail, deployed = free_apps()
@@ -739,20 +772,21 @@ def a_add(names):
                     else: warn(f"{n}: {name} left empty")
                 env.append({"name": name, "value": val})
         plan.append((n, env))
-    failed = []
+    failed, sent = [], {}
     for n, env in plan:
         body = {"name": n, "repositoryURL": repo_url(), "repositoryReferenceName": f"refs/heads/{BRANCH}",
                 "composeFile": f"{n}-compose.yml", "env": env, "tlsskipVerify": False,
                 "repositoryAuthentication": True, "repositoryUsername": REPO.split("/")[0], "repositoryPassword": E["GH_PAT"]}
-        try: api("POST", f"/stacks/create/standalone/repository?endpointId={eid}", body); ok(n)
+        try: r = api("POST", f"/stacks/create/standalone/repository?endpointId={eid}", body); sent[r["Id"]] = n
         except urllib.error.HTTPError as e: failed.append(n); warn(f"{n} FAILED {e.code}: {errtext(e)}")
     if generated:
         print("Generated values (also in Portainer → stack → Environment variables):")
         for n, k, v in generated: print(f"  {n}: {k} = {v}")
+    failed += settle(sent)
     if failed: fail(f"{len(failed)} app(s) failed: {', '.join(failed)}")
 
 def a_redeploy_all():
-    eid = endpoint_id(); failed = []
+    eid = endpoint_id(); failed, sent = [], {}
     st = sorted(stacks(), key=lambda s: s["Name"])
     for s in st:
         try:
@@ -762,9 +796,10 @@ def a_redeploy_all():
                 try: api("POST", f"/stacks/{s['Id']}/start?endpointId={eid}")
                 except urllib.error.HTTPError as e:
                     if e.code != 400: raise          # 400 = already running
-            ok(s["Name"])
+            sent[s["Id"]] = s["Name"]
         except urllib.error.HTTPError as e:
             failed.append(s["Name"]); warn(f"{s['Name']} FAILED {e.code}: {errtext(e)}")
+    failed += settle(sent)
     if failed: fail(f"{len(failed)} stack(s) failed: {', '.join(failed)}. Retry them in Portainer (Pull and redeploy).")
 
 def a_stack_names():
@@ -773,7 +808,7 @@ def a_stack_names():
 act, args = sys.argv[1], sys.argv[2:]
 try:
     {"wait-up": a_wait_up, "setup-token": a_setup_token, "init-admin": a_init_admin, "make-token": a_make_token,
-     "check-token": a_check_token, "check-pat": a_check_pat, "update-source": a_update_source,
+     "check-token": a_check_token, "has-admin": a_has_admin, "check-pat": a_check_pat, "update-source": a_update_source,
      "add": lambda: a_add(args), "redeploy-all": a_redeploy_all, "stack-names": a_stack_names,
      "stack-apps": a_stack_apps,
      "remove": lambda: a_remove(args)}[act]()
@@ -781,8 +816,8 @@ except KeyboardInterrupt:
     print(file=sys.stderr); sys.exit(130)
 except Fail as e:
     c(31, "[FAIL]", str(e), True); sys.exit(1)
-except urllib.error.URLError as e:
-    c(31, "[FAIL]", f"Network error: {getattr(e, 'reason', e)}", True); sys.exit(1)
+except OSError as e:           # exit 4: no answer, so nothing is known about the login or the PAT
+    c(31, "[FAIL]", f"Network error: {getattr(e, 'reason', e)}", True); sys.exit(4)
 PY
   PORTAINER_URL="$PORTAINER_URL" GH_REPO="$GH_REPO" GH_BRANCH="$GH_BRANCH" NAME="$NAME" python3 "$py" "$@" || rc=$?
   rm -f "$py"
@@ -798,16 +833,39 @@ in_volume(){ # data still in the old Docker volume, not yet in $DATA_DIR
 }
 data_mount(){ if in_volume; then printf '%s' "$OLD_VOLUME"; else printf '%s' "$DATA_DIR"; fi; }
 
+BEFORE="${NAME}-before-update"   # the container a new one replaces, kept until that one answers
+WENT_BACK=0                      # 1 when run_portainer failed and the container from before runs again
+go_back(){ # go_back <data dir>: the container from before again, with its database as it was
+  local f
+  docker container inspect "$BEFORE" >/dev/null 2>&1 || return 0
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  # A newer version may have converted the database, which the version from before then refuses
+  for f in "$1/portainer.db" "$1/portainer.edb"; do [[ ! -f "$f.before-update" ]] || mv -f "$f.before-update" "$f"; done
+  docker rename "$BEFORE" "$NAME" && docker update --restart=always "$NAME" >/dev/null && docker start "$NAME" >/dev/null && WENT_BACK=1
+}
 run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it does not answer
-  local src="$1" sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
-  if [[ "$src" == /* ]]; then mkdir -p "$src"; chmod 700 "$src"; fi
-  docker rm -f "${NAME}" >/dev/null 2>&1 || true
+  local src="$1" dir f sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
+  WENT_BACK=0
+  if [[ "$src" == /* ]]; then mkdir -p "$src"; chmod 700 "$src"; dir="$src"; else dir="$(volume_dir)"; fi
+  [[ -n "$dir" ]] || return 1
+  if exists_container; then
+    docker rm -f "$BEFORE" >/dev/null 2>&1 || true
+    docker rename "$NAME" "$BEFORE" || return 1
+    docker update --restart=no "$BEFORE" >/dev/null || true   # never two of them after a reboot
+    docker stop "$BEFORE" >/dev/null || true
+  else
+    docker pull "$IMAGE" >/dev/null 2>&1 || true              # offline, docker run uses the image that is here
+  fi
+  rm -f "${dir:?}/portainer.db.before-update" "${dir:?}/portainer.edb.before-update"
+  for f in "$dir/portainer.db" "$dir/portainer.edb"; do
+    [[ ! -f "$f" ]] || cp -p "$f" "$f.before-update" || { rm -f "${f:?}.before-update"; go_back "$dir"; return 1; }
+  done
   local -a bind=() sec=()
   [[ -n "${HOST_BIND}" ]] && bind=(-v "${HOST_BIND}:/mnt/sec/apps")
   # Inside a Proxmox LXC, runc's Nov 2025 fix fails under AppArmor; a VM keeps the defaults.
   [[ "$(systemd-detect-virt --container 2>/dev/null)" == lxc ]] && sec=(--security-opt apparmor=unconfined)
   docker run -d --name "${NAME}" \
-    --pull=always --restart=always \
+    --restart=always \
     "${sec[@]}" \
     -p ${PORT_HTTPS}:${PORT_HTTPS} \
     -v /var/run/docker.sock:/var/run/docker.sock \
@@ -815,12 +873,21 @@ run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it 
     "${bind[@]}" \
     --group-add "${sock_gid}" \
     "${IMAGE}" \
-    -H unix:///var/run/docker.sock >/dev/null || return 1
-  engine wait-up >/dev/null
+    -H unix:///var/run/docker.sock >/dev/null || { go_back "$dir"; return 1; }
+  if ! engine wait-up >/dev/null; then
+    # One that runs without a crash may still be converting its database: never stop that halfway
+    [[ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$NAME" 2>/dev/null)" == "running 0" ]] || go_back "$dir"
+    return 1
+  fi
+  docker rm -f "$BEFORE" >/dev/null 2>&1 || true
+  rm -f "${dir:?}/portainer.db.before-update" "${dir:?}/portainer.edb.before-update"
 }
 
 start_portainer(){
-  run_portainer "$(data_mount)" || fail "Container failed to start"
+  if ! run_portainer "$(data_mount)"; then
+    (( ! WENT_BACK )) || fail "The new Portainer did not start; the one from before runs again"
+    fail "Container failed to start"
+  fi
   local ip; ip=$(hostname -I | awk '{print $1}')
   ok "Portainer is up at https://${ip}:${PORT_HTTPS}"
 }
@@ -830,7 +897,7 @@ tree_sum(){ # tree_sum <dir> -> "<entries> <bytes>"
 }
 
 move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the volume is kept
-  local src parent tmp need free bad ts
+  local src parent tmp need free bad ts token=0
   src="$(volume_dir)"; parent="$(dirname "$DATA_DIR")"; tmp="$parent/.portainer-moving"
   [[ -n "$src" ]] && has_db "$src" || fail "No Portainer data in the Docker volume $OLD_VOLUME"
   [[ -d "$parent" ]] || fail "$parent not found on this VM"
@@ -840,6 +907,8 @@ move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the vo
   [[ "$(findmnt -n -o TARGET -T "$parent" 2>/dev/null)" == / ]] && warn "$parent is on this VM's own disk"
   need="$(du -sb "$src" | cut -f1)"; free="$(df -B1 --output=avail "$parent" | tail -n1 | tr -d ' ')"
   (( free > need + need / 10 + 10485760 )) || fail "Not enough free space in $parent"
+  # A token that already fails here says nothing about the move
+  if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then token=1; fi
   info "Moving Portainer's data to $DATA_DIR"
   docker stop "$NAME" >/dev/null 2>&1 || true
   rm -rf "${tmp:?}"; mkdir -m 700 "$tmp"
@@ -852,11 +921,11 @@ move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the vo
   fi
   [[ -d "$DATA_DIR" ]] && rmdir "$DATA_DIR"
   mv "$tmp" "$DATA_DIR"
-  if ! run_portainer "$DATA_DIR" || { [[ -n "${PORTAINER_TOKEN:-}" ]] && ! engine check-token 2>/dev/null; }; then
+  if ! run_portainer "$DATA_DIR" || { (( token )) && ! engine check-token 2>/dev/null; }; then
     ts="$(date +%Y%m%d-%H%M)"
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    (( WENT_BACK )) || docker rm -f "$NAME" >/dev/null 2>&1 || true
     mv "$DATA_DIR" "$parent/.portainer-failed-$ts"
-    run_portainer "$OLD_VOLUME" || true
+    (( WENT_BACK )) || run_portainer "$OLD_VOLUME" || true
     fail "Portainer failed on $DATA_DIR; back on its Docker volume"
   fi
   ok "Portainer's data moved to $DATA_DIR"
@@ -865,31 +934,69 @@ move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the vo
 
 # --- Credentials -------------------------------------------------------------
 PAT_OK=""; TOKEN_OK=""  # the PAT and the token that passed their check in this run: checked once, not per screen
-need_pat(){ # ensure a working PAT is stored; re-ask if the stored one stopped working
-  if [[ -n "${GH_PAT:-}" && "$PAT_OK" == "$GH_PAT" ]]; then return; fi
-  if [[ -n "${GH_PAT:-}" ]] && engine check-pat >/dev/null 2>&1; then PAT_OK="$GH_PAT"; return; fi
-  [[ -n "${GH_PAT:-}" ]] && warn "Stored GitHub PAT no longer works"
-  have_tty || fail "GitHub PAT missing or invalid; run setup-portainer in a terminal"
+ask_pat(){ # ask for a PAT until one works, then save it; 1 when cancelled or GitHub does not answer
+  local v rc
   while true; do
-    GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")"; export GH_PAT
-    engine check-pat && break
+    v="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")"
+    [[ -n "$v" ]] || { cancelled "GitHub PAT unchanged"; return 1; }
+    rc=0; GH_PAT="$v" engine check-pat || rc=$?
+    (( rc )) || break
+    (( rc != 4 )) || return 1
   done
-  PAT_OK="$GH_PAT"
+  GH_PAT="$v"; export GH_PAT; PAT_OK="$v"
   write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "GH_PAT=$GH_PAT"
+}
+
+need_pat(){ # ensure a working PAT is stored; re-ask if the stored one stopped working; 1 when there is none
+  local rc=0
+  if [[ -n "${GH_PAT:-}" && "$PAT_OK" == "$GH_PAT" ]]; then return 0; fi
+  if [[ -n "${GH_PAT:-}" ]]; then
+    engine check-pat >/dev/null 2>&1 || rc=$?
+    (( rc )) || { PAT_OK="$GH_PAT"; return 0; }
+    (( rc != 4 )) || { warn "GitHub is not reachable"; return 1; }
+    warn "Stored GitHub PAT no longer works"
+  fi
+  have_tty || fail "GitHub PAT missing or invalid; run setup-portainer in a terminal"
+  ask_pat || return 1
   if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then engine update-source || true; fi
 }
 
-need_token(){ # ensure a working Portainer API token is stored
-  if [[ -n "${PORTAINER_TOKEN:-}" && "$TOKEN_OK" == "$PORTAINER_TOKEN" ]]; then return; fi
-  if [[ -n "${PORTAINER_TOKEN:-}" ]] && engine check-token 2>/dev/null; then TOKEN_OK="$PORTAINER_TOKEN"; return; fi
+save_token(){ PORTAINER_TOKEN="$1"; export PORTAINER_TOKEN; write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"; }
+
+make_admin(){ # make_admin <username> <password>: the admin account and its API token, in the first 5 minutes after a start
+  local tok; tok="$(engine setup-token)"
+  ADMIN_USER="$1" ADMIN_PASS="$2" SETUP_TOKEN="$tok" engine init-admin || fail "Admin account not created"
+  tok="$(P_USER="$1" P_PASS="$2" engine make-token)" || fail "Could not create API token"
+  save_token "$tok"
+}
+
+need_token(){ # ensure a working Portainer API token is stored; 1 when cancelled or Portainer does not answer
+  if [[ -n "${PORTAINER_TOKEN:-}" && "$TOKEN_OK" == "$PORTAINER_TOKEN" ]]; then return 0; fi
+  local rc=0 u p t
+  if [[ -n "${PORTAINER_TOKEN:-}" ]]; then
+    engine check-token 2>/dev/null || rc=$?
+    (( rc )) || { TOKEN_OK="$PORTAINER_TOKEN"; return 0; }
+  fi
+  if (( rc != 4 )); then rc=0; engine has-admin || rc=$?; fi
+  (( rc != 4 )) || { warn "Portainer is not reachable"; return 1; }
   have_tty || fail "Portainer API token missing or bad; run setup-portainer in a terminal"
-  local u p t
+  if (( rc == 3 )); then                   # installed without a terminal, or the setup was not finished
+    info "Portainer has no admin account yet; make one now"
+    u="$(ask 'Admin username' admin)"
+    p="$(ask_new_secret 'Admin password (min 12 chars)' 12)" || { cancelled; return 1; }
+    docker restart "$NAME" >/dev/null || fail "Portainer did not restart"
+    engine wait-up >/dev/null || return 1
+    make_admin "$u" "$p"
+    return 0
+  fi
   while true; do
     u="$(ask 'Portainer username' admin)"; p="$(ask_secret 'Portainer password')"
-    t="$(P_USER="$u" P_PASS="$p" engine make-token)" && break
+    [[ -n "$p" ]] || { cancelled; return 1; }
+    rc=0; t="$(P_USER="$u" P_PASS="$p" engine make-token)" || rc=$?
+    (( rc )) || break
+    (( rc != 4 )) || return 1
   done
-  PORTAINER_TOKEN="$t"; export PORTAINER_TOKEN
-  write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"
+  save_token "$t"
 }
 
 # --- Manage stacks -----------------------------------------------------------
@@ -957,11 +1064,11 @@ manage_stacks(){
   if (( ${#del[@]} )); then
     v="Turned off: ${del[*]}"; (( ${#v} <= 60 )) || v="Turned off: ${#del[@]} stacks"
     warn "$v"
-    if yesno "Remove these stacks? Their app data stays" n; then engine remove "${del[@]}"
+    if yesno "Remove these stacks? Their app data stays" n; then engine remove "${del[@]}" || true   # it says what failed; the apps to add still follow
     else info "No stack removed"; fi
   fi
   (( ${#add[@]} )) || return 0
-  engine add "${add[@]}"
+  engine add "${add[@]}" || true
 }
 
 # --- Old nightly backup ------------------------------------------------------
@@ -1014,8 +1121,15 @@ restore_app_data(){ # restore_app_data <stack...>
   return 0
 }
 
+has_files(){ # has_files <dir>: it holds data (when it cannot be read, too), not just empty folders
+  local f
+  [[ -e "$1" ]] || return 1
+  f="$(find "$1" ! -type d -print -quit 2>/dev/null)" || return 0
+  [[ -n "$f" ]]
+}
+
 flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup-recovery
-  local rc=0 names=()
+  local rc=0 n names=() empty=() full=() chosen=()
   rm -f /var/lib/setup-recovery/restore-from
   backup_restore portainer || rc=$?
   case "$rc" in
@@ -1026,27 +1140,25 @@ flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup
   esac
   start_portainer
   info "Log in with your Portainer account from the backup"
-  PORTAINER_TOKEN=""; need_token
-  need_pat; engine update-source >/dev/null || true      # stacks pull with the current PAT
+  PORTAINER_TOKEN=""
+  need_token || { _MENU_BACK=0; warn "The stacks and their app data are not restored yet"; return 0; }   # 0: the screen stays
+  if need_pat; then engine update-source >/dev/null || true; fi      # stacks pull with the current PAT
   mapfile -t names < <(engine stack-names)
-  if (( ${#names[@]} )) && yesno "Restore the app data of ${#names[@]} stack(s)?" y; then
-    restore_app_data "${names[@]}"
-  fi
+  for n in "${names[@]}"; do if has_files "${HOST_BIND:-/mnt/sec/apps}/$n"; then full+=("$n"); else empty+=("$n"); fi; done
+  if (( ${#empty[@]} )) && yesno "Restore the app data of ${#empty[@]} stack(s)?" y; then chosen+=("${empty[@]}"); fi
+  if (( ${#full[@]} )) && yesno "Replace the current data of ${#full[@]} stack(s) with the backup?" n; then chosen+=("${full[@]}"); fi
+  if (( ${#chosen[@]} )); then restore_app_data "${chosen[@]}"; fi
   engine redeploy-all || true
   ok "Done. Log in with your account from the backup."
 }
 
 flow_fresh(){
-  local u p tok
-  start_portainer
+  local u p
   u="$(ask 'Admin username' admin)"
-  p="$(ask_new_secret 'Admin password (min 12 chars)' 12)"
-  engine wait-up >/dev/null; tok="$(engine setup-token)"
-  ADMIN_USER="$u" ADMIN_PASS="$p" SETUP_TOKEN="$tok" engine init-admin || fail "Admin account not created"
-  PORTAINER_TOKEN="$(P_USER="$u" P_PASS="$p" engine make-token)" || fail "Could not create API token"
-  export PORTAINER_TOKEN; write_env "$CONF_DIR/portainer.env" "PORTAINER_TOKEN=$PORTAINER_TOKEN"
-  need_pat
-  manage_stacks || true
+  p="$(ask_new_secret 'Admin password (min 12 chars)' 12)" || { cancelled; return 0; }
+  start_portainer
+  make_admin "$u" "$p"
+  if need_pat; then manage_stacks; fi
 }
 
 do_install(){
@@ -1054,13 +1166,14 @@ do_install(){
     info "Using Portainer's data in $DATA_DIR"
     start_portainer
     have_tty || return 0
-    need_token; need_pat; engine update-source >/dev/null || true
+    if need_token && need_pat; then engine update-source >/dev/null || true; fi
     return 0
   fi
   if in_volume; then move_data; return 0; fi
   if ! have_tty; then
     start_portainer; info "Finish setup by running setup-portainer in a terminal"; return 0
   fi
+  local tok
   while true; do
     menu "Restore from backup" "Start fresh" "Finish in the browser" "Back"
     case "$CHOICE" in
@@ -1068,7 +1181,8 @@ do_install(){
       "Restore from backup")   flow_restore && return 0 ;;
       "Start fresh")           flow_fresh; return 0 ;;
       "Finish in the browser") start_portainer
-                               info "Open https://<host-ip>:${PORT_HTTPS} to finish setup in the browser"
+                               info "Finish setup there within 5 minutes"
+                               tok="$(engine setup-token)"; [[ -z "$tok" ]] || info "Setup token: $tok"
                                return 0 ;;
     esac
   done
@@ -1078,6 +1192,21 @@ do_update(){
   info "Pulling ${IMAGE}…"
   docker pull "${IMAGE}" >/dev/null
   if in_volume; then move_data; else start_portainer; fi
+}
+
+reset_password(){ # a new password for the first admin account; Portainer runs again whatever the helper does
+  local out rc=0 img="portainer/helper-reset-password"
+  docker pull "$img" >/dev/null 2>&1 || docker image inspect "$img" >/dev/null 2>&1 \
+    || { warn "Could not download Portainer's password tool; nothing changed"; return 0; }
+  docker stop "$NAME" >/dev/null || true
+  out="$(docker run --rm -v "$(data_mount):/data" "$img" 2>&1)" || rc=$?
+  docker start "$NAME" >/dev/null || fail "Portainer did not start again"
+  if (( rc )) || [[ "$out" != *"Use the following"* ]]; then
+    warn "Password not reset: $(tail -n1 <<<"$out" | cut -c1-200)"; return 0
+  fi
+  sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p' <<<"$out"
+  engine wait-up >/dev/null || return 0
+  ok "Log in with the password above, then change it in Portainer (My account)"
 }
 
 menu_settings(){
@@ -1090,19 +1219,12 @@ menu_settings(){
     menu "${opts[@]}" "Shortcut|[$(shortcut_state)]" "Back"
     case "$CHOICE" in
       "Change GitHub PAT") old="${GH_PAT:-}"
-         while true; do
-           GH_PAT="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")"; export GH_PAT
-           engine check-pat && break
-         done
-         write_env "$CONF_DIR/github.env" "GH_REPO=$GH_REPO" "GH_PAT=$GH_PAT"; ok "Saved"
-         need_token; engine update-source
-         [[ -n "$old" && "$old" != "$GH_PAT" ]] && info "Delete the old PAT on GitHub" ;;
+         if ask_pat; then
+           ok "Saved"
+           if need_token && engine update-source && [[ -n "$old" && "$old" != "$GH_PAT" ]]; then info "Delete the old PAT on GitHub"; fi
+         fi ;;
       "Reset Portainer admin password")
-         if yesno "Reset the original admin account's password?" n; then
-           docker stop "$NAME" >/dev/null
-           docker run --rm -v "$(data_mount):/data" portainer/helper-reset-password 2>&1 | sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p'
-           docker start "$NAME" >/dev/null; engine wait-up >/dev/null
-           ok "Log in with the password above, then change it in Portainer (My account)"
+         if yesno "Reset the original admin account's password?" n; then reset_password
          else cancelled; fi ;;
       "Delete old copy")
          info "Portainer runs from $DATA_DIR; the old Docker volume is unused"
@@ -1116,14 +1238,17 @@ menu_settings(){
 }
 
 do_uninstall(){
-  if have_tty; then yesno "Remove Portainer? (stacks keep running; its data folder is kept)" n || { cancelled "Cancelled"; return; }
+  local kept="$DATA_DIR; delete it by hand to start fresh"
+  if in_volume; then kept="the Docker volume $OLD_VOLUME"; fi
+  if have_tty; then yesno "Remove Portainer? (stacks keep running; its data is kept)" n || { cancelled "Cancelled"; return; }
   else [[ "${CONFIRM:-}" == yes ]] || fail "Run with CONFIRM=yes to uninstall without a terminal"; fi
-  docker rm -f "${NAME}" >/dev/null 2>&1 || true
-  docker volume rm "$OLD_VOLUME" >/dev/null 2>&1 || true
+  docker rm -f "${NAME}" "$BEFORE" >/dev/null 2>&1 || true
+  # Only a copy that was moved away: without a database in the data folder the volume may hold the only one
+  if has_db "$DATA_DIR"; then docker volume rm "$OLD_VOLUME" >/dev/null 2>&1 || true; fi
   docker images --format '{{.Repository}}:{{.Tag}}' | grep -i '^portainer/portainer-ce:' | xargs -r docker rmi -f >/dev/null 2>&1 || true
   rm -rf "${CONF_DIR:?}" "${STATE_DIR:?}" "${OLD_SELF:?}"
   ok "Uninstalled Portainer (container, images, saved secrets)"
-  info "Data kept in $DATA_DIR; delete it by hand to start fresh"
+  info "Data kept in $kept"
 }
 
 usage(){
@@ -1145,7 +1270,7 @@ run_action(){
     install)    exists_container && { info "Portainer is already installed"; return; }; do_install ;;
     update)     exists_container || fail "Portainer is not installed (try: install)"; do_update ;;
     backup-run) ;;   # the old nightly timer; drop_old_backup has just removed it
-    add)        shift; need_token; need_pat; if (( $# )); then engine add "$@"; else manage_stacks; fi ;;
+    add)        shift; need_token || exit 1; need_pat || exit 1; if (( $# )); then engine add "$@"; else manage_stacks; fi ;;
     uninstall)  do_uninstall ;;
     help|-h|--help) usage ;;
     *) usage >&2; fail "Unknown action '$1' (try: install|update|add|uninstall)" ;;
@@ -1178,7 +1303,7 @@ main_menu(){
     menu "Update" "Manage stacks" "Settings" "Uninstall"
     case "$CHOICE" in
       "Update")       do_update ;;
-      "Manage stacks") need_token; need_pat; manage_stacks ;;
+      "Manage stacks") if need_token && need_pat; then manage_stacks; fi ;;
       "Settings")     menu_settings ;;
       "Uninstall")    do_uninstall ;;
     esac
