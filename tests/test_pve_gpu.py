@@ -30,7 +30,7 @@ c="${PVE:?}/qemu-server/$2.conf"
 case "$1" in
   list) echo "VMID NAME STATUS" ;;
   status) [ -f "$c" ] || exit 2; echo "status: $(cat "${RUN:?}/$2" 2>/dev/null || echo stopped)" ;;
-  config) cat "$c" ;;
+  config) if [ "$3" = --current ]; then sed '/^\[/,$d' "$c"; else grep -v '^\[' "$c"; fi ;;
   shutdown) [ -n "$NOSHUTDOWN" ] && { echo "VM quit/powerdown failed - got timeout" >&2; exit 255; }
             echo stopped >"${RUN:?}/$2" ;;
   stop) echo stopped >"${RUN:?}/$2" ;;
@@ -332,6 +332,23 @@ class Bind(HostCase):
         self.vm(200, "machine: q35\n")
         r = self.go("bind", "200", "-y", env={"NOSTART": "200"})
         self.assertEqual(self.running(), ["100"], r)
+
+    def test_vm_that_was_switched_off_starts_again_when_bind_fails(self):
+        for name, fails, still in (("the other VM does not stop", '"shutdown 200"|"stop 200"', ["100", "200"]),
+                                   ("the settings are refused", '"set 200"', ["100"])):
+            with self.subTest(name):
+                self.vm(100, "hostpci0: 01:00.0\n", running=True)
+                self.vm(200, "machine: q35\n", running=len(still) == 2)
+                r = self.go("bind", "200", "-y",
+                            stubs={"qm": f'case "$1 $2" in {fails}) echo locked >&2; exit 255 ;; esac' + QM})
+                self.assertEqual((r.rc, self.running()), (1, still), r)
+                (self.tmp / "run/200").unlink(missing_ok=True)
+
+    def test_card_that_still_waits_for_a_restart_is_not_there_yet(self):
+        self.vm(100, "machine: q35\n[PENDING]\nhostpci0: 0000:01:00,pcie=1\n", running=True)
+        r = self.go("bind", "100", "-y")
+        self.assertEqual([c.split()[1] for c in r.calls if c.startswith(("qm shutdown", "qm start"))],
+                         ["shutdown", "start"], r)
 
     def test_pcie_only_for_a_vm_that_can_use_it(self):
         conf = self.vm(200, "name: b\n")

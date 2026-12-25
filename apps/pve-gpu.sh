@@ -1090,10 +1090,11 @@ prompt_vmid_menu() {
 # --- VM bind/switch helpers --------------------------------------------------
 vm_is_q35() { grep -qE '^machine:.*q35' <<<"$(qm config "$1" 2>/dev/null)"; }
 
-# True when the VM already holds every GPU function, on lines it can start with.
+# True when the VM already holds every GPU function, on lines it can start with. --current: a running VM does not
+# have what is still pending.
 vm_has_gpu() {
   local vmid="$1" cfg lines f; shift
-  cfg="$(qm config "$vmid" 2>/dev/null)" || return 1
+  cfg="$(qm config "$vmid" --current 1 2>/dev/null)" || return 1
   for f in "$@"; do
     lines="$(hostpci_lines_for_addr "$f" <<<"$cfg")"
     [[ -n "$lines" ]] || return 1
@@ -1216,6 +1217,16 @@ start_vm_with_wait() {
     warn "VM $vmid was started but doesn't appear to be running."
     warn "Check the Proxmox UI or run: qm status $vmid"
   fi
+}
+
+# Runs when Bind ends early (an error, Ctrl+C): the VMs it switched off start again.
+restart_stopped_vms() {
+  local vmid
+  for vmid in $STOPPED_VMS; do
+    vm_running "$vmid" && continue
+    info "Starting VM $vmid again..."
+    qm start "$vmid" || warn "Could not start VM $vmid."
+  done
 }
 
 # --- Modes -------------------------------------------------------------------
@@ -1548,9 +1559,12 @@ mode_bind() {
     info "VMs will be automatically restarted after changes are applied."
     echo
     if prompt_yn "Stop VM(s) ${vms_to_stop[*]}, apply changes, and restart?"; then
+      STOPPED_VMS=""
+      trap restart_stopped_vms EXIT
       for vmid in "${vms_to_stop[@]}"; do
         stop_vm_with_wait "$vmid" || die "Could not stop VM $vmid. Please stop it manually and try again."
         vms_were_running+=("$vmid")
+        STOPPED_VMS+=" $vmid"
       done
     else
       die "Cannot proceed while VM(s) are running. Stop them manually and try again."
@@ -1576,6 +1590,7 @@ mode_bind() {
         start_vm_with_wait "$vmid" || warn "Could not restart VM $vmid. Start it manually: qm start $vmid"
       done
     fi
+    trap - EXIT
     return 0
   fi
 
@@ -1631,6 +1646,8 @@ mode_bind() {
     info "Restarting VM $vmid (without GPU)..."
     start_vm_with_wait "$vmid" || warn "Could not restart VM $vmid. Start it manually: qm start $vmid"
   done
+
+  trap - EXIT
 
   echo
   info "Once the VM is running, install NVIDIA drivers inside the VM."
