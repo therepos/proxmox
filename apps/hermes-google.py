@@ -50,8 +50,9 @@ Never prints secrets.
   hermes-google calendar-chat --text "<the words after /gcal>"   list|add|move|delete in plain words, ok/no
 Calendar: account you only. --when/--until take the owner's own words ("Fri 3pm", "18 Dec"); hermes-time
 (installed next to this tool) turns them into times in the owner's time zone. list prints JSON (start_local and
-end_local in that zone); move keeps the event's length unless --for/--until; move/delete find the event in any
-calendar the owner can change unless --calendar. add/move/delete preview first, like the Gmail changes below.
+end_local in that zone); move keeps the event's length unless --for/--until, and its time when --when is only a day;
+move/delete find the event in any calendar the owner can change unless --calendar. add/move/delete preview first,
+like the Gmail changes below.
 Contact commands only preview and end with a question for the owner; pass the owner's answer, word for word, to
 `contacts-reply --text "..."`, which runs what it means (ok, a number, different person, no tag, an account name).
 --yes CODE applies a preview only while nothing has changed.
@@ -2227,6 +2228,30 @@ def _cal_list(a, c):
     print(json.dumps(sorted(rows, key=key), ensure_ascii=False, indent=1))
 
 
+def _cal_insert(c, cal, body):
+    """(event, True), or (the event, False) when an earlier run of this same add made it. The event's id comes from
+    what it says, so Google refuses a second copy (409); a deleted or moved event keeps its id, then the next is used."""
+    path = f"calendars/{_q(cal['id'])}/events"
+    want = _event_row(body, cal)
+    for n in range(20):
+        ident = "hg" + hashlib.sha256(json.dumps([cal["id"], body, n], sort_keys=True).encode()).hexdigest()[:32]
+        try:
+            return c.call("POST", path, {**body, "id": ident}), True
+        except Fail as e:
+            if not str(e).startswith("HTTP 409"):
+                raise
+        try:
+            old = c.call("GET", f"{path}/{ident}")
+        except Fail as e:
+            if not str(e).startswith(("HTTP 404", "HTTP 410")):
+                raise
+            continue
+        have = _event_row(old, cal)
+        if old.get("status") != "cancelled" and all(have[k] == want[k] for k in ("title", "start_local", "end_local")):
+            return old, False
+    raise Fail("Google Calendar did not take the event; try another title")
+
+
 def _cal_add(a, c):
     title = " ".join((a.title or "").split())
     if not title:
@@ -2244,18 +2269,36 @@ def _cal_add(a, c):
 
     if not _gate(a, code, preview):
         return
-    r = c.call("POST", f"calendars/{_q(cal['id'])}/events", body)
-    print(f'Done: added "{title}" to the calendar {_cal_name(cal)}: {ev["show"]} (event id {r.get("id", "")}).')
+    r, new = _cal_insert(c, cal, body)
+    print((f'Done: added "{title}" to' if new else f'"{title}" is already on') + f' the calendar {_cal_name(cal)}: '
+          f'{ev["show"]} (event id {r.get("id", "")}).')
+
+
+def _has_time(when):
+    """False when the owner's words give only a day ("wed"); words that can't be read count as True and fail later."""
+    try:
+        _when("parse_event", when)
+    except Fail as e:
+        return not str(e).startswith("No time in")
+    return True
 
 
 def _cal_move(a, c):
     cal, old = c.event(a)
     row = _event_row(old, cal)
-    span = a.for_
-    if not (a.for_ or a.until or a.all_day or row["all_day"]):  # keep the event's own length
+    when, span, until, whole = a.when, a.for_, a.until, a.all_day
+    if not whole and not _has_time(when):  # only a day: a timed event keeps its time, an all-day one stays all day
+        whole = row["all_day"]
+        if not whole:
+            when += f" {_dt.datetime.fromisoformat(row['start']).astimezone(_TIME['zone'][0]):%H:%M}"
+    if whole and row["all_day"] and not until:  # keep its number of days
+        days = (_dt.date.fromisoformat(row["end"]) - _dt.date.fromisoformat(row["start"])).days
+        first = _dt.date.fromisoformat(_when("parse_event", when, None, None, True)["start"])
+        until = (first + _dt.timedelta(days=days - 1)).isoformat() if days > 1 else None
+    if not (span or until or whole or row["all_day"]):  # keep the event's own length
         mins = (_dt.datetime.fromisoformat(row["end"]) - _dt.datetime.fromisoformat(row["start"])).total_seconds()
         span = f"{max(1, int(mins // 60))}m"
-    ev = _when("parse_event", a.when, span, a.until, a.all_day)
+    ev = _when("parse_event", when, span, until, whole)
     code = _code(["calendar move", OWN, cal["id"], old.get("id"), old.get("updated"), ev["start"], ev["end"]])
 
     def preview():
@@ -2297,6 +2340,10 @@ CAL_SPANS = {"week": 7, "month": 30}  # list week|month: that many days from tod
 CAL_FIND_DAYS = 62                    # move/delete by words: events from today on, this many days ahead
 CAL_ASK = "Nothing changed yet. OK to go ahead?"
 CAL_KEEP = {"at", "on", "from", "this", "next", "in"}  # words that belong to the time, never to the title
+CAL_DATE = CAL_KEEP | {"today", "tonight", "tomorrow", "tmrw", "tmr", "tomorow", "day", "days", "week", "weeks", "after",
+                       "noon", "midday", "midnight", "am", "pm"}  # with days, months and numbers: a date or time
+CAL_VAGUE = re.compile(r"(?:^| )((?:next|this|coming) (?:week|weekend|month|year)|"
+                       r"in \w+ (?:day|week|month|year|hour|hr|minute|min)s?)$", re.I)
 CAL_LINE = re.compile(r"Nothing changed yet\. Reply ok to go ahead \(code (\w+)\)\.")
 
 
@@ -2339,8 +2386,14 @@ def _cal_numbered(rows):
         print(f"{n}. {when}  {r['title']}" + (f" @ {r['location']}" if r.get("location") else ""))
 
 
+def _cal_date_word(w):
+    t, w = _time(), w.lower().strip(",.;")
+    return bool(w in CAL_DATE or w in t.DAYS or w in t.MONTHS or re.fullmatch(r"\d[\d:./t-]*(am|pm|st|nd|rd|th)?", w))
+
+
 def _cal_split(words, need_title):
-    """(title words, when, --for, --until, all-day) with the time at the end of `words`; None when there is none."""
+    """(title words, when, --for, --until, all-day) with the time at the end of `words`; None when there is none.
+    A date that can't be right (18/12, 30 Feb) is refused: it must never end up in the title of an event today."""
     t = _time()
     for_ = until = None
     all_day = len(words) > 2 and [w.lower() for w in words[-2:]] == ["all", "day"]
@@ -2364,15 +2417,23 @@ def _cal_split(words, need_title):
                 continue
             try:
                 got = _when("parse_event", when, for_, until, whole_day)
-            except Fail:
-                continue
-            while i < len(words) - 1 and words[i].lower() not in CAL_KEEP:  # a title word the parser let through
+            except Fail as e:
+                if str(e).startswith("No time in"):
+                    continue  # only a day: try it as an all-day event
+                if not str(e).startswith(("Could not understand", "Say when")) and all(
+                        _cal_date_word(w) or w.lower() in t.FILLER for w in words[i:]):
+                    raise
+                break  # a title word is still in front
+            while i < len(words) - 1 and not _cal_date_word(words[i]):  # a title word the parser let through
                 try:
                     if _when("parse_event", " ".join(words[i + 1:]), for_, until, whole_day) != got:
                         break
                 except Fail:
                     break
                 i += 1
+            vague = CAL_VAGUE.search(" ".join(words[:i]))
+            if vague:  # "lunch next week fri 1pm" is not this Friday
+                raise Fail(f'Could not understand "{vague.group(1)} {" ".join(words[i:])}". {t.TRY}')
             return words[:i], " ".join(words[i:]), for_, until, whole_day
     return None
 
@@ -2427,16 +2488,17 @@ def cmd_calendar_chat(a):
     action, rest = action.lower(), rest.strip()
     words = rest.split()
     if action in OK_WORDS or text.lower() in OK_WORDS:
+        if " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split()) not in OK_WORDS:  # "ok but make it 4pm"
+            return print('Nothing changed yet. Answer only "/gcal ok" or "/gcal no".')
         q = _cal_fresh(CAL_PENDING)
         if not q:
             return print("Nothing is waiting for an ok, so nothing changed.")
+        _cal_drop(CAL_PENDING)  # one ok, one change, also when this run is cut off
         rc, out = _cal_run(q["argv"] + ["--yes", q["code"]])
         m = CAL_LINE.search(out)
         if m:  # the event changed since the preview: show the new one, wait for a new ok
             _save(CAL_PENDING, {"at": time.time(), "argv": q["argv"], "code": m.group(1)})
             out = CAL_LINE.sub(CAL_ASK, out)
-        else:
-            _cal_drop(CAL_PENDING)
         print(re.sub(r" \(event id [^)]*\)", "", out).strip())
         return rc
     if action in NO_WORDS or text.lower() in NO_WORDS:
@@ -2454,6 +2516,8 @@ def cmd_calendar_chat(a):
             return print(f"Nothing on your calendar for {show}.")
         print(f"{show}:")
         return _cal_numbered(rows)
+    if action in ("add", "move", "delete"):
+        _cal_drop(CAL_PENDING)  # a new request ends the last one, so ok can never mean that one
     if action == "add":
         whole = _cal_split(words, need_title=False)
         if whole and not whole[0]:
@@ -2468,7 +2532,8 @@ def cmd_calendar_chat(a):
         split = _cal_split(words, need_title=True)
         if not split:
             return print('Say which event and the new time, like "/gcal move dentist fri 3pm" or "/gcal move 2 fri 3pm".')
-        what, when, for_, until, all_day = split
+        what, when, for_, until, _ = split
+        all_day = [w.lower() for w in words[-2:]] == ["all", "day"]  # only when said: "move dentist wed" keeps its time
         ev = _cal_pick(" ".join(what), "move")
         return ev and _cal_preview(_cal_change_args(["calendar", "move", "--account", OWN, ev, "--when", when],
                                                     for_, until, all_day))
@@ -2813,7 +2878,8 @@ the owner's time zone. A numeric date like 18/12 is refused: ask the owner for i
 
 Optional on add: `--location "..."`, `--description "..."`, `--calendar "<calendar name>"` (default: the main
 calendar). An event is 1 hour unless the owner gives a length or an end. Move keeps the event's length unless the
-owner gives a new one. `<id>` comes from `calendar list`; to move or delete, list first to find the id.
+owner gives a new one, and its time when the owner names only a day. `<id>` comes from `calendar list`; to move or
+delete, list first to find the id.
 
 ## Reading the list
 
@@ -3089,6 +3155,8 @@ async def _calendar(raw_args: str = "", source=None, platform: str = "", **_kw):
                 proc.kill()
             except ProcessLookupError:
                 pass
+            if val[2].split()[0].lower() not in ("list", "add", "move", "delete"):  # an ok: it may be done already
+                return "Google Calendar is slow right now, so the change may be made or not. Check with /gcal list."
             return "Google Calendar is slow right now; try again."
     except Exception:
         logger.warning("/gcal failed", exc_info=True)
