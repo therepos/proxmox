@@ -624,16 +624,17 @@ def _query(a):
     return q
 
 
-def _change(a, verb, done_verb, run):
-    """archive/trash/label: preview with a code, apply only with that code (same account, search, messages)."""
+def _change(a, verb, done_verb, run, todo=""):
+    """archive/trash/label: preview with a code, apply only with that code (same account, search, messages).
+    `todo` narrows the search to mail not done yet, so a second run goes on where the first one stopped."""
     query = _query(a)
     if a.limit < 1:
         raise Fail("--limit must be at least 1")
     limit = 100000 if a.all else min(a.limit, CAP)
     g = Gmail(a.account)
-    ids = g.ids(query, limit)
+    ids = g.ids(f"({query}) {todo}" if todo else query, limit)
     if not ids:
-        print(f"Nothing matches for {a.account}: {query}")
+        print(f"Nothing to {verb} for {a.account} matching: {query}")
         return
     more = ""
     if len(ids) >= limit:
@@ -658,7 +659,7 @@ def _change(a, verb, done_verb, run):
 
 
 def cmd_archive(a):
-    _change(a, "archive", "archived", lambda g, ids, done: g.modify(ids, remove=["INBOX"], done=done))
+    _change(a, "archive", "archived", lambda g, ids, done: g.modify(ids, remove=["INBOX"], done=done), "in:inbox")
 
 
 def cmd_trash(a):
