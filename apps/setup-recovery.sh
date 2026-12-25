@@ -963,6 +963,16 @@ def usb_reminder(host):
             save_state(usb_reminded=now)
     except Exception as m: print(fit(f"Reminder email failed: {m}"), file=sys.stderr)
 
+def usb_unmount():
+    """Unmount the drive, trying for a minute; False when something still uses it (its automount entry does not count)."""
+    subprocess.run(["sync"])
+    for _ in range(12):
+        if subprocess.run(["umount", E["USB_MNT"]], capture_output=True).returncode == 0: return True
+        with open("/proc/self/mounts") as f:
+            if not any(l.split()[1] == E["USB_MNT"] and l.split()[2] != "autofs" for l in f): return True
+        time.sleep(5)
+    return False
+
 def verify(dest):
     """Every 30 days, read back a sample of the backup to prove it can be restored."""
     if time.time() - state().get(f"checked_{dest}", 0) < 30 * 86400: return
@@ -1023,7 +1033,8 @@ def a_run(only=""):
     for x in _blind:
         msg = f"{x} not checked: its apps may be copied while running"; lines.append(msg); warn(msg)
     if nightly and "usb" in dests() and usb_sched != "off": usb_reminder(host)
-    if plugged: subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
+    free = "safe to unplug" if not plugged or usb_unmount() else "still in use, do not unplug yet"
+    if "still" in free: lines.append(f"Something uses {E['USB_MNT']}. Unplug the drive 10 minutes after that ends.")
     if failed:
         hints = []
         for d, msg in failed:
@@ -1037,12 +1048,12 @@ def a_run(only=""):
                                                    "Failing again means it is damaged: replace it and set it up again."]
             elif "password" in msg.lower(): hints.append("Run setup-recovery → Settings → Backup password.")
         hints = list(dict.fromkeys(hints))
-        body = "\n".join(lines) + ("\n\nTo fix:\n" + "\n".join(hints) if hints else "") + ("\n\nThe USB drive is safe to unplug." if plugged else "")
+        body = "\n".join(lines) + ("\n\nTo fix:\n" + "\n".join(hints) if hints else "") + (f"\n\nThe USB drive is {free}." if plugged else "")
         try: send_mail(f"[{host}] App data backup FAILED", body + "\n")
         except Exception as m: print(fit(f"Alert email failed too: {m}"), file=sys.stderr)
         sys.exit(1)
     if plugged:
-        try: send_mail(f"[{host}] USB drive updated, safe to unplug", "\n".join(lines) + "\n")
+        try: send_mail(f"[{host}] USB drive updated, {free}", "\n".join(lines) + "\n")
         except Exception as m: print(fit(f"Email failed: {m}"), file=sys.stderr)
     if gone and nightly:
         try: send_mail(f"[{host}] GitHub repository no longer on GitHub", "Kept in " + os.path.join(MIRROR, "deleted") + ":\n" + "\n".join(gone) + "\n")
