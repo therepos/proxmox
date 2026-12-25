@@ -701,13 +701,13 @@ action_google() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-    local id="$EXISTING_CTID" c st path url code uid
+    local id="$EXISTING_CTID" c st path url code uid was out rc=0
     uid="$(hermes_uid "$id")"
     pct exec "$id" -- docker exec hermes test -f "$GSETUP" \
         || fail "The google-workspace skill is missing. Choose Update, then try again."
     google_deps "$id" || fail "Gmail and Calendar cannot work without them."
 
-    st="$(google_status "$id")"
+    st="$(google_status "$id")"; was="$st"
     echo "  Google: $st"
     echo ""
     if [[ "$st" == AUTHENTICATED* ]]; then
@@ -719,7 +719,7 @@ action_google() {
         google_app_upload "$id" first || return 0
     fi
 
-    url="$(gsetup "$id" --auth-url 2>&1 | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1)"
+    url="$(gsetup "$id" --auth-url 2>&1 | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
 
     echo ""
@@ -736,12 +736,17 @@ action_google() {
     code="${code//[[:space:]]/}"
     [[ "$code" == *code=* || ${#code} -gt 20 ]] || fail "That does not look like the address. Run this option again."
 
-    gsetup "$id" --auth-code "$code" >/dev/null 2>&1 || true
+    out="$(gsetup "$id" --auth-code "$code" 2>&1)" || rc=$?
     # Whatever ran setup before, the token must belong to Hermes and be private.
     pct exec "$id" -- sh -c "f=${DATA_DIR}/data/google_token.json; [ -f \$f ] && chown $uid:$uid \$f && chmod 600 \$f" || true
 
     st="$(google_status "$id")"
-    if [[ "$st" == AUTHENTICATED* ]]; then
+    if [[ "$st" == AUTHENTICATED* && "$was" == AUTHENTICATED* ]] && { (( rc )) || [[ "$out" == *ERROR* ]]; }; then
+        out="$(grep -m1 ERROR <<<"$out" || true)"
+        warn "The new sign-in failed; Hermes still uses the old one."
+        [[ -z "$out" ]] || echo "       ${out#ERROR: }"
+        echo "       The address lasts minutes. Run this option again for a new link."
+    elif [[ "$st" == AUTHENTICATED* ]]; then
         ok "Google connected. Gmail and Calendar jobs will work from the next run."
     else
         warn "Google did not connect: $st"
@@ -1081,15 +1086,20 @@ EOSH
 
 # --- Menus -------------------------------------------------------------------
 google_remove() {  # google_remove <names...>; "you" (the owner's own sign-in) comes last
-    local c
+    local c out
     choose_long "$# accounts" "$@"
     case "$CHOICE" in
         Back) return 0 ;;
         you) google_remove_own ;;
         *)  read -rp "  Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
             [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
-            hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes >/dev/null && ok "Removed ${CHOICE}. Their mail is untouched."
-            echo "       ${CHOICE} can also remove Hermes at myaccount.google.com/permissions." ;;
+            if out="$(hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes 2>&1)"; then
+                ok "Removed ${CHOICE}. Their mail is untouched."
+                echo "       ${CHOICE} can also remove Hermes at myaccount.google.com/permissions."
+            else
+                warn "Could not remove ${CHOICE}. The sign-in may still be there."
+                out="$(tail -n 1 <<<"$out")"; [[ -z "$out" ]] || echo "       ${out#ERROR }"
+            fi ;;
     esac
 }
 
