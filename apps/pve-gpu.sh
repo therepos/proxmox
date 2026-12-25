@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.25.1"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -605,7 +605,7 @@ load_state() {
 }
 
 write_state() {
-  cat >"$STATE_FILE" <<EOF
+  write_file_atomic "$STATE_FILE" <<EOF
 # gpu-setup state (auto-generated). Remove only via: gpu-setup revert
 STATE_VERSION="1"
 STATE_CREATED_AT="${STATE_CREATED_AT:-$TS}"
@@ -690,7 +690,8 @@ driver_in_use() {
 
 # FIX: tighter regex — original had operator precedence bug matching partial names
 host_has_nvidia_modules_loaded() {
-  lsmod | grep -Eq '^(nvidia|nvidia_drm|nvidia_modeset|nvidia_uvm|nouveau) '
+  # Not lsmod | grep -q: grep stops at the match, lsmod then fails on the closed pipe and pipefail hides the hit
+  grep -Eq '^(nvidia|nvidia_drm|nvidia_modeset|nvidia_uvm|nouveau) ' <<<"$(lsmod)"
 }
 
 list_vms() {
@@ -767,18 +768,22 @@ check_iommu_group_isolation() {
 }
 
 # --- File helpers ------------------------------------------------------------
+# Fails with the old file untouched when the new one could not be written in full (disk full) or is empty.
 write_file_atomic() {
   local path="${1:?write_file_atomic: missing destination path}"
   local tmp="${path}.tmp.$$"
-  cat >"$tmp"
-  mv "$tmp" "$path"
+  if cat >"$tmp" && [[ -s "$tmp" ]] && mv "$tmp" "$path"; then return 0; fi
+  rm -f "$tmp"
+  return 1
 }
 
 remove_exact_line_from_file() {
   local file="$1" line="$2"
   [[ -f "$file" ]] || return 0
   grep -qxF "$line" "$file" || return 0
-  awk -v l="$line" '$0 != l' "$file" > "${file}.tmp.$$" && mv "${file}.tmp.$$" "$file"
+  if awk -v l="$line" '$0 != l' "$file" > "${file}.tmp.$$" && mv "${file}.tmp.$$" "$file"; then return 0; fi
+  rm -f "${file}.tmp.$$"
+  return 1
 }
 
 # IOMMU kernel flags (tracked)
@@ -787,118 +792,134 @@ cmdline_has_token() {
   [[ " $text " == *" $token "* ]]
 }
 
+# The kernel line is what the host boots from: it is only replaced when the new one is complete, and the boot
+# entries are only rebuilt after that.
+write_kernel_cmdline() {
+  local new="$1"
+  if [[ " $new" != *" root="* ]]; then
+    err "/etc/kernel/cmdline would have no root=. It was not changed."
+    return 1
+  fi
+  write_file_atomic /etc/kernel/cmdline <<<"$new"
+}
+
+# Splits the GRUB kernel line into GRUB_VAR, GRUB_Q (its quote), GRUB_VAL and GRUB_TAIL (a comment). Returns 1 for a
+# line that cannot be edited safely (no quotes, quotes inside, set twice).
+read_grub_line() {
+  local f="/etc/default/grub" line re
+  GRUB_VAR="GRUB_CMDLINE_LINUX_DEFAULT"
+  grep -q "^${GRUB_VAR}=" "$f" || GRUB_VAR="GRUB_CMDLINE_LINUX"
+  line="$(grep "^${GRUB_VAR}=" "$f" || true)"
+  re="^${GRUB_VAR}=([\"'])([^\"']*)([\"'])([[:space:]]*(#.*)?)$"
+  [[ "$line" != *$'\n'* && "$line" =~ $re && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[3]}" ]] || return 1
+  GRUB_Q="${BASH_REMATCH[1]}" GRUB_VAL="${BASH_REMATCH[2]}" GRUB_TAIL="${BASH_REMATCH[4]}"
+}
+
+write_grub_line() {
+  local f="/etc/default/grub" text
+  text="$(L="${GRUB_VAR}=${GRUB_Q}$1${GRUB_Q}${GRUB_TAIL}" awk -v v="${GRUB_VAR}=" '
+    index($0, v) == 1 { print ENVIRON["L"]; next } { print }' "$f")" || return 1
+  [[ -n "$text" ]] || return 1
+  write_file_atomic "$f" <<<"$text"
+}
+
+refresh_boot_entries() {
+  local cmd=(update-grub)
+  [[ "$1" == "systemd-boot" ]] && cmd=(proxmox-boot-tool refresh)
+  "${cmd[@]}" >/dev/null && return 0
+  err "Boot entries not updated: '${cmd[*]}' failed."
+  return 1
+}
+
+# Sets FLAGS_CHANGED=1 when it added flags. Stops the script, with the old kernel line back in place, on any failure.
 enable_iommu_kernel_flags_if_missing() {
+  FLAGS_CHANGED=0
   local tokens; tokens="$(iommu_flag_tokens_for_cpu)"
   [[ -n "$tokens" ]] || die "Unsupported CPU vendor; cannot determine IOMMU flags."
 
-  local method; method="$(boot_method_detect)"
+  local method f cur t added_tokens=()
+  method="$(boot_method_detect)"
   BOOT_METHOD="$method"
-
-  local changed=0
-  local added_tokens=()
-
   if [[ "$method" == "systemd-boot" ]]; then
-    local f="/etc/kernel/cmdline"
-    [[ -f "$f" ]] || die "systemd-boot detected but /etc/kernel/cmdline not found."
-    local cur; cur="$(cat "$f")"
-    local t
-    for t in $tokens; do
-      if ! cmdline_has_token "$cur" "$t"; then
-        cur="${cur} ${t}"
-        added_tokens+=("$t")
-        changed=1
-      fi
-    done
-    if [[ $changed -eq 1 ]]; then
-      write_file_atomic "$f" <<<"$(echo "$cur" | tr -s ' ' | sed 's/^ //;s/ $//')"
-      proxmox-boot-tool refresh
-      IOMMU_FLAGS_ADDED="${added_tokens[*]}"
-      write_state
-      say "Enabled IOMMU kernel flags: ${IOMMU_FLAGS_ADDED}"
-    fi
+    f="/etc/kernel/cmdline"
+    cur="$(cat "$f")"
   else
-    local f="/etc/default/grub"
+    f="/etc/default/grub"
     [[ -f "$f" ]] || die "GRUB config not found at /etc/default/grub"
-
-    local var line cur_val new_val
-    if grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f"; then
-      var="GRUB_CMDLINE_LINUX_DEFAULT"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f")"
+    if read_grub_line; then
+      cur="$GRUB_VAL"
     else
-      var="GRUB_CMDLINE_LINUX"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX=' "$f" || true)"
-      [[ -n "$line" ]] || die "No GRUB_CMDLINE_LINUX* line found."
-    fi
-
-    cur_val="$(echo "$line" | sed -E 's/^[A-Z0-9_]+=//;s/^"//;s/"$//')"
-    new_val="$cur_val"
-    local t
-    for t in $tokens; do
-      if ! cmdline_has_token "$new_val" "$t"; then
-        new_val="${new_val} ${t}"
-        added_tokens+=("$t")
-        changed=1
-      fi
-    done
-
-    if [[ $changed -eq 1 ]]; then
-      new_val="$(echo "$new_val" | tr -s ' ' | sed 's/^ //;s/ $//')"
-      sed -i -E "s|^${var}=\".*\"|${var}=\"${new_val//|/\\|}\"|" "$f"
-      update-grub || true
-      IOMMU_FLAGS_ADDED="${added_tokens[*]}"
-      write_state
-      say "Enabled IOMMU kernel flags: ${IOMMU_FLAGS_ADDED}"
+      # Not a line to edit, but fine when the flags are already in it
+      cur="$(grep '^GRUB_CMDLINE_LINUX' "$f" | tr "\"'\n" '   ' || true)"
+      for t in $tokens; do
+        cmdline_has_token "$cur" "$t" || die "Add '$tokens' to the kernel line in $f yourself."
+      done
+      return 0
     fi
   fi
 
-  echo "$changed"
+  for t in $tokens; do
+    if ! cmdline_has_token "$cur" "$t"; then
+      cur="${cur} ${t}"
+      added_tokens+=("$t")
+    fi
+  done
+  (( ${#added_tokens[@]} )) || return 0
+  cur="$(echo "$cur" | tr -s ' ' | sed 's/^ //;s/ $//')"
+
+  # Tracked before the change, so Revert always knows about it
+  local before="$IOMMU_FLAGS_ADDED" old="${f}.old.$$" applied=1
+  IOMMU_FLAGS_ADDED="${added_tokens[*]}"
+  write_state || die "Could not write $STATE_FILE. No kernel flags were changed."
+  if ! cp -p "$f" "$old"; then
+    applied=0
+  elif [[ "$method" == "systemd-boot" ]]; then
+    write_kernel_cmdline "$cur" || applied=0
+  else
+    write_grub_line "$cur" || applied=0
+  fi
+  if (( applied )) && ! refresh_boot_entries "$method"; then
+    applied=0
+    mv "$old" "$f" || die "Could not put $f back. The old one is $old."
+  fi
+  rm -f "$old"
+  if (( ! applied )); then
+    IOMMU_FLAGS_ADDED="$before"
+    write_state || true
+    die "Kernel flags not added; $f is as it was."
+  fi
+  FLAGS_CHANGED=1
+  say "Enabled IOMMU kernel flags: ${IOMMU_FLAGS_ADDED}"
 }
 
+# Returns 1, with the flags still tracked so Revert can be run again, when the boot entries were not updated.
 remove_iommu_kernel_flags_we_added() {
   ensure_state
   load_state
-  [[ -n "${IOMMU_FLAGS_ADDED:-}" ]] || { echo 0; return; }
+  [[ -n "${IOMMU_FLAGS_ADDED:-}" ]] || return 0
 
-  local method="${BOOT_METHOD:-}"
+  local method="${BOOT_METHOD:-}" cur t
   [[ -n "$method" ]] || method="$(boot_method_detect)"
-  local tokens="$IOMMU_FLAGS_ADDED"
-
   if [[ "$method" == "systemd-boot" ]]; then
-    local f="/etc/kernel/cmdline"
-    local cur; cur="$(cat "$f")"
-    local t
-    for t in $tokens; do
-      cur="$(echo " $cur " | sed -E "s/[[:space:]]${t}[[:space:]]/ /g" | sed 's/^ //;s/ $//')"
-    done
-    cur="$(echo "$cur" | tr -s ' ')"
-    write_file_atomic "$f" <<<"$cur"
-    proxmox-boot-tool refresh
+    cur="$(cat /etc/kernel/cmdline)" || return 1
   else
-    local f="/etc/default/grub"
-    local var line cur_val new_val
-    if grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f"; then
-      var="GRUB_CMDLINE_LINUX_DEFAULT"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f")"
-    else
-      var="GRUB_CMDLINE_LINUX"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX=' "$f" || true)"
-      [[ -n "$line" ]] || die "No GRUB_CMDLINE_LINUX* line found."
-    fi
-    cur_val="$(echo "$line" | sed -E 's/^[A-Z0-9_]+=//;s/^"//;s/"$//')"
-    new_val="$cur_val"
-    local t
-    for t in $tokens; do
-      new_val="$(echo " $new_val " | sed -E "s/[[:space:]]${t}[[:space:]]/ /g" | sed 's/^ //;s/ $//')"
-    done
-    new_val="$(echo "$new_val" | tr -s ' ' | sed 's/^ //;s/ $//')"
-    sed -i -E "s|^${var}=\".*\"|${var}=\"${new_val//|/\\|}\"|" "$f"
-    update-grub || true
+    read_grub_line || { warn "The kernel line in /etc/default/grub cannot be edited here."; return 1; }
+    cur="$GRUB_VAL"
   fi
+  for t in $IOMMU_FLAGS_ADDED; do
+    cur="$(echo " $cur " | sed -E "s/[[:space:]]${t}[[:space:]]/ /g" | sed 's/^ //;s/ $//')"
+  done
+  cur="$(echo "$cur" | tr -s ' ' | sed 's/^ //;s/ $//')"
+  if [[ "$method" == "systemd-boot" ]]; then
+    write_kernel_cmdline "$cur" || return 1
+  else
+    write_grub_line "$cur" || return 1
+  fi
+  refresh_boot_entries "$method" || return 1
 
   IOMMU_FLAGS_ADDED=""
   BOOT_METHOD="$method"
   write_state
-  echo 1
 }
 
 # VFIO host config (tracked)
@@ -921,6 +942,8 @@ ensure_vfio_modules_boot() {
   load_state
   local f="/etc/modules"
   touch "$f"
+  # A last line without a newline would swallow the first name added below
+  [[ ! -s "$f" || -z "$(tail -c1 "$f")" ]] || echo >> "$f"
 
   # FIX: vfio_virqfd was merged into vfio in kernel 5.16+; only add if it exists as a module
   local required_modules=(vfio vfio_pci vfio_iommu_type1)
@@ -932,22 +955,31 @@ ensure_vfio_modules_boot() {
   local m
   for m in "${required_modules[@]}"; do
     if ! grep -qxF "$m" "$f" 2>/dev/null; then
-      echo "$m" >> "$f"
+      echo "$m" >> "$f" || die "Could not write $f."
       added+=("$m")
     fi
   done
 
   if [[ ${#added[@]} -gt 0 ]]; then
     VFIO_MODULE_LINES_ADDED="${added[*]}"
-    write_state
+    write_state || die "Could not write $STATE_FILE."
     echo 1
   else
     echo 0
   fi
 }
 
+write_modprobe_file() {
+  local text; text="$(cat)"
+  [[ -f "$1" && "$(cat "$1")" == "$text" ]] && return 0
+  write_file_atomic "$1" <<<"$text" || die "Could not write $1."
+  VFIO_FILES_CHANGED=1
+}
+
+# Sets VFIO_FILES_CHANGED=1 when a file is new or its content changed (another GPU).
 write_vfio_and_blacklist_files() {
   local funcs=("$@")
+  VFIO_FILES_CHANGED=0
   local ids_csv; ids_csv="$(compute_ids_csv_for_funcs "${funcs[@]}")"
 
   # Fallback defaults: guarantee these are set even if globals were lost
@@ -955,18 +987,18 @@ write_vfio_and_blacklist_files() {
   local f_noub="${MODPROBE_BL_NOUVEAU:-/etc/modprobe.d/gpu-setup-blacklist-nouveau.conf}"
   local f_nvid="${MODPROBE_BL_NVIDIA:-/etc/modprobe.d/gpu-setup-blacklist-nvidia.conf}"
 
-  write_file_atomic "$f_vfio" <<EOF
+  write_modprobe_file "$f_vfio" <<EOF
 # managed by gpu-setup — do not edit manually
 options vfio-pci ids=${ids_csv} disable_vga=1
 EOF
 
-  write_file_atomic "$f_noub" <<'EOF'
+  write_modprobe_file "$f_noub" <<'EOF'
 # managed by gpu-setup — do not edit manually
 blacklist nouveau
 options nouveau modeset=0
 EOF
 
-  write_file_atomic "$f_nvid" <<'EOF'
+  write_modprobe_file "$f_nvid" <<'EOF'
 # managed by gpu-setup — do not edit manually
 blacklist nvidia
 blacklist nvidia_drm
@@ -989,15 +1021,14 @@ remove_vfio_and_blacklist_files() {
 remove_vfio_module_lines_we_added() {
   ensure_state
   load_state
-  [[ -n "${VFIO_MODULE_LINES_ADDED:-}" ]] || { echo 0; return; }
+  [[ -n "${VFIO_MODULE_LINES_ADDED:-}" ]] || return 0
   local f="/etc/modules"
   local m
   for m in $VFIO_MODULE_LINES_ADDED; do
-    remove_exact_line_from_file "$f" "$m"
+    remove_exact_line_from_file "$f" "$m" || return 1
   done
   VFIO_MODULE_LINES_ADDED=""
   write_state
-  echo 1
 }
 
 # --- VM menu -----------------------------------------------------------------
@@ -1307,22 +1338,30 @@ mode_enable() {
   fi
 
   ensure_state; load_state
-  GPU_PCI_FUNCS="${FUNCS[*]}"; write_state
+  GPU_PCI_FUNCS="${FUNCS[*]}"
+  write_state || die "Could not write $STATE_FILE. Nothing was changed."
 
   local changes=0
 
-  local flags_changed
-  flags_changed="$(enable_iommu_kernel_flags_if_missing)"
-  [[ "$flags_changed" == "1" ]] && changes=1
+  enable_iommu_kernel_flags_if_missing
+  [[ "$FLAGS_CHANGED" == "1" ]] && changes=1
 
   if ! iommu_active; then
     warn "IOMMU is not active yet."
-    if [[ "$flags_changed" == "1" ]]; then
+    if [[ "$FLAGS_CHANGED" == "1" ]]; then
       warn "Reboot required to activate IOMMU after adding kernel flags."
       echo
       info "After reboot, run this script again and choose Enable."
       exit 0
     fi
+    local t
+    for t in $(iommu_flag_tokens_for_cpu); do
+      cmdline_has_token "$(cat /proc/cmdline)" "$t" && continue
+      err "The kernel flags are set, but this start did not use them ($t)."
+      info "Reboot and choose Enable again. If this stays, the host starts"
+      info "from another boot loader than the one that got the flags."
+      die "IOMMU is not active."
+    done
     echo
     err "IOMMU is not active and no kernel flags were missing."
     err "This usually means VT-d (Intel) or AMD-Vi is disabled in BIOS."
@@ -1343,12 +1382,8 @@ mode_enable() {
   mod_changed="$(ensure_vfio_modules_boot)"
   [[ "$mod_changed" == "1" ]] && changes=1
 
-  local wrote=0
-  if [[ ! -f "$MODPROBE_VFIO" || ! -f "$MODPROBE_BL_NOUVEAU" || ! -f "$MODPROBE_BL_NVIDIA" ]]; then
-    wrote=1
-  fi
   write_vfio_and_blacklist_files "${FUNCS[@]}"
-  [[ "$wrote" == "1" ]] && changes=1
+  [[ "$VFIO_FILES_CHANGED" == "1" ]] && changes=1
 
   update-initramfs -u
   say "initramfs updated"
@@ -1582,8 +1617,18 @@ mode_revert() {
 
   # Optional: remove GPU from VMs
   if prompt_yn "Also remove GPU from all VMs (hostpci entries)?"; then
-    local gpu; choose_gpu || return 0; gpu="$CHOSEN_GPU"
-    mapfile -t FUNCS < <(sibling_functions "$gpu")
+    if [[ -n "$(detect_nvidia_gpu_addrs)" ]]; then
+      choose_gpu || { cancelled; return 0; }
+      mapfile -t FUNCS < <(sibling_functions "$CHOSEN_GPU")
+    else
+      # The card was taken out: use the address Enable saved, unless another device sits there now
+      read -r -a FUNCS <<<"${GPU_PCI_FUNCS:-}"
+      local slot="${FUNCS[0]:-}"; slot="${slot#0000:}"
+      if [[ -z "$slot" || -n "$(lspci -s "${slot%.*}")" ]]; then
+        FUNCS=()
+        warn "No NVIDIA GPU found; the VMs were left as they are."
+      fi
+    fi
 
     # FIX: filter empties
     local raw_vms=()
@@ -1622,8 +1667,8 @@ mode_revert() {
   remove_vfio_and_blacklist_files
   say "Removed script VFIO binding + blacklists"
 
-  remove_vfio_module_lines_we_added >/dev/null || true
-  remove_iommu_kernel_flags_we_added >/dev/null || true
+  remove_vfio_module_lines_we_added || warn "Could not clean up /etc/modules."
+  remove_iommu_kernel_flags_we_added || warn "Kernel flags not removed. Fix the error above and choose Revert again."
 
   update-initramfs -u
   say "initramfs updated"
