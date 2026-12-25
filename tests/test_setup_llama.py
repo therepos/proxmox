@@ -453,7 +453,9 @@ MODEL_PATH="$MOUNT_POINT/models/foo/$MODEL_FILE_NAME"; step_model'''
         self.installed()
         self.repo({"Foo-Q4_K_M.gguf": "z" * 170})
         before = self.snapshot()
-        self.assertEqual(self.go("action_switch other/Foo-GGUF Foo-Q4_K_M.gguf").rc, 1)
+        r = self.go("action_switch other/Foo-GGUF Foo-Q4_K_M.gguf")
+        self.assertEqual(r.rc, 1, r)
+        self.assertIn("A different Foo-Q4_K_M.gguf is on disk; remove that one first", r.text)
         self.assertEqual((self.dest.read_text(), self.snapshot()), ("x" * 100, before))
         self.assertEqual((self.tmp / "state").read_text(), "active\n")
 

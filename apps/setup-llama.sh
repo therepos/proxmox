@@ -1774,7 +1774,7 @@ switch_model() { # switch_model repo file label
     if [[ "$repo" != local/* && -s "$path" && "$(disk_size "$repo" "$file")" != "$size" ]]; then
         while IFS='|' read -r _ r f _; do
             [[ "$r" != "$repo" && "$(model_file_path "$r" "$f")" == "$path" ]] || continue
-            warn "${file##*/} is on disk from ${r}; remove that one first"; return 1
+            warn "A different ${file##*/} is on disk; remove that one first"; return 1
         done < <(all_models)
     fi
     echo ""
