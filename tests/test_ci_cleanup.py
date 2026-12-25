@@ -47,6 +47,12 @@ class Cleanup(TempCase):
     def test_unmerged_work_stays(self):
         self.assertEqual(self.clean().deleted, [])
 
+    def test_only_a_pull_request_merged_into_main_at_this_commit_counts(self):
+        # one merged into another branch leaves its work outside main
+        call = next(c for c in self.clean().calls if "/pulls?" in c)
+        for part in ('.merged_at != null', '.base.ref == "main"', '.head.sha == "b1"'):
+            self.assertIn(part, call)
+
     def test_a_failed_check_keeps_the_branch(self):
         for err in ("compare", "pulls", "ref"):
             with self.subTest(err):

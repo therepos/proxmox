@@ -67,7 +67,7 @@ jobs:
               reason="everything is in $DEFAULT"
             else
               merged=$(gh api "repos/$REPO/pulls?state=closed&head=$OWNER:$name&per_page=30" \
-                --jq "[.[] | select(.merged_at != null and .head.sha == \"$sha\")] | length" 2>/dev/null) || merged=""
+                --jq "[.[] | select(.merged_at != null and .base.ref == \"$DEFAULT\" and .head.sha == \"$sha\")] | length" 2>/dev/null) || merged=""
               if [[ "$merged" =~ ^[1-9][0-9]*$ ]]; then reason="its pull request was merged"; fi
             fi
 
