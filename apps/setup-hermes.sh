@@ -546,9 +546,9 @@ preflight() {
     need_host
     ensure_host_deps
 
-    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$STORAGE" \
+    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -x "$STORAGE" >/dev/null \
         || fail "Storage '$STORAGE' not found. Edit STORAGE near the top of this script."
-    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$TEMPLATE_STORAGE" \
+    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -x "$TEMPLATE_STORAGE" >/dev/null \
         || fail "Template storage '$TEMPLATE_STORAGE' not found. Edit TEMPLATE_STORAGE."
 
     local free_mb
@@ -817,7 +817,7 @@ pin_ct_ip() {
     gw=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
     [[ -n "$ip" && -n "$cidr" && -n "$gw" ]] || { warn "Could not fix the container IP; it stays on DHCP."; return 0; }
     pct set "$ctid" --net0 "${net0/ip=dhcp/ip=${ip}/${cidr#*/},gw=${gw}}" >/dev/null 2>&1 || true   # live apply can clash with the lease
-    pct config "$ctid" | grep -q "^net0:.*ip=${ip}/" || { warn "Could not fix the container IP; it stays on DHCP."; return 0; }
+    pct config "$ctid" | grep "^net0:.*ip=${ip}/" >/dev/null || { warn "Could not fix the container IP; it stays on DHCP."; return 0; }
     pct reboot "$ctid" >/dev/null
     local tries=0
     until pct exec "$ctid" -- getent hosts deb.debian.org >/dev/null 2>&1; do
@@ -916,7 +916,7 @@ pick_template() {
     local t
     t=$(pveam available --section system 2>/dev/null | awk '/debian-12-standard/ {print $2}' | sort -V | tail -1)
     [[ -n "$t" ]] || fail "No Debian 12 template found."
-    if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep -q "$t"; then
+    if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep "$t" >/dev/null; then
         info "Downloading container template (one time, ~120MB)..." >&2  # stdout is the template's name
         pveam download "$TEMPLATE_STORAGE" "$t" >/dev/null || fail "Template download failed."
     fi
@@ -1171,7 +1171,7 @@ YAML
 
     info "Waiting for first-run setup..."
     sleep 25
-    pct exec "$ctid" -- docker ps --filter name=hermes --filter status=running -q | grep -q . \
+    pct exec "$ctid" -- docker ps --filter name=hermes --filter status=running -q | grep . >/dev/null \
         || fail "Hermes did not start. Run this again and choose Logs."
     ok "Hermes is running."
 
@@ -1670,7 +1670,7 @@ share_on() {
     path="$(realpath -e "$path")"
     [[ "$path" =~ ^/(mnt|media|srv)/[^/] ]] || { warn "Choose a data folder under /mnt, /media or /srv, not ${path}."; return 1; }
     if [[ -z "$(share_path "$id")" ]]; then
-        while pct config "$id" | grep -q "^mp${n}:"; do n=$((n + 1)); done
+        while pct config "$id" | grep "^mp${n}:" >/dev/null; do n=$((n + 1)); done
         pct set "$id" "-mp${n}" "${path},mp=${SHARE_CT}" >/dev/null || { warn "Could not add the folder to CT $id."; return 1; }
     fi
     # A folder turned off without a restart is still the one mounted, so compare folders, not just "mounted".
