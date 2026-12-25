@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.25.1"
+SCRIPT_VERSION="2026.12.25.2"
 
 set -euo pipefail
 
@@ -509,6 +509,7 @@ def _bye(sig, frame): raise SystemExit(128 + sig)   # so finally blocks unpause/
 for _s in (signal.SIGTERM, signal.SIGHUP): signal.signal(_s, _bye)
 
 E = os.environ
+if not E.get("HOME"): E["HOME"] = os.path.expanduser("~")   # systemd sets none; restic keeps its OneDrive cache there
 APPS = E["APPS_DIR"]
 LABEL = {"usb": "USB drive", "onedrive": "OneDrive"}
 EXCL = [x for x in E.get("EXCLUDES", "").split("\n") if x]
@@ -600,6 +601,22 @@ def has_files(root):
         if fs: return True
     return False
 
+def own(path):                              # what this script itself puts in the apps folder
+    return path in (os.path.join(APPS, "proxmox"), E.get("MIRROR_DIR", "").rstrip("/"))
+
+def apps_gone(ds):
+    """The apps folder holds nothing, yet a destination has a copy of an app still chosen: its disk is not mounted."""
+    here = [os.path.join(APPS, n) for n in os.listdir(APPS)] if os.path.isdir(APPS) else []
+    if any(os.path.isdir(p) and not own(p) and has_files(p) for p in here): return False
+    for d in ds:
+        if d == "usb" and not usb_present(): continue
+        try: ss = json.loads(restic(d, "snapshots", "--json", "--no-lock").stdout or "[]")
+        except (Fail, ValueError): continue       # its own error follows
+        skip = E.get(f"SKIP_APPS_{d}", "").split("|")
+        for p in {p for s in ss for p in s.get("paths", [])}:
+            if os.path.dirname(p) == APPS.rstrip("/") and not own(p) and os.path.basename(p) not in skip: return True
+    return False
+
 def excl_args(path):
     a = ["--exclude-caches"]
     for x in EXCL:
@@ -611,8 +628,15 @@ def excl_args(path):
 import re, shlex
 PVE = E.get("IS_PVE") == "1"
 DBIMG = re.compile(r"postgres|postgis|pgvector|timescale|mariadb|mysql|mongo|redis|valkey|couchdb|influx|clickhouse|elastic|meili", re.I)
-LIST = ("command -v docker >/dev/null 2>&1 || exit 0; docker ps -q | xargs -r docker inspect "
-        "--format '{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Source}};{{end}}'")
+# Fails when Docker runs but does not answer; a container that ended meanwhile is left out
+LIST = ("command -v docker >/dev/null 2>&1 || exit 0; "
+        "ids=$(docker ps -q) || { grep -qsx dockerd /proc/[0-9]*/comm && exit 1; exit 0; }; [ -n \"$ids\" ] || exit 0; "
+        "out=$(docker inspect --format '{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Source}};{{end}}' $ids); "
+        "[ -n \"$out\" ] && printf '%s\\n' \"$out\"")
+
+def is_windows(vm):                         # no sh in there, and none of these apps
+    try: return bool(re.search(r"(?m)^ostype: *w", open(f"{E.get('PVE_ROOT', '')}/etc/pve/qemu-server/{vm}.conf").read()))
+    except OSError: return False
 
 def guests():
     """Running VMs and containers of this Proxmox host: [("qm"|"pct", id)]."""
@@ -622,34 +646,40 @@ def guests():
         r = subprocess.run([kind, "list"], capture_output=True, text=True)
         for l in r.stdout.splitlines()[1:]:
             f = l.split()
-            if len(f) > col and f[0].isdigit() and f[col] == "running": out.append((kind, f[0]))
+            if len(f) > col and f[0].isdigit() and f[col] == "running" and not (kind == "qm" and is_windows(f[0])):
+                out.append((kind, f[0]))
     return out
 
 def gexec(where, script, timeout=60):
     """Run a shell line here (where is None) or in a guest; its output, or None when it failed."""
+    quiet = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                 start_new_session=True)     # Ctrl+C must not reach a docker start, here or in a guest
     try:
         if where is None:
-            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(["sh", "-c", script], timeout=timeout, **quiet)
             return r.stdout if r.returncode == 0 else None
         kind, gid = where
         if kind == "pct":
-            r = subprocess.run(["pct", "exec", gid, "--", "sh", "-c", script], capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(["pct", "exec", gid, "--", "sh", "-c", script], timeout=timeout, **quiet)
             return r.stdout if r.returncode == 0 else None
         r = subprocess.run(["qm", "guest", "exec", gid, "--timeout", str(timeout), "--", "sh", "-c", script],
-                           capture_output=True, text=True, timeout=timeout + 30)
+                           timeout=timeout + 30, **quiet)
         j = json.loads(r.stdout or "{}")
         return j.get("out-data", "") if r.returncode == 0 and j.get("exitcode") == 0 else None
     except (subprocess.TimeoutExpired, ValueError, OSError):
         return None
 
 _ctrs = None
+_blind = []                                 # this machine or guests whose container list could not be read
 def all_containers():
     """[(where, name, image, [bind sources])] for every running container that can be reached."""
     global _ctrs
     if _ctrs is None:
         _ctrs = []
         for where in [None] + guests():
-            for l in (gexec(where, LIST) or "").splitlines():
+            got = gexec(where, LIST)
+            if got is None: _blind.append(f"{'VM' if where[0] == 'qm' else 'CT'} {where[1]}" if where else "Docker here")
+            for l in (got or "").splitlines():
                 f = l.split("|")
                 if len(f) == 3: _ctrs.append((where, f[0].lstrip("/"), f[1], [x for x in f[2].split(";") if x]))
     return _ctrs
@@ -667,17 +697,51 @@ def containers_using(path):
     return out
 
 def docker(c, *args):
-    gexec(c[0], "docker " + " ".join(shlex.quote(x) for x in (*args, c[1])), timeout=180)
+    return gexec(c[0], "docker " + " ".join(shlex.quote(x) for x in (*args, c[1])), timeout=180) is not None
 
-def quiesce(path):
-    """Freeze the apps using path: stopped when one is a database (a clean copy), else paused."""
+def running(c):
+    """Its state: "true false" runs, "true true" paused, "false false" stopped, "gone" removed, "" unknown."""
+    return (gexec(c[0], "docker inspect -f '{{.State.Running}} {{.State.Paused}}' " + shlex.quote(c[1]) +
+                  " 2>/dev/null || { docker ps -q >/dev/null && echo gone; }") or "").strip()
+
+def freeze(cs, mode, frozen):
+    """Stop or pause each container; returns those that did not. Each is in frozen first, so resume knows it."""
+    bad = []
+    for c in cs:
+        frozen.append([c, mode, False])
+        frozen[-1][2] = docker(c, *(("stop", "-t", "60") if mode == "stop" else ("pause",)))
+        if not frozen[-1][2] and not (mode == "stop" and running(c) in ("false false", "gone")): bad.append(c[1])
+    return bad
+
+def quiesce(path, frozen):
+    """Freeze the apps using path: stopped when one is a database (a clean copy), else paused. Returns databases still running."""
     cs = sorted(containers_using(path), key=lambda c: bool(DBIMG.search(c[2])))     # databases last
     mode = "stop" if any(DBIMG.search(c[2]) for c in cs) else "pause"
-    for c in cs: docker(c, *(("stop", "-t", "60") if mode == "stop" else ("pause",)))
-    return cs, mode
+    bad = freeze(cs, mode, frozen)
+    return [c[1] for c in cs if c[1] in bad and DBIMG.search(c[2])]
 
-def resume(cs, mode):
-    for c in reversed(cs): docker(c, "start" if mode == "stop" else "unpause")
+def resume(frozen):
+    """Run again what freeze stopped or paused; returns those that do not. A stop signal waits until all are done."""
+    got = []; bad = []
+    old = {s: signal.signal(s, lambda sig, f: got.append(sig)) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        for c, mode, done in reversed(frozen):
+            # a stop that was cut short can still be under way, and start would then do nothing: restart waits for it
+            cmd = ("unpause",) if mode == "pause" else ("start",) if done else ("restart", "-t", "60")
+            for again in (True, False):
+                if docker(c, *cmd): break
+                now = running(c)
+                if now == "true false" or (not done and (now == "gone" or mode == "pause" and now == "false false")):
+                    break                    # it runs, or was removed or had ended before this run touched it
+                if again: time.sleep(1)
+                else: bad.append(c[1])
+    finally:
+        for s, h in old.items(): signal.signal(s, h)
+    if got:
+        for x in bad: warn(f"{x} did not start again")
+        if got[0] == signal.SIGINT: raise KeyboardInterrupt     # so the shell stops too, not on to the next item
+        raise SystemExit(128 + got[0])
+    return bad
 
 # ---- Proxmox settings ----
 PVE_FILES = ["/etc/pve/storage.cfg", "/etc/pve/datacenter.cfg", "/etc/pve/jobs.cfg", "/etc/pve/user.cfg",
@@ -766,7 +830,7 @@ def gh_repos():
         got = gh_api(f"/user/repos?affiliation=owner,organization_member&per_page=100&page={page}")
         for r in got:
             n = r.get("full_name", "")
-            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*", n) and not n.startswith("deleted/"):
+            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*/\.?[A-Za-z0-9_][A-Za-z0-9._-]*", n) and not n.startswith("deleted/"):
                 out.add(n)
         if len(got) < 100: return sorted(out)
         page += 1
@@ -849,30 +913,36 @@ def line(action, mb, detail):
     """A History line; a long reason wraps under the detail column, so History shows its first line."""
     return wrap(f"{action:<8} {mb:.1f} MB  {detail}", 17)
 
-def backup_dest(dest):
+def backup_dest(dest, gone=False):
     reachable(dest)
     restic(dest, "unlock", check=False)
     added = total = n = 0; errors = []; empty = []
     det = DETAIL[dest] = []
+    def bad(name, why): errors.append((name, why)); det.append(["!", name, why])
     its = items(dest)
     apps = [p for n, p in its if p.startswith(APPS.rstrip("/") + "/")]
-    if not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
+    if gone or not os.path.isdir(APPS) or (apps and not any(os.path.isdir(p) and has_files(p) for p in apps)):
         raise Fail(f"{APPS} is empty or missing; is /mnt/sec mounted?")
+    if not its: raise Fail("nothing is chosen; open Source")
     for name, path in its:
-        if not os.path.isdir(path) or not has_files(path):
+        if not os.path.isdir(path): bad(name, "folder is missing"); continue
+        if not has_files(path):
             empty.append(name); det.append(["-", name, "empty, skipped"]); continue   # never the latest backup
-        frozen, mode = quiesce(path)
+        frozen = []
         try:
+            for x in quiesce(path, frozen): bad(name, f"{x} did not stop; copied while running")
             tag = f"app:{name}" if path.startswith(APPS.rstrip("/") + "/") else "folder"
             s, rc = restic(dest, "backup", path, "--json", "--host", E["SNAP_HOST"], "--tag", tag, *excl_args(path),
                            stream=f"{LABEL[dest]}: {name}")
         except Fail as e:
-            errors.append((name, str(e))); det.append(["!", name, str(e)]); continue
+            bad(name, str(e)); continue
         finally:
-            resume(frozen, mode)
+            for x in resume(frozen): bad(name, f"{x} did not start again")
         if rc == 3: errors.append((name, "some files unreadable (rest saved)"))
         det.append(["!" if rc == 3 else "+", name, f"{s.get('data_added', 0) / 1e6:.1f} MB" + (", some files unreadable" if rc == 3 else "")])
         added += s.get("data_added", 0); total += s.get("total_bytes_processed", 0); n += 1
+    for x in _blind: det.append(["!", x, "not checked: its apps may be copied while running"])
+    if not n and not errors: raise Fail("nothing saved, every chosen folder is empty")
     keep = ["--host", E["SNAP_HOST"], *keep_args(retain(dest))]
     prune = E.get("PRUNE") == "1" or time.time() - state().get(f"pruned_{dest}", 0) > 6.5 * 86400   # weekly
     if prune: keep.append("--prune")
@@ -901,6 +971,16 @@ def usb_reminder(host):
                      "Plug it into the server: it backs up and emails when safe to unplug.\n"):
             save_state(usb_reminded=now)
     except Exception as m: print(fit(f"Reminder email failed: {m}"), file=sys.stderr)
+
+def usb_unmount():
+    """Unmount the drive, trying for a minute; False when something still uses it (its automount entry does not count)."""
+    subprocess.run(["sync"])
+    for _ in range(12):
+        if subprocess.run(["umount", E["USB_MNT"]], capture_output=True).returncode == 0: return True
+        with open("/proc/self/mounts") as f:
+            if not any(l.split()[1] == E["USB_MNT"] and l.split()[2] != "autofs" for l in f): return True
+        time.sleep(5)
+    return False
 
 def verify(dest):
     """Every 30 days, read back a sample of the backup to prove it can be restored."""
@@ -931,9 +1011,11 @@ def a_run(only=""):
         ls = line(action, mb, detail); lines.extend(ls); hist(action, mb, detail, list(its))
         if nightly: print("\n".join(ls), flush=True)
         elif show: show(detail)
-    try: pve_settings()
+    try: unmounted = apps_gone(ds)           # then nothing may be written there either
+    except Exception: unmounted = False      # a broken disk: the backup below fails on it and mails
+    try: unmounted or pve_settings()
     except Exception as e: warn(f"Proxmox settings not copied: {e}")
-    if E.get("GITHUB_BACKUP_TOKEN"):        # first, so the copies are in this backup
+    if E.get("GITHUB_BACKUP_TOKEN") and not unmounted:        # first, so the copies are in this backup
         try:
             detail, gone = mirror()
             log("Saved", 0.0, f"GitHub: {detail}", ok)
@@ -946,7 +1028,7 @@ def a_run(only=""):
                 lambda m: info(m + ("; it backs up when plugged in" if usb_sched != "off" else ", skipped")))
             continue
         try:
-            mb, n, empty = backup_dest(d)
+            mb, n, empty = backup_dest(d, unmounted)
             save_state(**{f"{d}_last_ok": time.time(), f"{d}_result": "ok"})
             verify(d)
             saved += 1
@@ -958,8 +1040,11 @@ def a_run(only=""):
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
             save_state(**{f"{d}_result": "failed"})
             failed.append((d, msg)); log("Failed", 0.0, f"{LABEL[d]}: {msg}", warn, DETAIL.get(d, ()))
+    for x in _blind:
+        msg = f"{x} not checked: its apps may be copied while running"; lines.append(msg); warn(msg)
     if nightly and "usb" in dests() and usb_sched != "off": usb_reminder(host)
-    if plugged: subprocess.run(["sync"]); subprocess.run(["umount", E["USB_MNT"]], capture_output=True)
+    free = "safe to unplug" if not plugged or usb_unmount() else "still in use, do not unplug yet"
+    if "still" in free: lines.append(f"Something uses {E['USB_MNT']}. Unplug the drive 10 minutes after that ends.")
     if failed:
         hints = []
         for d, msg in failed:
@@ -968,16 +1053,17 @@ def a_run(only=""):
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-recovery → Backup → OneDrive → Reconnect.")
+            elif "folder is missing" in msg: hints.append("Mount its disk, or turn it off in setup-recovery → Backup → Source.")
             elif "monthly check" in msg: hints += ["Run setup-recovery → Backup.",
                                                    "Failing again means it is damaged: replace it and set it up again."]
             elif "password" in msg.lower(): hints.append("Run setup-recovery → Settings → Backup password.")
         hints = list(dict.fromkeys(hints))
-        body = "\n".join(lines) + ("\n\nTo fix:\n" + "\n".join(hints) if hints else "") + ("\n\nThe USB drive is safe to unplug." if plugged else "")
+        body = "\n".join(lines) + ("\n\nTo fix:\n" + "\n".join(hints) if hints else "") + (f"\n\nThe USB drive is {free}." if plugged else "")
         try: send_mail(f"[{host}] App data backup FAILED", body + "\n")
         except Exception as m: print(fit(f"Alert email failed too: {m}"), file=sys.stderr)
         sys.exit(1)
     if plugged:
-        try: send_mail(f"[{host}] USB drive updated, safe to unplug", "\n".join(lines) + "\n")
+        try: send_mail(f"[{host}] USB drive updated, {free}", "\n".join(lines) + "\n")
         except Exception as m: print(fit(f"Email failed: {m}"), file=sys.stderr)
     if gone and nightly:
         try: send_mail(f"[{host}] GitHub repository no longer on GitHub", "Kept in " + os.path.join(MIRROR, "deleted") + ":\n" + "\n".join(gone) + "\n")
@@ -1124,6 +1210,7 @@ def a_restore(target, dest="", sid=""):
                      if x["id"].startswith(sid)), None)
     else:
         d, snap = latest(path)
+    if not snap and sid: raise Fail(f"That copy of {name} is gone; choose another")   # not 3, which means no backup
     if not snap:
         info(f"No backup of {name}"); sys.exit(3)
     when = snap["time"][:16].replace("T", " ")
@@ -1134,9 +1221,13 @@ def a_restore(target, dest="", sid=""):
     out = (E.get("RESTORE_TO") or path).rstrip("/")   # an app installed in another folder than it was backed up from
     os.makedirs(os.path.dirname(out), exist_ok=True)
     tmp = os.path.join(os.path.dirname(out), f".restore-{name}")
-    stopped = containers_using(out)
-    for c in stopped: docker(c, "stop", "-t", "60")
+    cs = containers_using(out); frozen = []
+    if _blind and out.startswith(APPS.rstrip("/") + "/"):
+        warn(f"{', '.join(_blind)} not checked: its apps may be using {name}")
+        if not ask_tty("Restore anyway? [y/N]: "): raise Fail(f"Not restored: {name}")
     try:
+        for c in cs:
+            if freeze([c], "stop", frozen): raise Fail(f"{c[1]} did not stop; {name} not restored")
         shutil.rmtree(tmp, ignore_errors=True)
         unpack(d, snap["id"], tmp, name)
         src = tmp + path
@@ -1151,8 +1242,9 @@ def a_restore(target, dest="", sid=""):
         r = subprocess.run(rs + [src + "/", out + "/"], capture_output=True, text=True)
         if r.returncode != 0: raise Fail(short(r.stderr) or "copy failed")
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-        for c in reversed(stopped): docker(c, "start")
+        try:
+            for x in resume(frozen): warn(f"{x} did not start again; start it in Portainer")
+        finally: shutil.rmtree(tmp, ignore_errors=True)
     ok(f"Restored {name} from {LABEL[d]} ({when})")
     kept = [x for x in EXCL if x.startswith(path + "/")]
     if kept: info("Kept as they were (not in backups): " + ", ".join(os.path.relpath(x, path) for x in kept))
@@ -1294,10 +1386,13 @@ def a_sizes(dest):
         print(f"{n}\t{p}\t{b}")
 
 def a_repo_exists(dest):
+    """0 = backups there, 2 = none, 1 = OneDrive did not answer."""
     if dest == "usb": ok = os.path.isfile(repo(dest) + "/config")
     else:
         r = subprocess.run(["rclone", "lsf", f"onedrive:{E['REPO_NAME']}/config"], capture_output=True, text=True)
         ok = r.returncode == 0 and r.stdout.strip() == "config"
+        if r.returncode not in (0, 3, 4) and "not found" not in r.stderr:      # 3, 4: rclone's "not found"
+            print(short(r.stderr), file=sys.stderr); sys.exit(1)
     sys.exit(0 if ok else 2)
 
 def a_check_repo(dest):
@@ -1483,6 +1578,14 @@ run_backup(){ # run_backup [usb|onedrive]: one backup at a time
   ( flock -w 14400 9 || { echo "Failed   0.0 MB  another backup was still running after 4 hours"; exit 1; }
     engine run "$@" ) 9>"$STATE_DIR/lock"
 }
+engine_alone(){ # engine_alone <action> [args]: a restore, never beside a backup (it would start the apps again)
+  mkdir -p "$STATE_DIR"
+  ( if ! flock -n 9; then
+      info "A backup is running; the restore starts after it"
+      flock -w 14400 9 || fail "Another backup was still running after 4 hours"
+    fi
+    engine "$@" ) 9>"$STATE_DIR/lock"
+}
 remove_usb_mount(){
   plug_disable
   systemctl stop "$(automount_unit)" 2>/dev/null || true
@@ -1512,9 +1615,9 @@ setup_onedrive(){
   while true; do
     tok="$(ask 'Token (Enter to cancel)')"
     [[ -z "$tok" ]] && return 1
-    tok="$(python3 -c '
-import base64, json, sys
-t = sys.argv[1].strip()
+    tok="$(TOK="$tok" python3 -c '
+import base64, json, os, sys
+t = os.environ["TOK"].strip()
 for cand in (t, ):
     try:
         j = json.loads(cand)
@@ -1524,7 +1627,7 @@ for cand in (t, ):
     j = j.get("token", j) if isinstance(j, dict) else j
     if isinstance(j, str): j = json.loads(j)
     if "access_token" not in j: sys.exit(1)
-    print(json.dumps(j))' "$tok")" && break
+    print(json.dumps(j))')" && break
     warn "Not the token line. Copy the line that starts with {\"access_token\"."
   done
   _menu_drain   # drop the rest of a multi-line paste, so it cannot answer the next question
@@ -1532,17 +1635,17 @@ for cand in (t, ):
   info "Connecting to OneDrive…"
   # rclone's own pick of drive can be one that fails, and then it asks again forever: name the main drive
   local drive
-  drive="$(python3 -c '
-import json, sys, urllib.request
+  drive="$(TOK="$tok" python3 -c '
+import json, os, urllib.request
 req = urllib.request.Request("https://graph.microsoft.com/v1.0/me/drive",
-                             headers={"Authorization": "Bearer " + json.loads(sys.argv[1])["access_token"]})
+                             headers={"Authorization": "Bearer " + json.loads(os.environ["TOK"])["access_token"]})
 d = json.load(urllib.request.urlopen(req, timeout=30))
-print(d["id"], d["driveType"])' "$tok" 2>/dev/null)" \
+print(d["id"], d["driveType"])' 2>/dev/null)" \
     || { warn "OneDrive refused the sign-in. Run the PowerShell line again."; return 1; }
   rclone --config "$RCLONE_CONFIG" config delete onedrive >/dev/null 2>&1 || true
-  timeout 120 rclone --config "$RCLONE_CONFIG" config create onedrive onedrive token "$tok" config_refresh_token false \
-    config_type onedrive config_driveid "${drive% *}" drive_id "${drive% *}" drive_type "${drive#* }" \
-    </dev/null >/dev/null 2>&1 || true
+  # written here, not by "rclone config create": its arguments, the token too, show in the process list
+  ( umask 077; printf '\n[onedrive]\ntype = onedrive\ntoken = %s\ndrive_id = %s\ndrive_type = %s\n' \
+      "$tok" "${drive% *}" "${drive#* }" >>"$RCLONE_CONFIG" )
   chmod 600 "$RCLONE_CONFIG" 2>/dev/null || true
   if ! rclone --config "$RCLONE_CONFIG" about onedrive: >/dev/null 2>&1; then
     warn "OneDrive refused the sign-in. Run the PowerShell line again."
@@ -1578,7 +1681,9 @@ prepare_dest(){ # prepare_dest usb|onedrive [restore]: connect, then open its re
     usb)      setup_usb || return 1 ;;
     onedrive) setup_onedrive || return 1 ;;
   esac
-  if engine repo-exists "$1"; then
+  local rc=0; engine repo-exists "$1" || rc=$?
+  if (( rc && rc != 2 )); then warn "$(label "$1") not reachable; try again in a minute"; return 1; fi
+  if (( rc == 0 )); then
     info "Found existing backups on $(label "$1")"
     local known="${BACKUP_PASSWORD:-}" pw="${BACKUP_PASSWORD:-}"
     until [[ -n "$pw" ]] && BACKUP_PASSWORD="$pw" engine check-repo "$1" 2>/dev/null; do
@@ -1661,8 +1766,7 @@ set_on(){ # set_on <dest> app|dir <name|path> on|off
   elif [[ "$4" == on ]]; then list_add "FOLDERS_$1" "$3"; else list_del "FOLDERS_$1" "$3"; fi
 }
 all_items(){ # all_items [folder...]: "app|<name>" and "dir|<path>" lines: every app, chosen folder, media folder
-  local n p
-  for n in $(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort); do echo "app|$n"; done
+  find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf 'app|%f\n' 2>/dev/null | sort || true
   { tr '|' '\n' <<<"${FOLDERS_usb:-}|${FOLDERS_onedrive:-}"; printf '%s\n' "$@"
     find "$MEDIA_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null; } | grep -v '^$' | sort -u | sed 's/^/dir|/' || true
 }
@@ -2012,7 +2116,7 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
       *)      d=onedrive ;;
     esac
     { mkdir -p "$STATE_DIR"; printf '%s\n' "$d" >"$STATE_DIR/restore-from"; } 2>/dev/null || true   # an installer restoring several apps asks once
-    if [[ -n "${S[$d]:-}" ]]; then rc=0; engine restore "$path" "$d" "${S[$d]}" || rc=$?; exit "$rc"; fi
+    if [[ -n "${S[$d]:-}" ]]; then rc=0; engine_alone restore "$path" "$d" "${S[$d]}" || rc=$?; exit "$rc"; fi
     if configured && has_dest "$d"; then
       if [[ "$d" == usb ]]; then warn "Plug in the USB drive"; else warn "No copy of $app on $(the_label "$d")"; fi
       continue
@@ -2279,7 +2383,7 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
       else warn "This overwrites $n items where they run; their apps stop meanwhile"; fi
       yesno "Continue?" n || { cancelled "Cancelled"; return 0; }
       for i in "${!R_PATH[@]}"; do
-        RESTORE_TO="${live[i]}" engine restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true
+        RESTORE_TO="${live[i]}" engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true
       done ;;
     "Original folder"|"Original folders")
       t="This overwrites $(and_text "${R_NAME[@]}"); their apps stop meanwhile"
@@ -2287,7 +2391,7 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
       elif (( ${#t} > 72 )); then t="This overwrites $n items; their apps stop meanwhile"; fi
       warn "$t"
       yesno "Continue?" n || { cancelled "Cancelled"; return 0; }
-      for i in "${!R_PATH[@]}"; do engine restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true; done ;;
+      for i in "${!R_PATH[@]}"; do engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true; done ;;
     "Another folder")
       dir="$(ask "Folder" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}")"
       while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
@@ -2299,7 +2403,7 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
         t="${R_WHEN[i]//-/}"; t="${t/ /-}"; t="${t/:/}"     # 2026-12-09 05:43 -> 20261209-0543
         to="${dir%/}/${R_PATH[i]##*/}-$t"
         if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { info "Kept ${to##*/}"; continue; }; fi
-        engine save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
+        engine_alone save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
       done ;;
     "Back") return 0 ;;
   esac
@@ -2415,6 +2519,8 @@ menu_settings(){
     case "$CHOICE" in
       "Backup password")
          local np d; local -A old=()
+         mkdir -p "$STATE_DIR"; exec 9>"$STATE_DIR/lock"
+         if ! flock -n 9; then exec 9>&-; warn "A backup is running; change the password after it"; continue; fi
          np="$(ask_new_secret 'New backup password')"
          for d in $DESTS; do old[$d]="$(engine key-id "$d")" || fail "$(label "$d") not reachable; nothing changed"; done
          for d in $DESTS; do   # both passwords work until every destination has the new one
@@ -2422,6 +2528,7 @@ menu_settings(){
          done
          BACKUP_PASSWORD="$np"; export BACKUP_PASSWORD; save_conf
          for d in $DESTS; do engine key-remove "$d" "${old[$d]}" || warn "Old password still also works on $(label "$d")"; done
+         exec 9>&-
          ok "Changed for all backups, old ones included." ;;
       "Alert email") setup_mail ;;
       "GitHub repositories") github_toggle ;;
@@ -2585,8 +2692,8 @@ run_action(){
         has_dest "$RESTORE_FROM" || exit 3
         v="$(engine versions "$RESTORE_FROM" "$APPS_DIR/$2")" || exit 1
         [[ -n "$v" ]] || exit 3
-        sid="${v%%$'\t'*}"; engine restore "$2" "$RESTORE_FROM" "$sid" || rc=$?
-      else engine restore "$2" || rc=$?; fi
+        sid="${v%%$'\t'*}"; engine_alone restore "$2" "$RESTORE_FROM" "$sid" || rc=$?
+      else engine_alone restore "$2" || rc=$?; fi
       exit "$rc" ;;
     help|-h|--help) printf '%s\n' "Usage: setup-recovery [run [usb|onedrive] | restore <app>]" ;;
     *) fail "Unknown action '$1' (try: run, restore <app>)" ;;
