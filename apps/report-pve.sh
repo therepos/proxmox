@@ -884,7 +884,7 @@ sec_users() {
 # --- Guest: helpers ----------------------------------------------------------
 virt_type() { systemd-detect-virt 2>/dev/null || echo "unknown"; }
 is_container() { local c; c=$(systemd-detect-virt -c 2>/dev/null || true); [[ -n "$c" && "$c" != none ]]; }
-gpu_present() { lspci 2>/dev/null | grep -qiE 'VGA|3D controller|Display controller'; }
+gpu_present() { lspci 2>/dev/null | grep -iE 'VGA|3D controller|Display controller' >/dev/null; }
 _fetch() {
     if has curl; then curl -fsS -m 8 "$1" 2>&1
     elif has wget; then wget -qO- -T 8 "$1" 2>&1
@@ -1014,10 +1014,10 @@ guest_summary() {
                 gpu = l ~ /vga|3d controller|display controller/ && l !~ /virtio|qxl|bochs|cirrus|vmware|1234:1111/ }
             /Kernel driver in use/ { gpu = 0 }
             END { exit !(gpu || bad) }' && issues+=("GPU present but no kernel driver bound — see GPU")
-        lspci 2>/dev/null | grep -qi nvidia && ! has nvidia-smi && issues+=("NVIDIA GPU present but nvidia-smi missing — see GPU")
+        lspci 2>/dev/null | grep -i nvidia >/dev/null && ! has nvidia-smi && issues+=("NVIDIA GPU present but nvidia-smi missing — see GPU")
     fi
 
-    has nvidia-smi && lspci 2>/dev/null | grep -qi nvidia && ! timeout 20 nvidia-smi -L &>/dev/null &&
+    has nvidia-smi && lspci 2>/dev/null | grep -i nvidia >/dev/null && ! timeout 20 nvidia-smi -L &>/dev/null &&
         issues+=("NVIDIA driver not working (nvidia-smi fails) — see GPU")
 
     # Guest agent (VMs only)
@@ -1027,7 +1027,7 @@ guest_summary() {
 
     # Time sync
     if has timedatectl; then
-        timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes || issues+=("Clock not NTP-synchronised — see OS")
+        timedatectl show -p NTPSynchronized --value 2>/dev/null | grep yes >/dev/null || issues+=("Clock not NTP-synchronised — see OS")
     fi
 
     # Docker down, or containers not healthy
@@ -1042,7 +1042,7 @@ guest_summary() {
 
     # SSH hardening
     if [[ -r /etc/ssh/sshd_config ]]; then
-        sshd -T 2>/dev/null | grep -qiE '^permitrootlogin yes' && issues+=("sshd permits root login with password — see USERS & SSH")
+        sshd -T 2>/dev/null | grep -iE '^permitrootlogin yes' >/dev/null && issues+=("sshd permits root login with password — see USERS & SSH")
     fi
 
     echo ""
@@ -1152,7 +1152,7 @@ guest_gpu() {
         printf '%-22s %s\n' "nvcc:"            "$(nvcc --version 2>/dev/null | grep -oE 'release [0-9.]+' | cut -d' ' -f2 || echo 'not installed')"
         printf '%-22s %s\n' "container toolkit:" "$(nvidia-ctk --version 2>/dev/null | head -1 || echo 'not installed')"
         printf '%-22s %s\n' "persistenced:"    "$(systemctl is-active nvidia-persistenced 2>/dev/null || echo 'inactive')"
-    elif lspci 2>/dev/null | grep -qi nvidia; then
+    elif lspci 2>/dev/null | grep -i nvidia >/dev/null; then
         echo "---- NVIDIA ----"
         echo "NVIDIA device present but nvidia-smi not installed (driver missing?)"
         echo ""
@@ -1257,7 +1257,7 @@ guest_docker() {
     docker system df 2>/dev/null || true
     echo ""
     echo "---- GPU runtime ----"
-    docker info --format '{{range $k,$v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null | grep -q nvidia && echo "nvidia runtime registered" || echo "no nvidia runtime (install nvidia-container-toolkit for GPU containers)"
+    docker info --format '{{range $k,$v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null | grep nvidia >/dev/null && echo "nvidia runtime registered" || echo "no nvidia runtime (install nvidia-container-toolkit for GPU containers)"
     echo ""
     echo "---- Restart policies not 'always/unless-stopped' ----"
     show "$(_memo docker ps -a --format '{{.Names}}' 2>/dev/null | while read -r c; do
@@ -1268,7 +1268,7 @@ guest_docker() {
 
 guest_llm() {
     echo "---- Ollama ----"
-    if ! has ollama && has docker && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx ollama; then
+    if ! has ollama && has docker && docker ps --format '{{.Names}}' 2>/dev/null | grep -x ollama >/dev/null; then
         echo "running as Docker container 'ollama':"
         docker exec ollama ollama list 2>/dev/null | awk 'NR>1 { print "  " $0 }' || true
         echo "loaded now:"
@@ -1360,7 +1360,7 @@ for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_a
 
 guest_hermes() {
     local cfg="$HERMES_DATA/config.yaml" base d
-    if [[ ! -f "$cfg" ]] && ! { has docker && _memo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx hermes; }; then
+    if [[ ! -f "$cfg" ]] && ! { has docker && _memo docker ps -a --format '{{.Names}}' 2>/dev/null | grep -x hermes >/dev/null; }; then
         echo "(Hermes not installed)"; return 0
     fi
     echo "---- Container ----"
