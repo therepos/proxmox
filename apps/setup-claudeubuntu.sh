@@ -957,7 +957,7 @@ EOF
     out="$(mktemp)"
     PYTHONUNBUFFERED=1 netplan try --timeout 120 </dev/tty 2>&1 | tee -i "$out" || true
 
-    if grep -q "Configuration accepted" "$out" && ip -4 -o addr show dev "$iface" | grep -q " ${new_ip}/"; then
+    if grep -q "Configuration accepted" "$out" && ip -4 -o addr show dev "$iface" | grep " ${new_ip}/" >/dev/null; then
         trap - EXIT
         rm -f "$out"
         ok "Static IP ${new_ip} active and saved."
@@ -1156,7 +1156,7 @@ EOF
     if [[ -z "$(pkg_ver claude-desktop)" ]]; then
         info "Adding Anthropic's apt repository..."
         curl -fsSLo "$DESKTOP_KEY_FILE" "$DESKTOP_KEY_URL" || fail "Key download failed. Check access to downloads.claude.ai."
-        gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${DESKTOP_KEY_FPR}:" \
+        gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${DESKTOP_KEY_FPR}:" >/dev/null \
             || { rm -f "$DESKTOP_KEY_FILE"; fail "Signing key fingerprint mismatch. Not installing."; }
         echo "$DESKTOP_REPO_LINE" > "$DESKTOP_REPO_FILE"
         apt-get update -qq
@@ -1192,7 +1192,7 @@ install_browser() {
         info "Adding Mozilla's apt repository..."
         install -d -m 0755 /etc/apt/keyrings
         curl -fsSLo "$BROWSER_KEY_FILE" "$BROWSER_KEY_URL" || fail "Key download failed. Check access to packages.mozilla.org."
-        gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${BROWSER_KEY_FPR}:" \
+        gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${BROWSER_KEY_FPR}:" >/dev/null \
             || { rm -f "$BROWSER_KEY_FILE"; fail "Mozilla key fingerprint mismatch. Not installing."; }
         echo "$BROWSER_REPO_LINE" > "$BROWSER_REPO_FILE"
         printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > "$BROWSER_PIN_FILE"
