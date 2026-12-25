@@ -456,7 +456,8 @@ RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
 CLAUDE_UNIT="/etc/systemd/system/claude-rc.service"
 
-is_installed() { dpkg -s webmin &>/dev/null; }
+# dpkg -s also succeeds for a removed package whose settings are still there
+is_installed() { [[ "$(dpkg-query -W -f='${Status}' webmin 2>/dev/null || true)" == *" installed" ]]; }
 is_running() { systemctl is-active --quiet webmin 2>/dev/null; }
 web_url() {
     local port ip
@@ -464,11 +465,14 @@ web_url() {
     ip=$(hostname -I 2>/dev/null | awk '{ print $1 }' || true)
     printf 'https://%s:%s' "${ip:-<this-machine>}" "${port:-10000}"
 }
+# referer=<anything> switches Webmin's check for requests from other sites off; referers=<site> trusts one site
+any_site() { grep -qE '^referer=.*[^0[:space:]]' /etc/webmin/config 2>/dev/null; }
 tmp_on_ram() { [[ "$(findmnt -n -o FSTYPE /tmp 2>/dev/null || true)" == tmpfs ]]; }
 tmp_moved() { grep -qx "tempdir=${WEBMIN_TMP}" /etc/webmin/config 2>/dev/null; }
 
 # --- Install -----------------------------------------------------------------
 do_install() {
+    local src
     if is_installed; then
         ok "Webmin already installed."
     else
@@ -476,8 +480,9 @@ do_install() {
         info "Updating package index..."
         apt-get update -qq
         info "Adding the Webmin repository..."
-        bash <(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh) --force \
-            >/dev/null 2>&1 || fail "Webmin repository not added. Check the internet, then Install again."
+        src=$(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh 2>/dev/null) \
+            && [[ -n "$src" ]] && bash <(printf '%s' "$src") --force >/dev/null 2>&1 \
+            || fail "Webmin repository not added. Check the internet, then Install again."
         info "Installing Webmin..."
         apt-get install -y -qq webmin --install-recommends >/dev/null 2>&1 \
             || fail "Webmin install failed. Install again, or run: apt-get install webmin"
@@ -497,12 +502,13 @@ do_install() {
         else
             echo "tempdir=${WEBMIN_TMP}" >> /etc/webmin/config
         fi
-        systemctl restart webmin
+        systemctl restart webmin 2>/dev/null || true   # checked below
         ok "Webmin temp files: ${WEBMIN_TMP}"
     fi
 
     is_running || { systemctl start webmin 2>/dev/null || true; }
     refresh_buttons
+    is_running || fail "Webmin does not start. To see why: journalctl -u webmin"
     ok "Webmin ready: $(web_url) (log in as root)"
 }
 
@@ -533,9 +539,10 @@ shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || but
 llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'llama.cpp is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
 
 # A report button also saves its output, like report-pve.sh: report-<what>-<machine>.txt in the shared folder, else /root.
+# Guests can write to that folder, so the saved file replaces what is there and never writes through a link.
 save_cmd() {
     # shellcheck disable=SC2016  # expanded when the button runs
-    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; f="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; { %s; } 2>&1 | tee "$f"; echo; echo "[ OK ] Report complete: $f"' "$1" "$2"
+    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; f="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; t=$(mktemp); { %s; } 2>&1 | tee "$t"; chmod 644 "$t"; echo; if cp --remove-destination -T "$t" "$f"; then echo "[ OK ] Report complete: $f"; else echo "[FAIL] Report not saved: $f"; fi; rm -f "$t"' "$1" "$2"
 }
 
 # The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
@@ -764,6 +771,9 @@ action_status() {
     else bad "Webmin is not running" "Choose Install to start and repair it."; fi
     if tmp_moved || ! tmp_on_ram; then good "Webmin temp files are on disk"
     else soso "Webmin temp files are on a RAM disk: Webmin warns about it" "Choose Install to move them to disk."; fi
+    if any_site; then
+        soso "Webmin accepts requests from any website" "In /etc/webmin/config, change referer= to referers=."
+    fi
     if button_on "Report Network" && ! command -v arp-scan &>/dev/null; then
         soso "Report Network is on but arp-scan is missing" "Choose Install to install arp-scan."
     fi
@@ -791,7 +801,7 @@ action_guide() {
     echo "              A self-signed certificate warning is expected."
     echo "  Commands    Tools > Custom Commands. Add or remove them under Custom Commands here."
     echo ""
-    echo "  Behind a domain   add referer=<domain> to /etc/webmin/config"
+    echo "  Behind a domain   add referers=<domain> to /etc/webmin/config"
     echo "  Terminal behind a proxy"
     echo "              add redirect_host=<domain> and redirect_port=443 to /etc/webmin/miniserv.conf,"
     echo "              then: systemctl restart webmin"
