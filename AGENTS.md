@@ -7,7 +7,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 
 ## Layout
 
-- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `docs/`, `.github/`.
+- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `docs/`, `sites/`, `.github/`.
 - Readmes (README.md and docs/) are recall notes, not a guide: sharp, direct, plain English, one line each.
   README.md is the model for every readme here and in the owner's other repos: it starts at `## Usage`
   (no title), uses `##` headings only, and References then Resources come last. Trees show structure with no comments
@@ -52,6 +52,11 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   `<upstream>.env`; its compose is the same file as `therepos/docker`'s, so change both together.
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
+- `sites/<project>/`: public pages Cloudflare publishes from `main` (`wrangler.jsonc` and `public/`), the same setup as
+  `mcp-tasks/site` in `therepos/mcp`. The folder has the Cloudflare project's name; there: deploy command
+  `npx wrangler deploy`, root directory `/sites/<project>`, watch path `sites/<project>/*`, preview builds off. Routes
+  stay on the Cloudflare project. `hermes-privacy` is the privacy policy Google asks for; it keeps
+  `html_handling: none`, as only `/privacy.html` is routed to it and the rest of that hostname is Hermes.
 - The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-4 with
   `scripts/docgen-pages.py` and deployed to GitHub Pages; nothing is committed.
 - Script page: title `Proxmox Scripts`, one row per script (name with its version below, purpose, icon buttons: copy command and

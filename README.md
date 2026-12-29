@@ -14,6 +14,7 @@ proxmox
 │   └── setup-<appname>
 │       └── <appname>-<feature>
 ├── docs
+├── sites
 └── scripts
     ├── sync-codes.sh
     ├── lint.sh
@@ -25,6 +26,7 @@ proxmox
 - **workflows** - on every change, GitHub checks the scripts, rebuilds the script page and deletes merged branches.
 - **apps** - the scripts.
 - **docs** - one readme per setup script.
+- **sites** - public pages Cloudflare publishes on every change, such as the Hermes privacy policy.
 - **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
 - **lint-readme.py** - checks that every readme follows the format of this one.
