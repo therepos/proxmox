@@ -57,6 +57,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   `npx wrangler deploy`, root directory `/sites/<project>`, watch path `sites/<project>/*`, preview builds off. Routes
   stay on the Cloudflare project. `hermes-privacy` is the privacy policy Google asks for; it keeps
   `html_handling: none`, as only `/privacy.html` is routed to it and the rest of that hostname is Hermes.
+  `docs/sites.md` is the owner's guide to them; keep it in step.
 - The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-4 with
   `scripts/docgen-pages.py` and deployed to GitHub Pages; nothing is committed.
 - Script page: title `Proxmox Scripts`, one row per script (name with its version below, purpose, icon buttons: copy command and
