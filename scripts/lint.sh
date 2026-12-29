@@ -353,6 +353,23 @@ for f in "${PY[@]}"; do
 done
 find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
 
+# --- Hermes chat commands: the help lists action words, the readme their values (all of them; fast) ---
+while IFS=$'\t' read -r f m; do bad "$f" "$m"; done < <(python3 - apps/hermes-*.py <<'PY'
+import ast, re, sys
+for path in sys.argv[1:]:
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read())
+    except SyntaxError:
+        continue  # reported above
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "usage" and len(n.args) == 3:
+            for a in getattr(n.args[2], "elts", []):
+                v = getattr(a, "value", None)
+                if isinstance(v, str) and not re.fullmatch(r"[a-z]+|<[a-z]+>", v):
+                    print(f"{path}\tline {a.lineno}: help lists the action word alone, not '{v}' (values go in the readme)")
+PY
+)
+
 if (( errors )); then
     echo "$errors problem(s)."
     exit 1

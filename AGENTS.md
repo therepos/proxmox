@@ -443,9 +443,11 @@ sign-in) and runs `hermes-tasks install`, which writes the `gt` plugin (`/gt add
 and the `google-tasks-add` skill, and enables the plugin. Both installs turn off and delete the plugin of the old command
 names (`contacts`, `gcontacts`, `task`, `gtasks`) when its `plugin.yaml` is ours, so it leaves Telegram's command menu.
 
-Hermes chat commands (`/gt`, `/gcal`, `/gc`) answer the bare command with one help layout: a header
+Hermes chat commands (`/gt`, `/gcal`, `/gc`, `/local`) answer the bare command with one help layout: a header
 `📖 **Command /<cmd>**` (the emoji of Hermes' own /help), `**Usage**:` and one `/<cmd> <action> <item>` line,
-`**List**:` with one `/<cmd> <action>` per line, and `**Reference**:` with
+`**List**:` with one `/<cmd> <action>` per line, the action word alone (`/gc dob`, never `/gc dob week|month`) or a
+value that stands alone (`/local <number>`); lint checks. The values it takes go in the readme's Commands tree, which
+the link opens. Then `**Reference**:` with
 `Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the four. Every
 command builds it with `usage(<cmd>, <args>, <actions>)` from `apps/hermes-help.py` (`/opt/data/bin/hermes-help`,
 installed first in `GO_TOOLS`), never by hand: its installer bakes the text into the plugin at the `__USAGE__` mark.

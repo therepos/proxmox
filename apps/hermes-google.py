@@ -3002,11 +3002,9 @@ def _help_usage(command="gc"):
             loader.exec_module(mod)
             if command == "gcal":
                 return mod.usage("gcal", "<action> <event> <when>",
-                                 ["list today|tomorrow|fri|week|month", "add <title> <when>",
-                                  "move <title|number> <when>", "delete <title|number>", "ok", "no"])
+                                 ["list", "add", "move", "delete", "ok", "no"])
             return mod.usage("gc", "<action> <contact-name>",
-                             ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete",
-                              "dob week|month|quarter|jan..dec|yyyy"])
+                             ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete", "dob"])
     raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.")
 
 
