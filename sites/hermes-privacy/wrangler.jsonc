@@ -1,6 +1,6 @@
 // Cloudflare publishes public/ on every push that changes this folder.
 // "name" must be the name of the Cloudflare project. The page is reached only through
-// the route set on that project, so the workers.dev and preview addresses are off.
+// the /privacy.html route set on that project, so the workers.dev and preview addresses are off.
 // html_handling none: the default sends /privacy.html to /privacy, which is Hermes' own login page.
 {
   "name": "hermes-privacy",
