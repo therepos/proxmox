@@ -461,7 +461,11 @@ BLOCK
 # to the log and a live line on the terminal shows the bar (steps done out of the total), "x of y",
 # a spinner and the time; a finished step leaves "[ OK ] label  m:ss".
 # A failed step prints [FAIL], the last log lines and the log path, and returns its exit code.
-# Without a terminal the output passes through (orchestrators log it). A step runs in a
+# Without a terminal (a Webmin button) no line can be redrawn: each step starts with a line of its own holding the
+# bar and "x of y", its output passes through, and "still working  m:ss" follows every 15 s.
+# STEP_QUIET=1 step ...: no closing line and no output, for a caller that sums up itself; never send a step to
+# /dev/null, which hides its start too. A script run as part of a longer job gets the job's count in STEPS_OF (all
+# steps) and STEPS_DONE (those before it), and adds to the job's log. A step runs in a
 # subshell: variables it sets do not reach the script, and it must not prompt. Call it as a
 # plain command: inside if/||/&& bash ignores set -e in the step's own commands too.
 # shellcheck disable=SC2034  # read via ${!var} below
@@ -472,8 +476,10 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
@@ -490,17 +496,27 @@ _step_line() {
     printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
   fi
 }
+_step_start() {
+  local bar='' left='' fill width=20
+  (( STEP_TOTAL > 0 )) || { info "$1"; return 0; }
+  fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
+  printf -v bar '%*s' "$fill" ''; printf -v left '%*s' $(( width - fill )) ''
+  info "[${bar// /#}${left// /-}] ${STEP_N} of ${STEP_TOTAL}  $1"
+}
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
   _step_tty && live=1
   if (( live )); then
     printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
+  else
+    _step_start "$label"
+  fi
+  if (( live || quiet )); then
     ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -508,7 +524,10 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    if (( live )); then _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
     fr=$(( fr + 1 )); sleep 0.25
   done
   wait "$pid" || rc=$?
@@ -516,11 +535,11 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"

@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.29.2"
+SCRIPT_VERSION="2026.12.29.3"
 
 set -euo pipefail
 
@@ -82,8 +82,10 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
@@ -100,17 +102,27 @@ _step_line() {
     printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
   fi
 }
+_step_start() {
+  local bar='' left='' fill width=20
+  (( STEP_TOTAL > 0 )) || { info "$1"; return 0; }
+  fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
+  printf -v bar '%*s' "$fill" ''; printf -v left '%*s' $(( width - fill )) ''
+  info "[${bar// /#}${left// /-}] ${STEP_N} of ${STEP_TOTAL}  $1"
+}
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
   _step_tty && live=1
   if (( live )); then
     printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
+  else
+    _step_start "$label"
+  fi
+  if (( live || quiet )); then
     ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -118,7 +130,10 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    if (( live )); then _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
     fr=$(( fr + 1 )); sleep 0.25
   done
   wait "$pid" || rc=$?
@@ -126,11 +141,11 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -1277,6 +1292,10 @@ recover_container_network() {
     return 1
 }
 
+update_start() {  # update_start <ctid>: start the pulled version and give it time to come up
+    pct exec "$1" -- bash -c "cd ${DATA_DIR} && docker compose up -d && docker image prune -f" && sleep 15
+}
+
 action_update() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     info "Checking that the container can reach Docker Hub..."
@@ -1292,23 +1311,24 @@ action_update() {
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     pct exec "$EXISTING_CTID" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
-    info "Downloading the latest version..."
+    # Fixed counts, so the bar never goes back: Google takes 2 steps and hermes-llm.sh 3; one not needed is skipped.
+    local google=0 total=6
+    if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
+        google=1; total=8
+    fi
+    steps "$total" "$LOG_FILE.steps"
     # Docker installs do not support `hermes update`; pull a new image instead.
-    if ! pct exec "$EXISTING_CTID" -- bash -c "
-        cd ${DATA_DIR} && docker compose pull && docker compose up -d && docker image prune -f
-    "; then
+    if ! step "Downloading the latest version" pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose pull" \
+        || ! step "Starting Hermes" update_start "$EXISTING_CTID"; then
         # The pull may have dropped the network mid-way; leave the old version up.
         pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose up -d" \
             >/dev/null 2>&1 || true
         fail "Update failed. Your data was not touched and Hermes is still running."
     fi
-    sleep 15
-    ok "Updated. Memory, skills and scheduled jobs were preserved."
-    google_deps "$EXISTING_CTID" || true
-    if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        run_accounts google-update
-    fi
-    run_llm tools
+    STEP_QUIET=1 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
+    (( ! google )) || STEPS_OF="$total" STEPS_DONE=3 run_accounts google-update
+    STEPS_OF="$total" STEPS_DONE=$(( total - 3 )) run_llm tools
+    ok "Update finished in $(steps_time). Memory, skills and jobs were kept."
 }
 
 action_logs() {
