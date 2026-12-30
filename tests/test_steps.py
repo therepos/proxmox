@@ -198,6 +198,8 @@ class WebminButton(TempCase):
             *"compose pull"*) sleep 1.2; echo "Image pulled" ;;
             *google_client_secret*) exit 1 ;;
             *"--format"*) echo "Up 1 second" ;;
+            *"docker inspect -f"*Config.Image*) echo "sha256:1 img:latest true/false" ;;
+            *"docker inspect -f"*) echo "true false 0" ;;
         esac"""
         llm = self.write("llm.sh", "\n".join(["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"),
                                              f'steps 3 "{self.tmp}/x.steps"; step "Adding rules" sleep 1.2']))
@@ -231,6 +233,8 @@ class HermesUpdate(TempCase):
             *"compose pull"*) echo "Image pulled"; {pull} ;;
             *"for c in gc"*) echo x >>{sums}; echo "cmd /gc $(wc -l <{sums})" ;;
             *"--format"*) echo "Up 1 second" ;;
+            *"docker inspect -f"*Config.Image*) echo "sha256:1 img:latest true/false" ;;
+            *"docker inspect -f"*) echo "true false 0" ;;
         esac"""
         return HERMES.run(CLOCK + code, stubs={"pct": pct})
 

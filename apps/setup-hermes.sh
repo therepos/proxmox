@@ -7,13 +7,16 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.12"
+SCRIPT_VERSION="2026.12.30.13"
 
 set -euo pipefail
 
 LOG_DIR="/var/log"
 LOG_FILE="$LOG_DIR/hermes-install-$(date +%F).log"
-mkdir -p "$LOG_DIR"; : >"$LOG_FILE"; chmod 0644 "$LOG_FILE"
+# Another user cannot write there; that run only starts this script again with sudo (root check below).
+if [[ $EUID -eq 0 ]]; then
+    mkdir -p "$LOG_DIR"; : >>"$LOG_FILE"; : >>"$LOG_FILE.steps"; chmod 0600 "$LOG_DIR"/hermes-install-*.log*
+fi
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
@@ -125,7 +128,7 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
-log_to "$LOG_FILE"
+if [[ $EUID -eq 0 ]]; then log_to "$LOG_FILE"; fi
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -590,14 +593,15 @@ preflight() {
     need_host
     ensure_host_deps
 
-    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$STORAGE" \
+    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -x "$STORAGE" >/dev/null \
         || fail "Storage '$STORAGE' not found. Edit STORAGE near the top of this script."
-    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$TEMPLATE_STORAGE" \
+    pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -x "$TEMPLATE_STORAGE" >/dev/null \
         || fail "Template storage '$TEMPLATE_STORAGE' not found. Edit TEMPLATE_STORAGE."
 
     local free_mb
     free_mb=$(free -m | awk '/^Mem:/ {print $7}')
-    if (( free_mb < MEMORY )); then
+    # Reinstall: the old container still runs and gives back the same amount.
+    if [[ -z "$EXISTING_CTID" ]] && (( free_mb < MEMORY )); then
         warn "Only ${free_mb}MB RAM free; this container requests ${MEMORY}MB."
         read -p "  Continue anyway? [y/N]: " c </dev/tty
         [[ "$c" =~ ^[Yy]$ ]] || fail "Cancelled."
@@ -624,7 +628,7 @@ choose_provider() {
         Anthropic)  PROVIDER_LABEL="Anthropic";  PROVIDER_ENVVAR="ANTHROPIC_API_KEY";  PROVIDER_ID="anthropic";  PROVIDER_MODEL="claude-haiku-5-5" ;;
         Google)     PROVIDER_LABEL="Gemini";     PROVIDER_ENVVAR="GEMINI_API_KEY";     PROVIDER_ID="gemini";     PROVIDER_MODEL="$GEMINI_MODEL" ;;
         OpenAI)     PROVIDER_LABEL="OpenAI";     PROVIDER_ENVVAR="OPENAI_API_KEY";     PROVIDER_ID="openai-api"; PROVIDER_MODEL="$OPENAI_MODEL" ;;
-        OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="" ;;
+        OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="$BACKUP_MODEL" ;;
     esac
 
     echo ""
@@ -636,10 +640,10 @@ choose_provider() {
     if [[ "$PROVIDER_ENVVAR" == "ANTHROPIC_API_KEY" ]]; then
         working "Checking the key with Anthropic..."
         local code
-        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-            https://api.anthropic.com/v1/models \
-            -H "x-api-key: ${PROVIDER_KEY}" \
-            -H "anthropic-version: 2023-06-01" 2>/dev/null || echo 000)
+        # The key reaches curl on stdin, never on a command line.
+        code=$(printf 'header = "x-api-key: %s"\n' "$PROVIDER_KEY" | curl -s -o /dev/null -w '%{http_code}' \
+            --max-time 20 -K - -H "anthropic-version: 2023-06-01" \
+            https://api.anthropic.com/v1/models 2>/dev/null || echo 000)
         case "$code" in
             200)     ok "API key accepted." ;;
             401|403) fail "Anthropic rejected that key (HTTP $code). Copy it again and re-run." ;;
@@ -649,7 +653,6 @@ choose_provider() {
     elif [[ "$PROVIDER_ENVVAR" == "OPENAI_API_KEY" ]]; then
         working "Checking the key with OpenAI..."
         local code
-        # The key reaches curl on stdin, never on a command line.
         code=$(printf 'header = "Authorization: Bearer %s"\n' "$PROVIDER_KEY" | curl -s -o /dev/null -w '%{http_code}' \
             --max-time 20 -K - https://api.openai.com/v1/models 2>/dev/null || echo 000)
         case "$code" in
@@ -662,6 +665,9 @@ choose_provider() {
         info "Key saved. It gets tested at the end of the install."
     fi
 }
+
+# tg_api <token> <method> [seconds]: asks Telegram; the token reaches curl on stdin, never on a command line.
+tg_api() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$1" "$2" | curl -fsS --max-time "${3:-20}" -K - 2>/dev/null; }
 
 setup_telegram() {
     banner "Step 2 of 4 - Connect Telegram"
@@ -688,7 +694,22 @@ tg_steps() {
     echo ""
 }
 
+# True when the installed Hermes uses the bot of TG_TOKEN (the ID before the colon stays when BotFather renews a token).
+tg_same_bot() {
+    [[ -n "$EXISTING_CTID" ]] && pct exec "$EXISTING_CTID" -- \
+        grep -q "^TELEGRAM_BOT_TOKEN=[\"']\{0,1\}${TG_TOKEN%%:*}:" "${DATA_DIR}/data/.env" 2>/dev/null
+}
+
+# Telegram gives each message to one reader: Hermes stops while this script waits for one, and starts again on any exit.
+TG_PAUSED=""
+tg_resume() {
+    [[ -n "$TG_PAUSED" ]] || return 0
+    pct exec "$TG_PAUSED" -- docker start hermes >/dev/null 2>&1 || warn "Hermes did not start again. Choose Update."
+    TG_PAUSED=""
+}
+
 # Asks for the bot token, checks it, then pairs the owner's Telegram account (sets TG_TOKEN, TG_BOTNAME, TG_USERID).
+# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env).
 tg_connect() {
     local c
     while :; do
@@ -698,7 +719,7 @@ tg_connect() {
         if [[ -z "$TG_TOKEN" ]]; then warn "Nothing entered."; continue; fi
 
         local resp
-        resp=$(curl -fsS --max-time 20 "https://api.telegram.org/bot${TG_TOKEN}/getMe" 2>/dev/null || echo '')
+        resp=$(tg_api "$TG_TOKEN" getMe || echo '')
         if [[ -z "$resp" ]] || [[ "$(echo "$resp" | jq -r '.ok // false' 2>/dev/null)" != "true" ]]; then
             warn "Telegram did not accept that token."
             read -p "  Try again? [Y/n]: " c </dev/tty
@@ -710,8 +731,13 @@ tg_connect() {
         break
     done
 
-    # Capture the owner's numeric ID automatically. Done before the gateway
-    # starts so nothing else is competing for getUpdates.
+    # Capture the owner's numeric ID automatically, with nothing else reading this bot's messages.
+    local paired=0
+    if tg_same_bot; then
+        pct exec "$EXISTING_CTID" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null && paired=1
+        TG_PAUSED="$EXISTING_CTID"
+        pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
+    fi
     echo ""
     echo -e "${CYAN}  Now open this link on your phone and press START:"
     echo "      https://t.me/${TG_BOTNAME}"
@@ -719,22 +745,33 @@ tg_connect() {
     echo ""
     working "Waiting for your message (up to 3 minutes)..."
 
-    local waited=0 updates who
+    local waited=0 updates who others="[]"
+    TG_USERID=""
     while (( waited < 180 )); do
-        updates=$(curl -fsS --max-time 15 "https://api.telegram.org/bot${TG_TOKEN}/getUpdates" 2>/dev/null || echo '')
-        TG_USERID=$(echo "$updates" | jq -r '[.result[]?.message.from.id] | last // empty' 2>/dev/null || echo '')
-        if [[ -n "$TG_USERID" && "$TG_USERID" != "null" ]]; then
-            who=$(echo "$updates" | jq -r '[.result[]?.message.from.first_name] | last // "you"' 2>/dev/null)
-            ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
-            break
+        updates=$(tg_api "$TG_TOKEN" getUpdates 15 || echo '')
+        IFS=$'\t' read -r TG_USERID who <<<"$(jq -r --argjson no "$others" '
+            [.result[]?.message.from | select(.id != null) | select(.id as $i | $no | index($i) | not)] | last // empty
+            | [(.id | tostring), ((.first_name // "you") | gsub("[[:cntrl:]]"; "") | .[:20])] | @tsv' <<<"$updates" 2>/dev/null || true)"
+        if [[ -n "$TG_USERID" ]]; then
+            # Anyone can write to a bot, and whoever is paired controls Hermes.
+            read -rp "  Pair with ${who} (ID ${TG_USERID})? [Y/n]: " c </dev/tty || c="n"
+            if [[ ! "$c" =~ ^[Nn] ]]; then
+                ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
+                break
+            fi
+            others="$(jq -c --argjson i "$TG_USERID" '. + [$i]' <<<"$others")"; TG_USERID=""
         fi
         sleep 5; waited=$((waited + 5))
     done
+    if [[ -n "$TG_PAUSED" ]]; then tg_resume; sleep 5; fi
 
-    if [[ -z "$TG_USERID" || "$TG_USERID" == "null" ]]; then
+    if [[ -z "$TG_USERID" ]]; then
+        if [[ "${1:-}" == keep ]] && (( paired )); then
+            warn "No message arrived. The account paired before keeps its access."
+            return 0
+        fi
         warn "No message arrived. Install continues, but the bot is locked to nobody."
         warn "Run this again and choose Telegram to finish pairing."
-        TG_USERID=""
     fi
 }
 
@@ -754,12 +791,17 @@ setup_dashboard() {
 }
 
 dash_login() {
-    read -p "  Dashboard username [admin]: " DASH_USER </dev/tty
-    DASH_USER="${DASH_USER:-admin}"
     while :; do
-        read -rsp "  Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
-        (( ${#DASH_PASS} >= 8 )) && break
-        warn "Too short."
+        read -rp "  Dashboard username [admin]: " DASH_USER </dev/tty
+        DASH_USER="${DASH_USER:-admin}"
+        [[ "$DASH_USER" =~ ^[A-Za-z0-9._@-]+$ ]] && break
+        warn "Use only letters, digits and . _ @ - in the username."
+    done
+    while :; do
+        IFS= read -rsp "  Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
+        if (( ${#DASH_PASS} < 8 )); then warn "Too short."
+        elif [[ "$DASH_PASS" == *[\'\\]* ]]; then warn "Any character but ' and \\ works; choose another."
+        else break; fi
     done
 }
 
@@ -821,7 +863,7 @@ pin_ct_ip() {
     gw=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
     [[ -n "$ip" && -n "$cidr" && -n "$gw" ]] || { warn "Could not fix the container IP; it stays on DHCP."; return 0; }
     pct set "$ctid" --net0 "${net0/ip=dhcp/ip=${ip}/${cidr#*/},gw=${gw}}" >/dev/null 2>&1 || true   # live apply can clash with the lease
-    pct config "$ctid" | grep -q "^net0:.*ip=${ip}/" || { warn "Could not fix the container IP; it stays on DHCP."; return 0; }
+    pct config "$ctid" | grep "^net0:.*ip=${ip}/" >/dev/null || { warn "Could not fix the container IP; it stays on DHCP."; return 0; }
     pct reboot "$ctid" >/dev/null
     local tries=0
     until pct exec "$ctid" -- getent hosts deb.debian.org >/dev/null 2>&1; do
@@ -878,8 +920,12 @@ DATA_SRC=""
 run_data() {
     [[ -n "$DATA_SRC" ]] || DATA_SRC=$(wget -qLO- "${DATA_TOOL_URL}?$(date +%s)") || DATA_SRC=""
     [[ -n "$DATA_SRC" ]] || { warn "Could not download hermes-data.sh."; return 1; }
-    HERMES_CTID="$EXISTING_CTID" HERMES_HOST_DATA="$HOST_DATA" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" \
-        bash <(printf '%s' "$DATA_SRC") "$@"
+    local rc=0 mark="${HERMES_LLM_CACHE%/llm}/recreated"
+    HERMES_CTID="$EXISTING_CTID" HERMES_HOST_DATA="$HOST_DATA" HERMES_RECREATED="$mark" \
+        MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$DATA_SRC") "$@" || rc=$?
+    # A move makes a new Hermes container, without the Google libraries.
+    if [[ -e "$mark" ]]; then rm -f "$mark"; google_deps "$EXISTING_CTID" || true; fi
+    return "$rc"
 }
 
 # Google, Outlook and GitHub live in hermes-accounts.sh (google|outlook|github menus, google-update).
@@ -919,7 +965,7 @@ pick_template() {  # sets TEMPLATE
     t=$(pveam available --section system 2>/dev/null | awk '/debian-12-standard/ {print $2}' | sort -V | tail -1)
     busy_done
     [[ -n "$t" ]] || fail "No Debian 12 template found."
-    if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep -q "$t"; then
+    if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep "$t" >/dev/null; then
         working "Downloading the container template (120 MB)..."
         pveam download "$TEMPLATE_STORAGE" "$t" >/dev/null 2>&1 || fail "Template download failed."
         ok "Container template downloaded"
@@ -936,7 +982,13 @@ touch ${DATA_DIR}/data/.env
 sed -i '/^${PROVIDER_ENVVAR}=/d' ${DATA_DIR}/data/.env 2>/dev/null || true
 [ -n '${PROVIDER_KEY}' ] && echo '${PROVIDER_ENVVAR}=${PROVIDER_KEY}' >> ${DATA_DIR}/data/.env
 if [ -n '${TG_TOKEN}' ]; then
-  sed -i '/^TELEGRAM_/d' ${DATA_DIR}/data/.env 2>/dev/null || true
+  # The same bot keeps its other settings, and its pairing when no new one was made; another bot starts clean.
+  if grep -q "^TELEGRAM_BOT_TOKEN=[\"']\{0,1\}${TG_TOKEN%%:*}:" ${DATA_DIR}/data/.env; then
+    sed -i '/^TELEGRAM_BOT_TOKEN=/d' ${DATA_DIR}/data/.env
+    [ -z '${TG_USERID}' ] || sed -i -e '/^TELEGRAM_ALLOWED_USERS=/d' -e '/^TELEGRAM_HOME_CHANNEL=/d' ${DATA_DIR}/data/.env
+  else
+    sed -i '/^TELEGRAM_/d' ${DATA_DIR}/data/.env 2>/dev/null || true
+  fi
   echo 'TELEGRAM_BOT_TOKEN=${TG_TOKEN}' >> ${DATA_DIR}/data/.env
   if [ -n '${TG_USERID}' ]; then
     echo 'TELEGRAM_ALLOWED_USERS=${TG_USERID}' >> ${DATA_DIR}/data/.env
@@ -955,11 +1007,10 @@ write_dashboard_env() {
     local ctid="$1" secret
     secret="$(openssl rand -hex 32)"
     if [[ -n "$DASH_ENABLE" ]]; then
-        pct exec "$ctid" -- bash -c "umask 077; cat > ${DATA_DIR}/dashboard.env <<EOF
-HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${DASH_PASS}
-HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}
-EOF
+        # On stdin, so the password is on no command line and no shell reads it; compose takes '...' as typed.
+        printf '%s\n' "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}" \
+            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='${DASH_PASS}'" "HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}" \
+            | pct exec "$ctid" -- bash -c "f=${DATA_DIR}/dashboard.env; umask 077; cat > \$f && chmod 600 \$f &&
 sed -i 's/127\.0\.0\.1:${DASH_PORT}:/0.0.0.0:${DASH_PORT}:/' ${DATA_DIR}/docker-compose.yml"
     else
         pct exec "$ctid" -- bash -c "umask 077; : > ${DATA_DIR}/dashboard.env
@@ -1042,8 +1093,9 @@ enable_telegram_platform() {
 smoke_test() {
     local ctid="$1" out=""
     working "Testing the AI connection (makes one real API call)..."
-    out=$(hx "$ctid" chat -q "Reply with exactly: hermes-ok" 2>&1 || true)
-    if grep -q "hermes-ok" <<<"$out"; then
+    # Hermes prints the question too, so the question never holds the answer looked for.
+    out=$(hx "$ctid" chat -q "Join the words hermes and ok with a hyphen. Reply with only that." 2>&1 || true)
+    if grep -qi "hermes-ok" <<<"$out"; then
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
@@ -1066,9 +1118,10 @@ smoke_test() {
 # --- Actions -----------------------------------------------------------------
 KEEP_DATA=""
 action_install() {
-    local keep_share="" rc=0
+    local keep_share="" rc=0 fresh=""
     if [[ -n "$EXISTING_CTID" ]]; then
         warn "Hermes is already installed at CTID $EXISTING_CTID."
+        need_removable "$EXISTING_CTID"
         run_data reinstall || rc=$?
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
@@ -1080,8 +1133,6 @@ action_install() {
         read -p "  Type 'reinstall' to continue: " c </dev/tty
         [[ "$c" == "reinstall" ]] || { info "Cancelled."; exit 0; }
         keep_share="$(share_path "$EXISTING_CTID")"
-        action_uninstall_silent
-        EXISTING_CTID=""
     fi
 
     preflight
@@ -1095,13 +1146,21 @@ action_install() {
     setup_dashboard
     confirm_plan
 
-    local ctid=$CTID_DEFAULT
-    while pct status "$ctid" &>/dev/null; do ctid=$((ctid + 1)); done
-    info "Using CTID $ctid"
-
-    local pw
+    local ctid pw
     pick_template
     pw="$(openssl rand -base64 16)"
+
+    # Reinstall: the old container goes only now, with every question answered and the template here.
+    if [[ -n "$EXISTING_CTID" ]]; then
+        working "Removing the old container..."
+        action_uninstall_silent
+        ok "Old container removed"
+        EXISTING_CTID=""
+    fi
+    # nextid sees VMs and the whole cluster; pct status sees only containers of this host.
+    ctid=$(pvesh get /cluster/nextid --vmid "$CTID_DEFAULT" 2>/dev/null) \
+        || ctid=$(pvesh get /cluster/nextid) || fail "Proxmox gave no free container ID."
+    info "Using CTID $ctid"
 
     working "Creating the container..."
     pct create "$ctid" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" \
@@ -1115,7 +1174,8 @@ action_install() {
     ok "Container $ctid created"
 
     echo "$pw" > "/root/.hermes-lxc-${ctid}.pw"; chmod 600 "/root/.hermes-lxc-${ctid}.pw"
-    run_data attach "$ctid" || fail "Could not attach ${HOST_DATA} to CT ${ctid}."
+    [[ -n "$KEEP_DATA" ]] || fresh="fresh"
+    run_data attach "$ctid" "$fresh" || fail "Could not attach ${HOST_DATA} to CT ${ctid}."
 
     pct start "$ctid" || fail "Container would not start."
 
@@ -1163,7 +1223,7 @@ YAML
 
     working "Waiting for first-run setup..."
     sleep 25
-    pct exec "$ctid" -- docker ps --filter name=hermes --filter status=running -q | grep -q . \
+    pct exec "$ctid" -- docker ps --filter name=hermes --filter status=running -q | grep . >/dev/null \
         || fail "Hermes did not start. Run this again and choose Logs."
     ok "Hermes is running."
 
@@ -1239,7 +1299,7 @@ tg_bot_name() {
     local tok
     tok=$(pct exec "$1" -- bash -c "grep -m1 '^TELEGRAM_BOT_TOKEN=' ${DATA_DIR}/data/.env 2>/dev/null | cut -d= -f2-" 2>/dev/null || true)
     [[ -n "$tok" ]] || return 0
-    curl -fsS --max-time 10 "https://api.telegram.org/bot${tok}/getMe" 2>/dev/null | jq -r '.result.username // empty' 2>/dev/null || true
+    tg_api "$tok" getMe 10 | jq -r '.result.username // empty' 2>/dev/null || true
 }
 
 # Telegram is asked once per visit, and again after Connect.
@@ -1280,7 +1340,7 @@ action_add_telegram() {  # action_add_telegram [current bot name]
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
     tg_steps
-    tg_connect
+    tg_connect keep
     [[ -z "$TG_TOKEN" ]] && { cancelled; return; }
     PROVIDER_ENVVAR="_UNUSED_"; PROVIDER_KEY=""
     write_env "$EXISTING_CTID"
@@ -1328,8 +1388,21 @@ recover_container_network() {
     return 1
 }
 
-update_start() {  # update_start <ctid>: start the pulled version and give it time to come up
-    pct exec "$1" -- bash -c "cd ${DATA_DIR} && docker compose up -d && docker image prune -f" && sleep 15
+# True once Hermes has run for 30 seconds without a restart; gives up after 2 minutes.
+hermes_steady() {
+    local now last="" same=0 gone=0
+    for _ in $(seq 1 24); do
+        now="$(pct exec "$1" -- docker inspect -f '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}' hermes 2>/dev/null || true)"
+        if [[ "$now" == "true false "* && ( -z "$last" || "$now" == "$last" ) ]]; then same=$((same + 1)); else same=0; fi
+        if [[ -z "$now" ]]; then gone=$((gone + 1)); else gone=0; fi
+        if (( same > 6 )); then return 0; elif (( gone > 5 )); then return 1; fi
+        last="$now"; sleep 5
+    done
+    return 1
+}
+
+update_start() {  # update_start <ctid>: start the pulled version and see that it stays up
+    pct exec "$1" -- bash -c "cd ${DATA_DIR} && docker compose up -d" && hermes_steady "$1"
 }
 
 action_update() {
@@ -1355,15 +1428,29 @@ action_update() {
     if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
         google=1; total=8
     fi
-    steps "$total" "$LOG_FILE.steps"
-    # Docker installs do not support `hermes update`; pull a new image instead.
-    if ! step "Downloading the latest version" pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose pull" \
-        || ! step "Starting Hermes" update_start "$EXISTING_CTID"; then
-        # The pull may have dropped the network mid-way; leave the old version up.
-        pct exec "$EXISTING_CTID" -- bash -c "cd ${DATA_DIR} && docker compose up -d" \
-            >/dev/null 2>&1 || true
-        fail "Update failed. Your data was not touched and Hermes is still running."
+    # Docker installs do not support `hermes update`; pull a new image instead. The one in use keeps a name of its
+    # own until the new one has shown it stays up, so a broken release can be taken back.
+    local id="$EXISTING_CTID" image="" name="" state="" keep="hermes-before-update" done=0
+    read -r image name state <<<"$(pct exec "$id" -- docker inspect \
+        -f '{{.Image}} {{.Config.Image}} {{.State.Running}}/{{.State.Restarting}}' hermes 2>/dev/null || true)"
+    if [[ "$state" != true/false ]] || ! pct exec "$id" -- docker tag "$image" "$keep" >/dev/null 2>&1; then
+        # Not running now: an update stopped halfway may have left the last good version under that name.
+        image="$(pct exec "$id" -- docker image inspect -f '{{.Id}}' "$keep" 2>/dev/null || true)"
     fi
+    steps "$total" "$LOG_FILE.steps"
+    if step "Downloading the latest version" pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose pull" \
+        && step "Starting Hermes" update_start "$id"; then done=1; fi
+    if (( ! done )); then
+        if [[ -n "$image" && -n "$name" ]]; then
+            warn "The update did not work"
+            working "Going back to the version before it..."
+            pct exec "$id" -- bash -c "docker tag $keep '$name'; cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || true
+        fi
+        hermes_steady "$id" || fail "Update failed and Hermes is not running. See Logs, or Reinstall."
+        google_deps "$id" || true
+        fail "Update failed. Hermes is still running and keeps its data."
+    fi
+    pct exec "$id" -- sh -c "docker rmi $keep; docker image prune -f" >/dev/null 2>&1 || true
     STEP_QUIET=1 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
     (( ! google )) || STEPS_OF="$total" STEPS_DONE=3 run_accounts google-update
     STEPS_OF="$total" STEPS_DONE=$(( total - 3 )) run_llm tools
@@ -1374,7 +1461,9 @@ action_logs() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     echo "  Live logs. Press Ctrl+C to stop."
     echo ""
-    pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes
+    # On a terminal only: they can hold chat text, which stays out of this script's own log.
+    if { true >/dev/tty; } 2>/dev/null; then pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes >/dev/tty 2>&1
+    else pct exec "$EXISTING_CTID" -- docker logs --tail 100 -f hermes; fi
 }
 
 # --- Old GitHub backup -------------------------------------------------------
@@ -1449,20 +1538,49 @@ google_deps() {  # google_deps <ctid>
     fi
 }
 
-action_uninstall_silent() {
-    if [[ -n "$EXISTING_CTID" ]]; then
-        pct stop "$EXISTING_CTID" 2>/dev/null || true
-        # Take the data folder off first, so destroying the container can never reach it.
-        local n
-        n=$(pct config "$EXISTING_CTID" 2>/dev/null | sed -n "s|^\(mp[0-9]*\): ${HOST_DATA},.*|\1|p" | head -1 || true)
-        [[ -z "$n" ]] || pct set "$EXISTING_CTID" -delete "$n" >/dev/null 2>&1 || true
-        pct destroy "$EXISTING_CTID" --purge 2>/dev/null || true
-        rm -f "/root/.hermes-lxc-${EXISTING_CTID}.pw"
+# Stops the script, before anything is changed, when Proxmox would refuse to delete the container.
+need_removable() {
+    local conf; conf="$(sed '/^\[/,$d' "/etc/pve/lxc/$1.conf" 2>/dev/null || true)"
+    ! grep -qE '^lock: (backup|snapshot|rollback|migrate|disk|mounted|fstrim)' <<<"$conf" \
+        || fail "CT $1 is locked (a backup?). Nothing was changed; try again later."
+    ! grep -q '^protection: 1' <<<"$conf" || fail "CT $1 has Protection on. Turn it off in Proxmox first."
+}
+
+data_mount() { pct config "$1" 2>/dev/null | sed -n "s|^\(mp[0-9]*\): ${HOST_DATA},.*|\1|p" | head -1 || true; }
+
+# True when deleting the container leaves Hermes' data: the folder it runs on counts, a mount alone does not.
+data_on_host() {
+    local yml
+    if yml="$(pct exec "$1" -- cat "${DATA_DIR}/docker-compose.yml" 2>/dev/null)"; then
+        grep -qF -- "- ${HOST_DATA}:/opt/data" <<<"$yml"
+    else  # stopped, or an install that did not finish
+        [[ -n "$(data_mount "$1")" && -f "$HOST_DATA/config.yaml" ]]
     fi
+}
+
+# Deletes the container, or puts it back to work and stops the script.
+action_uninstall_silent() {
+    [[ -n "$EXISTING_CTID" ]] || return 0
+    local id="$EXISTING_CTID" n out=""
+    pct stop "$id" >/dev/null 2>&1 || true
+    [[ "$(pct status "$id" 2>/dev/null || true)" != "status: running" ]] || fail "CT $id would not stop. It was not deleted."
+    # Take the data folder off first, so destroying the container can never reach it.
+    n="$(data_mount "$id")"
+    [[ -z "$n" ]] || out="$(pct set "$id" -delete "$n" 2>&1)" || true
+    [[ -n "$(data_mount "$id")" ]] || out="$(pct destroy "$id" --purge 2>&1)" || true
+    if [[ -e "/etc/pve/lxc/${id}.conf" ]]; then
+        [[ -z "$n" || -n "$(data_mount "$id")" ]] || pct set "$id" "-$n" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null 2>&1 || true
+        pct start "$id" >/dev/null 2>&1 || true
+        busy_done
+        [[ -z "$out" ]] || tail -n 2 <<<"$out" | sed 's/^/       /'
+        fail "CT $id was not deleted and starts again."
+    fi
+    rm -f "/root/.hermes-lxc-${id}.pw"
 }
 
 action_uninstall() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed."
+    need_removable "$EXISTING_CTID"
 
     # Read the bot name out before the container is destroyed, so we can tell
     # the user exactly which bot to delete afterwards.
@@ -1470,8 +1588,7 @@ action_uninstall() {
     botname=$(pct exec "$EXISTING_CTID" -- bash -c \
         "grep -m1 '^TELEGRAM_BOT_TOKEN=' ${DATA_DIR}/data/.env 2>/dev/null | cut -d= -f2-" 2>/dev/null || true)
     if [[ -n "$botname" ]] && command -v curl >/dev/null && command -v jq >/dev/null; then
-        botname=$(curl -fsS --max-time 10 "https://api.telegram.org/bot${botname}/getMe" 2>/dev/null \
-            | jq -r '.result.username // empty' 2>/dev/null || true)
+        botname=$(tg_api "$botname" getMe 10 | jq -r '.result.username // empty' 2>/dev/null || true)
     else
         botname=""
     fi
@@ -1487,7 +1604,7 @@ action_uninstall() {
         read -rp "  Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
-    if pct config "$EXISTING_CTID" 2>/dev/null | grep -q "^mp[0-9]*: ${HOST_DATA},"; then
+    if data_on_host "$EXISTING_CTID"; then
         echo "  This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
         echo "  sessions, jobs and API keys stay in ${HOST_DATA}."
     else
@@ -1523,13 +1640,13 @@ action_uninstall() {
     fi
 
     local logs
-    logs=$(find /var/log -maxdepth 1 -name 'hermes-install-*.log' 2>/dev/null || true)
+    logs=$(find /var/log -maxdepth 1 -name 'hermes-install-*.log*' 2>/dev/null || true)
     if [[ -n "$logs" ]]; then
         echo ""
         read -p "  Delete installer log files too? [y/N]: " c </dev/tty
         if [[ "$c" =~ ^[Yy]$ ]]; then
             # Keep today's log: this script is still writing to it.
-            echo "$logs" | grep -v -F "$LOG_FILE" | xargs -r rm -f
+            { grep -v -F "$LOG_FILE" <<<"$logs" || true; } | xargs -r rm -f
             ok "Old logs deleted."
         fi
     fi
@@ -1538,7 +1655,7 @@ action_uninstall() {
     echo ""
     hr
     ok "Hermes fully removed."
-    [[ ! -d "$HOST_DATA" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
+    [[ -z "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
     hr
     echo ""
     echo "  One last step, on your phone:"
@@ -1615,10 +1732,12 @@ share_on() {
     path="$(realpath -e "$path")"
     [[ "$path" =~ ^/(mnt|media|srv)/[^/] ]] || { warn "Choose a data folder under /mnt, /media or /srv, not ${path}."; return 1; }
     if [[ -z "$(share_path "$id")" ]]; then
-        while pct config "$id" | grep -q "^mp${n}:"; do n=$((n + 1)); done
+        while pct config "$id" | grep "^mp${n}:" >/dev/null; do n=$((n + 1)); done
         pct set "$id" "-mp${n}" "${path},mp=${SHARE_CT}" >/dev/null || { warn "Could not add the folder to CT $id."; return 1; }
     fi
-    if ! pct exec "$id" -- mountpoint -q "$SHARE_CT" 2>/dev/null; then
+    # A folder turned off without a restart is still the one mounted, so compare folders, not just "mounted".
+    if [[ "$(pct exec "$id" -- sh -c "mountpoint -q $SHARE_CT && stat -c %d:%i $SHARE_CT" 2>/dev/null || true)" \
+            != "$(stat -c %d:%i "$path")" ]]; then
         working "Restarting the container to attach the folder..."
         pct reboot "$id" >/dev/null 2>&1 || { pct stop "$id" >/dev/null 2>&1; pct start "$id" >/dev/null; }
         sleep 15
@@ -1846,7 +1965,7 @@ action_status() {
             fi
         else
             pname="$(provider_name "$prov")"
-            line="${apis[${pname,,}]:-}"
+            line=""; [[ -z "$pname" ]] || line="${apis[${pname,,}]:-}"  # an empty key ends the script
             if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
             elif [[ "$line" == x\|* ]]; then
                 st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main."
@@ -1856,11 +1975,11 @@ action_status() {
 
         if [[ -n "$fb" ]]; then
             fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
-            line="${apis[${fbname,,}]:-}"
+            line=""; [[ -z "$fbname" ]] || line="${apis[${fbname,,}]:-}"
             if [[ "$line" == x\|* ]]; then
                 st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback."
             else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
-            unset "apis[${fbname,,}]"
+            [[ -z "$fbname" ]] || unset "apis[${fbname,,}]"
         elif [[ -n "$base" ]]; then
             st_warn "No fallback model" "Fallback model: add one in Models > Fallback, so replies work while the local model is off."
         fi
@@ -2016,8 +2135,10 @@ backup_model_get() {
     cfg_awk "$1" '
         /^fallback_(providers|model):/ { f = 1; next }
         f && /^[^[:space:]-]/ { exit }
+        f && /^[[:space:]]*-[[:space:]]/ && (p != "" || m != "") { exit }
         f && /provider:/ { sub(/.*provider:[[:space:]]*/, ""); gsub(/["\047]/, ""); p = $0 }
-        f && /model:/    { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); print $0 " (" p ")"; exit }'
+        f && m == "" && /model:/ { sub(/.*model:[[:space:]]*/, "");    gsub(/["\047]/, ""); m = $0 }
+        END { if (m != "") print m " (" p ")" }'
 }
 
 # --- Menu --------------------------------------------------------------------
@@ -2107,7 +2228,7 @@ main_menu() {
 
 # The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
 HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
-trap 'busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
+trap 'tg_resume; busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
 if [[ "${1:-}" == update ]]; then
     [[ -n "$EXISTING_CTID" ]] || fail "Hermes is not installed yet."
     action_update
