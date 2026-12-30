@@ -6,6 +6,7 @@
 # =============================================================================
 
 import re
+import time
 import unittest
 import unittest.mock
 
@@ -53,12 +54,12 @@ class Steps(TempCase):
 class WebminButton(TempCase):
     """A button as write_button writes it, run by sh as Webmin does."""
 
-    def click(self, body):
-        job = self.write("job.sh", "\n".join(["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"),
-                                              f"steps 2 {self.tmp}/steps.log", body]))
+    def click(self, body, args="", stubs=None):
+        job = self.write("job.sh", body if body.startswith("#!") else "\n".join(
+            ["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"), f"steps 2 {self.tmp}/steps.log", body]))
         r = WEBMIN.run(f"""WEBMIN_CUSTOM={self.tmp}/custom; button_params() {{ :; }}
-            button_cmd() {{ echo 'bash {job}'; }}; write_button "Update Commands"
-            sh -c "$(head -1 "$(button_file "Update Commands")")" && echo rc=0 || echo rc=$?""")
+            button_cmd() {{ echo 'bash {job} {args}'; }}; write_button "Update Commands"
+            sh -c "$(head -1 "$(button_file "Update Commands")")" && echo rc=0 || echo rc=$?""", stubs=stubs)
         self.assertIn('<pre class="live">', r.out)
         return r.out
 
@@ -83,6 +84,38 @@ class WebminButton(TempCase):
         self.assertIn("got:clean.", out)
         self.assertNotIn("<s>[", out)
         self.assertIn("1 of 2  One", out)
+
+    def test_a_script_that_logs_keeps_its_live_line(self):
+        out = self.click(f'log_to {self.tmp}/run.log; step One sleep 1.2; printf "a\\r\\n"; ok Last; exit 5')
+        self.assertRegex(out, r"<s>\[ [|/\\-]  \] 1 of 2  One  0:0\d</s>")
+        self.assertNotIn("still working", out)
+        self.assertRegex(out, r"Last\n</span>(<s></s>)?</pre>")
+        self.assertIn("rc=5", out)
+        log = self.tmp / "run.log"          # its writer may end a moment after the page
+        for _ in range(20):
+            if "Last" in log.read_text():
+                break
+            time.sleep(0.1)
+        self.assertRegex(log.read_text(), r"^\[ OK \] One +0:0\d\na\n\[ OK \] Last\n$")
+
+    def test_update_hermes_as_a_whole_script(self):
+        text = HERMES.text.replace("/etc/pve", str(self.tmp / "pve")).replace('LOG_DIR="/var/log"', f'LOG_DIR="{self.tmp}"')
+        self.write("pve/.version")
+        self.write("pve/lxc/120.conf", "hostname: hermes\n")
+        pct = """case "$*" in
+            *"compose pull"*) sleep 1.2; echo "Image pulled" ;;
+            *google_client_secret*) exit 1 ;;
+            *"--format"*) echo "Up 1 second" ;;
+        esac"""
+        llm = self.write("llm.sh", "\n".join(["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"),
+                                             f'steps 3 "{self.tmp}/x.steps"; step "Adding rules" sleep 1.2']))
+        out = self.click(text, "update", {"pct": pct, "pveversion": "", "wget": f"cat {llm}", "sleep": 'command -p sleep "$(( ${1%.*} > 2 ? 0 : 1 ))"'})
+        self.assertRegex(out, r"<s>\[ .  \] 1 of 6  Downloading the latest version  0:0\d</s>")
+        self.assertRegex(out, r"<s>\[ .  \] 4 of 6  Adding rules  0:0\d</s>")
+        self.assertRegex(out, r"\[ OK \]</b> Update finished in \d+:\d\d\.")
+        self.assertNotIn("still working", out)
+        self.assertNotIn("Image pulled", out)
+        self.assertIn("rc=0", out)
 
     def test_lines_redrawn_by_other_programs_stay_one_line(self):
         out = self.click("printf 'Reading 5%%\\rReading 100%%\\r\\nend'")

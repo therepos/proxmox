@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.2"
+SCRIPT_VERSION="2026.12.30.3"
 
 set -euo pipefail
 
@@ -46,6 +46,15 @@ live_line() {
   local f=$'|/-\\' text="$3"
   printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
     "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
 # The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
@@ -624,7 +633,8 @@ button_params() {
 
 # Draws a button's output on its page as a terminal would: a line redrawn with \r (the live line of the steps and
 # admonition blocks) stays one line, and the tags have their colours. The page can only grow, so each redraw is a
-# new <s>, and CSS shows the last one only. NUL and the command's exit code end the input.
+# new <s>, and CSS shows the last one only. The command's exit code comes between two NULs; text may follow it,
+# as a script that logs through tee ends before its last lines are out.
 live_filter() {
     cat <<'PERL'
 use strict; use warnings; use Time::HiRes 'time';
@@ -638,7 +648,7 @@ sub html {
     $t =~ s{^\[( OK |INFO|WARN|FAIL)\]}{<b style="color:$color{$1}">[$1]</b>};
     return $t;
 }
-my ($line, $redraw, $shown, $at, $rc) = ('', 0, '', 0, '');
+my ($line, $redraw, $shown, $at, $rc, $code) = ('', 0, '', 0, '', 0);
 sub live {
     my $h = html($line);
     return if $h eq $shown;
@@ -650,15 +660,15 @@ while (1) {
     my $n = sysread(STDIN, my $buf, 65536);
     last if !$n;
     for my $part (split /([\r\n\0])/, $buf) {
-        if ($part eq "\n") { print '<span>', html($line), "\n</span>"; $line = $shown = ''; $redraw = 0; }
+        if ($part eq "\0") { $code = !$code; }
+        elsif ($code) { $rc .= $part; }
+        elsif ($part eq "\n") { print '<span>', html($line), "\n</span>"; $line = $shown = ''; $redraw = 0; }
         elsif ($part eq "\r") { $redraw = 1; }
-        elsif ($part eq "\0") { live() if $line ne ''; $line = ''; $rc = 0; }
         elsif ($part ne '') { $line = '' if $redraw; $redraw = 0; $line .= $part; }
     }
-    if ($rc ne '') { $rc = $line; $line = $shown = ''; next; }
     live() if time - $at >= 0.3;
 }
-live() if $rc eq '';
+live();
 print '</pre>';
 exit($rc =~ /^\d+$/ ? $rc : 1);
 PERL
@@ -671,7 +681,7 @@ write_button() {
     local f new cmd live="$WEBMIN_CUSTOM/live.pl"
     f=$(button_file "$1")
     # shellcheck disable=SC2016  # expanded when the button runs
-    printf -v cmd '{ ( exec 9>&1; LIVE_PIPE=$(readlink /proc/self/fd/9); export LIVE_PIPE; exec 9>&-; %s ) 2>&1; printf "\\000%%s" "$?"; } | perl %s' \
+    printf -v cmd '{ ( exec 9>&1; LIVE_PIPE=$(readlink /proc/self/fd/9); export LIVE_PIPE; exec 9>&-; %s ) 2>&1; printf "\\000%%s\\000" "$?"; } | perl %s' \
         "$(button_cmd "$1")" "$live"
     new="$(printf '%s\n%s\nroot 1 0 0 1 0 0 0 -%s' "$cmd" "$1" "$(button_params "$1")")"
     mkdir -p "$WEBMIN_CUSTOM"

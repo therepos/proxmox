@@ -267,8 +267,9 @@ Scripts that act differently on host vs VM detect with
 `is_pve_host` (admonition block) and expose a subcommand per side; they never ask the
 user which side they are on.
 
-Orchestrators that log their run: `[[ -t 1 ]] && export FORCE_COLOR=1`, then tee to the log
-through `sed 's/\x1b\[[0-9;]*m//g'`; keep logs outside dirs cleaned at the end.
+A script that logs its run calls `log_to "$LOG_FILE"` (admonition block) right after its shared blocks, never its own `tee`
+(lint checks): it keeps the colours and the live line on screen, in a Webmin button too, and leaves both out of the log.
+Keep logs outside dirs cleaned at the end.
 
 Backups go to the private repo `therepos/backups`, one folder per app, overwritten each run (git keeps history).
 A restore confirms first, stops the app, restores, always starts it again, and says what is not restored (secrets).

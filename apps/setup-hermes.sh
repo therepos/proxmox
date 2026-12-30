@@ -7,15 +7,13 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.2"
+SCRIPT_VERSION="2026.12.30.3"
 
 set -euo pipefail
 
 LOG_DIR="/var/log"
 LOG_FILE="$LOG_DIR/hermes-install-$(date +%F).log"
 mkdir -p "$LOG_DIR"; : >"$LOG_FILE"; chmod 0644 "$LOG_FILE"
-[[ -t 1 ]] && export FORCE_COLOR=1
-exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
 
 # --- Helpers -----------------------------------------------------------------
 # >>> admonition
@@ -51,6 +49,15 @@ live_line() {
   local f=$'|/-\\' text="$3"
   printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
     "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
 # The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
@@ -92,6 +99,7 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+log_to "$LOG_FILE"
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -1292,8 +1300,11 @@ update_start() {  # update_start <ctid>: start the pulled version and give it ti
 
 action_update() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    info "Checking that the container can reach Docker Hub..."
-    if ! container_online "$EXISTING_CTID"; then
+    local online=1
+    busy "Checking the internet connection..."
+    container_online "$EXISTING_CTID" || online=0
+    busy_done
+    if (( ! online )); then
         report_offline_container "$EXISTING_CTID"
         recover_container_network "$EXISTING_CTID" \
             || fail "Update stopped before any change was made."
