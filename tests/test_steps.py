@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+# Purpose: A long job shows every step, its count and that it still works, in a Webmin button and without any screen
+# =============================================================================
+# Usage:
+#   python3 -m unittest discover -s tests -p test_steps.py
+# =============================================================================
+
+import re
+import subprocess
+import time
+import unittest
+import unittest.mock
+
+from harness import ROOT, Script, TempCase
+
+HERMES = Script("apps/setup-hermes.sh")
+CLAUDE = Script("apps/setup-claudeubuntu.sh")
+WEBMIN = Script("apps/setup-webmin.sh")
+# a clock that runs 5 s per check, so waits take no real time
+CLOCK = "sleep() { SECONDS=$(( SECONDS + 5 )); command sleep 0.02; }\n"
+
+
+class Steps(TempCase):
+    def run_code(self, code, env=None):
+        return HERMES.run(CLOCK + code.replace("LOG", str(self.tmp / "steps.log")), env=env)
+
+    def test_each_step_starts_with_its_count(self):
+        r = self.run_code("steps 2 LOG; step One true; step Two true")
+        self.assertIn("[INFO] 1 of 2  One\n", r.out)
+        self.assertIn("[INFO] 2 of 2  Two\n", r.out)
+
+    def test_a_long_step_says_it_still_works(self):
+        r = self.run_code("steps 0 LOG; step Long command sleep 1")
+        self.assertIn("[INFO] Long\n       still working  0:15\n       still working  0:30\n", r.out)
+
+    def test_quiet_step_shows_its_start_only(self):
+        r = self.run_code("steps 0 LOG; STEP_QUIET=1 step Quiet echo noise; step Loud echo sound")
+        self.assertIn("[INFO] Quiet\n[INFO] Loud\n", r.out)
+        self.assertNotIn("noise", r.out)
+        self.assertIn("sound", r.out)
+
+    def test_quiet_step_that_fails_shows_why(self):
+        r = self.run_code("bad() { echo reason; return 3; }; steps 0 LOG; STEP_QUIET=1 step Quiet bad || echo rc=$?")
+        self.assertIn("rc=3", r.out)
+        self.assertRegex(r.text, r"\[FAIL\] Quiet")
+        self.assertIn("reason", r.text)
+
+    def test_part_of_a_longer_job_goes_on_counting_and_keeps_its_log(self):
+        log = self.write("steps.log", "earlier\n")
+        r = self.run_code("steps 3 LOG; step Part true", env={"STEPS_OF": "8", "STEPS_DONE": "5"})
+        self.assertIn(" 6 of 8  Part\n", r.out)
+        self.assertTrue(log.read_text().startswith("earlier\n"))
+
+
+class Working(TempCase):
+    def test_a_wait_ends_with_its_result_and_time(self):
+        r = HERMES.run('working "Restarting Hermes..."; command sleep 1.1; ok "Hermes restarted"; ok Next')
+        self.assertRegex(r.out, r"^\[INFO\] Restarting Hermes\n\[ OK \] Hermes restarted +0:0[12]\n\[ OK \] Next\n$")
+
+    def test_a_long_wait_says_it_still_works(self):
+        r = HERMES.run(CLOCK + 'working "Long..."; for i in 1 2 3 4; do command sleep 0.1; done; ok Done')
+        self.assertIn("[INFO] Long\n       still working  0:15\n", r.out)
+
+    def test_captured_output_stays_clean(self):
+        r = HERMES.run('v="$(working "Looking..." >&2; echo value)"; printf "<%s>" "$v"')
+        self.assertIn("<value>", r.out)
+
+    def test_the_line_ends_with_the_script(self):
+        # exec skips the script's own clean-up; the caller reads until every holder of the output is gone
+        code = "\n".join([HERMES.block("admonition"), 'working "Long..."; exec true'])
+        p = subprocess.run(["bash", "-c", code], text=True, capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (0, "[INFO] Long\n"), p)
+
+    def test_a_script_that_ignores_term_still_ends_its_wait(self):
+        code = "\n".join([HERMES.block("admonition"), 'trap "" TERM; working "Long..."; ok Ready'])
+        p = subprocess.run(["bash", "-c", code], text=True, capture_output=True, timeout=10)
+        self.assertRegex(p.stdout, r"\[ OK \] Ready +0:0\d\n$")
+
+    def test_nothing_draws_inside_a_step(self):
+        r = HERMES.run(f'f() {{ working "Inner..."; ok "Inner done"; }}; steps 1 {self.tmp}/s.log; step Outer f')
+        self.assertIn("1 of 1  Outer", r.out)
+        self.assertNotIn("\033", r.out)
+
+
+class Installers(TempCase):
+    """Whole installs against stub commands: each slow command is a counted step, and a failed one stops the run."""
+
+    def docker(self, **stubs):
+        docker = Script("apps/setup-docker.sh")
+        docker.text = docker.text.replace(docker.block("root"), "")   # it would start the published script through sudo
+        return docker.main(
+            env={"UNIT_DIR": str(self.tmp), "WD_STATE_DIR": str(self.tmp / "wd"), "MAIL_CONF": str(self.tmp / "none")},
+            paths={"/var/log": self.tmp / "log", "/etc/apt": self.tmp / "apt", "/var/lib/apt": self.tmp / "aptlib",
+                   "command -v docker": f"test -f {self.tmp}/done", "[[ $EUID -eq 0 ]]": "true"},
+            stubs={"apt-get": f'[[ "$*" != *docker-ce* ]] || touch {self.tmp}/done', "curl": "echo key", "gpg": "cat >/dev/null",
+                   "docker": "echo Docker version 29.1, build x", "systemctl": "[[ $1 != is-enabled ]]", "chmod": "", **stubs})
+
+    def test_docker_installs_in_four_steps(self):
+        (self.tmp / "apt/sources.list.d").mkdir(parents=True)
+        r = self.docker()
+        self.assertEqual(r.rc, 0, r)
+        for line in ("1 of 4  Updating the package lists", "2 of 4  Installing prerequisites",
+                     "3 of 4  Adding Docker's repository", "4 of 4  Installing Docker"):
+            self.assertIn(line, r.out)
+        self.assertIn("[ OK ] Docker version 29.1 is running", r.out)
+        self.assertIn("download.docker.com", (self.tmp / "apt/sources.list.d/docker.list").read_text())
+
+    def test_docker_stops_when_its_repository_is_not_added(self):
+        (self.tmp / "apt/sources.list.d").mkdir(parents=True)
+        r = self.docker(gpg="cat >/dev/null; exit 2")
+        self.assertNotEqual(r.rc, 0)
+        self.assertIn("[FAIL] Docker's repository was not added", r.text)
+        self.assertFalse([c for c in r.calls if "docker-ce" in c])
+        self.assertFalse((self.tmp / "apt/keyrings/docker.gpg").exists())
+
+    def test_kasm_passwords_stay_out_of_the_log(self):
+        kasm = Script("apps/setup-kasm.sh")
+        self.write("kasm_release/install.sh", 'echo "  password: s3cret"; echo "args $#"; exit 4')
+        r = kasm.run(f"cd {self.tmp}; steps 1 {self.tmp}/k.log; "
+                     'step Installing kasm_installer --admin-password s3cret || echo "rc=$?"')
+        self.assertIn("rc=4", r.out)
+        self.assertNotIn("s3cret", r.text + (self.tmp / "k.log").read_text())
+
+
+class UpdateCommands(TempCase):
+    def test_the_result_does_not_read_as_progress(self):
+        for new, on, want in ((1, 9, "1 command updated, 8 already up to date"), (0, 9, "all 9 commands already up to date"),
+                              (9, 9, "9 commands updated")):
+            r = Script("apps/setup-webmin.sh").run(
+                f"is_installed() {{ :; }}; refresh_buttons() {{ N_NEW={new}; N_ON={on}; }}; cmd_update")
+            self.assertEqual(r.out, f"[ OK ] Completed: {want}\n")
+
+
+class WebminButton(TempCase):
+    """A button as write_button writes it, run by sh as Webmin does."""
+
+    def click(self, body, args="", stubs=None):
+        job = self.write("job.sh", body if body.startswith("#!") else "\n".join(
+            ["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"), f"steps 2 {self.tmp}/steps.log", body]))
+        r = WEBMIN.run(f"""WEBMIN_CUSTOM={self.tmp}/custom; button_params() {{ :; }}
+            button_cmd() {{ echo 'bash {job} {args}'; }}; write_button "Update Commands"
+            sh -c "$(head -1 "$(button_file "Update Commands")")" && echo rc=0 || echo rc=$?""", stubs=stubs)
+        self.assertIn('<pre class="live">', r.out)
+        return r.out
+
+    def test_the_live_line_turns_and_counts(self):
+        out = self.click('step "One <a>" sleep 1.2; step Two true')
+        self.assertRegex(out, r"<s>\[ [|/\\-]  \] 1 of 2  One &lt;a&gt;  0:0\d</s>")
+        self.assertGreater(len(set(re.findall(r"<s>\[ (.)  \] 1 of 2", out))), 1)
+        self.assertRegex(out, r'<span><b style="color:#\w+">\[ OK \]</b> One &lt;a&gt;\s+0:0\d\n</span>')
+        self.assertNotIn("still working", out)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("rc=0", out)
+
+    def test_a_failure_keeps_its_reason_and_exit_code(self):
+        out = self.click('bad() { echo "no <net>"; return 3; }; step One bad || exit 7')
+        self.assertIn("[FAIL]</b> One", out)
+        self.assertIn("no &lt;net&gt;", out)
+        self.assertIn("rc=7", out)
+
+    def test_captured_and_saved_output_holds_no_live_line(self):
+        out = self.click('x="$(busy Wait; sleep 0.6; busy_done; echo clean)"; echo "got:$x."; '
+                         f'step One sleep 0.6 >{self.tmp}/saved; cat {self.tmp}/saved')
+        self.assertIn("got:clean.", out)
+        self.assertNotIn("<s>[", out)
+        self.assertIn("1 of 2  One", out)
+
+    def test_a_script_that_logs_keeps_its_live_line(self):
+        out = self.click(f'log_to {self.tmp}/run.log; step One sleep 1.2; printf "a\\r\\n"; ok Last; exit 5')
+        self.assertRegex(out, r"<s>\[ [|/\\-]  \] 1 of 2  One  0:0\d</s>")
+        self.assertNotIn("still working", out)
+        self.assertRegex(out, r"Last\n</span>(<s></s>)?</pre>")
+        self.assertIn("rc=5", out)
+        log = self.tmp / "run.log"          # its writer may end a moment after the page
+        for _ in range(20):
+            if "Last" in log.read_text():
+                break
+            time.sleep(0.1)
+        self.assertRegex(log.read_text(), r"^\[ OK \] One +0:0\d\na\n\[ OK \] Last\n$")
+
+    def test_a_wait_and_a_download_are_live(self):
+        out = self.click('working "Restarting Hermes..."; sleep 1.2; ok "Hermes restarted"\n'
+                         + Script("apps/setup-llama.sh").func("hf_get") + "\nHF_REPO=a/b\n"
+                         + f'curl() {{ for i in 1 2 3; do printf 12345 >>{self.tmp}/part; sleep 0.6; done; }}\n'
+                         + f'hf_get x.gguf {self.tmp}/part 15 "Downloading x.gguf"')
+        self.assertRegex(out, r"<s>\[ .  \] Restarting Hermes  0:0\d</s>")
+        self.assertRegex(out, r"\[ OK \]</b> Hermes restarted +0:0\d")
+        self.assertRegex(out, r"<s>\[ .  \] Downloading x\.gguf  (33|66)%  0:0\d</s>")
+        self.assertRegex(out, r"\[ OK \]</b> Downloading x\.gguf +0:0\d")
+
+    def test_update_hermes_as_a_whole_script(self):
+        # without the root block, which would start the published script again through sudo
+        text = HERMES.text.replace(HERMES.block("root"), "").replace("/etc/pve", str(self.tmp / "pve")).replace('LOG_DIR="/var/log"', f'LOG_DIR="{self.tmp}"')
+        self.write("pve/.version")
+        self.write("pve/lxc/120.conf", "hostname: hermes\n")
+        pct = """case "$*" in
+            *"compose pull"*) sleep 1.2; echo "Image pulled" ;;
+            *google_client_secret*) exit 1 ;;
+            *"--format"*) echo "Up 1 second" ;;
+        esac"""
+        llm = self.write("llm.sh", "\n".join(["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"),
+                                             f'steps 3 "{self.tmp}/x.steps"; step "Adding rules" sleep 1.2']))
+        out = self.click(text, "update", {"pct": pct, "pveversion": "", "wget": f"cat {llm}", "sleep": 'command -p sleep "$(( ${1%.*} > 2 ? 0 : 1 ))"'})
+        self.assertRegex(out, r"<s>\[ .  \] 1 of 6  Downloading the latest version  0:0\d</s>")
+        self.assertRegex(out, r"<s>\[ .  \] 4 of 6  Adding rules  0:0\d</s>")
+        self.assertRegex(out, r"\[ OK \]</b> Completed: updated in \d+:\d\d\.")
+        self.assertNotIn("still working", out)
+        self.assertNotIn("Image pulled", out)
+        self.assertIn("rc=0", out)
+
+    def test_lines_redrawn_by_other_programs_stay_one_line(self):
+        out = self.click("printf 'Reading 5%%\\rReading 100%%\\r\\nend'")
+        self.assertIn("<span>Reading 100%\n</span>", out)
+        self.assertNotIn("<span>Reading 5%", out)
+        self.assertIn("<s>end</s></pre>", out)
+
+
+class HermesUpdate(TempCase):
+    def update(self, google, pull="exit 0"):
+        """setup-hermes.sh's update with the parts it downloads taken from this repo's scripts, on stub commands."""
+        sums = self.tmp / "installed"
+        code = f"""
+            EXISTING_CTID=120; DATA_DIR=/opt/hermes; HOST_DATA=/x; LOG_FILE={self.tmp}/log; CHAT_DEFAULTS_MARK=m; LINK_CARDS_MARK=m
+            ghb_remove() {{ :; }}; dash_migrate() {{ :; }}; google_deps() {{ echo pip; }}
+            run_accounts() {{ bash {self.part("hermes-accounts", "google_update_tools 120")}; }}
+            run_llm() {{ bash {self.part("hermes-llm", 'steps 3 "$LOG_FILE.steps"; step "Adding rules" true; step "Rules ready" true')}; }}
+            action_update"""
+        pct = f"""case "$*" in
+            *google_client_secret*) exit {0 if google else 1} ;;
+            *"compose pull"*) echo "Image pulled"; {pull} ;;
+            *"for c in gc"*) echo x >>{sums}; echo "cmd /gc $(wc -l <{sums})" ;;
+            *"--format"*) echo "Up 1 second" ;;
+        esac"""
+        return HERMES.run(CLOCK + code, stubs={"pct": pct})
+
+    def part(self, name, call):
+        """A file that runs call with the functions of a supporting script, as its own process."""
+        s = Script(f"apps/{name}.sh")
+        text = "\n".join(["set -euo pipefail", s.block("admonition"), s.block("steps"),
+                          *(b[-1] for b in s.funcs.values()),
+                          f"DATA_DIR=/opt/hermes; LOG_FILE={self.tmp}/log; GO_CMDS=gc; GO_SKILLS=s; GO_FRESH=0; GO_RESTART={self.tmp}/restart",
+                          "google_helper_ready() { echo quiet; }", CLOCK, call])
+        return self.write(f"{name}.sh", text)
+
+    @staticmethod
+    def counts(out):
+        return [(int(a), int(b), c) for a, b, c in re.findall(r"^\[INFO\] (\d+) of (\d+)  (.*)$", out, re.M)]
+
+    def test_one_bar_over_all_parts(self):
+        r = self.update(google=True)
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(self.counts(r.out), [
+            (1, 8, "Downloading the latest version"), (2, 8, "Starting Hermes"), (3, 8, "Checking the Google libraries"),
+            (4, 8, "Updating commands and Google skills"), (5, 8, "Restarting Hermes"),
+            (6, 8, "Adding rules"), (7, 8, "Rules ready")], r)
+        self.assertRegex(r.out.strip().splitlines()[-1], r"^\[ OK \] Completed: updated in \d+:\d\d\.")
+
+    def test_without_google(self):
+        r = self.update(google=False)
+        self.assertEqual([c[:2] for c in self.counts(r.out)], [(1, 6), (2, 6), (3, 6), (4, 6), (5, 6)], r)
+
+    def test_failed_download_starts_the_old_version_again(self):
+        r = self.update(google=True, pull="exit 1")
+        self.assertNotEqual(r.rc, 0)
+        self.assertTrue(any("docker compose up -d" in c for c in r.calls), r)
+        self.assertNotIn("Completed", r.text)
+
+
+def counts(out):
+    return [(int(a), int(b), c) for a, b, c in re.findall(r"^\[INFO\] (\d+) of (\d+)  (.*)$", out, re.M)]
+
+
+class ClaudeUbuntu(TempCase):
+    VARS = ("BROWSER_KEY_FILE", "BROWSER_KEY_URL", "BROWSER_KEY_FPR", "BROWSER_REPO_LINE")
+    BRAVE_REPO = "deb https://brave-browser-apt-release.s3.brave.com stable main\n"
+
+    def setup_code(self, desktop="1.0", brave="1.1", kasm="1", claude=True, repo=True, default="brave-browser"):
+        """Settings and package versions as files, so a stub apt-get can change them."""
+        for name, ver in (("claude-desktop", desktop), ("brave-browser", brave), ("kasmvncserver", kasm)):
+            self.write(f"pkg/{name}", ver)
+        if claude:
+            self.write(".local/bin/claude", "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").chmod(0o755)
+        t = self.tmp
+        self.write("apt/brave.list" if repo else "apt/other.list", self.BRAVE_REPO if repo else "")
+        self.write(".config/xfce4/helpers.rc", f"WebBrowser={default}\n" if default else "")
+        return f"""
+            CLAUDE_USER=u; CLAUDE_WORKDIR={t}; STREAM_DEFAULT=s; CONF_FILE={t}/conf; WEBMIN_CUSTOM={t}/custom
+            RC_SERVICE_FILE={t}/claude-rc.service; DESKTOP_SERVICE_FILE={t}/claude-desktop.service; STEPS_FILE={t}/steps.log
+            APT_SOURCES={t}/apt; BROWSER_REPO_FILE={t}/apt/new.list; BROWSER_KEY_FILE={t}/key
+            load_conf() {{ :; }}; user_home() {{ echo {t}; }}; as_user() {{ shift; "$@"; }}; chown() {{ :; }}
+            brave_installed() {{ [[ -s {t}/pkg/brave-browser ]]; }}
+            pkg_ver() {{ cat {t}/pkg/$1 2>/dev/null || true; }}
+            """
+
+    @staticmethod
+    def fpr():
+        return CLAUDE.var("BROWSER_KEY_FPR").split('"')[1]
+
+    def update(self, apt="", **kw):
+        code = self.setup_code(**kw)
+        stubs = {"apt-get": f'echo "Reading database ... 5%"\n{apt}', "systemctl": "exit 0", "update-alternatives": "exit 0",
+                 "xdg-mime": "exit 0", "curl": "exit 0", "gpg": f"echo 'fpr:::::::::{self.fpr()}:'"}
+        return CLAUDE.run(CLOCK + code + "do_update", vars=self.VARS, stubs=stubs)
+
+    def test_one_bar_and_an_end(self):
+        r = self.update(apt=f'case "$*" in *claude-desktop*) printf 2.0 >{self.tmp}/pkg/claude-desktop ;; esac')
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(counts(r.out), [
+            (1, 4, "Updating Claude Code"), (2, 4, "Updating package lists"),
+            (3, 4, "Updating Claude Desktop"), (4, 4, "Updating Brave")], r)
+        self.assertNotIn("Reading database", r.text)
+        self.assertIn("[ OK ] Claude Code 2.1.0, Claude Desktop 2.0, Brave 1.1\n", r.out)
+        self.assertRegex(r.out.strip().splitlines()[-1],
+                         r"^\[ OK \] Completed: updated in \d+:\d\d\. Restart Claude Desktop to use it\.$")
+
+    def test_brave_already_there_is_only_updated(self):
+        r = self.update()
+        brave = [c for c in r.calls if "brave" in c]
+        self.assertEqual(brave, ["apt-get install -y -qq --only-upgrade brave-browser"], r)
+        self.assertFalse([c for c in r.calls if c.startswith(("curl", "xdg-mime", "update-alternatives"))], r)
+        self.assertNotIn("default browser", r.out)
+
+    def test_missing_brave_is_installed_and_made_the_default(self):
+        for old in ("", "firefox"):
+            with self.subTest(old=old):
+                r = self.update(brave="", repo=False, default=old)
+                self.assertEqual(counts(r.out)[-1], (4, 4, "Installing Brave"), r)
+                self.assertIn("apt-get install -y -qq brave-browser xdg-utils", r.calls)
+                self.assertIn("brave-browser-apt-release", (self.tmp / "apt/new.list").read_text())
+                self.assertEqual((self.tmp / ".config/xfce4/helpers.rc").read_text(), "WebBrowser=brave-browser\n")
+                self.assertFalse([c for c in r.calls if "firefox" in c], r)
+                (self.tmp / "apt/new.list").unlink()
+
+    def test_a_browser_the_user_chose_stays(self):
+        self.update(brave="", default="google-chrome")
+        self.assertEqual((self.tmp / ".config/xfce4/helpers.rc").read_text(), "WebBrowser=google-chrome\n")
+
+    def test_a_wrong_key_stops_brave(self):
+        with unittest.mock.patch.object(ClaudeUbuntu, "fpr", staticmethod(lambda: "BAD")):
+            r = self.update(brave="", repo=False)
+        self.assertIn("Brave key fingerprint mismatch", r.text)
+        self.assertFalse((self.tmp / "apt/new.list").exists())
+        self.assertIn(", 1 step failed.", r.err)
+
+    def test_without_the_desktop(self):
+        r = self.update(desktop="")
+        self.assertEqual([c[:2] for c in counts(r.out)], [(1, 1)], r)
+
+    def test_a_failed_step_goes_on_and_is_named(self):
+        r = self.update(apt='case "$*" in *claude-desktop*) echo "E: held packages"; exit 100 ;; esac')
+        self.assertEqual(len(counts(r.out)), 4, r)
+        self.assertRegex(r.text, r"\[FAIL\] Updating Claude Desktop")
+        self.assertIn("E: held packages", r.text)
+        self.assertRegex(r.err, r"\[WARN\] Completed: updated in \d+:\d\d, 1 step failed\.")
+
+    def old_service(self, **kw):
+        self.write("claude-rc.service", "x")
+        button = self.write("custom/1790200009.cmd", f"if [ -f {self.tmp}/claude-rc.service ]; then update; fi\n")
+        return self.update(**kw), button
+
+    def test_update_removes_the_old_remote_control_service(self):
+        r, button = self.old_service()
+        self.assertEqual(r.rc, 0, r)
+        self.assertFalse((self.tmp / "claude-rc.service").exists())
+        self.assertIn("systemctl disable --now claude-rc", r.calls)
+        self.assertEqual(button.read_text(), f"if [ -f {self.tmp}/claude-desktop.service ]; then update; fi\n")
+        self.assertIn('CLAUDE_USER="u"', (self.tmp / "conf").read_text())
+
+    def test_without_the_app_that_service_stays(self):
+        r, _ = self.old_service(desktop="")
+        self.assertTrue((self.tmp / "claude-rc.service").exists(), r)
+
+    def test_install_counts_every_step(self):
+        for new, total in ((True, 7), (False, 4)):
+            with self.subTest(new=new):
+                have = {} if not new else {"desktop": "", "brave": "", "kasm": ""}
+                (self.tmp / ".local/bin/claude").unlink(missing_ok=True)
+                code = self.setup_code(claude=not new, **have) + """
+                    declared=$(install_steps)
+                    ran=0; step() { ran=$(( ran + 1 )); [[ "$1" != *"Claude Code"* ]] || { mkdir -p "$(dirname "$(claude_bin u)")"; printf '#!/bin/bash\\n' >"$(claude_bin u)"; chmod +x "$(claude_bin u)"; }; }
+                    remove_autologin() { :; }; ok() { :; }; info() { :; }
+                    systemctl() { :; }; usermod() { :; }; update-alternatives() { :; }; fail() { :; }
+                    DESKTOP_PORT=1; DESKTOP_PKGS=x; SLEEP_TARGETS=x; INSTALL_URL=x
+                    install_packages; install_claude; install_desktop
+                    echo "declared=$declared ran=$ran"
+                    """
+                r = CLAUDE.run(code, vars=self.VARS)
+                self.assertIn(f"declared={total} ran={total}", r.out, r)
+
+
+class Convention(unittest.TestCase):
+    def test_no_step_of_an_update_is_sent_to_dev_null(self):
+        body = Script("apps/hermes-accounts.sh").func("google_update_tools")
+        self.assertNotRegex(body, r"\bstep .*>\s*/dev/null", f"hides the step's start, see {ROOT.name}/AGENTS.md")
+
+
+if __name__ == "__main__":
+    unittest.main()

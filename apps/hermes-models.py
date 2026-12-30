@@ -1142,7 +1142,7 @@ def _help_usage():
             loader = importlib.machinery.SourceFileLoader("hermes_help", path)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
-            return mod.usage("local", "<action> <item>", ["<number>", "status", "add <repo>", "fix"])
+            return mod.usage("local", "<action> <item>", ["<number>", "status", "add", "fix"])
     raise Fail("hermes-help is missing; run setup-hermes.sh > Update.", 2)
 
 
