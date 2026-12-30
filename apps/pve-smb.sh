@@ -19,7 +19,7 @@
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
 #   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.5"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -575,7 +575,7 @@ ASSUME_YES="${ASSUME_YES:-0}"
 HOST_IP="${HOST_IP:-$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || hostname -I | awk '{print $1}')}"
 
 SAMBA_GROUP="sambausers"
-SAMBA_USERS=("toor")
+SAMBA_USERS=("${SMB_USER:-toor}")
 
 # Server shares: "share_name:share_path"
 SHARES=(
@@ -642,6 +642,9 @@ prompt_smb_pass() {
     done
 }
 
+# dpkg -s also succeeds for a removed package whose settings are kept, so read the state itself.
+pkg_installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" == installed ]]; }
+
 # --- Server functions (Proxmox host) -----------------------------------------
 
 # Populate SHARE_NAMES / SHARE_PATHS from smb.conf (skips global/printers).
@@ -669,6 +672,9 @@ print_connection_info() {
 
 check_server() {
     local found=0
+
+    # Proxmox itself brings an smb.conf with a [homes] share, but not the Samba server.
+    pkg_installed samba || return 1
 
     # Check if Samba is running
     if systemctl is-active --quiet smbd 2>/dev/null; then
@@ -719,12 +725,22 @@ share_mode() {
     find "$1" "${SKIP[@]}" ! -type l -exec chmod "$2" {} +
 }
 
+# set_share_perms <path>: owner, group, modes and ACLs of a whole share. A file that disappears during the walk,
+# or a drive without Linux permissions (exFAT, NTFS), gives one warning and returns 1.
+set_share_perms() {
+    local bad=0
+    share_own "$1" "${SHARE_OWNER}:${SHARE_OWNER_GROUP}" 2>/dev/null || bad=1
+    share_mode "$1" u+rwX 2>/dev/null || bad=1
+    apply_share_access "$1"
+    (( bad == 0 )) || { warn "Not every file on $1 took the new permissions."; return 1; }
+}
+
 apply_share_access() {
     local path="$1"
     [[ -d "$path" ]] || return 0
 
     share_own "$path" ":$SAMBA_GROUP" 2>/dev/null || true
-    share_mode "$path" g+rwX
+    share_mode "$path" g+rwX 2>/dev/null || true
     skip_args
     find "$path" "${SKIP[@]}" -type d -exec chmod g+s {} + 2>/dev/null || true
 
@@ -753,9 +769,12 @@ autofix_media_on() {
     [[ -f "$AUTOFIX_CRON" ]] && ! grep -qF "$AUTOFIX_DIR" "$AUTOFIX_CRON"
 }
 
+# server_autofix_on [later]: later also takes folders that do not exist yet (the cron job skips them until they do).
 server_autofix_on() {
     local p paths=()
-    for p in $SHARE_AUTOFIX_PATHS; do [[ -d "$p" ]] && paths+=("$p"); done
+    for p in $SHARE_AUTOFIX_PATHS; do
+        if [[ -d "$p" || "${1:-}" == later ]]; then paths+=("$p"); fi
+    done
     [[ ${#paths[@]} -gt 0 ]] || fail "None of SHARE_AUTOFIX_PATHS exist: ${SHARE_AUTOFIX_PATHS}"
     mkdir -p "$AUTOFIX_DIR"
     printf "%s ${SAMBA_GROUP}\n" "${paths[@]}" > "$AUTOFIX_DIR/media.group"
@@ -807,8 +826,13 @@ apt_add() { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -
 apt_del() { DEBIAN_FRONTEND=noninteractive apt-get remove -y "$@"; }
 
 server_install() {
+    local ENTRY
+    for ENTRY in "${SHARES[@]}"; do
+        [[ -d "${ENTRY#*:}" ]] || fail "${ENTRY#*:} does not exist. Mount the drive first (Mount a drive)."
+    done
+
     # Install samba if not present
-    if ! dpkg -s samba &>/dev/null; then
+    if ! pkg_installed samba; then
         steps 0 /var/log/pve-smb.log
         step "Installing Samba" apt_add samba samba-common-bin acl || fail "Samba was not installed. Check the internet, then try again."
     else
@@ -834,8 +858,9 @@ server_install() {
     # Backup existing config
     cp /etc/samba/smb.conf /etc/samba/smb.conf.bak 2>/dev/null || true
 
-    # Write global config
-    cat >/etc/samba/smb.conf <<'GLOBAL_EOF'
+    # The new config is written beside the old one and takes its place only when complete and valid
+    local NEW_CONF=/etc/samba/smb.conf.new
+    cat >"$NEW_CONF" <<'GLOBAL_EOF'
 [global]
    workgroup = WORKGROUP
    logging = file
@@ -859,27 +884,13 @@ GLOBAL_EOF
         echo ""
         echo "--- [$SHARE_NAME] -> $SHARE_PATH ---"
 
-        if [[ ! -d "$SHARE_PATH" ]]; then
-            fail "$SHARE_PATH does not exist. Run setup-pve.sh > Mount a drive first."
-        fi
-
-        # Owner stays root (FileBrowser and force-user=root Samba create files
-        # as root), but the share is group-owned by $SAMBA_GROUP and made
-        # writable to the group + the VM/container UIDs via setgid and ACLs, so
-        # VM users reaching /mnt/sec over virtiofs can read/write too.
-        share_own "$SHARE_PATH" "${SHARE_OWNER}:${SHARE_OWNER_GROUP}"
-        share_mode "$SHARE_PATH" 2775
-        apply_share_access "$SHARE_PATH"
-
-        ok "Permissions set on '$SHARE_PATH': ${SHARE_OWNER}, ${SAMBA_GROUP} + ACLs"
-
         # force user = root is the key line. Clients still authenticate as
         # '$SMB_USER', but every read/write executes as root — so anything
         # FileBrowser wrote (as root) is fully editable from Windows/Mac.
         # Trade-off: an authenticated client has root-level write access to
         # this path. Acceptable here because it is Tailscale-only and
         # FileBrowser already exposes the filesystem as root.
-        cat >>/etc/samba/smb.conf <<SHARE_EOF
+        cat >>"$NEW_CONF" <<SHARE_EOF
 
 [$SHARE_NAME]
    path = $SHARE_PATH
@@ -898,12 +909,24 @@ SHARE_EOF
     done
 
     # Validate and restart
-    testparm -s >/dev/null || fail "Samba config invalid."
+    testparm -s "$NEW_CONF" >/dev/null || { rm -f "$NEW_CONF"; fail "Samba config invalid."; }
+    chmod 644 "$NEW_CONF"
+    mv "$NEW_CONF" /etc/samba/smb.conf
     systemctl enable --now smbd
     systemctl restart smbd
 
+    # Owner stays root (FileBrowser and force-user=root Samba create files
+    # as root), but the share is group-owned by $SAMBA_GROUP and made
+    # writable to the group + the VM/container UIDs via setgid and ACLs, so
+    # VM users reaching /mnt/sec over virtiofs can read/write too.
+    for ENTRY in "${SHARES[@]}"; do
+        if set_share_perms "${ENTRY#*:}"; then
+            ok "Permissions set on '${ENTRY#*:}': ${SHARE_OWNER}, ${SAMBA_GROUP} + ACLs"
+        fi
+    done
+
     echo ""
-    server_autofix_on
+    server_autofix_on later
 
     local SHARE1="${SHARES[0]%%:*}"
     echo ""
@@ -1005,7 +1028,7 @@ server_adduser() {
     info "Add Samba user"
     echo ""
 
-    dpkg -s samba &>/dev/null || fail "Samba not installed. Run the server install first."
+    pkg_installed samba || fail "Samba not installed. Run the server install first."
 
     local newuser="${1:-}"
     [[ -n "$newuser" ]] || newuser=$(askstr "New username: " "")
@@ -1032,10 +1055,7 @@ server_repair() {
         local SHARE_PATH="${ENTRY#*:}"
         [[ -d "$SHARE_PATH" ]] || { info "$SHARE_PATH does not exist, skipped"; continue; }
         working "Repairing $SHARE_PATH..."
-        share_own "$SHARE_PATH" "${SHARE_OWNER}:${SHARE_OWNER_GROUP}"
-        share_mode "$SHARE_PATH" u+rwX
-        apply_share_access "$SHARE_PATH"
-        ok "$SHARE_PATH repaired"
+        if set_share_perms "$SHARE_PATH"; then ok "$SHARE_PATH repaired"; fi
     done
     echo ""
     echo "=== Repair complete ==="
@@ -1045,7 +1065,7 @@ server_repair() {
     echo ""
     # A one-off repair does not stop the next umask-022 folder from clamping
     # the mask again, so (re)enable the cron that keeps it open.
-    server_autofix_on
+    server_autofix_on later
 }
 
 CHECK_ON=(); CHECK_DONE=0; PICKED=()
@@ -1187,9 +1207,9 @@ server_uninstall() {
             smbpasswd -x "$u" >/dev/null 2>&1 || true
         done
 
-        if dpkg -s samba &>/dev/null; then
+        if pkg_installed samba; then
             steps 0 /var/log/pve-smb.log
-            step "Removing Samba" apt_del samba samba-common-bin acl || warn "Samba's packages were not removed."
+            step "Removing Samba" apt_del samba samba-common-bin || warn "Samba's packages were not removed."
         fi
     else
         working "Restarting Samba for the shares that stay..."
@@ -1253,7 +1273,7 @@ check_client() {
 
 client_install() {
     # Install cifs-utils if not present
-    if ! dpkg -s cifs-utils &>/dev/null; then
+    if ! pkg_installed cifs-utils; then
         steps 0 /var/log/pve-smb.log
         step "Installing cifs-utils" apt_add cifs-utils || fail "cifs-utils was not installed. Check the internet, then try again."
     else
@@ -1413,8 +1433,8 @@ client_uninstall() {
             sudo umount "$path" || fail "$path is in use. Close what uses it, then try again."
             ok "$path unmounted"
         fi
-        if grep -q "//$HOST_IP/.*$path.*cifs" /etc/fstab 2>/dev/null; then
-            sudo sed -i "\|//$HOST_IP/.*$path.*cifs|d" /etc/fstab
+        if grep -q "//$HOST_IP/.*[[:space:]]${path}[[:space:]].*cifs" /etc/fstab 2>/dev/null; then
+            sudo sed -i "\|//$HOST_IP/.*[[:space:]]${path}[[:space:]].*cifs|d" /etc/fstab
         # Also match by mount path in second column
         elif grep -q " $path .*cifs" /etc/fstab 2>/dev/null; then
             sudo sed -i "\| $path .*cifs|d" /etc/fstab
@@ -1425,13 +1445,13 @@ client_uninstall() {
 
     # Remove cifs-utils and credentials file only if all entries were removed
     if ! grep -q "//$HOST_IP/.*cifs" /etc/fstab 2>/dev/null && \
-       ! mount | grep -q "//$HOST_IP/" 2>/dev/null; then
+       ! mount | grep "//$HOST_IP/" >/dev/null; then
         # Remove credentials file
         if [[ -f "$SMB_CREDS_FILE" ]]; then
             sudo rm -f "$SMB_CREDS_FILE"
         fi
 
-        if dpkg -s cifs-utils &>/dev/null; then
+        if pkg_installed cifs-utils; then
             steps 0 /var/log/pve-smb.log
             step "Removing cifs-utils" apt_del cifs-utils || warn "cifs-utils was not removed."
         fi

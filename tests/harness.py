@@ -143,7 +143,11 @@ class Script:
             bin_, log = Path(tmp, "bin"), Path(tmp, "calls")
             bin_.mkdir()
             log.touch()
-            for name, body in (stubs or {}).items():
+            # Nothing is ever installed, removed or restarted by a test, and logs stay in the temp folder
+            never = {n: 'echo "not stubbed: ${0##*/}" >&2; exit 100' for n in ("apt", "apt-get", "reboot", "shutdown")}
+            text = re.sub(r"(?<![\w./-])/var/log(?=/)", f"{tmp}/log", text)
+            Path(tmp, "log").mkdir()
+            for name, body in {**never, **(stubs or {})}.items():
                 f = bin_ / name
                 f.write_text(f'#!/bin/bash\nprintf "%s\\n" "{name}${{*:+ $*}}" >> "{log}"\n{body}\n')
                 f.chmod(0o755)
