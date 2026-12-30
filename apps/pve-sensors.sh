@@ -10,7 +10,7 @@
 #
 # Note: skips I2C/SMBus probe (flagged risky)
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.5"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -529,7 +529,9 @@ do_install() {
     export DEBIAN_FRONTEND=noninteractive
     steps 3 /var/log/pve-sensors.log
     step "Updating the package lists" apt-get update -qq || fail "Check the internet, then Install again."
-    step "Upgrading the system" apt-get -y -qq dist-upgrade || fail "The system upgrade failed."
+    # Keep config files that were edited here: dpkg would ask about them on a screen that shows nothing
+    step "Upgrading the system" apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        dist-upgrade || fail "The system upgrade failed."
     step "Installing lm-sensors" apt-get install -y -qq lm-sensors || fail "lm-sensors was not installed."
 
     local mod
@@ -537,7 +539,11 @@ do_install() {
     if [[ -n "$mod" ]]; then
         modprobe "$mod" || fail "Failed to load module: $mod"
         touch /etc/modules
-        grep -qxF "$mod" /etc/modules || echo "$mod" >> /etc/modules
+        if ! grep -qxF "$mod" /etc/modules; then
+            # A last line without a newline would swallow the name
+            [[ ! -s /etc/modules || -z "$(tail -c1 /etc/modules)" ]] || echo >> /etc/modules
+            echo "$mod" >> /etc/modules
+        fi
         ok "$mod loaded and set to load on boot."
     else
         info "Unknown CPU vendor - skipping CPU driver (NVMe temps will still work)."
