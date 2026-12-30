@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh?$(date +%s))
 # Name: Claude
-# Purpose: Installs Claude Code (Remote Control) and Claude Desktop in Ubuntu VM.
+# Purpose: Installs Claude Desktop in the browser and Claude Code in Ubuntu VM.
 # =============================================================================
 # Usage:
 #   setup-claudeubuntu.sh                                             Menu
@@ -11,20 +11,19 @@
 #   setup-claudeubuntu.sh settings [performance|balanced|quality|ip]  Stream mode or fixed VM IP
 #   setup-claudeubuntu.sh connectors [github|github-off]              Connect or disconnect GitHub
 #   setup-claudeubuntu.sh logs                                        Show recent log lines
-#   setup-claudeubuntu.sh uninstall                                   Remove the desktop and the service
+#   setup-claudeubuntu.sh uninstall                                   Remove the desktop and Claude Code
 #
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
-# Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
+# Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.25.1"
+SCRIPT_VERSION="2026.12.30.11"
 
 set -euo pipefail
 
 # --- Variables ---------------------------------------------------------------
-SERVICE_NAME="claude-rc"
-SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+RC_SERVICE_FILE="/etc/systemd/system/claude-rc.service"   # older versions only
 CONF_FILE="/etc/claude-rc.conf"
-TMUX_SESSION="claude"
+WEBMIN_CUSTOM="/etc/webmin/custom"
 DEFAULT_WORKDIR="/mnt/sec/media/shared"
 INSTALL_URL="https://claude.ai/install.sh"
 # Desktop bridge (Claude Desktop for Linux, Anthropic apt repo)
@@ -33,18 +32,19 @@ DESKTOP_KEY_FILE="/usr/share/keyrings/claude-desktop-archive-keyring.asc"
 DESKTOP_KEY_FPR="31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
 DESKTOP_REPO_FILE="/etc/apt/sources.list.d/claude-desktop.list"
 DESKTOP_REPO_LINE="deb [arch=amd64,arm64 signed-by=${DESKTOP_KEY_FILE}] https://downloads.claude.ai/claude-desktop/apt/stable stable main"
-# Browser for links the app opens (Mozilla apt repo; the snap cannot run in the desktop service)
-BROWSER_KEY_URL="https://packages.mozilla.org/apt/repo-signing-key.gpg"
-BROWSER_KEY_FILE="/etc/apt/keyrings/packages.mozilla.org.asc"
-BROWSER_KEY_FPR="35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
-BROWSER_REPO_FILE="/etc/apt/sources.list.d/mozilla.list"
-BROWSER_REPO_LINE="deb [signed-by=${BROWSER_KEY_FILE}] https://packages.mozilla.org/apt mozilla main"
-BROWSER_PIN_FILE="/etc/apt/preferences.d/mozilla"
+# Browser for links the app opens (Brave apt repo; a snap cannot run in the desktop service)
+BROWSER_KEY_URL="https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg"
+BROWSER_KEY_FILE="/usr/share/keyrings/brave-browser-archive-keyring.gpg"
+BROWSER_KEY_FPR="DBF1A116C220B8C7164F98230686B78420038257"
+BROWSER_REPO_FILE="/etc/apt/sources.list.d/brave-browser-release.list"
+APT_SOURCES="/etc/apt/sources.list.d"
+BROWSER_REPO_LINE="deb [arch=amd64,arm64 signed-by=${BROWSER_KEY_FILE}] https://brave-browser-apt-release.s3.brave.com stable main"
 DESKTOP_SERVICE="claude-desktop"
 DESKTOP_SERVICE_FILE="/etc/systemd/system/${DESKTOP_SERVICE}.service"
 DESKTOP_DISPLAY=":1"
 DESKTOP_PORT="${CLAUDE_DESKTOP_PORT:-8444}"
 CONN_LOG="connections.log"   # in ~/.vnc: browser connects and disconnects, kept across restarts
+STEPS_FILE="/var/log/setup-claudeubuntu.log"
 AUTOLOGIN_FILE="/etc/lightdm/lightdm.conf.d/50-autologin.conf"   # older versions only
 SLEEP_TARGETS="sleep.target suspend.target hibernate.target hybrid-sleep.target"
 DESKTOP_PKGS="xfce4 xfce4-terminal dbus-x11 gnome-keyring ssl-cert"
@@ -74,33 +74,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -112,7 +164,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -131,35 +183,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -167,19 +209,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -266,9 +311,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -383,6 +430,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -545,18 +593,17 @@ confirm() {
 }
 
 # Load settings so status/update/uninstall reuse them. Order: the saved config
-# (written by Install), else values read back from an existing service file
-# (a setup done by hand), else nothing. SETTINGS_SRC records which one won.
+# (written by Install), else values read back from an older version's service
+# file, else nothing. SETTINGS_SRC records which one won.
 load_conf() {
     SETTINGS_SRC="none"
     if [[ -f "$CONF_FILE" ]]; then
         # shellcheck disable=SC1090
         source "$CONF_FILE"
         SETTINGS_SRC="$CONF_FILE"
-    elif [[ -f "$SERVICE_FILE" ]]; then
-        CLAUDE_USER="$(awk -F= '/^User=/{print $2; exit}' "$SERVICE_FILE")"
-        CLAUDE_WORKDIR="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$SERVICE_FILE")"
-        CLAUDE_RC_NAME="$(grep -o -- '--name [^ ;'\'']*' "$SERVICE_FILE" | head -1 | cut -d' ' -f2 || true)"
+    elif [[ -f "$RC_SERVICE_FILE" ]]; then
+        CLAUDE_USER="$(awk -F= '/^User=/{print $2; exit}' "$RC_SERVICE_FILE")"
+        CLAUDE_WORKDIR="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$RC_SERVICE_FILE")"
         SETTINGS_SRC="existing service (no ${CONF_FILE})"
     fi
     # The desktop keeps the port it runs on, unless CLAUDE_DESKTOP_PORT asks for another.
@@ -566,20 +613,6 @@ load_conf() {
         [[ ! "$port" =~ ^[0-9]+$ ]] || DESKTOP_PORT="$port"
     fi
     return 0
-}
-
-# Remote Control state, read from the live tmux screen of the service.
-# Echoes: connected | not-connected | not-running
-rc_state() {
-    local u="$1" pane last
-    as_user "$u" tmux has-session -t "$TMUX_SESSION" 2>/dev/null || { echo "not-running"; return; }
-    pane="$(as_user "$u" tmux capture-pane -p -t "$TMUX_SESSION" -S -300 2>/dev/null || true)"
-    last="$(grep -iE 'connected|reconnecting|failed|error|log ?in' <<<"$pane" | tail -1)"
-    if grep -qiE '(^|[^a-z])connected' <<<"$last" && ! grep -qiE 'not connected|disconnected|failed' <<<"$last"; then
-        echo "connected"
-    else
-        echo "not-connected"
-    fi
 }
 
 user_home()  { getent passwd "$1" | cut -d: -f6; }
@@ -609,9 +642,6 @@ pick_settings() {
     as_user "$CLAUDE_USER" test -w "$CLAUDE_WORKDIR" || \
         warn "'$CLAUDE_USER' cannot write to $CLAUDE_WORKDIR: Claude is read-only"
 
-    CLAUDE_RC_NAME="$(ask "Session name shown in the Claude app" "${CLAUDE_RC_NAME:-Server}")"
-    [[ "$CLAUDE_RC_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Use letters, digits, dot, dash or underscore only."
-
     save_conf
     ok "Settings saved to ${CONF_FILE}."
 }
@@ -620,19 +650,25 @@ save_conf() {
     cat > "$CONF_FILE" <<EOF
 CLAUDE_USER="${CLAUDE_USER}"
 CLAUDE_WORKDIR="${CLAUDE_WORKDIR}"
-CLAUDE_RC_NAME="${CLAUDE_RC_NAME}"
 CLAUDE_STREAM="${CLAUDE_STREAM:-$STREAM_DEFAULT}"
 EOF
     chmod 644 "$CONF_FILE"
 }
 
 # --- Install -----------------------------------------------------------------
+# Steps of the unattended part, counted first so the bar covers all of it.
+install_steps() {
+    local n=4
+    [[ -x "$(claude_bin "$CLAUDE_USER")" ]] || n=$(( n + 1 ))
+    [[ -n "$(pkg_ver claude-desktop)" ]]    || n=$(( n + 1 ))
+    [[ -n "$(pkg_ver kasmvncserver)" ]]     || n=$(( n + 1 ))
+    echo "$n"
+}
+
 install_packages() {
-    info "Installing tmux and curl..."
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq tmux curl >/dev/null
-    ok "tmux and curl installed."
+    step "Updating package lists" apt-get update -qq || fail "Could not update the package lists."
+    step "Installing curl" apt-get install -y -qq curl || fail "Could not install curl."
 }
 
 install_claude() {
@@ -641,136 +677,43 @@ install_claude() {
         ok "Claude Code already installed ($(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | head -1))."
         return 0
     fi
-    steps 0 /var/log/setup-claudeubuntu.log
     step "Installing Claude Code for '${CLAUDE_USER}'" as_user "$CLAUDE_USER" bash -c "curl -fsSL ${INSTALL_URL} | bash" \
         || fail "Claude Code install failed. Check internet access from the VM."
     [[ -x "$bin" ]] || fail "Install finished but $bin is missing."
     ok "Claude Code installed ($(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | head -1))."
 }
 
-# Login and the two one-time questions (trust folder, enable Remote Control)
-# need a human, so this step runs Remote Control once in the foreground.
-first_run() {
-    local bin home prev_dir=""
-    bin="$(claude_bin "$CLAUDE_USER")"; home="$(user_home "$CLAUDE_USER")"
-
-    # Set up before for this folder: the login and both answers are saved, so
-    # the foreground check has nothing to ask. Asking again is the repair path.
-    [[ -f "$SERVICE_FILE" ]] && prev_dir="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$SERVICE_FILE")"
-    local relogin=1
-    if [[ -f "${home}/.claude/.credentials.json" ]]; then
-        if [[ "$prev_dir" == "$CLAUDE_WORKDIR" ]]; then
-            if ! confirm "Remote Control is already set up. Set it up again?" "N"; then
-                ok "Keeping the existing login and Remote Control setup."
-                return 0
-            fi
-        elif ! confirm "Already logged in. Log in again?" "N"; then
-            ok "Using the existing login."
-            relogin=0
-        fi
-    fi
-    if (( relogin )); then
-        echo ""
-        info "Log in with your Claude account (Pro/Max). Choose the claude.ai option."
-        info "The VM has no browser: open the link it shows on your phone or laptop,"
-        info "sign in, then paste the code back here."
-        echo ""
-        as_user "$CLAUDE_USER" "$bin" auth login </dev/tty || fail "Login failed. Re-run Install to try again."
-        ok "Logged in."
-    fi
-
-    echo ""
-    info "One-time check: Remote Control starts in the foreground now."
-    info "  - If asked 'Trust ${CLAUDE_WORKDIR}?' answer y"
-    info "  - If asked 'Enable Remote Control?' answer y"
-    info "  - When it shows 'Connected', press Ctrl+C. Setup then continues."
-    echo ""
-    confirm "Ready?" "Y" || fail "Cancelled."
-
-    # A running service already serves the folder and the check would refuse
-    # to start; stop it for now. write_service starts it again afterwards.
-    if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-        info "Stopping the running '${SERVICE_NAME}' service for the check..."
-        systemctl stop "$SERVICE_NAME" 2>/dev/null || true
-    fi
-    as_user "$CLAUDE_USER" tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
-
-    # Let Ctrl+C stop only the child, not this script.
-    trap ':' INT
-    (cd "$CLAUDE_WORKDIR" && as_user "$CLAUDE_USER" "$bin" remote-control --name "$CLAUDE_RC_NAME" </dev/tty) || true
-    trap - INT
-    echo ""
-    ok "One-time check done."
+# Older versions ran Remote Control as a service of its own, on Claude Code's
+# separate sign-in. The Claude app does it now, on the app's sign-in.
+remove_rc() {
+    [[ -f "$RC_SERVICE_FILE" ]] || return 0
+    [[ -f "$CONF_FILE" ]] || save_conf
+    systemctl disable --now claude-rc >/dev/null 2>&1 || true
+    rm -f "$RC_SERVICE_FILE"
+    systemctl daemon-reload || true
+    # Webmin's Update ClaudeUbuntu button looked for that service to find the install.
+    grep -lsF "$RC_SERVICE_FILE" "$WEBMIN_CUSTOM"/*.cmd 2>/dev/null \
+        | xargs -r sed -i "s#${RC_SERVICE_FILE}#${DESKTOP_SERVICE_FILE}#g" || true
+    ok "Old Remote Control service removed. The Claude app does this."
 }
 
-write_service() {
-    local home tmux_bin; home="$(user_home "$CLAUDE_USER")"
-    tmux_bin="$(command -v tmux)" || fail "tmux not found."
-
-    # Wait for the shared folder only if it lives on a separate mount.
-    local mount_dep=""
-    local mnt; mnt="$(findmnt -n -o TARGET --target "$CLAUDE_WORKDIR" 2>/dev/null || true)"
-    [[ -n "$mnt" && "$mnt" != "/" ]] && mount_dep="RequiresMountsFor=${mnt}"
-
-    cat > "$SERVICE_FILE" <<EOF
-[Unit]
-Description=Claude Code Remote Control
-After=network-online.target
-Wants=network-online.target
-${mount_dep}
-
-[Service]
-Type=forking
-User=${CLAUDE_USER}
-Environment=HOME=${home}
-Environment=PATH=${home}/.local/bin:/usr/local/bin:/usr/bin:/bin
-WorkingDirectory=${CLAUDE_WORKDIR}
-ExecStart=${tmux_bin} new-session -d -s ${TMUX_SESSION} -c ${CLAUDE_WORKDIR} 'claude remote-control --name ${CLAUDE_RC_NAME}; tmux capture-pane -p -S -40 | grep . | logger -t ${SERVICE_NAME}'
-ExecStop=-${tmux_bin} kill-session -t ${TMUX_SESSION}
-Restart=always
-RestartSec=30
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    # A leftover manual session would block the service from starting.
-    as_user "$CLAUDE_USER" "$tmux_bin" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
-
-    systemctl daemon-reload
-    systemctl enable "$SERVICE_NAME" >/dev/null 2>&1
-    systemctl restart "$SERVICE_NAME"
-    sleep 5
-    systemctl is-active --quiet "$SERVICE_NAME" \
-        || fail "Service failed to start. Run this again and choose Logs to see why."
-    ok "Boot service '${SERVICE_NAME}' enabled and running."
-}
-
-# Unattended steps first (packages take minutes), then the two steps that need
-# a human (Claude login, browser password), then the services.
+# Unattended steps first (packages take minutes), then the browser password,
+# then the service.
 do_install() {
     banner "Install"
     pick_settings
+    steps "$(install_steps)" "$STEPS_FILE"
     install_packages
     install_claude
     install_desktop
-    first_run
-    write_service
     set_kasm_password
     write_kasm_config
+    remove_rc
     print_done
 }
 
 print_done() {
     banner "Install Complete"
-    echo ""
-    echo "  Claude Code"
-    echo "  Use it        Claude app -> Code tab -> tap '$(hostname)' under Devices"
-    echo "                or https://claude.ai/code in any browser"
-    echo "  Folder        ${CLAUDE_WORKDIR}"
-    echo "  Live view     sudo -u ${CLAUDE_USER} tmux attach -t ${TMUX_SESSION}"
-    echo "                (detach with Ctrl+B then D, never Ctrl+C)"
-    echo "  Restart       sudo systemctl restart ${SERVICE_NAME}"
     echo ""
     echo "  Claude Desktop (browser)"
     echo "  Open          https://$(hostname -I 2>/dev/null | awk '{print $1}'):${DESKTOP_PORT}"
@@ -782,7 +725,14 @@ print_done() {
     echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under Settings"
     echo "  Restart       sudo systemctl restart ${DESKTOP_SERVICE}"
     echo ""
-    echo "  Both start automatically on every boot."
+    echo "  Remote Control (your phone and other devices)"
+    echo "  Turn on       in the app: Settings > Code > Remote Control > Continue and start,"
+    echo "                then Add folder: ${CLAUDE_WORKDIR}"
+    echo "  Use it        Claude app -> Code tab -> tap '$(hostname)' under Devices"
+    echo ""
+    echo "  Claude Code   run claude in a terminal; it has a sign-in of its own"
+    echo ""
+    echo "  The desktop starts on every boot."
     echo ""
 }
 
@@ -796,44 +746,20 @@ do_status() {
         [[ -z "$u" || "$u" == "root" ]] && u="$(getent passwd 1000 | cut -d: -f1 || true)"
     fi
 
-    local bin="" ver="not installed" login="-" svc rc rc_txt tmux_txt gh_txt="-"
+    local bin="" ver="not installed" login="-" gh_txt="-"
     if [[ -n "$u" ]]; then
         bin="$(claude_bin "$u")"
         if [[ -x "$bin" ]]; then
             ver="installed ($(as_user "$u" "$bin" --version 2>/dev/null | awk '{print $1; exit}'))  ${bin}"
-            [[ -f "$(user_home "$u")/.claude/.credentials.json" ]] && login="logged in" || login="NOT logged in"
+            as_user "$u" "$bin" auth status >/dev/null 2>&1 && login="signed in" || login="not signed in (the app has its own sign-in)"
         fi
     fi
-    tmux_txt="$(command -v tmux >/dev/null && echo installed || echo 'not installed')"
     [[ -n "$u" ]] && gh_txt="$(gh_state "$u")"
-
-    if [[ -f "$SERVICE_FILE" ]]; then
-        local act ena
-        act="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || true)"
-        ena="$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null || true)"
-        svc="${SERVICE_NAME}  ${act:-unknown} / ${ena:-unknown}"
-        [[ "$ena" == "enabled" ]] && svc+=" (starts on boot)"
-    else
-        svc="not set up"
-    fi
-
-    rc="$( [[ -n "$u" ]] && command -v tmux >/dev/null && rc_state "$u" || echo not-running )"
-    case "$rc" in
-        connected)     rc_txt="Connected  (name: ${CLAUDE_RC_NAME:-?})" ;;
-        not-connected) rc_txt="Running, NOT connected  -> attach to see why, or re-run Install to log in" ;;
-        *)             rc_txt="Not running"
-                       if [[ "${act:-}" == activating || "${act:-}" == failed ]]; then
-                           rc_txt+="  -> it quits at start; choose Logs to see why"
-                       fi ;;
-    esac
 
     banner "Status"
     row "Claude Code"    "$ver"
-    row "Login"          "$login"
+    row "Code sign-in"        "$login"
     row "GitHub"         "$gh_txt"
-    row "tmux"           "$tmux_txt"
-    row "Service"        "$svc"
-    row "Remote Control" "$rc_txt"
     row "Desktop"        "$(desktop_state "$u")"
     row "Streaming"      "$( [[ -f "$DESKTOP_SERVICE_FILE" ]] && stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}" || echo - )"
     row "User"           "${u:--}"
@@ -847,28 +773,35 @@ do_status() {
 do_update() {
     load_conf
     [[ -n "${CLAUDE_USER:-}" ]] || fail "Not installed. Run Install first."
-    local bin; bin="$(claude_bin "$CLAUDE_USER")"
+    local bin total=1 failed=0 old new brave done_in note=""
+    bin="$(claude_bin "$CLAUDE_USER")"
     [[ -x "$bin" ]] || fail "Claude Code not found at $bin."
-    info "Updating Claude Code..."
-    as_user "$CLAUDE_USER" "$bin" update || warn "Update command reported an error."
-    if [[ -f "$SERVICE_FILE" && -n "${CLAUDE_WORKDIR:-}" && -n "${CLAUDE_RC_NAME:-}" ]]; then
-        ( write_service ) || warn "Remote Control quits at start. Choose Logs to see why."
-    else
-        systemctl restart "$SERVICE_NAME"
+    old="$(pkg_ver claude-desktop)"
+    [[ -z "$old" ]] || total=4
+
+    export DEBIAN_FRONTEND=noninteractive
+    # Where the live line cannot show, apt's output would bury the steps; a failed step still shows its last lines.
+    live_on || local STEP_QUIET=1
+    steps "$total" "$STEPS_FILE"
+    step "Updating Claude Code" as_user "$CLAUDE_USER" "$bin" update || failed=$(( failed + 1 ))
+    if [[ -n "$old" ]]; then
+        step "Updating package lists" apt-get update -qq || failed=$(( failed + 1 ))
+        step "Updating Claude Desktop" apt-get install -y -qq --only-upgrade claude-desktop || failed=$(( failed + 1 ))
+        install_browser || failed=$(( failed + 1 ))
     fi
-    ok "Updated to $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | head -1). Service restarted."
-    if [[ -n "$(pkg_ver claude-desktop)" ]]; then
-        info "Updating Claude Desktop..."
-        apt-get update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --only-upgrade claude-desktop >/dev/null \
-            || warn "Claude Desktop update failed."
-        ok "Claude Desktop $(pkg_ver claude-desktop). Restart the app to use it."
-        if [[ -n "$(pkg_ver firefox)" && ! -e /snap/bin/firefox ]]; then
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --only-upgrade firefox >/dev/null \
-                || warn "Firefox update failed."
-        else
-            install_browser
-        fi
+    done_in="$(steps_time)"
+    # Without the app, that service is the only remote access: it stays.
+    [[ -z "$old" ]] || remove_rc
+
+    new="$(pkg_ver claude-desktop)"; brave="$(pkg_ver brave-browser)"
+    ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}${brave:+, Brave ${brave}}"
+    [[ "$new" == "$old" ]] || note=" Restart Claude Desktop to use it."
+    if (( failed == 1 )); then
+        warn "Completed: updated in ${done_in}, 1 step failed.${note}"
+    elif (( failed )); then
+        warn "Completed: updated in ${done_in}, ${failed} steps failed.${note}"
+    else
+        ok "Completed: updated in ${done_in}.${note}"
     fi
 }
 
@@ -994,23 +927,17 @@ desktop_state() {
 # two sessions would start two copies of the app.
 remove_autologin() {
     [[ -f "$AUTOLOGIN_FILE" ]] || systemctl is-enabled --quiet lightdm 2>/dev/null || return 0
-    info "Switching off the console auto-login (KasmVNC replaces it)..."
+    working "Switching off the console auto-login (KasmVNC replaces it)..."
     rm -f "$AUTOLOGIN_FILE"
     systemctl disable --now lightdm >/dev/null 2>&1 || true
     systemctl set-default multi-user.target >/dev/null
     ok "Console auto-login removed."
 }
 
-install_kasmvnc() {
-    if [[ -n "$(pkg_ver kasmvncserver)" ]]; then
-        ok "KasmVNC already installed ($(pkg_ver kasmvncserver))."
-        return 0
-    fi
-    local codename arch url tmp
+add_kasmvnc() {
+    local codename arch url tmp assets
     codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
     arch="$(dpkg --print-architecture)"
-    info "Finding the KasmVNC package for ${codename} (${arch})..."
-    local assets
     assets="$(curl -fsSL https://api.github.com/repos/kasmtech/KasmVNC/releases/latest \
         | grep -o '"browser_download_url": *"[^"]*\.deb"' | cut -d'"' -f4)" \
         || fail "Cannot reach GitHub to find KasmVNC."
@@ -1020,11 +947,18 @@ install_kasmvnc() {
         [[ -n "$url" ]] || fail "No KasmVNC package for ${codename}/${arch}."
         warn "No KasmVNC build for ${codename}; using the Ubuntu 24.04 (noble) one."
     fi
-    tmp="$(mktemp -d)"
+    tmp="$(mktemp -d)" || return 1
     curl -fsSLo "${tmp}/${url##*/}" "$url" || fail "KasmVNC download failed."
-    apt-get install -y -qq "${tmp}/${url##*/}" >/dev/null || fail "KasmVNC install failed."
+    apt-get install -y -qq "${tmp}/${url##*/}" || return 1
     rm -rf "$tmp"
-    ok "KasmVNC $(pkg_ver kasmvncserver) installed."
+}
+
+install_kasmvnc() {
+    if [[ -n "$(pkg_ver kasmvncserver)" ]]; then
+        ok "KasmVNC already installed ($(pkg_ver kasmvncserver))."
+        return 0
+    fi
+    step "Installing KasmVNC" add_kasmvnc || fail "KasmVNC install failed."
 }
 
 # Browser login for KasmVNC: username = the Linux user, password asked here.
@@ -1127,6 +1061,14 @@ EOF
     ok "Boot service '${DESKTOP_SERVICE}' enabled and running."
 }
 
+add_claude_desktop() {
+    curl -fsSLo "$DESKTOP_KEY_FILE" "$DESKTOP_KEY_URL" || fail "Key download failed. Check access to downloads.claude.ai."
+    gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${DESKTOP_KEY_FPR}:" >/dev/null \
+        || { rm -f "$DESKTOP_KEY_FILE"; fail "Signing key fingerprint mismatch. Not installing."; }
+    echo "$DESKTOP_REPO_LINE" > "$DESKTOP_REPO_FILE" || return 1
+    apt-get update -qq && apt-get install -y -qq claude-desktop
+}
+
 # Packages and files for the browser desktop. Idempotent; the browser password
 # and the KasmVNC config are done afterwards by do_install.
 install_desktop() {
@@ -1134,8 +1076,6 @@ install_desktop() {
     info "Desktop runs as '${CLAUDE_USER}' via KasmVNC on port ${DESKTOP_PORT}"
 
     export DEBIAN_FRONTEND=noninteractive
-    steps 0 /var/log/setup-claudeubuntu.log
-    step "Updating package lists" apt-get update -qq || fail "Could not update the package lists."
     # shellcheck disable=SC2086
     step "Installing a minimal XFCE desktop" apt-get install -y -qq --no-install-recommends $DESKTOP_PKGS \
         || fail "Desktop package install failed."
@@ -1154,13 +1094,7 @@ EOF
     ok "Sleep/suspend masked, screen blanking off."
 
     if [[ -z "$(pkg_ver claude-desktop)" ]]; then
-        info "Adding Anthropic's apt repository..."
-        curl -fsSLo "$DESKTOP_KEY_FILE" "$DESKTOP_KEY_URL" || fail "Key download failed. Check access to downloads.claude.ai."
-        gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${DESKTOP_KEY_FPR}:" >/dev/null \
-            || { rm -f "$DESKTOP_KEY_FILE"; fail "Signing key fingerprint mismatch. Not installing."; }
-        echo "$DESKTOP_REPO_LINE" > "$DESKTOP_REPO_FILE"
-        apt-get update -qq
-        step "Installing claude-desktop" apt-get install -y -qq claude-desktop || fail "claude-desktop install failed."
+        step "Installing Claude Desktop" add_claude_desktop || fail "Claude Desktop install failed."
     fi
     ok "Claude Desktop $(pkg_ver claude-desktop) installed."
 
@@ -1173,50 +1107,72 @@ EOF
     chown -R "$CLAUDE_USER:" "${home}/.config"
     ok "Claude Desktop starts with the desktop."
 
-    install_browser
+    install_browser || fail "Brave install failed."
     install_kasmvnc
     usermod -aG ssl-cert "$CLAUDE_USER"
 }
 
-# Firefox for links the app opens (Update available, sign-in pages). Ubuntu's
-# snap build refuses to start inside the desktop service, so use Mozilla's .deb.
-install_browser() {
-    local home; home="$(user_home "$CLAUDE_USER")"
-    export DEBIAN_FRONTEND=noninteractive
-    if command -v snap >/dev/null && snap list firefox >/dev/null 2>&1; then
-        info "Replacing the snap Firefox (it cannot start in this desktop)..."
-        snap remove firefox >/dev/null 2>&1 || warn "Could not remove the snap Firefox."
-    fi
-    # Newer Firefox packages may ship their own mozilla.sources; a second entry breaks apt.
-    if [[ ! -f "$BROWSER_REPO_FILE" && ! -f /etc/apt/sources.list.d/mozilla.sources ]]; then
-        info "Adding Mozilla's apt repository..."
-        install -d -m 0755 /etc/apt/keyrings
-        curl -fsSLo "$BROWSER_KEY_FILE" "$BROWSER_KEY_URL" || fail "Key download failed. Check access to packages.mozilla.org."
-        gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${BROWSER_KEY_FPR}:" >/dev/null \
-            || { rm -f "$BROWSER_KEY_FILE"; fail "Mozilla key fingerprint mismatch. Not installing."; }
-        echo "$BROWSER_REPO_LINE" > "$BROWSER_REPO_FILE"
-        printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > "$BROWSER_PIN_FILE"
-    fi
-    apt-get update -qq
-    steps 0 /var/log/setup-claudeubuntu.log
-    step "Installing Firefox" apt-get install -y -qq --allow-downgrades firefox xdg-utils || fail "Firefox install failed."
-    [[ -x /usr/bin/firefox ]] || fail "Firefox installed but /usr/bin/firefox is missing."
+# Claude Desktop opens its sign-in and update links in the VM's browser, and the
+# minimal desktop has none. Snaps refuse to start inside the desktop service, so
+# only the .deb counts as installed.
+brave_installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' brave-browser 2>/dev/null || true)" == installed ]]; }
 
-    # Links reach the browser through www-browser, xdg-open and Xfce's helper.
-    [[ -L /usr/local/bin/www-browser ]] && rm -f /usr/local/bin/www-browser
-    local alt
+# Installs Brave, or only updates it when it is there already.
+get_brave() {
+    if ! grep -rqs 'brave-browser-apt-release' "$APT_SOURCES"; then
+        curl -fsSLo "$BROWSER_KEY_FILE" "$BROWSER_KEY_URL" || fail "Key download failed. Check access to brave.com."
+        gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${BROWSER_KEY_FPR}:" >/dev/null \
+            || { rm -f "$BROWSER_KEY_FILE"; fail "Brave key fingerprint mismatch. Not installing."; }
+        echo "$BROWSER_REPO_LINE" > "$BROWSER_REPO_FILE" || return 1
+        apt-get update -qq || return 1
+    fi
+    if brave_installed; then
+        apt-get install -y -qq --only-upgrade brave-browser
+    else
+        apt-get install -y -qq brave-browser xdg-utils
+    fi
+}
+
+# Links reach the browser through www-browser, xdg-open and Xfce's helper. A
+# browser the user chose stays; firefox is what older versions of this script set.
+default_browser() {
+    local home rc alt cur
+    home="$(user_home "$CLAUDE_USER")"; rc="${home}/.config/xfce4/helpers.rc"
+    cur="$(sed -n 's/^WebBrowser=//p' "$rc" 2>/dev/null | tail -1 || true)"
+    [[ -z "$cur" || "$cur" == firefox ]] || return 0
     for alt in www-browser x-www-browser; do
-        update-alternatives --install "/usr/bin/${alt}" "$alt" /usr/bin/firefox 200 >/dev/null
-        update-alternatives --set "$alt" /usr/bin/firefox >/dev/null
+        update-alternatives --install "/usr/bin/${alt}" "$alt" /usr/bin/brave-browser-stable 201 >/dev/null
+        update-alternatives --set "$alt" /usr/bin/brave-browser-stable >/dev/null
     done
-    as_user "$CLAUDE_USER" xdg-mime default firefox.desktop text/html x-scheme-handler/http x-scheme-handler/https 2>/dev/null || true
-    mkdir -p "${home}/.config/xfce4"
-    touch "${home}/.config/xfce4/helpers.rc"
-    sed -i '/^WebBrowser=/d' "${home}/.config/xfce4/helpers.rc"
-    echo "WebBrowser=firefox" >> "${home}/.config/xfce4/helpers.rc"
-    rm -f "${home}/.local/share/xfce4/helpers/firefox-snap.desktop"
-    chown -R "$CLAUDE_USER:" "${home}/.config"
-    ok "Firefox $(pkg_ver firefox) is the default browser."
+    as_user "$CLAUDE_USER" xdg-mime default brave-browser.desktop text/html x-scheme-handler/http x-scheme-handler/https 2>/dev/null || true
+    # Xfce's own Brave entry looks for a command named brave, which the .deb does not have.
+    mkdir -p "${rc%/*}" "${home}/.local/share/xfce4/helpers"
+    cat > "${home}/.local/share/xfce4/helpers/brave-browser.desktop" <<'EOF'
+[Desktop Entry]
+Version=1.0
+Type=X-XFCE-Helper
+NoDisplay=true
+Name=Brave
+Icon=brave-browser
+X-XFCE-Category=WebBrowser
+X-XFCE-Binaries=brave-browser;
+X-XFCE-Commands=%B;
+X-XFCE-CommandsWithParameter=%B "%s";
+EOF
+    touch "$rc"
+    sed -i '/^WebBrowser=/d' "$rc"
+    echo "WebBrowser=brave-browser" >> "$rc"
+    chown -R "$CLAUDE_USER:" "${home}/.config" "${home}/.local/share/xfce4"
+    ok "Brave is the default browser."
+}
+
+# One step of the caller's bar.
+install_browser() {
+    local label="Installing Brave"
+    export DEBIAN_FRONTEND=noninteractive
+    brave_installed && label="Updating Brave"
+    step "$label" get_brave || return 1
+    default_browser
 }
 
 # --- Settings ----------------------------------------------------------------
@@ -1280,10 +1236,11 @@ connect_github() {
     local u; u="$(claude_user)"
     [[ -n "$u" ]] || fail "Could not work out which user Claude runs as. Run Install first."
     if ! command -v gh >/dev/null; then
-        info "Installing the GitHub command-line tool (gh)..."
+        working "Installing the GitHub command-line tool (gh)..."
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
         apt-get install -y -qq gh >/dev/null 2>&1 || fail "Could not install gh."
+        ok "GitHub command-line tool installed"
     fi
     echo ""
     info "Logging '${u}' in to GitHub. Open the link below on any device,"
@@ -1341,8 +1298,12 @@ desktop_remove() {
         # shellcheck disable=SC2086
         systemctl unmask $SLEEP_TARGETS >/dev/null 2>&1 || true
         # shellcheck disable=SC2086
-        apt-get remove -y -qq kasmvncserver $DESKTOP_PKGS lightdm lightdm-gtk-greeter firefox >/dev/null 2>&1 || true
-        rm -f "$BROWSER_REPO_FILE" "$BROWSER_PIN_FILE" "$BROWSER_KEY_FILE"
+        apt-get remove -y -qq kasmvncserver $DESKTOP_PKGS lightdm lightdm-gtk-greeter >/dev/null 2>&1 || true
+        if brave_installed && confirm "Also remove the Brave browser?" "N"; then
+            update-alternatives --remove www-browser /usr/bin/brave-browser-stable >/dev/null 2>&1 || true
+            apt-get remove -y -qq brave-browser brave-keyring >/dev/null 2>&1 || true
+            rm -f "$BROWSER_REPO_FILE" "$BROWSER_KEY_FILE"
+        fi
         apt-get autoremove -y -qq >/dev/null 2>&1 || true
         ok "KasmVNC and the desktop removed."
     fi
@@ -1354,19 +1315,13 @@ do_uninstall() {
     if [[ -n "$(pkg_ver claude-desktop)" ]] && confirm "Remove Claude Desktop and its browser desktop?" "Y"; then
         desktop_remove
     fi
-    confirm "Remove the '${SERVICE_NAME}' boot service?" "N" || { info "Boot service kept"; return 0; }
-    systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
-    rm -f "$SERVICE_FILE"
-    systemctl daemon-reload
-    [[ -n "${CLAUDE_USER:-}" ]] && as_user "$CLAUDE_USER" tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
-    ok "Service removed."
-
-    if [[ -n "${CLAUDE_USER:-}" ]] && confirm "Also remove Claude Code and its login for '${CLAUDE_USER}'?" "N"; then
+    if [[ -n "${CLAUDE_USER:-}" ]] && confirm "Remove Claude Code and its login for '${CLAUDE_USER}'?" "N"; then
         local home; home="$(user_home "$CLAUDE_USER")"
+        remove_rc
         rm -rf "${home}/.local/bin/claude" "${home}/.local/share/claude" "${home}/.claude" "${home}/.claude.json"
         ok "Claude Code removed; your files in ${CLAUDE_WORKDIR:-the folder} stay"
     fi
-    rm -f "$CONF_FILE"
+    [[ -f "$DESKTOP_SERVICE_FILE" || ( -n "${CLAUDE_USER:-}" && -x "$(claude_bin "$CLAUDE_USER")" ) ]] || rm -f "$CONF_FILE"
 }
 
 # --- Logs --------------------------------------------------------------------
@@ -1381,32 +1336,26 @@ desktop_connections() { # desktop_connections <lines>
     echo "${out:-(none recorded yet; run Install once to start recording)}"
 }
 
-# Last lines of both services, so nobody has to remember journalctl.
+# Last lines of the desktop service, so nobody has to remember journalctl.
 do_logs() {
     banner "Logs"
-    local svc
-    for svc in "$SERVICE_NAME" "$DESKTOP_SERVICE"; do
-        echo ""
-        info "${svc} (latest last)"
-        journalctl -u "$svc" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
-    done
+    info "${DESKTOP_SERVICE} (latest last)"
+    journalctl -u "$DESKTOP_SERVICE" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
     echo ""
     info "Browser desktop connections (latest last)"
     desktop_connections 25 | sed 's/^ */       /'
-    echo ""
-    info "Lines tagged '${SERVICE_NAME}:' show Remote Control's last screen"
-    info "Usual fix: Install, keep the defaults, answer y to 'Set it up again?'"
 }
 
-# Main menu status line: is Remote Control connected?
-rc_summary() {
-    local u; u="$(claude_user)"
-    if [[ -n "$u" ]] && command -v tmux >/dev/null && [[ "$(rc_state "$u")" == connected ]]; then
-        ok "Remote Control connected."
-    elif [[ -f "$SERVICE_FILE" ]]; then
-        info "Remote Control not connected. Choose Status, then Logs."
-    else
+# Main menu status line: is the desktop, and with it the Claude app, up?
+desktop_summary() {
+    local ip
+    if [[ ! -f "$DESKTOP_SERVICE_FILE" ]]; then
         info "Not installed yet. Choose Install."
+    elif systemctl is-active --quiet "$DESKTOP_SERVICE"; then
+        ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        ok "Desktop running: https://${ip}:${DESKTOP_PORT}"
+    else
+        warn "Desktop not running. Choose Logs."
     fi
 }
 
@@ -1431,7 +1380,7 @@ esac
 
 while true; do
     banner "Claude Ubuntu"
-    rc_summary
+    desktop_summary
     # Main menu
     menu "Install" "Status" "Update" "Settings" "Connectors" "Logs" "Uninstall"
     case "$CHOICE" in

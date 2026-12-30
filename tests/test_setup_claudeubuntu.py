@@ -100,7 +100,7 @@ class StaticIp(TempCase):
 
 class Settings(TempCase):
     VARS = ["DESKTOP_PORT", "DESKTOP_SERVICE", "DESKTOP_SERVICE_FILE", "STREAM_DEFAULT", "CONN_LOG", "DESKTOP_DISPLAY",
-            "SERVICE_NAME", "SERVICE_FILE", "CONF_FILE", "SLEEP_TARGETS"]
+            "RC_SERVICE_FILE", "CONF_FILE", "SLEEP_TARGETS"]
 
     def setUp(self):
         super().setUp()
@@ -116,32 +116,27 @@ class Settings(TempCase):
             paths={"/etc/systemd/system": self.tmp / "systemd", "/etc/claude-rc.conf": self.tmp / "rc.conf"})
 
     def conf(self):
-        self.write("rc.conf", 'CLAUDE_USER="bob"\nCLAUDE_WORKDIR="/"\nCLAUDE_RC_NAME="Srv"\nCLAUDE_STREAM="quality"\n')
+        self.write("rc.conf", 'CLAUDE_USER="bob"\nCLAUDE_WORKDIR="/"\nCLAUDE_STREAM="quality"\n')
 
-    def service(self, command="claude remote-control --name Box; true"):
+    def service(self):
         self.write("systemd/claude-rc.service",
-                   f"[Service]\nUser=ann\nWorkingDirectory=/srv/x\nExecStart=/usr/bin/tmux new-session -d '{command}'\n")
+                   "[Service]\nUser=ann\nWorkingDirectory=/srv/x\nExecStart=/usr/bin/tmux new-session -d 'claude remote-control'\n")
 
-    SHOW = 'load_conf; echo "${CLAUDE_USER:-}|${CLAUDE_WORKDIR:-}|${CLAUDE_RC_NAME:-}"'
+    SHOW = 'load_conf; echo "${CLAUDE_USER:-}|${CLAUDE_WORKDIR:-}"'
 
-    def test_settings_come_from_the_service_when_nothing_is_saved(self):
+    def test_settings_come_from_the_old_service_when_nothing_is_saved(self):
         self.service()
-        self.assertEqual(self.go(self.SHOW).out, "ann|/srv/x|Box\n")
+        self.assertEqual(self.go(self.SHOW).out, "ann|/srv/x\n")
 
     def test_saved_settings_win_over_the_service(self):
         self.service()
         self.conf()
-        self.assertEqual(self.go(self.SHOW).out, "bob|/|Srv\n")
-
-    def test_a_service_without_a_name_does_not_end_the_script(self):
-        self.service("claude remote-control")
-        r = self.go(self.SHOW)
-        self.assertEqual((r.rc, r.out), (0, "ann|/srv/x|\n"), r)
+        self.assertEqual(self.go(self.SHOW).out, "bob|/\n")
 
     def test_status_works_without_any_user_to_guess(self):
         r = self.go("do_status", env={"SUDO_USER": ""})
         self.assertEqual(r.rc, 0, r)
-        self.assertIn("not set up", r.out)
+        self.assertIn("Settings        none", r.out)
 
     def test_a_custom_port_survives_a_new_stream_mode(self):
         self.conf()
@@ -171,21 +166,6 @@ class Settings(TempCase):
                              f"override_kasm_server_settings: {panel}\n"):
                     self.assertIn(part, text)
                 self.assertIn(f'CLAUDE_STREAM="{mode}"', (self.tmp / "rc.conf").read_text())
-
-
-class RemoteControlState(unittest.TestCase):
-    def state(self, pane, session=0):
-        return Script(CLAUDE).run('as_user(){ shift; "$@"; }; rc_state bob', vars=["TMUX_SESSION"], stubs={
-            "tmux": f'case "$1" in has-session) exit {session} ;; capture-pane) printf "{pane}" ;; esac'}).out.strip()
-
-    def test_the_last_line_decides(self):
-        for pane, want in (("Connected", "connected"), ("Connected\\nReconnecting", "not-connected"),
-                           ("Disconnected", "not-connected"), ("Reconnecting\\nConnected", "connected")):
-            with self.subTest(pane):
-                self.assertEqual(self.state(pane), want)
-
-    def test_no_session(self):
-        self.assertEqual(self.state("", 1), "not-running")
 
 
 if __name__ == "__main__":
