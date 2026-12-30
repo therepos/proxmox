@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.25.1"
+SCRIPT_VERSION="2026.12.30.13"
 
 set -euo pipefail
 
@@ -15,9 +15,7 @@ LOG_DIR="/var/log"
 LOG_FILE="$LOG_DIR/hermes-install-$(date +%F).log"
 # Another user cannot write there; that run only starts this script again with sudo (root check below).
 if [[ $EUID -eq 0 ]]; then
-    mkdir -p "$LOG_DIR"; : >>"$LOG_FILE"; chmod 0600 "$LOG_DIR"/hermes-install-*.log
-    [[ -t 1 ]] && export FORCE_COLOR=1
-    exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
+    mkdir -p "$LOG_DIR"; : >>"$LOG_FILE"; : >>"$LOG_FILE.steps"; chmod 0600 "$LOG_DIR"/hermes-install-*.log*
 fi
 
 # --- Helpers -----------------------------------------------------------------
@@ -28,33 +26,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -66,7 +116,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -78,6 +128,7 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+if [[ $EUID -eq 0 ]]; then log_to "$LOG_FILE"; fi
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -85,35 +136,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -121,19 +162,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -220,9 +264,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -337,6 +383,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -591,7 +638,7 @@ choose_provider() {
     [[ -n "$PROVIDER_KEY" ]] || fail "No API key entered."
 
     if [[ "$PROVIDER_ENVVAR" == "ANTHROPIC_API_KEY" ]]; then
-        info "Checking the key with Anthropic..."
+        working "Checking the key with Anthropic..."
         local code
         # The key reaches curl on stdin, never on a command line.
         code=$(printf 'header = "x-api-key: %s"\n' "$PROVIDER_KEY" | curl -s -o /dev/null -w '%{http_code}' \
@@ -604,7 +651,7 @@ choose_provider() {
             *)       warn "Unexpected reply while checking key (HTTP $code). Continuing." ;;
         esac
     elif [[ "$PROVIDER_ENVVAR" == "OPENAI_API_KEY" ]]; then
-        info "Checking the key with OpenAI..."
+        working "Checking the key with OpenAI..."
         local code
         code=$(printf 'header = "Authorization: Bearer %s"\n' "$PROVIDER_KEY" | curl -s -o /dev/null -w '%{http_code}' \
             --max-time 20 -K - https://api.openai.com/v1/models 2>/dev/null || echo 000)
@@ -696,7 +743,7 @@ tg_connect() {
     echo "      https://t.me/${TG_BOTNAME}"
     echo -e "  Then send it any message, such as: hi${RESET}"
     echo ""
-    info "Waiting for your message (up to 3 minutes)..."
+    working "Waiting for your message (up to 3 minutes)..."
 
     local waited=0 updates who others="[]"
     TG_USERID=""
@@ -715,7 +762,6 @@ tg_connect() {
             others="$(jq -c --argjson i "$TG_USERID" '. + [$i]' <<<"$others")"; TG_USERID=""
         fi
         sleep 5; waited=$((waited + 5))
-        if (( waited % 30 == 0 )); then info "  still waiting... (${waited}s)"; fi
     done
     if [[ -n "$TG_PAUSED" ]]; then tg_resume; sleep 5; fi
 
@@ -911,16 +957,20 @@ hermes_uid() {
 }
 hx() { local id="$1"; shift; pct exec "$id" -- docker exec -u "$(hermes_uid "$id")" hermes hermes "$@"; }
 
-pick_template() {
+TEMPLATE=""
+pick_template() {  # sets TEMPLATE
+    busy "Looking up the container template..."
     pveam update >/dev/null 2>&1 || warn "Could not refresh template list; using cached."
     local t
     t=$(pveam available --section system 2>/dev/null | awk '/debian-12-standard/ {print $2}' | sort -V | tail -1)
+    busy_done
     [[ -n "$t" ]] || fail "No Debian 12 template found."
     if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep "$t" >/dev/null; then
-        info "Downloading container template (one time, ~120MB)..." >&2  # stdout is the template's name
-        pveam download "$TEMPLATE_STORAGE" "$t" >/dev/null || fail "Template download failed."
+        working "Downloading the container template (120 MB)..."
+        pveam download "$TEMPLATE_STORAGE" "$t" >/dev/null 2>&1 || fail "Template download failed."
+        ok "Container template downloaded"
     fi
-    echo "$t"
+    TEMPLATE="$t"
 }
 
 write_env() {
@@ -1042,7 +1092,7 @@ enable_telegram_platform() {
 
 smoke_test() {
     local ctid="$1" out=""
-    info "Testing the AI connection (makes one real API call)..."
+    working "Testing the AI connection (makes one real API call)..."
     # Hermes prints the question too, so the question never holds the answer looked for.
     out=$(hx "$ctid" chat -q "Join the words hermes and ok with a hyphen. Reply with only that." 2>&1 || true)
     if grep -qi "hermes-ok" <<<"$out"; then
@@ -1096,14 +1146,15 @@ action_install() {
     setup_dashboard
     confirm_plan
 
-    local ctid template pw
-    template="$(pick_template)"
+    local ctid pw
+    pick_template
     pw="$(openssl rand -base64 16)"
 
     # Reinstall: the old container goes only now, with every question answered and the template here.
     if [[ -n "$EXISTING_CTID" ]]; then
-        info "Removing the old container..."
+        working "Removing the old container..."
         action_uninstall_silent
+        ok "Old container removed"
         EXISTING_CTID=""
     fi
     # nextid sees VMs and the whole cluster; pct status sees only containers of this host.
@@ -1111,8 +1162,8 @@ action_install() {
         || ctid=$(pvesh get /cluster/nextid) || fail "Proxmox gave no free container ID."
     info "Using CTID $ctid"
 
-    info "Creating the container..."
-    pct create "$ctid" "${TEMPLATE_STORAGE}:vztmpl/${template}" \
+    working "Creating the container..."
+    pct create "$ctid" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" \
         --timezone host \
         --hostname "$HOSTNAME" \
         --cores "$CORES" --memory "$MEMORY" --swap "$SWAP" \
@@ -1120,6 +1171,7 @@ action_install() {
         --rootfs "${STORAGE}:${DISK}" \
         --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1 \
         --password "$pw" >/dev/null || fail "Container creation failed. See $LOG_FILE"
+    ok "Container $ctid created"
 
     echo "$pw" > "/root/.hermes-lxc-${ctid}.pw"; chmod 600 "/root/.hermes-lxc-${ctid}.pw"
     [[ -n "$KEEP_DATA" ]] || fresh="fresh"
@@ -1127,7 +1179,7 @@ action_install() {
 
     pct start "$ctid" || fail "Container would not start."
 
-    info "Waiting for network..."
+    working "Waiting for the container's network..."
     local tries=0
     until pct exec "$ctid" -- getent hosts deb.debian.org >/dev/null 2>&1; do
         sleep 3; tries=$((tries + 1))
@@ -1169,7 +1221,7 @@ YAML
         cd ${DATA_DIR} && docker compose pull -q && docker compose up -d
     " || fail "Hermes deployment failed."
 
-    info "Waiting for first-run setup..."
+    working "Waiting for first-run setup..."
     sleep 25
     pct exec "$ctid" -- docker ps --filter name=hermes --filter status=running -q | grep . >/dev/null \
         || fail "Hermes did not start. Run this again and choose Logs."
@@ -1190,7 +1242,7 @@ YAML
     fi
     run_data fix "$ctid" quiet || warn "Could not fix permissions: Backups > Permissions"
 
-    info "Restarting to apply settings..."
+    working "Restarting to apply settings..."
     pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
     sleep 15
 
@@ -1227,7 +1279,7 @@ YAML
     echo ""
     if [[ -n "$(sandbox_vmid)" ]]; then
         # A reinstalled Hermes has a new key and maybe a new IP: reconnect the existing sandbox.
-        info "Reconnecting Hermes to its sandbox..."
+        info "Reconnecting Hermes to its sandbox"
         run_sandbox install || warn "Sandbox reconnect stopped. To retry: Browser > Install"
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
@@ -1297,7 +1349,7 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
     if hx "$EXISTING_CTID" send --to telegram \
          "Hermes is online and ready." >/dev/null 2>&1; then
-        ok "Done. Check Telegram for a test message."
+        ok "Completed: check Telegram for a test message"
     else
         warn "Saved, but the test message failed. Run this again and choose Logs."
     fi
@@ -1326,7 +1378,7 @@ recover_container_network() {
     { true </dev/tty; } 2>/dev/null || return 1
     read -p "  Reboot CTID $ctid now to renew its network lease? [Y/n]: " c </dev/tty
     [[ "${c:-Y}" =~ ^[Yy]$ ]] || return 1
-    info "Rebooting CTID $ctid..."
+    working "Rebooting CTID $ctid..."
     pct reboot "$ctid" >/dev/null 2>&1 || { warn "pct reboot failed."; return 1; }
     for _ in $(seq 1 12); do
         sleep 5
@@ -1349,10 +1401,17 @@ hermes_steady() {
     return 1
 }
 
+update_start() {  # update_start <ctid>: start the pulled version and see that it stays up
+    pct exec "$1" -- bash -c "cd ${DATA_DIR} && docker compose up -d" && hermes_steady "$1"
+}
+
 action_update() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    info "Checking that the container can reach Docker Hub..."
-    if ! container_online "$EXISTING_CTID"; then
+    local online=1
+    busy "Checking the internet connection..."
+    container_online "$EXISTING_CTID" || online=0
+    busy_done
+    if (( ! online )); then
         report_offline_container "$EXISTING_CTID"
         recover_container_network "$EXISTING_CTID" \
             || fail "Update stopped before any change was made."
@@ -1364,7 +1423,11 @@ action_update() {
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     pct exec "$EXISTING_CTID" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
-    info "Downloading the latest version..."
+    # Fixed counts, so the bar never goes back: Google takes 2 steps and hermes-llm.sh 3; one not needed is skipped.
+    local google=0 total=6
+    if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
+        google=1; total=8
+    fi
     # Docker installs do not support `hermes update`; pull a new image instead. The one in use keeps a name of its
     # own until the new one has shown it stays up, so a broken release can be taken back.
     local id="$EXISTING_CTID" image="" name="" state="" keep="hermes-before-update" done=0
@@ -1374,13 +1437,13 @@ action_update() {
         # Not running now: an update stopped halfway may have left the last good version under that name.
         image="$(pct exec "$id" -- docker image inspect -f '{{.Id}}' "$keep" 2>/dev/null || true)"
     fi
-    if pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose pull && docker compose up -d"; then
-        info "Checking that Hermes stays up..."
-        if hermes_steady "$id"; then done=1; fi
-    fi
+    steps "$total" "$LOG_FILE.steps"
+    if step "Downloading the latest version" pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose pull" \
+        && step "Starting Hermes" update_start "$id"; then done=1; fi
     if (( ! done )); then
         if [[ -n "$image" && -n "$name" ]]; then
-            warn "The update did not work; going back to the version before it."
+            warn "The update did not work"
+            working "Going back to the version before it..."
             pct exec "$id" -- bash -c "docker tag $keep '$name'; cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || true
         fi
         hermes_steady "$id" || fail "Update failed and Hermes is not running. See Logs, or Reinstall."
@@ -1388,12 +1451,10 @@ action_update() {
         fail "Update failed. Hermes is still running and keeps its data."
     fi
     pct exec "$id" -- sh -c "docker rmi $keep; docker image prune -f" >/dev/null 2>&1 || true
-    ok "Updated. Memory, skills and scheduled jobs were preserved."
-    google_deps "$EXISTING_CTID" || true
-    if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        run_accounts google-update
-    fi
-    run_llm tools
+    STEP_QUIET=1 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
+    (( ! google )) || STEPS_OF="$total" STEPS_DONE=3 run_accounts google-update
+    STEPS_OF="$total" STEPS_DONE=$(( total - 3 )) run_llm tools
+    ok "Completed: updated in $(steps_time). Memory, skills and jobs were kept"
 }
 
 action_logs() {
@@ -1510,6 +1571,7 @@ action_uninstall_silent() {
     if [[ -e "/etc/pve/lxc/${id}.conf" ]]; then
         [[ -z "$n" || -n "$(data_mount "$id")" ]] || pct set "$id" "-$n" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null 2>&1 || true
         pct start "$id" >/dev/null 2>&1 || true
+        busy_done
         [[ -z "$out" ]] || tail -n 2 <<<"$out" | sed 's/^/       /'
         fail "CT $id was not deleted and starts again."
     fi
@@ -1578,7 +1640,7 @@ action_uninstall() {
     fi
 
     local logs
-    logs=$(find /var/log -maxdepth 1 -name 'hermes-install-*.log' 2>/dev/null || true)
+    logs=$(find /var/log -maxdepth 1 -name 'hermes-install-*.log*' 2>/dev/null || true)
     if [[ -n "$logs" ]]; then
         echo ""
         read -p "  Delete installer log files too? [y/N]: " c </dev/tty
@@ -1676,17 +1738,17 @@ share_on() {
     # A folder turned off without a restart is still the one mounted, so compare folders, not just "mounted".
     if [[ "$(pct exec "$id" -- sh -c "mountpoint -q $SHARE_CT && stat -c %d:%i $SHARE_CT" 2>/dev/null || true)" \
             != "$(stat -c %d:%i "$path")" ]]; then
-        info "Restarting the container to attach the folder..."
+        working "Restarting the container to attach the folder..."
         pct reboot "$id" >/dev/null 2>&1 || { pct stop "$id" >/dev/null 2>&1; pct start "$id" >/dev/null; }
         sleep 15
     fi
-    info "Giving Hermes write access to ${path}..."
+    working "Giving Hermes write access to ${path}..."
     share_acl "$id" "$path" on || warn "No write access for Hermes (does the drive support ACLs?); it can read"
     pct exec "$id" -- sh -c "grep -q ':${SHARE_CT}\$' ${DATA_DIR}/docker-compose.yml || \
         sed -i 's|^\(\( *\)- [^ ]*:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
-    info "Restarting Hermes with the folder..."
+    working "Restarting Hermes with the folder..."
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { echo "$out" | tail -5 | sed 's/^/       /'; warn "Restart failed."; return 1; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; return 1; }
     sleep 10
     google_deps "$id" >/dev/null 2>&1 || true
     share_skill "$id" || warn "Could not write the shared-folder skill."
@@ -1706,10 +1768,10 @@ share_off() {
     local id="$1" path n out
     path="$(share_path "$id")"
     [[ -n "$path" ]] || return 0
-    info "Turning off the shared folder; Hermes restarts..."
+    working "Turning off the shared folder; Hermes restarts..."
     pct exec "$id" -- sed -i "\|- ${SHARE_CT}:${SHARE_CT}\$|d" "${DATA_DIR}/docker-compose.yml" 2>/dev/null || true
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { echo "$out" | tail -5 | sed 's/^/       /'; warn "Restart failed."; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; }
     google_deps "$id" >/dev/null 2>&1 || true
     pct exec "$id" -- docker exec hermes rm -rf "$SHARE_SKILL" 2>/dev/null || true
     share_acl "$id" "$path" off || true
@@ -1750,9 +1812,9 @@ dash_user() {
 dash_apply() {
     local ctid="$1" out ip
     write_dashboard_env "$ctid"
-    info "Restarting Hermes..."
+    working "Restarting Hermes..."
     out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
+        || { busy_done; echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
     sleep 10
     google_deps "$ctid" >/dev/null 2>&1 || true
     if [[ -n "$DASH_ENABLE" ]]; then

@@ -86,7 +86,7 @@ class Template(HermesCase):
     AVAILABLE = 'available) echo "system debian-12-standard_12.7-1_amd64.tar.zst";;'
 
     def test_a_download_leaves_only_the_name(self):
-        r = self.sh(SETUP, 'pick_template',
+        r = self.sh(SETUP, 'pick_template >/dev/null; echo "$TEMPLATE"',
                     stubs={"pveam": f'case "$1" in {self.AVAILABLE} list) echo NAME;; esac'})
         self.assertEqual((r.rc, r.out), (0, "debian-12-standard_12.7-1_amd64.tar.zst\n"), r)
         self.assertTrue(self.called(r, "pveam download local debian-12"), r)
@@ -458,7 +458,7 @@ class Reads(HermesCase):
         head = self.head(0).replace("/var/log", str(self.tmp / "log"))
         for _ in range(2):
             subprocess.run(["bash", "-c", head + '\necho line >>"$LOG_FILE"'], check=True)
-        today = [f for f in log.parent.iterdir() if f != log][0]
+        today = [f for f in log.parent.iterdir() if f != log and f.suffix == ".log"][0]
         self.assertEqual(today.read_text(), "line\nline\n")
         self.assertEqual({f.stat().st_mode & 0o777 for f in log.parent.iterdir()}, {0o600})
 

@@ -28,7 +28,7 @@
 #   REMOVE_SWAP              Remove the install swap file          (default: false)
 #   FORCE                    Skip the uninstall confirmation       (default: false)
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -40,33 +40,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -78,7 +130,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -169,9 +221,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -286,6 +340,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -414,6 +469,62 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 # --- Root check --------------------------------------------------------------
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-kasm.sh"
@@ -436,6 +547,7 @@ KASM_BASE_URL="https://kasm-static-content.s3.amazonaws.com"
 KASM_TARBALL=""                  # set by resolve_target()
 KASM_URL=""                      # set by resolve_target()
 KASM_SWAP_GB="${KASM_SWAP_GB:-4}"
+KASM_PORT_ASKED="${KASM_PORT:-}"   # empty: an update keeps the port in use
 KASM_PORT="${KASM_PORT:-443}"
 SKIP_QEMU_AGENT="${SKIP_QEMU_AGENT:-false}"
 SKIP_PERSISTENT="${SKIP_PERSISTENT:-false}"
@@ -444,6 +556,7 @@ KASM_APP_DIR="${KASM_APP_DIR:-/opt/kasm/current/conf/app}"
 WD_CONF_DIR="${WD_CONF_DIR:-/etc/setup-kasm}"
 WD_CONF="$WD_CONF_DIR/watchdog.env"
 LOGINS="$WD_CONF_DIR/logins"
+PENDING="$WD_CONF_DIR/pending"   # versions of an install or update that has not finished
 WD_STATE_DIR="${WD_STATE_DIR:-/var/lib/setup-kasm}"
 MAIL_CONF="${MAIL_CONF:-/etc/homelab/mail.env}"
 UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
@@ -545,10 +658,12 @@ highest_tarball(){
 resolve_target(){
   local names tarball
   if [[ "$KASM_VERSION" == "latest" ]]; then
-    info "Resolving the latest Kasm version..."
+    working "Resolving the latest Kasm version..."
     names="$(list_release_tarballs || true)"
     tarball="$(printf '%s' "$names" | highest_tarball 2>/dev/null || true)"
     if [[ -z "$tarball" ]]; then
+      # The fallback can be older than what is installed: only good for a fresh install
+      [[ "$MODE" != "upgrade" ]] || fail "Could not look up the latest Kasm. Nothing changed, try again later"
       warn "Latest version unknown (offline?) - using ${KASM_FALLBACK_VERSION}."
       KASM_VERSION="$KASM_FALLBACK_VERSION"
       tarball="kasm_release_${KASM_VERSION}.tar.gz"
@@ -748,44 +863,46 @@ uninstall_kasm(){
 
   # Stop services
   if [[ -x /opt/kasm/current/bin/stop ]]; then
-    info "Stopping Kasm services..."
+    working "Stopping Kasm services..."
     bash /opt/kasm/current/bin/stop >/dev/null 2>&1 || warn "Stop script returned an error - continuing."
     ok "Kasm services stopped."
   fi
 
   if [[ "$HAVE_DOCKER" == "true" ]]; then
-    info "Removing Kasm containers..."
-    mapfile -t _containers < <(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^kasm_' || true)
+    working "Removing Kasm containers..."
+    # Workspace sessions are named after their user; Kasm labels them kasm.kasmid
+    mapfile -t _containers < <({ docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^kasm_' || true
+      docker ps -a --filter label=kasm.kasmid --format '{{.Names}}' 2>/dev/null || true; } | sort -u)
     if [[ ${#_containers[@]} -gt 0 ]]; then
-      docker rm -f "${_containers[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_containers[@]} container(s)."
+      if docker rm -f "${_containers[@]}" >/dev/null 2>&1; then ok "Removed ${#_containers[@]} container(s)."
+      else warn "Some Kasm containers could not be removed"; fi
     else
       ok "No Kasm containers found."
     fi
 
-    info "Removing Kasm images..."
+    working "Removing Kasm images..."
     mapfile -t _images < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -i '^kasmweb/' || true)
     if [[ ${#_images[@]} -gt 0 ]]; then
-      docker rmi -f "${_images[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_images[@]} image(s)."
+      if docker rmi -f "${_images[@]}" >/dev/null 2>&1; then ok "Removed ${#_images[@]} image(s)."
+      else warn "Some Kasm images could not be removed"; fi
     else
       ok "No Kasm images found."
     fi
 
-    info "Removing Kasm networks..."
+    working "Removing Kasm networks..."
     mapfile -t _networks < <(docker network ls --format '{{.Name}}' 2>/dev/null | grep -i 'kasm' || true)
     if [[ ${#_networks[@]} -gt 0 ]]; then
-      docker network rm "${_networks[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_networks[@]} network(s)."
+      if docker network rm "${_networks[@]}" >/dev/null 2>&1; then ok "Removed ${#_networks[@]} network(s)."
+      else warn "Some Kasm networks could not be removed"; fi
     else
       ok "No Kasm networks found."
     fi
 
-    info "Removing Kasm volumes..."
+    working "Removing Kasm volumes..."
     mapfile -t _volumes < <(docker volume ls --format '{{.Name}}' 2>/dev/null | grep -i 'kasm' || true)
     if [[ ${#_volumes[@]} -gt 0 ]]; then
-      docker volume rm "${_volumes[@]}" >/dev/null 2>&1 || true
-      ok "Removed ${#_volumes[@]} volume(s)."
+      if docker volume rm "${_volumes[@]}" >/dev/null 2>&1; then ok "Removed ${#_volumes[@]} volume(s)."
+      else warn "Some Kasm volumes could not be removed"; fi
     else
       ok "No Kasm volumes found."
     fi
@@ -794,7 +911,7 @@ uninstall_kasm(){
   fi
 
   if [[ -d /opt/kasm ]]; then
-    info "Removing /opt/kasm..."
+    working "Removing /opt/kasm..."
     rm -rf /opt/kasm
     ok "Removed /opt/kasm."
   fi
@@ -802,7 +919,7 @@ uninstall_kasm(){
   if [[ "$remove_swap" == "true" ]]; then
     local swap_file="/mnt/${KASM_SWAP_GB}GiB.swap"
     if [[ -f "$swap_file" ]]; then
-      info "Removing swap file ${swap_file}..."
+      working "Removing swap file ${swap_file}..."
       swapoff "$swap_file" 2>/dev/null || true
       sed -i "\#^${swap_file} #d" /etc/fstab 2>/dev/null || true
       rm -f "$swap_file"
@@ -816,7 +933,7 @@ uninstall_kasm(){
     local d
     for d in /data/kasm-profiles /data/kasm-shared; do
       if [[ -d "$d" ]]; then
-        info "Removing ${d}..."
+        working "Removing ${d}..."
         rm -rf "$d"
         ok "Removed ${d}."
       fi
@@ -845,7 +962,7 @@ uninstall_kasm(){
 show_guide(){
   local ip port
   ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"; [[ -n "$ip" ]] || ip="<this-vm-ip>"
-  port="$(docker port kasm_proxy 2>/dev/null | awk -F: 'NR==1{print $2}' || true)"
+  port="$(installed_port)"
   [[ -n "$port" ]] || port="${KASM_PORT}"
 
   banner "Kasm UI Login Credentials"
@@ -927,11 +1044,70 @@ detect_install(){
     MODE="upgrade"
   fi
 }
+installed_port(){ # the web page's port now, from its container or, while Kasm is stopped, its compose file
+  local p
+  p="$(docker port kasm_proxy 2>/dev/null | awk -F: 'NR==1{print $NF}' || true)"
+  [[ "$p" =~ ^[0-9]+$ ]] || p="$(awk '/container_name:/{p=/kasm_proxy/} p && match($0,/[0-9]+:[0-9]+"?$/){split(substr($0,RSTART),a,":"); print a[1]; exit}' \
+    /opt/kasm/current/docker/docker-compose.yaml 2>/dev/null || true)"
+  [[ ! "$p" =~ ^[0-9]+$ ]] || printf '%s' "$p"
+}
+
+# Kasm's installer points "current" at the new version before it restores the database and starts Kasm, so after a
+# failure the new version looks installed. A second update from there would save its empty database over the backup.
+pend_get(){ ( load_env "$PENDING"; printf '%s' "${!1:-}" ); }
+half_done(){ [[ "$MODE" == "upgrade" && -f "$PENDING" && "$EXISTING_VERSION" == "$(pend_get PENDING_TO)" ]]; }
+check_half_done(){
+  local from
+  half_done || return 0
+  from="$(pend_get PENDING_FROM)"
+  warn "The last install or update stopped halfway"
+  if askyn "Can you log in to Kasm and see your workspaces?"; then rm -f "$PENDING"; return 0; fi
+  [[ -n "$from" && -d "/opt/kasm/$from" ]] || fail "Kasm is not complete. Choose Uninstall, then Install"
+  info "Kasm $from and its data are still there. To go back to it, run:"
+  echo "       ln -sfn /opt/kasm/$from /opt/kasm/current"
+  # Kasm 1.18 and newer start from a service that 1.17 and older do not have the files for
+  [[ -f "/opt/kasm/$from/bin/start_network_plugin" ]] || ! systemctl is-enabled --quiet kasm.service 2>/dev/null \
+    || echo "       systemctl disable kasm.service kasm-network-plugin.service"
+  echo "       bash /opt/kasm/$from/bin/start"
+  echo "       and restart this VM. Then choose Update to try again."
+  fail "Kasm $EXISTING_VERSION is not complete. Nothing changed"
+}
+
+# Kasm's db_backup starts a second database on the same files, which is only safe while Kasm is stopped. While it
+# runs, the running database makes the same copy. An older backup is replaced only by a complete one.
+db_dump(){ # db_dump <file>
+  local rc=0
+  if [[ "$(docker inspect -f '{{.State.Running}}' kasm_db 2>/dev/null || true)" == true ]]; then
+    docker exec kasm_db pg_dump -b -C -U kasmapp -Ft kasm >"$1.new" || rc=1
+  else
+    bash /opt/kasm/current/bin/utils/db_backup -f "$1.new" -p /opt/kasm/current/ || rc=1
+  fi
+  (( rc == 0 )) && [[ -s "$1.new" ]] || { rm -f "$1.new"; return 1; }
+  mv -f "$1.new" "$1"
+}
 
 # --- Install or update ------------------------------------------------------
+KASM_DL=.   # the download folder of this run
+
+# Kasm's installer prints the passwords at the end: keep them out of the log
+kasm_installer(){ bash "$KASM_DL/kasm_release/install.sh" "$@" 2>&1 | sed -u 's/\(password: \).*/\1<hidden>/'; return "${PIPESTATUS[0]}"; }
+
+# Kasm's installer asks this in the middle of its run, where nobody sees it; ask before it starts.
+KASM_ARGS=()
+check_space(){
+  local free
+  free="$(df --output=avail -B 1G /var/lib/docker 2>/dev/null | tail -n1 | tr -dc 0-9 || true)"
+  [[ -n "$free" ]] || free="$(df --output=avail -B 1G /var/lib | tail -n1 | tr -dc 0-9)"
+  (( free < 50 )) || return 0
+  warn "Kasm wants 50 GB free for its workspaces; this VM has ${free} GB"
+  if [[ "$FORCE" != "true" ]]; then askyn "Install anyway?" || fail "Stopped. Enlarge the VM's disk: setup-vm.sh > Expand VM disk"; fi
+  KASM_ARGS=(--no-check-disk)
+}
+
 do_install(){
   local admin_pw="" user_pw="" rc=0 f
   if [[ "$MODE" == "upgrade" ]]; then banner "Kasm Workspaces > Update"; else banner "Kasm Workspaces > Install"; fi
+  check_half_done
   resolve_target
 
   # Existing install already on the target version -> nothing to do.
@@ -939,108 +1115,84 @@ do_install(){
       ok "Kasm ${KASM_VERSION} is already installed (latest). Nothing to do."
       return 0
   fi
+  # Kasm cannot go back: an older version does not understand the newer database
+  if [[ "$MODE" == "upgrade" && -n "$EXISTING_VERSION" ]] \
+      && [[ "$(printf '%s\n' "$EXISTING_VERSION" "$KASM_VERSION" | sort -V | tail -n1)" == "$EXISTING_VERSION" ]]; then
+      warn "Kasm ${EXISTING_VERSION} is newer than ${KASM_VERSION}. Nothing changed"
+      return 0
+  fi
 
   if [[ "$MODE" == "upgrade" ]]; then
+      [[ -n "$KASM_PORT_ASKED" ]] || KASM_PORT="$(installed_port)"
+      KASM_PORT="${KASM_PORT:-443}"
       info "Updating Kasm ${EXISTING_VERSION} -> ${KASM_VERSION}"
   else
       info "Installing Kasm ${KASM_VERSION}"
   fi
 
-  # --- System update ---------------------------------------------------------
-  info "Updating system packages..."
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get upgrade -y -qq
-  ok "System packages updated."
-
-  # --- Prerequisites ---------------------------------------------------------
-  info "Installing prerequisites..."
-  apt-get install -y -qq curl wget apt-transport-https ca-certificates > /dev/null 2>&1
-  ok "Prerequisites installed."
-
-  # QEMU Guest Agent (install only)
-  if [[ "$MODE" == "install" && "${SKIP_QEMU_AGENT}" != "true" ]]; then
-      info "Installing QEMU guest agent..."
-      apt-get install -y -qq qemu-guest-agent > /dev/null 2>&1
-      systemctl enable --now qemu-guest-agent 2>/dev/null || true
-      ok "QEMU guest agent active."
-  elif [[ "${SKIP_QEMU_AGENT}" == "true" ]]; then
-      warn "Skipping QEMU guest agent."
+  local n=7 agent=0
+  [[ "$MODE" == "install" && "${SKIP_QEMU_AGENT}" != "true" ]] && agent=1
+  [[ "$MODE" == "upgrade" ]] || n=$(( 6 + agent ))
+  [[ "$MODE" == "upgrade" ]] || check_space
+  steps "$n" /var/log/setup-kasm.log
+  step "Updating the package lists" apt-get update -qq || fail "Check this VM's internet, then try again."
+  step "Upgrading the system" apt-get upgrade -y -qq || fail "The system upgrade failed."
+  step "Installing prerequisites" apt-get install -y -qq curl wget apt-transport-https ca-certificates \
+      || fail "The prerequisites were not installed."
+  if (( agent )); then
+      step "Installing the QEMU guest agent" apt-get install -y -qq qemu-guest-agent || fail "The guest agent was not installed."
+      systemctl enable --now qemu-guest-agent >/dev/null 2>&1 || true
   fi
 
   # Swap (install only)
   if [[ "$MODE" == "install" ]]; then
       SWAP_FILE="/mnt/${KASM_SWAP_GB}GiB.swap"
       if [[ ! -f "${SWAP_FILE}" ]]; then
-          info "Creating ${KASM_SWAP_GB} GB swap file..."
           fallocate -l "${KASM_SWAP_GB}g" "${SWAP_FILE}"
           chmod 600 "${SWAP_FILE}"
-          mkswap "${SWAP_FILE}"
+          mkswap "${SWAP_FILE}" >/dev/null
           swapon "${SWAP_FILE}"
           grep -q "${SWAP_FILE}" /etc/fstab || echo "${SWAP_FILE} none swap sw 0 0" >> /etc/fstab
-          ok "Swap configured (${KASM_SWAP_GB} GB, persistent)."
-      else
-          warn "Swap file already exists at ${SWAP_FILE} - skipping."
+          ok "Swap file on (${KASM_SWAP_GB} GB)"
       fi
   fi
 
-  # --- Download --------------------------------------------------------------
-  info "Downloading Kasm Workspaces v${KASM_VERSION}..."
-  cd /tmp
-  if [[ -f "${KASM_TARBALL}" ]]; then
-      warn "Tarball already present in /tmp - reusing."
-  else
-      curl -fSL -O "${KASM_URL}" || fail "Download failed. Check KASM_VERSION or network connectivity."
-  fi
-  ok "Download complete."
+  cd /tmp   # Kasm writes its logs here
+  KASM_DL="$(mktemp -d)"
+  # shellcheck disable=SC2064  # the folder of this run
+  trap "rm -rf '$KASM_DL'" EXIT
+  step "Downloading Kasm ${KASM_VERSION}" curl -fsSL --retry 3 -o "$KASM_DL/${KASM_TARBALL}" "${KASM_URL}" \
+      || fail "Download failed. Check KASM_VERSION and this VM's internet."
+  step "Extracting Kasm" tar -xf "$KASM_DL/${KASM_TARBALL}" -C "$KASM_DL" || fail "The download is damaged. Try again."
 
-  # --- Extract ---------------------------------------------------------------
-  info "Extracting..."
-  tar -xf "${KASM_TARBALL}"
-  ok "Extracted."
-
-  # --- Install or Upgrade ----------------------------------------------------
   if [[ "$MODE" == "upgrade" ]]; then
-
-      info "Backing up database before upgrade..."
       mkdir -p /opt/kasm/backups
       chown -R 70:70 /opt/kasm/backups
-
       BACKUP_FILE="/opt/kasm/backups/kasm_db_backup_pre_${KASM_VERSION}.tar"
-      bash /opt/kasm/current/bin/utils/db_backup -f "${BACKUP_FILE}" -p /opt/kasm/current/ \
-          && ok "Database backed up to ${BACKUP_FILE}." \
-          || warn "Database backup failed. Consider a VM snapshot as fallback."
-
-      info "Running upgrade (this may take several minutes)..."
-      echo ""
-      bash kasm_release/upgrade.sh -L "${KASM_PORT}" || fail "Upgrade failed. Check /tmp for kasm_upgrade_*.log."
-      echo ""
-      ok "Upgraded from ${EXISTING_VERSION} to ${KASM_VERSION}."
-
+      if ! step "Backing up the database" db_dump "$BACKUP_FILE"; then
+          warn "Database backup failed. Consider a VM snapshot as fallback."
+          askyn "Update without this backup?" || fail "Not updated: there is no database backup"
+          BACKUP_FILE=""
+      fi
+      write_env "$PENDING" "PENDING_FROM=$EXISTING_VERSION" "PENDING_TO=$KASM_VERSION"
+      step "Updating Kasm (several minutes)" bash "$KASM_DL/kasm_release/upgrade.sh" -L "${KASM_PORT}" \
+          || fail "Update failed. Check /tmp for kasm_upgrade_*.log."
+      rm -f "$PENDING"
   else
-
       admin_pw="$(gen_pass)"; user_pw="$(gen_pass)"
       [[ ${#admin_pw} -ge 16 && ${#user_pw} -ge 16 ]] || fail "Could not generate the login passwords."
       write_env "$LOGINS" "KASM_ADMIN_PASSWORD=$admin_pw" "KASM_USER_PASSWORD=$user_pw"
-      ok "Login passwords generated, saved to $LOGINS (root only)"
-
-      info "Running installer (this may take several minutes)..."
-      echo ""
-      local args=(-L "${KASM_PORT}" -e --admin-password "$admin_pw" --user-password "$user_pw")
-      # Kasm's installer prints the passwords at the end: keep them out of a caller's log
-      if [[ -t 1 ]]; then
-          bash kasm_release/install.sh "${args[@]}" || rc=$?
-      else
-          bash kasm_release/install.sh "${args[@]}" 2>&1 | sed -u 's/\(password: \).*/\1<hidden>/' || rc=$?
-      fi
-      # Its own log (cwd) holds them too: delete it, or blank them when it is needed to debug
+      write_env "$PENDING" "PENDING_FROM=" "PENDING_TO=$KASM_VERSION"
+      step "Installing Kasm (several minutes)" kasm_installer -L "${KASM_PORT}" -e "${KASM_ARGS[@]+"${KASM_ARGS[@]}"}" \
+          --admin-password "$admin_pw" --user-password "$user_pw" || rc=$?
+      # Its own log (cwd) holds the passwords: delete it, or blank them when it is needed to debug
       for f in /tmp/kasm_install_*.log; do
           [[ -f "$f" ]] || continue
           if (( rc == 0 )); then rm -f "$f"; else sed -i 's/\(password: \).*/\1<removed>/' "$f"; fi
       done
       (( rc == 0 )) || fail "Installer failed. Its log: /tmp/kasm_install_*.log"
-      echo ""
-      ok "Kasm Workspaces ${KASM_VERSION} installed."
+      rm -f "$PENDING"
   fi
 
   # --- Docker group ----------------------------------------------------------
@@ -1056,7 +1208,6 @@ do_install(){
 
   # --- Persistent storage ----------------------------------------------------
   if [[ "${SKIP_PERSISTENT}" != "true" ]]; then
-      info "Ensuring persistent storage directories exist..."
       mkdir -p /data/kasm-profiles
       chown -R 1000:1000 /data/kasm-profiles
       mkdir -p /data/kasm-shared
@@ -1065,9 +1216,7 @@ do_install(){
   fi
 
   # --- Cleanup ---------------------------------------------------------------
-  info "Cleaning up /tmp..."
-  rm -rf /tmp/kasm_release /tmp/"${KASM_TARBALL}"
-  ok "Cleanup done."
+  rm -rf "$KASM_DL"; trap - EXIT
 
   # --- Token watchdog --------------------------------------------------------
   if [[ -n "${KASM_REGISTRATION_TOKEN:-}" ]]; then
@@ -1084,7 +1233,7 @@ do_install(){
       echo ""
       echo "  ${EXISTING_VERSION} -> ${KASM_VERSION}"
       echo "  Web UI        https://${SERVER_IP}:${KASM_PORT}"
-      echo "  Backup        ${BACKUP_FILE}"
+      [[ -z "$BACKUP_FILE" ]] || echo "  Backup        ${BACKUP_FILE}"
       echo ""
       echo "  Log in with your existing credentials."
       echo "  Check the Workspace Registry for updated images."
@@ -1130,7 +1279,8 @@ main_menu(){
     detect_install
     banner "Kasm Workspaces"
     if [[ -d /opt/kasm/current ]]; then
-      ok "Kasm ${EXISTING_VERSION:-unknown} installed, token watchdog $(wd_state)"
+      if half_done; then warn "Kasm ${EXISTING_VERSION}: the last install or update stopped halfway"
+      else ok "Kasm ${EXISTING_VERSION:-unknown} installed, token watchdog $(wd_state)"; fi
       # Main menu
       menu "Update" "Token watchdog" "Guide" "Uninstall"
       case "$CHOICE" in

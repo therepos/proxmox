@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.9"
 
 set -euo pipefail
 
@@ -41,33 +41,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -79,7 +131,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -98,35 +150,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -134,19 +176,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -234,9 +279,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -351,6 +398,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -525,7 +573,7 @@ PRESETS=(
     "Uncensored|HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive|Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf|Qwen3.6-35B-A3B Uncensored (HauhauCS)"
 )
 IFS='|' read -r _ HF_REPO MODEL_FILE_NAME MODEL_LABEL <<< "${PRESETS[0]}"
-DEFAULT_REPO="$HF_REPO"; PRESETS_DEFAULT_FILE="$MODEL_FILE_NAME"
+DEFAULT_REPO="$HF_REPO"
 # Hand-found splits the tuner misses, pinned until a model has a saved one: "file|n_cpu_moe".
 SPLIT_SEEDS=(
     "${QUANT}/Qwen4-35B-A3B-${QUANT}-00001-of-00002.gguf|11"
@@ -534,7 +582,6 @@ SPLIT_SEEDS=(
 MODEL_ALIAS="local"
 # Folder of the official model, kept so existing downloads are reused.
 DEFAULT_SUBDIR="qwen3.6-35b-a3b"
-MIN_FREE_GB=30
 # Largest image size in tokens (bigger images are scaled down), so the GPU check covers every image.
 IMAGE_MAX_TOKENS=4096
 TEST_IMAGE_PX=2048                      # 2048x2048 = 4096 tokens: the worst case the check must survive
@@ -544,7 +591,7 @@ APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/c
 CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
 # Words marking a model with refusals removed (same list as hermes-models.py; its guard reads the server name).
-UNCENSORED_RE='uncensored|abliterat|heretic|obliterat|unbound|dealign'
+UNCENSORED_RE='un[-_. ]?censor|decensor|derestrict|unrestrict|ablit|ablat|heretic|obliterat|unbound|dealign|jailbr'
 KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
 TUNING_FILE="$CONF_DIR/tuning"          # per model: "file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for"
 EXTRA_FILE="$CONF_DIR/extra"            # per model: "file|extra llama-server flags" (LLM_EXTRA sets them on a switch)
@@ -558,6 +605,7 @@ REMOTE_SERVICE="llama-remote"
 REMOTE_UNIT="/etc/systemd/system/${REMOTE_SERVICE}.service"
 SERVICE="llama"
 UNIT_FILE="/etc/systemd/system/${SERVICE}.service"
+UNDO_DIR="/run/llama-undo"              # settings and unit from before a change that is under way (try_change)
 TUNE_LOG="/var/log/llama-setup-tune.log"
 TEST_PORT=18080
 
@@ -579,7 +627,7 @@ require_gpu_vm() {
     need_vm GPU
     ! is_container || fail "Run this on the GPU VM, not a container."
     has_cmd apt-get || fail "This script needs Ubuntu or Debian (apt-get not found)."
-    lspci 2>/dev/null | grep -qi nvidia \
+    lspci 2>/dev/null | grep -i nvidia >/dev/null \
         || fail "No NVIDIA GPU in this VM. On the host: setup-pve.sh > GPU passthrough"
 }
 
@@ -632,6 +680,8 @@ load_env() {
 # Write or replace one KEY='value' line in the env file (mode 600, root). Values are
 # single-quoted so both bash (load_env) and systemd (EnvironmentFile) read them alike.
 set_env() {
+    # The file is sourced as root, and some values come from a Hugging Face repo.
+    [[ "$2" != *[\'$'\n']* ]] || fail "Unsafe characters in $1; nothing saved"
     mkdir -p "$CONF_DIR"
     touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
     sed -i "/^$1=/d" "$ENV_FILE"
@@ -645,7 +695,9 @@ set_env() {
 STATE_DIR="${MOUNT_POINT}/apps/llama"
 backup_env() {
     mountpoint -q "$MOUNT_POINT" 2>/dev/null || return 0
-    mkdir -p "$STATE_DIR" && cp -f "$ENV_FILE" "$STATE_DIR/env" && chmod 600 "$STATE_DIR/env" || true
+    # A change under way works on a copy (try_change), which is not the server's settings yet.
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    [[ "$ENV_FILE" == *.new ]] || { cp -f "$ENV_FILE" "$STATE_DIR/env" && chmod 600 "$STATE_DIR/env"; } || true
     [[ -f "$KNOWN_FILE" ]] && cp -f "$KNOWN_FILE" "$STATE_DIR/models" || true
     [[ -f "$TUNING_FILE" ]] && cp -f "$TUNING_FILE" "$STATE_DIR/tuning" || true
     [[ -f "$EXTRA_FILE" ]] && cp -f "$EXTRA_FILE" "$STATE_DIR/extra" || true
@@ -685,41 +737,61 @@ use_preset() {
 # Every known model as "name|repo|file|label": presets (recommended first), then models switched to before.
 known_models() { printf '%s\n' "${PRESETS[@]}"; cat "$KNOWN_FILE" 2>/dev/null || true; }
 
-# Models in the models folder that known_models does not cover (copied in by hand), in the same form. The repo
-# local/<folder> stands for that folder: nothing is looked up or downloaded for it.
+# Model files on disk that known_models does not cover (copied in by hand, another quantisation), in the same form,
+# named after the file. In a folder no known model uses, the repo is local/<folder>: nothing is looked up for it.
 folder_models() {
     local d f name repo file label part seen=$'\n'
+    local -A of=()
     while IFS='|' read -r name repo file label; do
-        [[ -n "$name" && -s "$(model_file_path "$repo" "$file")" ]] && seen+="$(model_subdir "$repo")"$'\n'
+        [[ -n "$name" ]] || continue
+        d="$(model_subdir "$repo")"; of[$d]="$repo"; seen+="$d/${file##*/}"$'\n'
     done < <(known_models)
-    for d in "$(model_root)"/*/; do
-        d="${d%/}"; repo="local/${d##*/}"
-        [[ "${d##*/}" =~ ^[A-Za-z0-9._-]+$ && "$seen" != *$'\n'"${d##*/}"$'\n'* ]] || continue
-        for f in "$d"/*.gguf; do
-            file="${f##*/}"
-            [[ -s "$f" && "${file,,}" != *mmproj* && "$file" =~ ^[A-Za-z0-9._-]+$ ]] || continue
-            [[ ! "$file" =~ -[0-9]{5}-of-[0-9]{5}\.gguf$ || "$file" == *-00001-of-* ]] || continue
-            while IFS= read -r part; do [[ -s "$d/$part" ]] || continue 2; done < <(model_parts "$file")
-            label="$(sed -E 's/[-_.](ud-)?(i?q[0-9]+(_[a-z0-9]+)*|bf16|f16|f32|mxfp4)$//I' <<< "$(model_name "${file%.gguf}")")"
-            echo "$(model_alias "$repo" "$file")|${repo}|${file}|${label}"; break
-        done
+    for f in "$(model_root)"/*/*.gguf; do
+        d="${f%/*}"; file="${f##*/}"; name="${d##*/}"
+        [[ "$name" =~ ^[A-Za-z0-9._-]+$ && "$seen" != *$'\n'"$name/$file"$'\n'* ]] || continue
+        repo="${of[$name]:-local/$name}"
+        [[ -s "$f" && "${file,,}" != *mmproj* && "$file" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+        [[ ! "$file" =~ -[0-9]{5}-of-[0-9]{5}\.gguf$ || "$file" == *-00001-of-* ]] || continue
+        while IFS= read -r part; do [[ -s "$d/$part" ]] || continue 2; done < <(model_parts "$file")
+        label="$(model_name "${file%.gguf}")"; name="${label,,}"
+        if [[ "${repo,,}" =~ $UNCENSORED_RE && ! "$name" =~ $UNCENSORED_RE ]]; then name+="-uncensored"; fi
+        echo "${name}|${repo}|${file}|${label}"
     done
+}
+
+# Known models, then those only on disk. A name already taken gets its folder added, so every name is one model.
+all_models() {
+    { known_models; folder_models; } | awk -F'|' -v OFS='|' '$1 != "" { d = $2; sub(/.*\//, "", d)
+        if (n[tolower($1)]++) { $1 = $1 "-" d; $4 = $4 " (" d ")" } print }'
+}
+# The model of that name (as all_models prints it). With its folder added it is found too, once the other one is gone;
+# a model with exactly that name goes first.
+find_model() {
+    all_models | awk -F'|' -v s="${1,,}" '{ d = $2; sub(/.*\//, "", d) }
+        tolower($1) == s && !n++; tolower($1 "-" d) == s && !m { m = $0 } END { if (!n && m) print m }'
+}
+# The model a unit file loads, as "folder/file".
+unit_model() { sed -n 's|^ExecStart=[^ ]* -m [^ ]*/\([^/ ]*/[^/ ]*\) .*|\1|p' "$1" 2>/dev/null || true; }
+file_size() { stat -c %s "$1" 2>/dev/null || echo 0; }
+disk_size() { # disk_size repo file -> bytes on disk of all its parts
+    local f b=0 dir; dir="$(dirname "$(model_file_path "$1" "$2")")"
+    while IFS= read -r f; do b=$(( b + $(file_size "$dir/$f") )); done < <(model_parts "${2##*/}")
+    echo "$b"
 }
 
 # Prints every model as "Name|label|state", recommended first; state is running, downloaded or empty.
 # With "sizes", only the models on disk, as "Name|label|state|GB".
 list_presets() {
-    local name repo file label state cur="" dir
-    [[ -f "$ENV_FILE" ]] && cur="$(get_env MODEL_REPO)|$(get_env MODEL_FILE)"
-    [[ "$cur" == "|" ]] && is_installed && cur="${DEFAULT_REPO}|${PRESETS_DEFAULT_FILE}"
+    local name repo file label state cur loaded
+    cur="$(get_env MODEL_REPO)|$(get_env MODEL_FILE)"; loaded="$(unit_model "$UNIT_FILE")"
     while IFS='|' read -r name repo file label; do
-        [[ -n "$name" ]] || continue; state=""
-        if [[ "$cur" == "${repo}|${file}" ]]; then state="running"
+        state=""
+        if [[ "$cur" == "${repo}|${file}" || "$loaded" == "$(model_subdir "$repo")/${file##*/}" ]]; then state="running"
         elif [[ -s "$(model_file_path "$repo" "$file")" ]]; then state="downloaded"; fi
         if [[ "${1:-}" != sizes ]]; then echo "${name}|${label}|${state}"
-        elif [[ -n "$state" ]]; then dir="$(dirname "$(model_file_path "$repo" "$file")")"
-            echo "${name}|${label}|${state}|$(model_parts "${file##*/}" | sed "s|^|$dir/|" | xargs stat -c %s 2>/dev/null | awk '{b+=$1} END {printf "%.0f", b/1e9}')"; fi
-    done < <(known_models; folder_models)
+        elif [[ -n "$state" ]]; then
+            echo "${name}|${label}|${state}|$(( ($(disk_size "$repo" "$file") + 500000000) / 10**9 ))"; fi
+    done < <(all_models)
 }
 
 # Remembers a model that is not a preset, so presets lists it and switch takes its name (model_slug).
@@ -743,11 +815,14 @@ action_switch() {
     require_root; require_gpu_vm; YES=1
     is_installed || fail "Not installed yet."
     if [[ -n "${2:-}" ]]; then
-        repo="$(repo_from_input "$1")"; file="$2"; label="$(model_name "$file")"; label="${repo##*/} (${label%.gguf})"
+        repo="$(repo_from_input "$1")"; file="$2"
+        [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$file" =~ ^([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.gguf$ ]] \
+            || fail "Not a model file name this script accepts."
+        label="$(model_name "$file")"; label="${repo##*/} (${label%.gguf})"
         by_hermes || untested_model_warning "$repo"
         switch_model "$repo" "$file" "$label" || exit 1; return
     fi
-    p="$({ known_models; folder_models; } | awk -F'|' -v s="${1,,}" 'tolower($1) == s && !n++')"
+    p="$(find_model "${1:-}")"
     if [[ -n "${1:-}" && -n "$p" ]]; then
         IFS='|' read -r name repo file label <<< "$p"
         switch_model "$repo" "$file" "$label" || exit 1; return
@@ -757,26 +832,38 @@ action_switch() {
 
 # remove <name>: a model not running, its settings, and the vision file once the folder has no other model.
 action_remove() {
-    local p name repo file label dir f b=0 keep=0
-    p="$({ known_models; folder_models; } | awk -F'|' -v s="${1,,}" 'tolower($1) == s && !n++')"
+    local p name repo file label f next FREED=0
+    p="$(find_model "${1:-}")"
     [[ -n "${1:-}" && -n "$p" ]] || fail "Unknown model '${1:-}'."
     IFS='|' read -r name repo file label <<< "$p"
-    is_installed && load_model_choice && [[ "${HF_REPO}|${MODEL_FILE_NAME}" == "${repo}|${file}" ]] \
-        && fail "${label} is running. Switch to another model first."
-    dir="$(dirname "$(model_file_path "$repo" "$file")")"
-    while IFS= read -r f; do b=$(( b + $(stat -c %s "$dir/$f" 2>/dev/null || echo 0) )); rm -f "$dir/$f"; done < <(model_parts "${file##*/}")
-    for f in "$dir"/*.gguf; do [[ -e "$f" && "${f,,}" != *mmproj* ]] && keep=1; done
-    if (( ! keep )); then
-        for f in "$dir"/*.gguf; do [[ -e "$f" ]] && b=$(( b + $(stat -c %s "$f") )) && rm -f "$f"; done
-        rmdir "$dir" 2>/dev/null || true
+    f="$(model_subdir "$repo")/${file##*/}"
+    if is_installed && [[ "$(get_env MODEL_REPO)|$(get_env MODEL_FILE)" == "${repo}|${file}" || "$(unit_model "$UNIT_FILE")" == "$f" ]]; then
+        fail "${label} is running. Switch to another model first."
     fi
+    if kill -0 "$(cat "$UNDO_DIR/pid" 2>/dev/null)" 2>/dev/null; then  # neither the model from before nor the new one
+        next="$(model_subdir "$(ENV_FILE="$ENV_FILE.new" get_env MODEL_REPO)")/$(ENV_FILE="$ENV_FILE.new" get_env MODEL_FILE | sed 's|.*/||')"
+        [[ "$f" != "$(unit_model "$UNDO_DIR/${UNIT_FILE##*/}")" && "$f" != "$next" ]] \
+            || fail "A switch is running and may need ${label}; try again after it."
+    fi
+    delete_files "$(dirname "$(model_file_path "$repo" "$file")")" "$file"
     for f in "$KNOWN_FILE" "$TUNING_FILE" "$EXTRA_FILE"; do
         [[ -f "$f" ]] || continue
         awk -F'|' -v r="$repo" -v k="$file" '!($2 == r && $3 == k) && $1 != k && index($1, k ":") != 1' "$f" > "$f.tmp"
         mv -f "$f.tmp" "$f"; chmod 600 "$f"
     done
     backup_env
-    ok "Removed ${label}: $(( (b + 500000000) / 10**9 )) GB freed"
+    ok "Removed ${label}: $(( (FREED + 500000000) / 10**9 )) GB freed"
+}
+
+# Deletes a model's parts, then the vision file and the folder once no other model is left there. Counts in FREED.
+delete_files() { # delete_files folder file
+    local f keep=0
+    while IFS= read -r f; do FREED=$(( FREED + $(file_size "$1/$f") )); rm -f "$1/$f" "$1/$f.part"; done < <(model_parts "${2##*/}")
+    for f in "$1"/*.gguf; do if [[ -e "$f" && "${f,,}" != *mmproj* ]]; then keep=1; fi; done
+    if (( ! keep )); then
+        for f in "$1"/*.gguf; do if [[ -e "$f" ]]; then FREED=$(( FREED + $(file_size "$f") )); rm -f "$f"; fi; done
+        rmdir "$1" 2>/dev/null || true
+    fi
 }
 
 # Saved model choice overrides the default preset.
@@ -839,7 +926,7 @@ extra_ok() {
 # This model's extra flags: LLM_EXTRA when given (a fix being tried), else the saved ones.
 model_extra() {
     local e="${LLM_EXTRA:-}"
-    [[ -n "$e" ]] || e="$(awk -F'|' -v k="$MODEL_FILE_NAME" '$1 == k { print $2; exit }' "$EXTRA_FILE" 2>/dev/null || true)"
+    [[ -n "$e" ]] || e="$(awk -v k="$MODEL_FILE_NAME|" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$EXTRA_FILE" 2>/dev/null || true)"
     [[ "$e" == off ]] && e=""
     if [[ -n "$e" ]] && ! extra_ok "$e"; then warn "Ignoring extra flags that are not allowed: ${e:0:40}"; e=""; fi
     echo "$e"
@@ -876,7 +963,7 @@ step_driver() {
         same "GPU: $g"
         return 0
     fi
-    info "Checking the NVIDIA driver..."
+    info "Checking the NVIDIA driver"
     local rc=0
     run_remote pve-gpu.sh driver -y || rc=$?
     if [[ $rc -eq 10 ]]; then
@@ -898,10 +985,20 @@ step_driver() {
 # --- Step 2: model storage ---------------------------------------------------
 step_storage() {
     if ! mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
-        info "Mounting the '${VIRTIOFS_TAG}' share at ${MOUNT_POINT}..."
+        info "Mounting the '${VIRTIOFS_TAG}' share at ${MOUNT_POINT}"
         run_remote vm-share.sh mount || true
     fi
     restore_env; load_model_choice
+    # Saved settings stay unless this run gives its own.
+    PORT="${LLM_PORT:-$(get_env PORT)}"; PORT="${PORT:-8080}"
+    CTX="${LLM_CTX:-$(get_env CTX)}"; CTX="${CTX:-65536}"
+    if [[ -n "${LLM_QUANT:-}" ]]; then
+        local p repo file
+        for p in "${PRESETS[@]}"; do
+            IFS='|' read -r _ repo file _ <<< "$p"
+            if [[ "$repo" == "$HF_REPO" && "$file" == *"$QUANT"* ]]; then MODEL_FILE_NAME="$file"; fi
+        done
+    fi
     [[ -n "${LLM_PRESET:-}" ]] && use_preset "$LLM_PRESET"
     # A run by hand keeps the saved server name so Hermes keeps working; setup-hermes.sh moves it to the new one.
     # An uncensored model never keeps or leaves its name: Hermes limits such a model by it.
@@ -919,11 +1016,6 @@ step_storage() {
         ask_yn "Continue with the VM disk (${MODEL_DIR})?" n || fail "Stopped. Fix the share, then re-run."
     fi
     mkdir -p "$MODEL_DIR"
-    local free_gb
-    free_gb=$(df -BG --output=avail "$MODEL_DIR" | tail -n1 | tr -dc '0-9')
-    if [[ ! -s "${MODEL_DIR}/${MODEL_FILE_NAME##*/}" ]]; then
-        (( free_gb >= MIN_FREE_GB )) || fail "${free_gb} GB free at ${MODEL_DIR}, the model needs ${MIN_FREE_GB} GB"
-    fi
     MODEL_PATH="${MODEL_DIR}/${MODEL_FILE_NAME##*/}"
 }
 
@@ -959,7 +1051,7 @@ fetch_prebuilt() {
     local tag="$1" label="$2" dest="$APP_DIR/releases/$1" tmp
     local base="${LLAMA_RELEASES}/download/${tag}"
     tmp="$(mktemp -d)"
-    info "Downloading llama.cpp ${tag} (CUDA ${label}, prebuilt)..."
+    working "Downloading llama.cpp ${tag} (CUDA ${label}, prebuilt)..."
     if ! curl -fsSL --retry 3 -o "$tmp/llama.tar.gz"  "${base}/llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz" \
     || ! curl -fsSL --retry 3 -o "$tmp/cudart.tar.gz" "${base}/cudart-llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz"; then
         rm -rf "$tmp"; return 1
@@ -1003,14 +1095,14 @@ build_from_source() {
 verify_binary() {
     local bin="$APP_DIR/current/llama-server"
     [[ -x "$bin" ]] || return 1
-    LD_LIBRARY_PATH="$APP_DIR/current" "$bin" --list-devices 2>&1 | grep -qi cuda
+    LD_LIBRARY_PATH="$APP_DIR/current" "$bin" --list-devices 2>&1 | grep -i cuda >/dev/null
 }
 
 step_llama() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get install -y -qq curl jq ca-certificates pciutils >/dev/null 2>&1 || true
     mkdir -p "$APP_DIR/releases"
-    local want="${1:-}" tag label
+    local want="${1:-}" tag label used
     if [[ -z "$want" ]] && verify_binary; then
         same "llama.cpp present: $(readlink -f "$APP_DIR/current" | grep -oE 'b[0-9]+' | head -1 || echo 'source build')"
         return 0
@@ -1018,6 +1110,7 @@ step_llama() {
     tag="${want:-$(latest_tag)}"
     [[ -n "$tag" ]] || fail "No latest llama.cpp release found; is GitHub reachable from the VM?"
     label="$(cuda_label)"
+    used="$(readlink "$APP_DIR/current" || true)"; used="${used#"$APP_DIR/releases/"}"
     local done_prebuilt=0
     if [[ -n "$label" ]]; then
         fetch_prebuilt "$tag" "$label" && done_prebuilt=1
@@ -1031,15 +1124,16 @@ step_llama() {
         verify_binary || fail "llama-server built but sees no GPU. Check 'nvidia-smi' and reboot once."
         ok "llama.cpp built from source."
     fi
-    # Keep only the two newest prebuilt releases.
-    ls -1dt "$APP_DIR"/releases/*/ 2>/dev/null | tail -n +3 | xargs -r rm -rf
+    # Keep the two newest prebuilt releases, and the one used until now: a failed change goes back to it.
+    ls -1dt "$APP_DIR"/releases/*/ 2>/dev/null | tail -n +3 | { grep -vF "/releases/${used%%/*}/" || true; } | xargs -r rm -rf
 }
 
 # --- Step 4: model download --------------------------------------------------
+# Only plain paths are taken from Hugging Face: they reach the env file, the unit and arithmetic here, all as root.
 hf_tree() { # every file in a repo as "path|bytes|sha256", empty if offline (sha256 empty when not an LFS file)
     [[ "$1" != local/* ]] || return 0
     curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
-        | jq -r '.[] | select(.type=="file") | "\(.path)|\(.lfs.size // .size)|\(.lfs.oid // "")"' 2>/dev/null || true
+        | jq -r '.[] | select(.type=="file") | select(.path|test("\\A[A-Za-z0-9._/-]+\\z")) | "\(.path)|\(.lfs.size // .size)|\(.lfs.oid // "")"' 2>/dev/null || true
 }
 hf_model_size() { # hf_model_size repo file -> bytes of all its parts, empty if unknown
     local tree p sz total=0
@@ -1056,10 +1150,36 @@ hf_model_size() { # hf_model_size repo file -> bytes of all its parts, empty if 
 hf_mmproj() {
     [[ "$1" != local/* ]] || return 0
     curl -fsSL --max-time 30 "https://huggingface.co/api/models/$1/tree/main?recursive=true" \
-        | jq -r '[.[] | select(.type=="file") | select(.path|test("mmproj[^/]*\\.gguf$";"i"))
+        | jq -r '[.[] | select(.type=="file") | select(.path|test("\\A([a-z0-9._-]+/)*[a-z0-9._-]*mmproj[a-z0-9._-]*\\.gguf\\z";"i"))
                   | {p: .path, s: (.lfs.size // .size)}]
                  | (map(select(.p|test("bf16";"i"))) + map(select(.p|test("f16";"i"))) + sort_by(.s))
                  | .[] | "\(.p)|\(.s)"' 2>/dev/null || true
+}
+
+# Downloads a repo file to <dest>.part (resumed on the next run) and moves it to <dest> once it is complete, so a file
+# already there is never written into. No token needed (public repo).
+fetch_file() { # fetch_file repo-path dest bytes sha256 (may be empty)
+    local part="$2.part" size="$(( $3 / 10**6 )) MB"
+    (( $(file_size "$part") <= $3 )) || rm -f "$part"
+    if (( $(file_size "$part") < $3 )); then
+        if (( $3 >= 10**9 )); then size="$(( $3 / 10**9 )) GB"; fi
+        hf_get "$1" "$part" "$3" "Downloading ${2##*/} (${size})" \
+            || fail "Download failed. Run again; it resumes where it stopped."
+    fi
+    [[ "$(file_size "$part")" == "$3" ]] \
+        || { rm -f "$part"; fail "Download size does not match Hugging Face; removed. Run again."; }
+    if [[ "$4" =~ ^[0-9a-f]{64}$ ]]; then
+        working "Checking the download's checksum..."
+        [[ "$(sha256sum "$part" | cut -d' ' -f1)" == "$4" ]] \
+            || { rm -f "$part"; fail "Download is damaged (checksum differs); removed. Run again."; }
+        busy_done
+    fi
+    chmod 644 "$part"; mv -f "$part" "$2" || fail "Could not save ${2##*/}."
+}
+# 0 when the model on disk has loaded before, so its files are whole even if Hugging Face now has another version.
+model_ran() {
+    if [[ "$(unit_model "$UNIT_FILE")" == "$(model_subdir "$HF_REPO")/${MODEL_PATH##*/}" ]]; then systemctl is-active --quiet "$SERVICE"
+    else grep -qsF -- "${MODEL_FILE_NAME}:" "$TUNING_FILE"; fi
 }
 
 # The vision file lets the model read images. Sets MMPROJ_PATH, empty when the model has none.
@@ -1084,65 +1204,74 @@ step_mmproj() {
     found="${found%%$'\n'*}"
     file="${found%|*}"; want="${found##*|}"
     dest="$(dirname "$MODEL_PATH")/${file##*/}"
-    have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
-    if [[ "$have" != "$want" ]]; then
-        info "Downloading the image-reading file (about $(( want / 1000000 )) MB)"
-        curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
-            -o "$dest" "https://huggingface.co/${HF_REPO}/resolve/main/${file}" \
-            || fail "Vision file download failed. Run again; it resumes where it stopped."
-        have=$(stat -c %s "$dest")
-        [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Vision file size does not match Hugging Face; removed. Run again."; }
-        chmod 644 "$dest"
+    have="$(file_size "$dest")"
+    if [[ "$have" != "$want" ]] && ! { (( have > 0 )) && [[ "$dest" == "$(get_env MMPROJ_PATH)" ]] && model_ran; }; then
+        fetch_file "$file" "$dest" "$want" ""
     fi
     MMPROJ_PATH="$dest"
     same "Vision file present: ${file##*/} (the model can read images)"
 }
 
+# hf_get <file in the repo> <path> <bytes> <label>: one download, with its percentage on the live line. Without one
+# curl shows its own, which hermes-llm.sh and llama-remote.py read from the log.
+# -C - resumes a partial file; --retry survives flaky connections. No token needed (public repo).
+hf_get() {
+    local pid rc=0 fr=0 t0=$SECONDS old have err args
+    args=(-L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - -o "$2" "https://huggingface.co/${HF_REPO}/resolve/main/$1")
+    if ! live_on; then
+        info "$4"
+        curl --progress-bar "${args[@]}"; return
+    fi
+    err="$(mktemp)"
+    curl -sS "${args[@]}" 2>"$err" </dev/null &
+    pid=$!; old="$(trap -p INT)"
+    # shellcheck disable=SC2064  # pid is fixed now
+    trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+    while kill -0 "$pid" 2>/dev/null; do
+        have=$(stat -c %s "$2" 2>/dev/null || echo 0)
+        live_line "$fr" $(( SECONDS - t0 )) "$4  $(( have * 100 / (${3:-0} > 0 ? $3 : 1) ))%"
+        fr=$((fr + 1)); sleep "$_LIVE_GAP"
+    done
+    wait "$pid" || rc=$?
+    if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+    live_clear
+    if (( rc == 0 )); then _WORK_T0=$t0; ok "$4"; else tail -n 2 "$err" | sed 's/^/       /' >&2; fi
+    rm -f "$err"
+    return "$rc"
+}
+
 step_model() {
-    local tree part dest want have sha total=0 missing=0 unsure=0 free parts=()
+    local tree part dest want have total=0 missing=0 unsure=0 free parts=() get=()
     tree="$(hf_tree "$HF_REPO")"
     mapfile -t parts < <(model_parts "$MODEL_FILE_NAME")
     [[ -n "$tree" || "$HF_REPO" == local/* ]] || warn "Could not confirm the file size with Hugging Face (offline or API busy)."
     for part in "${parts[@]}"; do
         dest="$(dirname "$MODEL_PATH")/${part##*/}"
         want="$(awk -F'|' -v p="$part" '$1 == p { print $2; exit }' <<< "$tree")"
-        have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
+        have="$(file_size "$dest")"
         if [[ -z "$want" ]]; then
             (( have > 0 )) && { unsure=1; total=$(( total + have )); continue; }
             [[ -n "$tree" ]] && fail "${part} is not in ${HF_REPO} on Hugging Face."
             fail "Download needs Hugging Face; check the VM's internet and run again."
         fi
         total=$(( total + want ))
-        [[ "$have" == "$want" ]] || missing=$(( missing + want - have ))
+        [[ "$have" != "$want" ]] || continue
+        if (( have > 0 )) && model_ran; then note "Kept ${part##*/}; Hugging Face has another version"; continue; fi
+        get+=("$part"); have="$(file_size "$dest.part")"
+        missing=$(( missing + want - (have > want ? 0 : have) ))
     done
     (( unsure )) && [[ "$HF_REPO" != local/* ]] && warn "A model file already exists; assuming it is complete."
-    if (( missing == 0 )); then
-        local note=""; (( ${#parts[@]} > 1 )) && note=", ${#parts[@]} parts"
-        same "Model present: $(model_name "$MODEL_FILE_NAME")${note} ($(( total / 1024 / 1024 / 1024 )) GB)"
+    if (( ${#get[@]} == 0 )); then
+        local n=""; (( ${#parts[@]} > 1 )) && n=", ${#parts[@]} parts"
+        same "Model present: $(model_name "$MODEL_FILE_NAME")${n} ($(( total / 1024 / 1024 / 1024 )) GB)"
         return 0
     fi
     free=$(df -B1 --output=avail "$(dirname "$MODEL_PATH")" | tail -n1 | tr -dc '0-9')
     local need=$(( missing / 10**9 + 1 )) gb=$(( ${free:-0} / 10**9 ))
-    (( ${free:-0} > missing )) || fail "Needs ${need} GB, ${gb} GB free at ${MODEL_PATH%/*}"
-    for part in "${parts[@]}"; do
-        dest="$(dirname "$MODEL_PATH")/${part##*/}"
-        want="$(awk -F'|' -v p="$part" '$1 == p { print $2; exit }' <<< "$tree")"
-        have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
-        [[ -z "$want" || "$have" == "$want" ]] && continue
-        info "Downloading ${part##*/} (about $(( want / 1000000000 )) GB)"
-        # -C - resumes a partial file; --retry survives flaky connections. No token needed (public repo).
-        curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
-            -o "$dest" "https://huggingface.co/${HF_REPO}/resolve/main/${part}" \
-            || fail "Download failed. Re-run this step; it continues where it stopped."
-        have=$(stat -c %s "$dest")
-        [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Download size does not match Hugging Face; removed. Run again."; }
-        sha="$(awk -F'|' -v p="$part" '$1 == p { print $3; exit }' <<< "$tree")"
-        if [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
-            info "Checking ${part##*/} against Hugging Face's checksum"
-            [[ "$(sha256sum "$dest" | cut -d' ' -f1)" == "$sha" ]] \
-                || { rm -f "$dest"; fail "Download is damaged (checksum differs); removed. Run again."; }
-        fi
-        chmod 644 "$dest"
+    (( missing == 0 || ${free:-0} > missing )) || fail "Needs ${need} GB, ${gb} GB free at ${MODEL_PATH%/*}"
+    for part in "${get[@]}"; do
+        IFS='|' read -r _ want have <<< "$(awk -F'|' -v p="$part" '$1 == p && !n++' <<< "$tree")"
+        fetch_file "$part" "$(dirname "$MODEL_PATH")/${part##*/}" "$want" "$have"
     done
     ok "Model downloaded and verified."
 }
@@ -1190,16 +1319,31 @@ measure_tps3() { # measure_tps3 port [api-key]
     printf '%s\n' "$a" "$b" "$c" | sort -n | sed -n 2p
 }
 
+# Stops the server for a trial. Until write_service starts it again, whatever ends this script starts it.
+free_gpu() {
+    [[ "$(svc_state)" =~ ^(active|activating)$ ]] && trap 'systemctl start "$SERVICE" 2>/dev/null || true' EXIT
+    systemctl stop "$SERVICE" 2>/dev/null || true
+}
+
+# Starts a trial server with split $1 and the vision file on $2; sets pid. Run in a subshell: the server ends with it,
+# after Ctrl+C too. One left by an older run would hold the GPU and answer in its place, so it goes first.
+trial_start() {
+    if pkill -9 -f "llama-server .*--port ${TEST_PORT}( |\$)" 2>/dev/null; then sleep 1; fi
+    trap '[[ -z "${pid:-}" ]] || kill -9 "$pid" 2>/dev/null || true' EXIT
+    set -f  # extra flags may hold [ ] in a tensor pattern
+    # The measurements send no key, and load_env may have exported the server's.
+    # shellcheck disable=SC2046
+    LD_LIBRARY_PATH="$APP_DIR/current" env -u LLAMA_API_KEY "$APP_DIR/current/llama-server" \
+        $(server_args "$1" 127.0.0.1 "$TEST_PORT" "$2") $(thinking_args) >>"$TUNE_LOG" 2>&1 &
+    pid=$!; set +f
+}
+
 # Trial server with split $1: prints tokens/sec, or "" if it did not fit.
 # The vision file runs on the CPU here, so it takes no GPU memory away from the model.
 try_split() {
-    local n="$1" pid tps
+    local n="$1" pid="" tps
     echo "=== --n-cpu-moe $n ===" >> "$TUNE_LOG"
-    set -f  # extra flags may hold [ ] in a tensor pattern
-    # shellcheck disable=SC2046
-    LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" \
-        $(server_args "$n" 127.0.0.1 "$TEST_PORT" cpu) $(thinking_args) >>"$TUNE_LOG" 2>&1 &
-    pid=$!; set +f
+    trial_start "$n" cpu
     if wait_health "$TEST_PORT" "$pid" 400; then
         tps="$(measure_tps3 "$TEST_PORT")"
         # A server that loaded but died on the first reply ran out of GPU memory: it does not fit.
@@ -1229,7 +1373,7 @@ tune_drop() { { awk -F'|' -v k="$1" '$1 != k' "$TUNING_FILE" 2>/dev/null || true
 # Uses a split that is pinned or seeded: checks it fits once and measures it. 1 when it does not fit.
 use_split() { # use_split n pinned_label
     local tps
-    systemctl stop "$SERVICE" 2>/dev/null || true
+    free_gpu
     : > "$TUNE_LOG"
     printf '  trying --n-cpu-moe %-3s ... ' "$1"
     tps="$(try_split "$1")"
@@ -1261,25 +1405,25 @@ step_tune() {
     fi
     for p in "${SPLIT_SEEDS[@]}"; do [[ "${p%|*}" == "$MODEL_FILE_NAME" ]] && seed="${p##*|}"; done
     [[ -n "${seed:-}" && "${NO_SEED:-}" != 1 ]] && use_split "$seed" "pinned" && return 0
-    systemctl stop "$SERVICE" 2>/dev/null || true
-    info "Finding the fastest GPU/RAM split that fits (5-15 minutes)..."
+    free_gpu
+    info "Finding the fastest GPU/RAM split that fits (5-15 minutes)"
     : > "$TUNE_LOG"
     local n m tps best_n="" best_tps=0 extra=0 no_fit=-1
     # First value that fits is usually fastest; two more tries guard against a
     # "fits but slow" result when llama.cpp quietly moved layers off the GPU.
     for n in 0 4 8 12 16 20 24 28 32 40 48; do
-        printf '  trying --n-cpu-moe %-3s ... ' "$n"
+        working "Trying --n-cpu-moe ${n}..."
         tps="$(try_split "$n")"
-        if [[ -z "$tps" ]]; then echo "does not fit"; no_fit="$n"; unknown_arch && break; continue; fi
-        echo "fits, ~${tps} tokens/sec"
+        if [[ -z "$tps" ]]; then info "--n-cpu-moe ${n} does not fit"; no_fit="$n"; unknown_arch && break; continue; fi
+        ok "--n-cpu-moe ${n} fits, ~${tps} tokens/sec"
         if (( tps > best_tps )); then best_n="$n"; best_tps="$tps"; fi
         # The first fit after a miss: step back one at a time to the lowest value that fits.
         if (( extra == 0 )); then
             for (( m = n - 1; m > no_fit; m-- )); do
-                printf '  trying --n-cpu-moe %-3s ... ' "$m"
+                working "Trying --n-cpu-moe ${m}..."
                 tps="$(try_split "$m")"
-                if [[ -z "$tps" ]]; then echo "does not fit"; break; fi
-                echo "fits, ~${tps} tokens/sec"
+                if [[ -z "$tps" ]]; then info "--n-cpu-moe ${m} does not fit"; break; fi
+                ok "--n-cpu-moe ${m} fits, ~${tps} tokens/sec"
                 if (( tps >= best_tps )); then best_n="$m"; best_tps="$tps"; fi
             done
         fi
@@ -1287,7 +1431,7 @@ step_tune() {
     done
     if [[ -z "$best_n" ]] && unknown_arch; then
         local tag; tag="$(latest_tag)"
-        if [[ -n "$tag" && "${LLAMA_RETRIED:-}" != 1 ]] && ! readlink -f "$APP_DIR/current" | grep -q "/releases/${tag}/"; then
+        if [[ -n "$tag" && "${LLAMA_RETRIED:-}" != 1 ]] && ! readlink -f "$APP_DIR/current" | grep "/releases/${tag}/" >/dev/null; then
             info "llama.cpp does not know this model; updating to ${tag} and trying again"
             step_llama "$tag"; LLAMA_RETRIED=1; step_tune; return
         fi
@@ -1336,13 +1480,9 @@ vision_ask() {
 # Loads split $1 with the vision file on the GPU and sends the largest image allowed.
 # Succeeds only if the server survives it with VISION_HEADROOM_MB of GPU memory to spare.
 try_vision_gpu() {
-    local n="$1" pid reply free rc=1
+    local n="$1" pid="" reply free rc=1
     echo "=== vision on the GPU, --n-cpu-moe $n ===" >> "$TUNE_LOG"
-    set -f  # extra flags may hold [ ] in a tensor pattern
-    # shellcheck disable=SC2046
-    LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" \
-        $(server_args "$n" 127.0.0.1 "$TEST_PORT" gpu) $(thinking_args) >>"$TUNE_LOG" 2>&1 &
-    pid=$!; set +f
+    trial_start "$n" gpu
     if wait_health "$TEST_PORT" "$pid" 400; then
         reply="$(vision_ask "$TEST_PORT" "" "$TEST_IMAGE_PX" 255 255 255 "Describe this image in one word.")"
         free="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc '0-9' || true)"
@@ -1375,9 +1515,9 @@ step_vision() {
         same "Image reading already checked: runs on the ${VISION^^}."
         return 0
     fi
-    systemctl stop "$SERVICE" 2>/dev/null || true
-    info "Checking if image reading fits on the GPU too (1-3 minutes)..."
-    if has_cmd python3 && try_vision_gpu "$n"; then
+    free_gpu
+    working "Checking if image reading fits on the GPU too (1-3 minutes)..."
+    if has_cmd python3 && ( try_vision_gpu "$n" ); then
         VISION="gpu"; ok "Image reading runs on the GPU."
     else
         VISION="cpu"; ok "Image reading runs on the CPU (GPU full); images take seconds longer"
@@ -1389,6 +1529,27 @@ step_vision() {
 }
 
 # --- Step 6: service ---------------------------------------------------------
+# Makes the copy of the settings that try_change works on the live one.
+commit_env() {
+    [[ "$ENV_FILE" == *.new ]] || return 0
+    mv -f "$ENV_FILE" "${ENV_FILE%.new}" || fail "Could not save the settings."
+    ENV_FILE="${ENV_FILE%.new}"; backup_env
+}
+
+# Waits for the server to load its model (minutes for a big one); 1 when it stopped or never answered.
+service_up() {
+    local url="http://127.0.0.1:${PORT}/health"
+    (( QUIET )) || working "Starting the server..."
+    for _ in $(seq 1 200); do
+        curl -sf --max-time 2 "$url" >/dev/null 2>&1 && break
+        systemctl is-active --quiet "$SERVICE" || break
+        sleep 2
+    done
+    curl -sf --max-time 2 "$url" >/dev/null 2>&1
+}
+# What of the settings the server itself reads, from an env file or a process's environment on stdin.
+server_env() { grep -E '^(N_CPU_MOE|PORT|LLAMA_API_KEY|LLAMA_ARG_[A-Z_]+)=' | tr -d "'" | sort; }
+
 write_service() {
     local key
     if ! grep -q '^LLAMA_API_KEY=' "$ENV_FILE" 2>/dev/null; then
@@ -1408,7 +1569,7 @@ write_service() {
     set_env MODEL_OT "${MODEL_OT:-}"
     set_env VISION "${VISION:-off}"
     apply_thinking_env
-    load_env
+    commit_env; load_env
     local old_unit; old_unit="$(cat "$UNIT_FILE" 2>/dev/null || true)"
     cat > "$UNIT_FILE" <<EOF
 [Unit]
@@ -1431,21 +1592,15 @@ WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
     systemctl enable --now "$SERVICE" >/dev/null 2>&1
+    trap - EXIT  # free_gpu's
     # A running server keeps its old model and settings until restarted.
     local mpid; mpid="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true)"
     if [[ -n "$mpid" && "$mpid" != "0" ]] && { [[ "$old_unit" != "$(cat "$UNIT_FILE")" ]] \
-        || ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -qF -- "$MODEL_PATH"; }; then
+        || ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -F -- "$MODEL_PATH" >/dev/null \
+        || [[ "$(tr '\0' '\n' < "/proc/$mpid/environ" 2>/dev/null | server_env)" != "$(server_env < "$ENV_FILE")" ]]; }; then
         systemctl restart "$SERVICE"
     fi
-    (( QUIET )) || echo -n "  Starting the server"
-    local i
-    for i in $(seq 1 200); do
-        curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 && break
-        systemctl is-active --quiet "$SERVICE" || break
-        (( QUIET )) || echo -n "."; sleep 2
-    done
-    (( QUIET )) || echo
-    curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 \
+    service_up \
         || fail "The server did not start. Recent log:
 $(journalctl -u "$SERVICE" --no-pager -n 15 | sed 's/^/    /')"
     same "Service '${SERVICE}' is running on port ${PORT}."
@@ -1573,12 +1728,16 @@ action_update() {
     load_env
     local tag; tag="$(latest_tag)"
     [[ -n "$tag" ]] || fail "Could not look up the latest release."
-    if readlink -f "$APP_DIR/current" | grep -q "/releases/${tag}/"; then
+    if readlink -f "$APP_DIR/current" | grep "/releases/${tag}/" >/dev/null; then
         ok "Already on llama.cpp ${tag}."; return
     fi
-    step_llama "$tag"
+    try_change "update llama.cpp" update_to "$tag" || exit 1
+}
+update_to() {
+    step_llama "$1"; commit_env
     systemctl restart "$SERVICE"
-    sleep 5; run_test
+    service_up || fail "The server does not start with llama.cpp $1"
+    run_test
 }
 
 action_thinking() {
@@ -1613,7 +1772,9 @@ action_uninstall() {
         echo ""
         echo "  The model file is still on disk ($(du -h "$MODEL_PATH" | cut -f1)): ${MODEL_PATH}"
         echo "  Keep it if you may reinstall later (saves the 22 GB download)."
-        if ask_yn "Delete the model file too?" n; then rm -rf "$(dirname "$MODEL_PATH")"; ok "Model deleted."; fi
+        if ask_yn "Delete the model file too?" n; then
+            local FREED=0; delete_files "$(dirname "$MODEL_PATH")" "$MODEL_PATH"; ok "Model deleted."
+        fi
     fi
     rmdir "$APP_DIR" 2>/dev/null || true
     echo ""
@@ -1641,12 +1802,55 @@ action_new_key() {
 }
 
 # --- Model ------------------------------------------------------------------
+# Runs a change of the model, its split, flags or llama.cpp on a copy of the settings, which write_service (or
+# commit_env) makes live. When it fails or Ctrl+C stops it, the settings, unit, tuning and llama.cpp from before
+# come back and the server runs again. Returns 0 done, 1 undone.
+try_change() { # try_change "<what, for the message>" command [args]
+    local what="$1" f how=start link int; shift
+    link="$(readlink "$APP_DIR/current" || true)"; int="$(trap -p INT)"
+    ! kill -0 "$(cat "$UNDO_DIR/pid" 2>/dev/null)" 2>/dev/null || fail "Another change of the model is running; try again after it"
+    rm -rf "$UNDO_DIR"; mkdir -m 700 "$UNDO_DIR"; echo "$$" > "$UNDO_DIR/pid"
+    for f in "$ENV_FILE" "$UNIT_FILE" "$TUNING_FILE"; do [[ ! -f "$f" ]] || cp -fp "$f" "$UNDO_DIR/"; done
+    [[ -s "$UNDO_DIR/env" && -s "$UNDO_DIR/${UNIT_FILE##*/}" ]] && cp -fp "$ENV_FILE" "$ENV_FILE.new" \
+        || fail "Could not keep a copy of the settings; nothing changed"
+    trap : INT  # ends the command below, not this function
+    if ( ENV_FILE="$ENV_FILE.new"; "$@" ); then
+        rm -rf "$UNDO_DIR"; if [[ -n "$int" ]]; then eval "$int"; else trap - INT; fi
+        return 0
+    fi
+    rm -f "$ENV_FILE.new"
+    for f in "$ENV_FILE" "$UNIT_FILE"; do
+        cmp -s "$UNDO_DIR/${f##*/}" "$f" || { cp -fp "$UNDO_DIR/${f##*/}" "$f"; how=restart; }
+    done
+    if [[ "$(readlink "$APP_DIR/current" || true)" != "$link" && -x "$link/llama-server" ]]; then
+        ln -sfn "$link" "$APP_DIR/current"; how=restart
+    fi
+    if [[ -f "$UNDO_DIR/tuning" ]]; then  # splits found for other models stay
+        awk -F'|' '!n[$1]++' "$UNDO_DIR/tuning" "$TUNING_FILE" > "$TUNING_FILE.tmp" && mv -f "$TUNING_FILE.tmp" "$TUNING_FILE"
+        chmod 600 "$TUNING_FILE"
+    fi
+    backup_env
+    systemctl daemon-reload || true; systemctl "$how" "$SERVICE" 2>/dev/null || true
+    PORT="$(get_env PORT)"; PORT="${PORT:-8080}"
+    if QUIET=1 service_up; then warn "Could not ${what}; the previous model is running again."
+    else warn "Could not ${what}, and the previous model does not answer (Status)"; fi
+    rm -rf "$UNDO_DIR"; if [[ -n "$int" ]]; then eval "$int"; else trap - INT; fi
+    return 1
+}
+
 # Switch by re-running install with another model: download (kept on disk for later),
 # retune, restart. Address, key and model name stay the same, so Hermes needs no change.
 switch_model() { # switch_model repo file label
-    local repo="$1" file="$2" label="$3" size path
+    local repo="$1" file="$2" label="$3" size path r f
     size="$(hf_model_size "$repo" "$file")"
     path="$(model_file_path "$repo" "$file")"
+    # Two publishers may use the same folder and file name; one's file must not pass for, or replace, the other's.
+    if [[ "$repo" != local/* && -s "$path" && "$(disk_size "$repo" "$file")" != "$size" ]]; then
+        while IFS='|' read -r _ r f _; do
+            [[ "$r" != "$repo" && "$(model_file_path "$r" "$f")" == "$path" ]] || continue
+            warn "A different ${file##*/} is on disk; remove that one first"; return 1
+        done < <(all_models)
+    fi
     echo ""
     info "${label}"
     echo "       ${repo}/$(model_name "$file")${size:+, $(( size / 1000000000 )) GB}"
@@ -1656,23 +1860,17 @@ switch_model() { # switch_model repo file label
     if ! is_installed; then
         HF_REPO="$repo"; MODEL_FILE_NAME="$file"; MODEL_LABEL="$label"; action_install; return 0
     fi
-    # Run in a subshell so a failed download or tune falls back to the previous model.
-    if ( HF_REPO="$repo"; MODEL_FILE_NAME="$file"; MODEL_LABEL="$label"
-         rm -f "$ENV_FILE.prev"; cp -f "$ENV_FILE" "$ENV_FILE.prev"
-         set_env MODEL_REPO "$repo"; set_env MODEL_FILE "$file"; set_env MODEL_LABEL "$label"
-         action_install ); then
-        rm -f "$ENV_FILE.prev"
-        ok "Switched to ${label}."
-        if ! by_hermes; then
-            info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local,"
-            echo "       so Hermes shows the new name and matches its image setting."
-        fi
-    else
-        if [[ -f "$ENV_FILE.prev" ]]; then mv -f "$ENV_FILE.prev" "$ENV_FILE"; backup_env; fi
-        systemctl start "$SERVICE" 2>/dev/null || true
-        warn "Could not switch; the previous model is running again."
-        return 1
+    try_change switch switch_to "$repo" "$file" "$label" || return 1
+    ok "Switched to ${label}."
+    if ! by_hermes; then
+        info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local,"
+        echo "       so Hermes shows the new name and matches its image setting."
     fi
+}
+switch_to() {
+    HF_REPO="$1"; MODEL_FILE_NAME="$2"; MODEL_LABEL="$3"
+    set_env MODEL_REPO "$1"; set_env MODEL_FILE "$2"; set_env MODEL_LABEL "$3"
+    action_install
 }
 
 # Prints the GGUF files in a repo that fit this VM: "@@fit <gpu GB> <ram GB>", then "file|GB|rec" (rec marks
@@ -1681,7 +1879,7 @@ fit_files() {
     local repo="$1" files vram ram rec="" name sz n=0
     [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 2
     files="$(curl -fsSL --max-time 30 "https://huggingface.co/api/models/${repo}/tree/main?recursive=true" \
-        | jq -r '[.[] | select(.type=="file") | select(.path|test("\\.gguf$")) | select(.path|test("mmproj";"i")|not)
+        | jq -r '[.[] | select(.type=="file") | select(.path|test("\\A([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\\.gguf\\z")) | select(.path|test("mmproj";"i")|not)
                   | {p: .path, s: (.lfs.size // .size), g: (.path|sub("-[0-9]{5}-of-[0-9]{5}\\.gguf$";""))}]
                  | group_by(.g)[] | (sort_by(.p) | .[0].p) as $f
                  | select(($f|test("-[0-9]{5}-of-[0-9]{5}\\.gguf$")|not) or ($f|test("-00001-of-[0-9]{5}\\.gguf$")))
@@ -1754,7 +1952,7 @@ delete_model() {
     root="$(model_root)"; load_env || true; cur="$(dirname "${MODEL_PATH:-/nonexistent/x}")"
     for d in "$root"/*/; do
         d="${d%/}"; [[ -d "$d" && "$d" != "$cur" ]] || continue
-        compgen -G "$d/*.gguf" >/dev/null || continue
+        compgen -G "$d/*.gguf*" >/dev/null || continue
         size="$(du -sh "$d" 2>/dev/null | cut -f1)"
         opts+=("${d##*/}|${size}")
     done
@@ -1801,13 +1999,18 @@ action_split() {
     require_root; load_env || fail "Not installed yet."
     load_model_choice; MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
     MODEL_EXTRA="$(model_extra)"
-    local key="${MODEL_FILE_NAME}:${CTX}"
-    case "${1:-}" in
-        auto) tune_drop "$key"; set_env TUNED_FOR ""; set_env VISION_FOR ""; NO_SEED=1 step_tune ;;
-        *)    [[ "${1:-}" =~ ^[0-9]{1,3}$ ]] || fail "Use: split <number of layers>   or   split auto"
-              use_split "$1" "pinned" || { tune_drop "$key"; step_tune; } ;;
-    esac
+    [[ "${1:-}" =~ ^([0-9]{1,3}|auto)$ ]] || fail "Use: split <number of layers>   or   split auto"
+    try_change "change the split" split_to "$1" || exit 1
+}
+split_to() {
+    if [[ "$1" == auto ]]; then NO_SEED=1 tune_again; return; fi
+    use_split "$1" "pinned" || { tune_drop "${MODEL_FILE_NAME}:${CTX}"; step_tune; }
     step_vision; write_service; run_test
+}
+# Tunes the running model from scratch, then restarts and tests the server.
+tune_again() {
+    tune_drop "${MODEL_FILE_NAME}:${CTX}"; set_env TUNED_FOR ""; set_env VISION_FOR ""
+    step_tune; step_vision; write_service; run_test
 }
 
 # Shows, or sets for the running model, extra llama-server flags, then restarts and tests the server.
@@ -1819,8 +2022,7 @@ action_extra() {
     [[ "$LLM_EXTRA" == off ]] || extra_ok "$LLM_EXTRA" || fail "Only these flags are allowed:${EXTRA_FLAGS//$'\n'/}"
     MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
     MODEL_EXTRA="$(model_extra)"
-    tune_drop "${MODEL_FILE_NAME}:${CTX}"; set_env TUNED_FOR ""; set_env VISION_FOR ""
-    step_tune; step_vision; write_service; run_test
+    try_change "use these flags" tune_again || exit 1
     extra_save "$MODEL_EXTRA"
 }
 
@@ -1908,6 +2110,7 @@ action_pause() {
         active|activating|reloading) ;;
         *) ok "Already paused. GPU: $(gpu_mem)"; return 0 ;;
     esac
+    working "Unloading the model..."
     systemctl stop "$SERVICE"
     ok "Paused: the model is unloaded. GPU: $(gpu_mem)"
     echo "       Hermes uses its fallback model meanwhile, if one is set. Resume or a VM reboot loads it again."
@@ -1921,7 +2124,7 @@ action_resume() {
         ok "Already running. GPU: $(gpu_mem)"; return 0
     fi
     systemctl start "$SERVICE"
-    info "Loading the model (up to 3 minutes)..."
+    working "Loading the model (up to 3 minutes)..."
     for _ in $(seq 1 90); do
         curl -fsS --max-time 3 "$health" >/dev/null 2>&1 && { ok "Model is back. GPU: $(gpu_mem)"; return 0; }
         [[ "$(svc_state)" == failed ]] && break
@@ -2023,8 +2226,7 @@ case "${1:-}" in
     new-key)    action_new_key ;;
     retune)     load_env || fail "Not installed yet."
                 load_model_choice; MODEL_OT="$(model_ot)"; MODEL_EXTRA="$(model_extra)"
-                tune_drop "${MODEL_FILE_NAME}:${CTX}"
-                set_env TUNED_FOR ""; set_env VISION_FOR ""; NO_SEED=1 step_tune; step_vision; write_service; run_test ;;
+                NO_SEED=1 try_change "tune this model" tune_again || exit 1 ;;
     split)      action_split "${2:-}" ;;
     extra)      shift; action_extra "$@" ;;
     uninstall)  action_uninstall ;;

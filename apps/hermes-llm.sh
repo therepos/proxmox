@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.8"
 
 set -euo pipefail
 
@@ -27,33 +27,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -65,7 +117,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -156,9 +208,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -273,6 +327,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -408,35 +463,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -444,19 +489,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -535,6 +583,7 @@ provider_name() {
     esac
 }
 
+# Main model as "provider|model|base URL"; an empty field stays empty (a tab would be skipped by read).
 cfg_model() {
     pct exec "$1" -- awk '
         /^[^[:space:]#]/ { t = $1; s = "" }
@@ -545,7 +594,7 @@ cfg_model() {
         t == "providers:" && s != "" && $1 == "base_url:" { pb[s] = $2 }
         END { gsub(/["\047]/, "", p); gsub(/["\047]/, "", d)
               if (b == "" && (p in pb)) b = pb[p]
-              gsub(/["\047]/, "", b); print p "\t" d "\t" b }' \
+              gsub(/["\047]/, "", b); print p "|" d "|" b }' \
         "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
 }
 
@@ -560,7 +609,8 @@ backup_model_get() {
 
 backup_model_clear() {
     pct exec "$1" -- sed -i -E \
-        '/^fallback_(providers|model):/,/^[^[:space:]-]/{/^fallback_(providers|model):/d;/^[[:space:]-]/d}' \
+        -e '/^fallback_providers:/,/^[^[:space:]-]/{/^fallback_providers:/d;/^[[:space:]-]/d}' \
+        -e '/^fallback_model:/,/^[^[:space:]-]/{/^fallback_model:/d;/^[[:space:]-]/d}' \
         "${DATA_DIR}/data/config.yaml"
 }
 
@@ -574,11 +624,11 @@ printf 'fallback_providers:\n  - provider: %s\n    model: %s\n' '${provider}' '$
 
 smoke_test() {
     local ctid="$1" out=""
-    say info "Testing the AI connection (makes one real API call)..."
+    say working "Testing the AI connection (makes one real API call)..."
     [[ "${LLM_QUIET:-}" != 1 ]] || busy "Testing Hermes..."
-    out=$(hx "$ctid" chat -q "Reply with exactly: hermes-ok" 2>&1 || true)
-    busy_done
-    if grep -q "hermes-ok" <<<"$out"; then
+    # Hermes prints the question too, so the question must not hold the answer
+    out=$(hx "$ctid" chat -q "Write these two words as one word, nothing else: hermes ready" 2>&1 || true)
+    if grep -qiE "hermes[-_]?ready" <<<"$out"; then
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
@@ -614,7 +664,7 @@ vm_agent_up() { qm guest cmd "$1" ping >/dev/null 2>&1; }
 
 llm_wait_agent() { # llm_wait_agent vmid seconds
     local id="$1" t=0
-    info "Waiting for VM $id to answer..."
+    working "Waiting for VM $id to answer..."
     until vm_agent_up "$id"; do
         sleep 5; t=$((t + 5))
         (( t >= $2 )) && return 1
@@ -626,7 +676,7 @@ llm_wait_agent() { # llm_wait_agent vmid seconds
 llm_pick_vm() {
     local id vms=() opts=()
     while read -r id; do
-        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' && vms+=("$id")
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     if (( ${#vms[@]} == 0 )); then
         warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
@@ -646,16 +696,16 @@ llm_pick_vm() {
 # Starts VM $1 if needed and makes sure this host can run commands in it.
 llm_vm_ready() {
     local id="$1" c
-    if ! qm config "$id" 2>/dev/null | grep -qE '^agent:.*(^|[ ,:])(1|enabled=1)'; then
+    if ! qm config "$id" 2>/dev/null | grep -E '^agent:.*(^|[ ,:])(1|enabled=1)' >/dev/null; then
         warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
         read -rp "  Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && return 1
         qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
-        if qm status "$id" 2>/dev/null | grep -q running; then
+        if qm status "$id" 2>/dev/null | grep running >/dev/null; then
             qm reboot "$id" --timeout 300 >/dev/null 2>&1 || { warn "Could not restart VM $id. Restart it, then run this again."; return 1; }
         fi
     fi
-    if ! qm status "$id" 2>/dev/null | grep -q running; then
+    if ! qm status "$id" 2>/dev/null | grep running >/dev/null; then
         read -rp "  VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && return 1
         qm start "$id" >/dev/null || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
@@ -680,7 +730,11 @@ src=$(wget -qLO- "$1?$(date +%s)") && [ -n "$src" ] || { echo "[FAIL] Could not 
 [ "$rc" = 0 ] && { bash <(printf "%s" "$src") ${LLM_ARGS:-install} -y || rc=$?; }
 echo "$rc" > /var/lib/hermes-llama/rc'
 # shellcheck disable=SC2016
-LLM_LAUNCH='systemctl is-active -q hermes-llama && exit 0
+LLM_LAUNCH='if systemctl is-active -q hermes-llama; then  # the same job is followed, another one is 3
+    p=$(systemctl show -p MainPID --value hermes-llama)
+    tr "\0" "\n" < "/proc/$p/environ" | grep -qxF "LLM_ARGS=$5" && exit 0
+    exit 3
+fi
 mkdir -p /var/lib/hermes-llama && printf "%s\n" "$1" > /var/lib/hermes-llama/run.sh || exit 1
 rm -f /var/lib/hermes-llama/rc; : > /var/log/hermes-llama.log
 u=$(id -nu 1000 2>/dev/null || true)
@@ -697,7 +751,7 @@ echo "@@hermes $t ${p:--} ${rc:--} $(systemctl is-active hermes-llama 2>/dev/nul
 
 # Shows the install log as it grows; sets LLM_RC to setup-llama.sh's exit code.
 llm_follow() {
-    local id="$1" n=0 out line meta t p rc st last="" lastt=0 miss=0 final=0
+    local id="$1" n=0 out line meta t p rc st last="" lastt=0 miss=0 final=0 t0=$SECONDS
     LLM_RC=1
     while true; do
         if ! out=$(vm_exec "$id" bash -c "$LLM_POLL" _ "$n"); then
@@ -707,14 +761,16 @@ llm_follow() {
         fi
         miss=0; meta=""
         while IFS= read -r line; do
-            if [[ "$line" == "@@hermes "* ]]; then meta="$line"; else busy_done; printf '%s\n' "$line"; fi
+            if [[ "$line" == "@@hermes "* ]]; then meta="$line"
+            elif [[ "$line" != *"still working  "* ]] || ! live_on; then busy_done; t0=$SECONDS; printf '%s\n' "$line"; fi
         done <<<"$out"
-        [[ -n "$BUSY_PID" ]] || busy "Working in VM ${id}..."
+        [[ -n "$BUSY_PID" ]] || busy "Working in VM ${id}..." "$t0"
         [[ -z "$meta" ]] && { sleep 5; continue; }
         read -r _ t p rc st <<<"$meta"
         [[ "$t" =~ ^[0-9]+$ ]] && n="$t"
-        if [[ "$p" != "-" && -n "$p" && "$p" != "$last" ]] && { [[ -z "$last" ]] || (( SECONDS - lastt >= 30 )); }; then
-            busy_done; info "Downloading the model: $p"; last="$p"; lastt=$SECONDS
+        if [[ "$p" != "-" && -n "$p" && -n "$BUSY_PID" ]]; then busy "Downloading the model  $p" "$t0"
+        elif [[ "$p" != "-" && -n "$p" && "$p" != "$last" ]] && { [[ -z "$last" ]] || (( SECONDS - lastt >= 30 )); }; then
+            info "Downloading the model: $p"; last="$p"; lastt=$SECONDS
         fi
         if [[ -n "$rc" && "$rc" != "-" ]]; then
             (( final )) && { busy_done; LLM_RC="$rc"; return 0; }
@@ -731,17 +787,23 @@ llm_follow() {
 llm_install() { llm_run "$1" install && ok "Local model installed in VM $1."; }
 
 # Runs a setup-llama.sh command in the VM in the background and follows it; restarts the VM when it asks.
+# Returns 2 when the VM is busy with another command: this one did not run.
 llm_run() {
-    local id="$1" args="$2" boots=0
+    local id="$1" args="$2" boots=0 rc
     while true; do
-        vm_exec "$id" bash -c "$LLM_LAUNCH" _ "$LLM_RUNNER" "$LLAMA_URL" "${FORCE_COLOR:-}" "${LLM_PRESET:-}" "$args" >/dev/null \
-            || { warn "Could not start setup-llama.sh in VM $id."; return 1; }
+        rc=0
+        vm_exec "$id" bash -c "$LLM_LAUNCH" _ "$LLM_RUNNER" "$LLAMA_URL" "${FORCE_COLOR:-}" "${LLM_PRESET:-}" "$args" >/dev/null || rc=$?
+        case "$rc" in
+            0) ;;
+            3) warn "VM $id is busy with another model change; try again after it"; return 2 ;;
+            *) warn "Could not start setup-llama.sh in VM $id."; return 1 ;;
+        esac
         llm_follow "$id" || return 1
         case "$LLM_RC" in
             0)  return 0 ;;
             10) boots=$((boots + 1))
                 (( boots > 2 )) && { warn "VM $id still needs a reboot after two restarts; check its NVIDIA driver"; return 1; }
-                info "Restarting VM $id to load the NVIDIA driver..."
+                working "Restarting VM $id to load the NVIDIA driver..."
                 qm reboot "$id" --timeout 300 >/dev/null 2>&1 \
                     || { warn "Could not restart VM $id. Restart it, then: Models > Local"; return 1; }
                 sleep 10
@@ -755,17 +817,20 @@ llm_run() {
 
 # Sets LLM_DATA from the GPU VM, installing the local LLM there first when it is missing.
 # Reads the local LLM settings from the VM, installing it first if needed.
-# Returns 3 when the VM cannot be reached, 1 when stopped.
+# Returns 3 when the VM cannot be reached, 1 when stopped. $1 and $2: a VM already picked and llm_vm_ready's answer.
 llm_from_vm() {
-    local id c rc=0
+    local id="${1:-}" c rc="${2:-0}"
     if [[ -n "$S_VM" ]]; then  # this run has read the VM already
         LLM_VM="$S_VM"
         LLM_DATA="$(vm_exec "$S_VM" cat /etc/llama/env)" && return 0
         llm_cache_drop  # it stopped answering: check it afresh
     fi
-    llm_pick_vm || return 1
-    id="$LLM_VM"
-    llm_vm_ready "$id" || rc=$?
+    if [[ -n "$id" ]]; then LLM_VM="$id"
+    else
+        llm_pick_vm || return 1
+        id="$LLM_VM"
+        llm_vm_ready "$id" || rc=$?
+    fi
     (( rc )) && return "$rc"
     if ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         if ! vm_exec "$id" systemctl is-active -q hermes-llama; then
@@ -785,12 +850,13 @@ llm_choose_model() {
     local src list name label rec reclabel opts=() c
     LLM_PRESET=""
     src="$(curl -fsSL --max-time 30 "${LLAMA_URL}?$(date +%s)" 2>/dev/null)" || return 0
-    list="$(bash <(printf '%s' "$src") presets 2>/dev/null || true)"
+    # Built-in models only (no models folder): the install in the VM knows no others
+    list="$(MOUNT_POINT=/nonexistent bash <(printf '%s' "$src") presets 2>/dev/null || true)"
     [[ -n "$list" ]] || return 0
-    IFS='|' read -r rec reclabel <<<"$(head -n 1 <<<"$list")"
+    IFS='|' read -r rec reclabel _ <<<"$(head -n 1 <<<"$list")"
     read -rp "  Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
     if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
-    while IFS='|' read -r name label; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
+    while IFS='|' read -r name label _; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
     info "Models that run well on this setup:"
     echo "       Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
     menu "${opts[@]}" "Back"
@@ -842,7 +908,7 @@ saved_cloud_routes() {
 local_fallback() {
     local ctid="$1" pid="$2" pp pm pb routes route="" p label m c
     [[ -n "$(backup_model_get "$ctid")" ]] && return 0
-    IFS=$'\t' read -r pp pm pb <<<"$3"
+    IFS='|' read -r pp pm pb <<<"$3"
     routes="$(saved_cloud_routes "$ctid")"
     route="$(grep '^anthropic|' <<<"$routes" || true)"
     # The model Hermes ran before this step, if it was a cloud provider (no base_url).
@@ -964,7 +1030,7 @@ local_model_menu() {
         id="$LLM_VM"
         llm_vm_ready "$id" || rc=$?
         (( rc == 1 )) && return 0
-        if (( rc )) || ! llm_scan "$id"; then action_local_llm; llm_cache_drop; return; fi
+        if (( rc )) || ! llm_scan "$id"; then llm_cache_drop; action_local_llm "$id" "$rc"; return; fi
         llm_cache_save
     fi
     local name mlabel state gb spare opts=()
@@ -991,6 +1057,7 @@ local_model_menu() {
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$S_LIST"
                 if [[ "$state" == running ]]; then menu_back; continue; fi  # already on
+                llm_name_taken "$S_LIST" "$mlabel" && continue
                 llm_switch_to "$id" "switch ${name}" "$mlabel" || true ;;
         esac
     done
@@ -1021,10 +1088,19 @@ llm_scan() {
     S_VM=""; S_LIST=""; S_N=0; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""
     S_LABEL="$(vm_exec "$1" bash -c '[ -f /etc/llama/env ] && [ -f /etc/systemd/system/llama.service ] || exit 1
         . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}"')" || { S_LABEL=""; return 1; }
-    S_LIST="$(llm_vm_cmd "$1" downloaded 2>/dev/null || true)"
+    # The menus find a model by its label, so a label that repeats gets a number
+    S_LIST="$(llm_vm_cmd "$1" downloaded 2>/dev/null | awk -F'|' -v OFS='|' '{ r[NR] = $0; n[$2]++ }
+        END { for (i = 1; i <= NR; i++) { $0 = r[i]; if (n[$2] > 1) $2 = $2 " (" ++k[$2] ")"; print } }' || true)"
     S_N="$(grep -c '|' <<<"$S_LIST" || true)"
     vm_exec "$1" systemctl is-active -q llama && S_ACTIVE=1
     S_VM="$1"
+}
+
+# True, with a warning, when an earlier model in list $1 has the name of the one labelled $2: the VM finds a model
+# by name and would take that one.
+llm_name_taken() {
+    awk -F'|' -v l="$2" '$2 == l { f = tolower($1) in s; exit } { s[tolower($1)] = 1 } END { exit !f }' <<<"$1" || return 1
+    warn "Another model has the same name; rename a file in /mnt/sec/models"
 }
 
 # The first running GPU VM with a local model, from the cache when this run has read it already.
@@ -1037,8 +1113,8 @@ llm_summary() {
     fi
     S_VM=""; S_LABEL=""; S_N=0; S_LIST=""; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""
     while read -r id; do
-        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' || continue
-        qm status "$id" 2>/dev/null | grep -q running && vm_agent_up "$id" || continue
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null || continue
+        qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id" || continue
         llm_scan "$id" && break
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     llm_cache_save
@@ -1051,7 +1127,7 @@ llm_remove() {
     while true; do
         opts=(); total=0; n=0
         while IFS='|' read -r name mlabel state gb; do
-            [[ -n "$name" && -z "${gone[$name]:-}" ]] || continue
+            [[ -n "$name" && -z "${gone[$mlabel]:-}" ]] || continue
             if [[ "$state" == running ]]; then opts+=("${mlabel}|$(printf '%4s' "$gb") GB  running"); continue; fi
             opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb)); n=$((n + 1))
         done <<<"$list"
@@ -1068,7 +1144,7 @@ llm_remove() {
                 read -rp "  Remove all ${n} models, ${total} GB? [y/N]: " c </dev/tty || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 while IFS='|' read -r name mlabel state gb; do
-                    [[ -n "$name" && "$state" != running && -z "${gone[$name]:-}" ]] && pick+=("${name}|${mlabel}|${gb}")
+                    [[ -n "$name" && "$state" != running && -z "${gone[$mlabel]:-}" ]] && pick+=("${name}|${mlabel}|${gb}")
                 done <<<"$list" ;;
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
@@ -1077,22 +1153,27 @@ llm_remove() {
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 pick=("${name}|${mlabel}|${gb}") ;;
         esac
+        # A switch keeps the model it replaces until the new one works, but lists it as not running
+        if vm_exec "$id" systemctl is-active -q hermes-llama; then
+            warn "VM ${id} is busy with a model change; remove models after it"; continue
+        fi
         total=0; fail=0
         for c in "${pick[@]}"; do
             IFS='|' read -r name mlabel gb <<<"$c"
+            if llm_name_taken "$list" "$mlabel"; then fail=$((fail + 1)); continue; fi
             busy "Removing ${mlabel}..."
-            if llm_vm_cmd "$id" remove "$name" >/dev/null; then gone[$name]=1; total=$((total + gb))
+            if llm_vm_cmd "$id" remove "$name" >/dev/null; then gone[$mlabel]=1; total=$((total + gb))
             else busy_done; warn "Could not remove ${mlabel} in VM ${id}"; fail=$((fail + 1)); fi
         done
         busy_done
         n=$(( ${#pick[@]} - fail ))
         if (( n )); then  # keep what this run knows in step: no model list is read again
-            S_LIST="$(while IFS= read -r l; do [[ -n "$l" && -z "${gone[${l%%|*}]:-}" ]] && printf '%s\n' "$l"; done <<<"$list" || true)"
+            S_LIST="$(while IFS='|' read -r name l c; do [[ -n "$name" && -z "${gone[$l]:-}" ]] && echo "${name}|${l}|${c}"; done <<<"$list" || true)"
             S_N="$(grep -c '|' <<<"$S_LIST" || true)"; S_PRESETS=""
             llm_cache_save
         fi
         if (( n == 1 && ${#pick[@]} == 1 )); then ok "${mlabel} removed, ${total} GB freed"
-        elif (( n )); then ok "${n} models removed, ${total} GB freed"; fi
+        elif (( n )); then ok "Completed: ${n} models removed, ${total} GB freed"; fi
     done
 }
 
@@ -1107,11 +1188,11 @@ llm_state() {
         vms=("$S_VM"); known=1
     else
         while read -r id; do
-            [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep -q '^hostpci' && vms+=("$id")
+            [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
         done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     fi
     for id in "${vms[@]}"; do
-        (( known )) || { qm status "$id" 2>/dev/null | grep -q running && vm_agent_up "$id"; } || { down+=("$id"); continue; }
+        (( known )) || { qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id"; } || { down+=("$id"); continue; }
         LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { (( ! known )) || down+=("$id"); continue; }
         LLM_VM="$id"
         L_THINK="$(llm_val THINKING)"; [[ "$L_THINK" == on ]] || L_THINK=off
@@ -1222,7 +1303,7 @@ llm_chat_tools() {
 }
 
 chat_plugin_sum() {
-    pct exec "$EXISTING_CTID" -- sh -c "cd ${CHAT_PLUGINS} 2>/dev/null && cat llm/*.* load/*.* uncensored-guard/*.* 2>/dev/null | md5sum" \
+    pct exec "$EXISTING_CTID" -- sh -c "cd ${CHAT_PLUGINS} 2>/dev/null && cat llm/*.* load/*.* local/*.* uncensored-guard/*.* 2>/dev/null | md5sum" \
         2>/dev/null || true
 }
 
@@ -1332,7 +1413,7 @@ llm_server_toggle() {
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
 llm_repair() {
     local id="$1"
-    info "Repairing the local LLM in VM ${id}..."
+    info "Repairing the local LLM in VM ${id}"
     LLM_PRESET=""
     llm_run "$id" install || return 1
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
@@ -1370,15 +1451,17 @@ llm_download() {
                 3) warn "Nothing in ${repo} fits VM ${id} (${vram} GB GPU + ${ram} GB RAM)"; return 0 ;;
                 *) warn "No GGUF models in ${repo} (or private / misspelt)"; return 0 ;;
             esac
+            # The VM saves the path in a file it runs as root, so only plain names (FILE_RE in llama-remote.py)
+            out="$(tail -n +2 <<<"$out" | grep -E '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.gguf\|' || true)"
+            [[ -n "$out" ]] || { warn "The file names in ${repo} cannot be used"; return 0; }
             opts=()
             while IFS='|' read -r file gb rec; do
                 opts+=("${file##*/}|${gb} GB${rec:+  recommended}")
-            done < <(tail -n +2 <<<"$out")
-            info "Files that fit VM ${id} (${vram} GB GPU + ${ram} GB RAM):"
-            menu "${opts[@]}" "Back"
+            done <<<"$out"
+            choose_long "Files that fit VM ${id} (${vram} GB GPU + ${ram} GB RAM)" "${opts[@]}"
             case "$CHOICE" in
                 Back) return 0 ;;
-                *)    while IFS='|' read -r file gb rec; do [[ "${file##*/}" == "$CHOICE" ]] && break; done < <(tail -n +2 <<<"$out") ;;
+                *)    while IFS='|' read -r file gb rec; do [[ "${file##*/}" == "$CHOICE" ]] && break; done <<<"$out" ;;
             esac
             repo="${repo#https://huggingface.co/}"; repo="${repo%%/tree/*}"; repo="${repo%%/blob/*}"; repo="${repo%/}"
             if [[ "${repo,,}" != *qwen* ]]; then
@@ -1407,15 +1490,14 @@ llm_switch_to() {
 
     info "Switching VM ${id}. This runs in the VM; you can watch it here."
     LLM_PRESET=""
+    # llm_run and the lines from the VM say why, and whether the previous model runs again
     if ! llm_run "$id" "$args"; then
-        warn "Could not switch; the previous model is running again."
         llm_refresh "$id"
         return 1
     fi
     llm_refresh "$id"
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
     LLM_VM="$id"
-    info "Updating Hermes..."
     llm_point_hermes
 }
 
@@ -1425,7 +1507,7 @@ action_local_llm() {
     LLM_DATA=""
     # The VM's settings are the source of truth; the host copy is a backup.
     local rc=0
-    llm_from_vm || rc=$?
+    llm_from_vm "$@" || rc=$?
     if (( rc == 3 )) && [[ -f "$LLM_ENV" ]]; then
         warn "Using the copy of the local LLM settings saved on the host (${LLM_ENV})."
         LLM_DATA="$(cat "$LLM_ENV")"
@@ -1451,20 +1533,20 @@ llm_point_hermes() {
         || fail "Local LLM settings incomplete. In the GPU VM: setup-llama.sh > Install"
     base="http://${ip}:${port}/v1"
 
-    say info "Checking the local model at ${base}..."
+    say working "Checking the local model at ${base}..."
     if ! curl -fsS --max-time 5 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
         fail "Local LLM: no answer at ${base}. GPU VM on? setup-llama.sh > Status"
     fi
     say ok "Local model is online (${model})."
 
-    local ctid="$EXISTING_CTID" pid pname prev asmain=1 had=0 c oldp oldb
+    local ctid="$EXISTING_CTID" pid pname prev asmain=1 had=0 c oldp oldm oldb saved=1
     # Provider and /model shortcut stay "local"; the model name and display name follow the loaded model.
     pid="local"; pname="$(llm_val MODEL_LABEL)"; pname="${pname:-$model}"
     prev="$(cfg_model "$ctid")"
-    IFS=$'\t' read -r oldp _ oldb <<<"$prev"
+    IFS='|' read -r oldp oldm oldb <<<"$prev"
     cfg_has_provider "$ctid" "$pid" && had=1
     # A cloud main model stays main unless asked (Models > Main > Local); a first local install asks.
-    if [[ "${LLM_MAIN:-}" != 1 && -n "$oldp" && "$oldp" != "$pid" && "$oldb" != "$base" ]]; then
+    if [[ "${LLM_MAIN:-}" != 1 && -n "$oldp$oldm" && "$oldp" != "$pid" && "$oldb" != "$base" ]]; then
         asmain=0
         if (( ! had )) && [[ -r /dev/tty ]]; then
             read -rp "  Use the local model as the main model? [Y/n]: " c </dev/tty || c="n"
@@ -1474,23 +1556,28 @@ llm_point_hermes() {
     busy "Pointing Hermes at the local model..."
     hx "$ctid" config set LLAMA_API_KEY "$key" >/dev/null 2>&1 || fail "Could not save the API key in Hermes."
     # A named provider shows by name in /model instead of "Custom endpoint".
-    hx "$ctid" config set "providers.${pid}.name" Local >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.base_url" "$base" >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.key_env" LLAMA_API_KEY >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.default_model" "$model" >/dev/null 2>&1
-    hx "$ctid" config set "providers.${pid}.context_length" "${ctx:-65536}" >/dev/null 2>&1
+    { hx "$ctid" config set "providers.${pid}.name" Local \
+        && hx "$ctid" config set "providers.${pid}.base_url" "$base" \
+        && hx "$ctid" config set "providers.${pid}.key_env" LLAMA_API_KEY \
+        && hx "$ctid" config set "providers.${pid}.default_model" "$model" \
+        && hx "$ctid" config set "providers.${pid}.context_length" "${ctx:-65536}"; } >/dev/null 2>&1 || saved=0
+    # Not saved and no provider there: it is added to the file below
+    (( saved )) || ! cfg_has_provider "$ctid" "$pid" || fail "Could not save the model settings in Hermes."
     if (( asmain )); then
-        hx "$ctid" config set model.provider "$pid" >/dev/null 2>&1
-        hx "$ctid" config set model.default "$model" >/dev/null 2>&1
-        hx "$ctid" config set model.context_length "${ctx:-65536}" >/dev/null 2>&1
+        { hx "$ctid" config set model.provider "$pid" \
+            && hx "$ctid" config set model.default "$model" \
+            && hx "$ctid" config set model.context_length "${ctx:-65536}"; } >/dev/null 2>&1 \
+            || fail "Could not make the local model the main model in Hermes."
         # model.base_url overrides the named provider; older installs set it.
-        cfg_model_unset "$ctid" base_url key_env
+        cfg_model_unset "$ctid" base_url key_env || fail "Could not edit config.yaml in Hermes."
     fi
     if [[ -n "$oldp" && "$oldp" != "$pid" && "$oldb" == "$base" ]]; then
-        cfg_drop_entry "$ctid" providers "$oldp"; cfg_drop_entry "$ctid" model_aliases "$oldp"
+        { cfg_drop_entry "$ctid" providers "$oldp" && cfg_drop_entry "$ctid" model_aliases "$oldp"; } \
+            || warn "Could not remove the old ${oldp} entry from Hermes."
     fi
-    hx "$ctid" config set "model_aliases.${pid}.provider" "$pid" >/dev/null 2>&1
-    hx "$ctid" config set "model_aliases.${pid}.model" "$model" >/dev/null 2>&1
+    { hx "$ctid" config set "model_aliases.${pid}.provider" "$pid" \
+        && hx "$ctid" config set "model_aliases.${pid}.model" "$model"; } >/dev/null 2>&1 \
+        || { busy_done; warn "Could not set the /model ${pid} shortcut."; }
     if ! cfg_has_provider "$ctid" "$pid"; then
         pct exec "$ctid" -- bash -c "grep -q '^providers:' ${DATA_DIR}/data/config.yaml 2>/dev/null \
             || printf '\nproviders:\n  %s:\n    name: \"%s\"\n    base_url: %s\n    key_env: LLAMA_API_KEY\n    default_model: %s\n    context_length: %s\n' \
@@ -1500,7 +1587,7 @@ llm_point_hermes() {
     fi
     busy_done
     if (( asmain )); then say ok "Hermes now uses the local model by default: ${pname} (/model ${pid})."
-    else say ok "Local model: ${pname} (/model ${pid}). Main stays $(provider_name "$oldp")."; fi
+    else say ok "Local model: ${pname} (/model ${pid}). Main stays $(provider_name "${oldp:-$oldm}")."; fi
     llm_effort "$ctid" "$base" "$key" "$model" "$(llm_val THINKING)"
     # Hermes cannot tell that a custom model reads images, so say so. Older setups (no VISION) are left as they are.
     (( asmain )) && case "$(llm_val VISION)" in
@@ -1513,20 +1600,22 @@ llm_point_hermes() {
 
     # Claude stays one command away.
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        hx "$ctid" config set model_aliases.sonnet.provider anthropic >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.sonnet.model "$LLM_SONNET" >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.opus.provider anthropic >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS" >/dev/null 2>&1
-        say ok "Claude shortcuts set: /model sonnet --once (judgement),"
-        say echo "       /model opus --once (hard analysis)"
+        if { hx "$ctid" config set model_aliases.sonnet.provider anthropic \
+            && hx "$ctid" config set model_aliases.sonnet.model "$LLM_SONNET" \
+            && hx "$ctid" config set model_aliases.opus.provider anthropic \
+            && hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS"; } >/dev/null 2>&1; then
+            say ok "Claude shortcuts set: /model sonnet --once (judgement),"
+            say echo "       /model opus --once (hard analysis)"
+        else warn "Could not set the Claude shortcuts."; fi
     fi
     if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        hx "$ctid" config set model_aliases.sol.provider openai-api >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.sol.model "$OPENAI_MODEL" >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.astra.provider openai-api >/dev/null 2>&1
-        hx "$ctid" config set model_aliases.astra.model "$OPENAI_STRONG" >/dev/null 2>&1
-        say ok "OpenAI shortcuts set: /model sol --once (judgement),"
-        say echo "       /model astra --once (hard analysis)"
+        if { hx "$ctid" config set model_aliases.sol.provider openai-api \
+            && hx "$ctid" config set model_aliases.sol.model "$OPENAI_MODEL" \
+            && hx "$ctid" config set model_aliases.astra.provider openai-api \
+            && hx "$ctid" config set model_aliases.astra.model "$OPENAI_STRONG"; } >/dev/null 2>&1; then
+            say ok "OpenAI shortcuts set: /model sol --once (judgement),"
+            say echo "       /model astra --once (hard analysis)"
+        else warn "Could not set the OpenAI shortcuts."; fi
     fi
     if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         say info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main"
@@ -1539,7 +1628,7 @@ llm_point_hermes() {
     smoke_test "$ctid" || return 1
     (( asmain )) && [[ "${LLM_QUIET:-}" != 1 ]] || return 0
     echo ""
-    echo "  Done. Hermes works on your own GPU for free."
+    ok "Hermes works on your own GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
     fi
@@ -1571,7 +1660,7 @@ fallback_models() {
 
 fb_key_save() {  # fb_key_save <ctid> <VAR> <key>
     printf '%s\n' "$3" | pct exec "$1" -- bash -c "umask 077; f='${DATA_DIR}/data/.env'; touch \"\$f\"
-sed -i '/^$2=/d' \"\$f\"; IFS= read -r k; echo \"$2=\$k\" >> \"\$f\"; chmod 600 \"\$f\""
+sed -i '/^$2=/d' \"\$f\"; [ -z \"\$(tail -c1 \"\$f\")\" ] || echo >> \"\$f\"; IFS= read -r k; echo \"$2=\$k\" >> \"\$f\"; chmod 600 \"\$f\""
 }
 
 # Prints provider $1's chat models as "id|name", newest first, using key $2 (sent on stdin).
@@ -1637,9 +1726,9 @@ fallback_apply() {
 # Returns 0 when key $1 gets a reply from model $2, 2 when OpenRouter is unreachable.
 openrouter_check() {
     local out code msg
-    info "Testing the key with ${2} (one tiny paid request)..."
-    out=$(curl -s --max-time 60 -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
-        -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
+    working "Testing the key with ${2} (one tiny paid request)..."
+    out=$(printf 'header = "Authorization: Bearer %s"\n' "$1" | curl -s --max-time 60 -K - -w '\n%{http_code}' \
+        https://openrouter.ai/api/v1/chat/completions -H "Content-Type: application/json" \
         -d "{\"model\":\"${2}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: ok\"}],\"max_tokens\":10}" \
         2>/dev/null || true)
     code="${out##*$'\n'}"
@@ -1675,14 +1764,14 @@ provider_rows() {
     done
 }
 
-# Main and fallback as "provider<TAB>model" each, into R_MAIN_P/M and R_FB_P/M.
+# Main and fallback provider and model, into R_MAIN_P/M and R_FB_P/M (roles_read).
 # Keys and roles for the Main and Fallback screens: read from the container once, and again after a choice
 # that may have changed them (CFG_FRESH=1), never on a plain redraw or Back.
 CFG_FRESH=1
 cfg_load() { (( CFG_FRESH )) || return 0; keys_load; roles_read; CFG_FRESH=0; }
 roles_read() {
     local fb
-    IFS=$'\t' read -r R_MAIN_P R_MAIN_M _ <<<"$(cfg_model "$EXISTING_CTID")"
+    IFS='|' read -r R_MAIN_P R_MAIN_M _ <<<"$(cfg_model "$EXISTING_CTID")"
     fb="$(backup_model_get "$EXISTING_CTID")"; R_FB_P=""; R_FB_M=""
     if [[ -n "$fb" ]]; then R_FB_P="${fb##* (}"; R_FB_P="${R_FB_P%)}"; R_FB_M="${fb% (*}"; fi
 }
@@ -1708,7 +1797,7 @@ key_enter() {
     if (( rc == 2 )); then warn "Key saved, ends ${key: -4}; ${label} unreachable, not checked"
     else ok "Key accepted, ends ${key: -4}"; fi
     roles_read
-    if [[ "$R_MAIN_P" == "$p" || "$R_FB_P" == "$p" ]]; then info "Restarting Hermes..."; hermes_restart "$ctid"; fi
+    if [[ "$R_MAIN_P" == "$p" || "$R_FB_P" == "$p" ]]; then working "Restarting Hermes..."; hermes_restart "$ctid"; busy_done; fi
     return 0
 }
 
@@ -1718,7 +1807,7 @@ role_apply() {
     pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
     if [[ "$role" == fallback ]]; then
         fallback_apply "$ctid" "$p" "$m"
-        info "Restarting Hermes..."
+        working "Restarting Hermes..."
         hermes_restart "$ctid"
         ok "Fallback: ${m} via ${label} when the main model fails"
         [[ "$p" == openrouter ]] && echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
@@ -1729,7 +1818,7 @@ role_apply() {
     # The local model's context size, address and image setting do not suit a cloud model.
     cfg_model_unset "$ctid" context_length base_url key_env
     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
-    info "Restarting Hermes..."
+    working "Restarting Hermes..."
     hermes_restart "$ctid"
     smoke_test "$ctid" || true
     ok "Main: ${m} via ${label}"
@@ -1786,10 +1875,11 @@ provider_screen() {
             Model)
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; checked=1; fi
                 (( PK_RC == 2 )) && info "${label} unreachable: showing the recommended models"
-                pick_fallback_model "$p" "$PK_LIST" "${cm} (${cp})" "$Role" && PICK[$role:$p]="$FB_MODEL"
+                pick_fallback_model "$p" "$PK_LIST" "${cm} (${cp})" "$Role" || continue
+                PICK[$role:$p]="$FB_MODEL"
                 # While this provider is the fallback, a new model takes effect at once.
-                [[ "$role" == fallback && "$cp" == "$p" && "${PICK[$role:$p]:-}" != "$cm" ]] || continue
-                m="${PICK[$role:$p]}"
+                [[ "$role" == fallback && "$cp" == "$p" && "$FB_MODEL" != "$cm" ]] || continue
+                m="$FB_MODEL"
                 ;;&
             "API key")
                 key_enter "$p" "$label" "$var" "$where" && checked=1
@@ -1822,7 +1912,8 @@ local_main_screen() {
     while true; do
         banner "Main model > Local"
         llm_summary; cfg_load
-        if [[ -n "$S_VM" ]]; then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
+        if [[ -n "$S_VM" ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
+        elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Server llama.cpp starts it"
         else warn "GPU VM not answering"; fi
         menu "Set as main" "Back"
         case "$CHOICE" in
@@ -1847,10 +1938,12 @@ main_menu() {
                 l && /^  [^[:space:]]/ { exit } l && $1 == "name:" { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }' \
                 "${DATA_DIR}/data/config.yaml" 2>/dev/null || true)"
             ok "Main: Local (${S_LABEL:-${name:-local model}})"
-        elif [[ -n "$R_MAIN_P" ]]; then ok "Main: ${R_MAIN_M} (${R_MAIN_P})"
+        elif [[ -n "$R_MAIN_P$R_MAIN_M" ]]; then ok "Main: ${R_MAIN_M}${R_MAIN_P:+ (${R_MAIN_P})}"
         else warn "No main model: Hermes cannot reply"; fi
         ROWS=(); st="[off]"; [[ "$R_MAIN_P" == local ]] && st="[on] "
-        if [[ -n "$S_VM" ]]; then ROWS+=("Local|${st}  running in VM ${S_VM}")
+        if [[ -n "$S_VM" ]]; then
+            name=running; (( S_ACTIVE )) || name=stopped
+            ROWS+=("Local|${st}  ${name} in VM ${S_VM}")
         elif cfg_has_provider "$ctid" local; then ROWS+=("Local|${st}  VM not answering"); fi
         provider_rows "$R_MAIN_P"
         menu "${ROWS[@]}" "Back"
