@@ -15,7 +15,7 @@
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, CHOWN_SKIP, SHUTDOWN_TIMEOUT.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.2"
+SCRIPT_VERSION="2026.12.30.3"
 
 set -euo pipefail
 
@@ -27,10 +27,16 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
@@ -41,6 +47,7 @@ need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Prox
 _LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
 live_on() {
   local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
   if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
   if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
   _LIVE=/dev/tty
@@ -64,22 +71,39 @@ log_to() {
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
-# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
-BUSY_PID=""
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
-  local msg="${1%...}" parent=$$
-  ( i=0; t0=$SECONDS
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
     while kill -0 "$parent" 2>/dev/null; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while kill -0 "$parent" 2>/dev/null; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
   kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  live_clear
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -91,7 +115,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -299,6 +323,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -464,11 +489,11 @@ host_setup() {
     if pvesh get /cluster/mapping/dir 2>/dev/null | grep -qw "$VIRTIOFS_TAG"; then
         ok "Directory mapping '${VIRTIOFS_TAG}' already exists."
     else
-        info "Creating directory mapping '${VIRTIOFS_TAG}' -> ${HOST_SHARE_PATH}..."
+        working "Creating directory mapping '${VIRTIOFS_TAG}' -> ${HOST_SHARE_PATH}..."
         local node; node="$(hostname)"
         pvesh create /cluster/mapping/dir \
             --id "$VIRTIOFS_TAG" \
-            --map "node=${node},path=${HOST_SHARE_PATH}" \
+            --map "node=${node},path=${HOST_SHARE_PATH}" >/dev/null \
             || fail "Failed to create directory mapping."
         ok "Directory mapping created."
     fi
@@ -479,7 +504,7 @@ host_setup() {
     else
         local status; status="$(qm status "$VMID" | awk '{print $2}')"
         if [[ "$status" == "running" ]]; then
-            info "VM ${VMID} is running; sending graceful shutdown..."
+            working "Shutting down VM ${VMID}..."
             qm shutdown "$VMID" --timeout "$SHUTDOWN_TIMEOUT" \
                 || fail "Graceful shutdown failed/timed out. Aborting (not force-killing)."
             local waited=0
@@ -491,13 +516,13 @@ host_setup() {
             VM_WAS_RUNNING=1
         fi
 
-        info "Attaching virtiofs0 (dirid=${VIRTIOFS_TAG}) to VM ${VMID}..."
-        qm set "$VMID" -virtiofs0 "dirid=${VIRTIOFS_TAG}" \
+        working "Attaching virtiofs0 (dirid=${VIRTIOFS_TAG}) to VM ${VMID}..."
+        qm set "$VMID" -virtiofs0 "dirid=${VIRTIOFS_TAG}" >/dev/null \
             || fail "Failed to attach virtiofs device."
         ok "VirtIO-FS device attached to VM ${VMID}."
         if [[ "$VM_WAS_RUNNING" == "1" ]]; then
-            info "Starting VM ${VMID} again..."
-            qm start "$VMID" && ok "VM ${VMID} started." || warn "Could not start VM ${VMID}; start it manually."
+            working "Starting VM ${VMID} again..."
+            qm start "$VMID" >/dev/null && ok "VM ${VMID} started." || warn "Could not start VM ${VMID}; start it manually."
         fi
     fi
 
@@ -512,7 +537,7 @@ host_setup() {
             read -rp "Proceed with chown? [y/N]: " ans </dev/tty || ans="n"
         fi
         if [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]; then
-            info "Chowning ${CHOWN_PATH} (this may take a while on large drives)..."
+            working "Changing the owner of ${CHOWN_PATH}..."
             local s skip=()
             for s in $CHOWN_SKIP; do skip+=(-path "${s%/}" -prune -o); done
             find "$CHOWN_PATH" "${skip[@]}" -exec chown -h "${CHOWN_UID}:${CHOWN_GID}" {} + \
@@ -525,8 +550,8 @@ host_setup() {
 
     # Start the VM
     if [[ "$(qm status "$VMID" | awk '{print $2}')" != "running" ]]; then
-        info "Starting VM ${VMID}..."
-        qm start "$VMID" || fail "Failed to start VM ${VMID}."
+        working "Starting VM ${VMID}..."
+        qm start "$VMID" >/dev/null || fail "Failed to start VM ${VMID}."
         ok "VM ${VMID} started."
     fi
 
@@ -573,13 +598,13 @@ host_remove() {
     if [[ -n "$vfdev" ]]; then
         local status; status="$(qm status "$VMID" | awk '{print $2}')"
         if [[ "$status" == "running" ]]; then
-            info "Stopping VM ${VMID} to detach ${vfdev}..."
+            working "Shutting down VM ${VMID}..."
             qm shutdown "$VMID" --timeout "$SHUTDOWN_TIMEOUT" \
                 || fail "Graceful shutdown failed/timed out. Aborting."
             while [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]]; do sleep 2; done
             ok "VM stopped."
         fi
-        qm set "$VMID" --delete "$vfdev" && ok "Detached ${vfdev} from VM ${VMID}."
+        qm set "$VMID" --delete "$vfdev" >/dev/null && ok "Detached ${vfdev} from VM ${VMID}."
     else
         info "No virtiofs device on VM ${VMID}."
     fi

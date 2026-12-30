@@ -230,7 +230,7 @@ done
 # --- Messages and questions: one line of at most 72 characters, no lists of names ---
 while IFS='|' read -r f msg; do bad "$f" "$msg"; done < <(python3 - "${APPS[@]}" <<'PY'
 import re, sys
-pat = re.compile(r'\b(ok|info|warn|fail)\s+"((?:[^"\\]|\\.)*)"')
+pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
 ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
 names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
 for f in sys.argv[1:]:
@@ -259,12 +259,22 @@ for f in sys.argv[1:]:
             continue
         if word.search(line):
             print(f"{f}|line {n}: status text without a tag: use ok, info, warn or fail")
+        if re.search(r'\b(?:info|status_message "info") "[^"]*(?:\.\.\.|\u2026)"', line) and not re.search(r'\$\{\w+:0:\d+\}\.\.\."', line):
+            print(f"{f}|line {n}: a wait shown by info has no live line: use step, or working \"X...\" and then ok")
         if re.search(r"exec\s+>+\s*>\(\s*tee", line):
             print(f"{f}|line {n}: own log pipe hides the live line in Webmin: use log_to <file>")
         if draw.search(line):
             print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
 PY
 )
+
+# --- report-pve.sh counts its sections ("3 of 26"): the totals match the collect calls ---
+python3 - <<'PY' || bad "apps/report-pve.sh" "SECTIONS differs from the number of collect calls (host, or in guest_report)"
+import re, sys
+s = open("apps/report-pve.sh", encoding="utf-8").read()
+host, guest = (int(n) for n in re.findall(r"\bSECTIONS=(\d+)", s))
+sys.exit(host != len(re.findall(r"^collect ", s, re.M)) or guest != len(re.findall(r"^ +collect \"", s, re.M)))
+PY
 
 # --- Shared-block copies match the source (all scripts; fast) ----------------
 scripts/sync-codes.sh --check >/dev/null || bad "scripts/sync-codes.sh" "shared blocks out of sync (scripts/lint.sh --fix)"

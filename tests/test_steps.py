@@ -51,6 +51,65 @@ class Steps(TempCase):
         self.assertTrue(log.read_text().startswith("earlier\n"))
 
 
+class Working(TempCase):
+    def test_a_wait_ends_with_its_result_and_time(self):
+        r = HERMES.run('working "Restarting Hermes..."; command sleep 1.1; ok "Hermes restarted"; ok Next')
+        self.assertRegex(r.out, r"^\[INFO\] Restarting Hermes\n\[ OK \] Hermes restarted +0:0[12]\n\[ OK \] Next\n$")
+
+    def test_a_long_wait_says_it_still_works(self):
+        r = HERMES.run(CLOCK + 'working "Long..."; for i in 1 2 3 4; do command sleep 0.1; done; ok Done')
+        self.assertIn("[INFO] Long\n       still working  0:15\n", r.out)
+
+    def test_captured_output_stays_clean(self):
+        r = HERMES.run('v="$(working "Looking..." >&2; echo value)"; printf "<%s>" "$v"')
+        self.assertIn("<value>", r.out)
+
+    def test_nothing_draws_inside_a_step(self):
+        r = HERMES.run(f'f() {{ working "Inner..."; ok "Inner done"; }}; steps 1 {self.tmp}/s.log; step Outer f')
+        self.assertIn("1 of 1  Outer", r.out)
+        self.assertNotIn("\033", r.out)
+
+
+class Installers(TempCase):
+    """Whole installs against stub commands: each slow command is a counted step, and a failed one stops the run."""
+
+    def docker(self, **stubs):
+        docker = Script("apps/setup-docker.sh")
+        docker.text = docker.text.replace(docker.block("root"), "")   # it would start the published script through sudo
+        return docker.main(
+            env={"UNIT_DIR": str(self.tmp), "WD_STATE_DIR": str(self.tmp / "wd"), "MAIL_CONF": str(self.tmp / "none")},
+            paths={"/var/log": self.tmp / "log", "/etc/apt": self.tmp / "apt", "/var/lib/apt": self.tmp / "aptlib",
+                   "command -v docker": f"test -f {self.tmp}/done", "[[ $EUID -eq 0 ]]": "true"},
+            stubs={"apt-get": f'[[ "$*" != *docker-ce* ]] || touch {self.tmp}/done', "curl": "echo key", "gpg": "cat >/dev/null",
+                   "docker": "echo Docker version 29.1, build x", "systemctl": "[[ $1 != is-enabled ]]", "chmod": "", **stubs})
+
+    def test_docker_installs_in_four_steps(self):
+        (self.tmp / "apt/sources.list.d").mkdir(parents=True)
+        r = self.docker()
+        self.assertEqual(r.rc, 0, r)
+        for line in ("1 of 4  Updating the package lists", "2 of 4  Installing prerequisites",
+                     "3 of 4  Adding Docker's repository", "4 of 4  Installing Docker"):
+            self.assertIn(line, r.out)
+        self.assertIn("[ OK ] Docker version 29.1 is running", r.out)
+        self.assertIn("download.docker.com", (self.tmp / "apt/sources.list.d/docker.list").read_text())
+
+    def test_docker_stops_when_its_repository_is_not_added(self):
+        (self.tmp / "apt/sources.list.d").mkdir(parents=True)
+        r = self.docker(gpg="cat >/dev/null; exit 2")
+        self.assertNotEqual(r.rc, 0)
+        self.assertIn("[FAIL] Docker's repository was not added", r.text)
+        self.assertFalse([c for c in r.calls if "docker-ce" in c])
+        self.assertFalse((self.tmp / "apt/keyrings/docker.gpg").exists())
+
+    def test_kasm_passwords_stay_out_of_the_log(self):
+        kasm = Script("apps/setup-kasm.sh")
+        self.write("kasm_release/install.sh", 'echo "  password: s3cret"; echo "args $#"; exit 4')
+        r = kasm.run(f"cd {self.tmp}; steps 1 {self.tmp}/k.log; "
+                     'step Installing kasm_installer --admin-password s3cret || echo "rc=$?"')
+        self.assertIn("rc=4", r.out)
+        self.assertNotIn("s3cret", r.text + (self.tmp / "k.log").read_text())
+
+
 class WebminButton(TempCase):
     """A button as write_button writes it, run by sh as Webmin does."""
 
@@ -97,6 +156,16 @@ class WebminButton(TempCase):
                 break
             time.sleep(0.1)
         self.assertRegex(log.read_text(), r"^\[ OK \] One +0:0\d\na\n\[ OK \] Last\n$")
+
+    def test_a_wait_and_a_download_are_live(self):
+        out = self.click('working "Restarting Hermes..."; sleep 1.2; ok "Hermes restarted"\n'
+                         + Script("apps/setup-llama.sh").func("hf_get") + "\nHF_REPO=a/b\n"
+                         + f'curl() {{ for i in 1 2 3; do printf 12345 >>{self.tmp}/part; sleep 0.6; done; }}\n'
+                         + f'hf_get x.gguf {self.tmp}/part 15 "Downloading x.gguf"')
+        self.assertRegex(out, r"<s>\[ .  \] Restarting Hermes  0:0\d</s>")
+        self.assertRegex(out, r"\[ OK \]</b> Hermes restarted +0:0\d")
+        self.assertRegex(out, r"<s>\[ .  \] Downloading x\.gguf  (33|66)%  0:0\d</s>")
+        self.assertRegex(out, r"\[ OK \]</b> Downloading x\.gguf +0:0\d")
 
     def test_update_hermes_as_a_whole_script(self):
         # without the root block, which would start the published script again through sudo

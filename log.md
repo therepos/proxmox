@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-30 · Waits without a live line in a dozen scripts (#325)
+
+1. **Problem:** `info "Restarting X..."` prints once and then nothing moves, so a slow wait looks stuck. Turning such lines live in place would have drawn over questions and command output that follow them.
+2. **Fix:** `working "X..."` draws the live line until the next message, installs run as counted steps, and commands under a wait are silent. Lint refuses an `info` that ends in dots.
+3. **Watch for:** `set -e` is off inside a function run as `step ... || fail`, so its commands need `|| return 1`. Kasm's installer prints its passwords; they are hidden before the step log.
+
 ## 2026-12-30 · Update Hermes still had no live count in Webmin (#324)
 
 1. **Problem:** the live line is drawn only on the button's own pipe. Four scripts send their output through a `tee` of their own for the log, so theirs is another pipe. The test called the update function alone and missed it.
