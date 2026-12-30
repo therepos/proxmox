@@ -461,8 +461,8 @@ BLOCK
 # to the log and a live line on the terminal shows the bar (steps done out of the total), "x of y",
 # a spinner and the time; a finished step leaves "[ OK ] label  m:ss".
 # A failed step prints [FAIL], the last log lines and the log path, and returns its exit code.
-# Without a terminal (a Webmin button) no line can be redrawn: each step starts with a line of its own holding the
-# bar and "x of y", its output passes through, and "still working  m:ss" follows every 15 s.
+# Without a terminal (a Webmin button) no line can be redrawn: each step starts with a line of its own holding
+# "x of y", its output passes through, and "still working  m:ss" follows every 15 s.
 # STEP_QUIET=1 step ...: no closing line and no output, for a caller that sums up itself; never send a step to
 # /dev/null, which hides its start too. A script run as part of a longer job gets the job's count in STEPS_OF (all
 # steps) and STEPS_DONE (those before it), and adds to the job's log. A step runs in a
@@ -497,11 +497,7 @@ _step_line() {
   fi
 }
 _step_start() {
-  local bar='' left='' fill width=20
-  (( STEP_TOTAL > 0 )) || { info "$1"; return 0; }
-  fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-  printf -v bar '%*s' "$fill" ''; printf -v left '%*s' $(( width - fill )) ''
-  info "[${bar// /#}${left// /-}] ${STEP_N} of ${STEP_TOTAL}  $1"
+  if (( STEP_TOTAL > 0 )); then info "${STEP_N} of ${STEP_TOTAL}  $1"; else info "$1"; fi
 }
 step() {
   local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15

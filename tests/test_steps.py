@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Purpose: Without a terminal (a Webmin button) a long job shows every step's start, a bar, and that it still works
+# Purpose: Without a terminal (a Webmin button) a long job shows every step's start, its count, and that it still works
 # =============================================================================
 # Usage:
 #   python3 -m unittest discover -s tests -p test_steps.py
@@ -21,10 +21,10 @@ class Steps(TempCase):
     def run_code(self, code, env=None):
         return HERMES.run(CLOCK + code.replace("LOG", str(self.tmp / "steps.log")), env=env)
 
-    def test_each_step_starts_with_the_bar(self):
+    def test_each_step_starts_with_its_count(self):
         r = self.run_code("steps 2 LOG; step One true; step Two true")
-        self.assertIn("[INFO] [--------------------] 1 of 2  One\n", r.out)
-        self.assertIn("[INFO] [##########----------] 2 of 2  Two\n", r.out)
+        self.assertIn("[INFO] 1 of 2  One\n", r.out)
+        self.assertIn("[INFO] 2 of 2  Two\n", r.out)
 
     def test_a_long_step_says_it_still_works(self):
         r = self.run_code("steps 0 LOG; step Long command sleep 1")
@@ -78,7 +78,7 @@ class HermesUpdate(TempCase):
 
     @staticmethod
     def counts(out):
-        return [(int(a), int(b), c) for a, b, c in re.findall(r"^\[INFO\] \[[#-]{20}\] (\d+) of (\d+)  (.*)$", out, re.M)]
+        return [(int(a), int(b), c) for a, b, c in re.findall(r"^\[INFO\] (\d+) of (\d+)  (.*)$", out, re.M)]
 
     def test_one_bar_over_all_parts(self):
         r = self.update(google=True)
@@ -101,7 +101,7 @@ class HermesUpdate(TempCase):
 
 
 def counts(out):
-    return [(int(a), int(b), c) for a, b, c in re.findall(r"^\[INFO\] \[[#-]{20}\] (\d+) of (\d+)  (.*)$", out, re.M)]
+    return [(int(a), int(b), c) for a, b, c in re.findall(r"^\[INFO\] (\d+) of (\d+)  (.*)$", out, re.M)]
 
 
 class ClaudeUbuntu(TempCase):
@@ -185,6 +185,28 @@ class ClaudeUbuntu(TempCase):
         self.assertRegex(r.text, r"\[FAIL\] Updating Claude Desktop")
         self.assertIn("E: held packages", r.text)
         self.assertRegex(r.err, r"\[WARN\] Update finished in \d+:\d\d, failed steps: 1\.")
+
+    def restart(self, active, journal=""):
+        code = self.setup_code() + f"""
+            SERVICE_FILE={self.tmp}/svc; : >"$SERVICE_FILE"; TMUX_SESSION=s
+            step() {{ shift; "$@"; }}; as_user() {{ :; }}; command() {{ [[ "$1" == -v ]] && echo /usr/bin/tmux; }}; sleep() {{ :; }}
+            restart_remote"""
+        return CLAUDE.run(code, vars=self.VARS, stubs={
+            "systemctl": f'[[ "$1" != is-active ]] || {{ n=$(($(cat {self.tmp}/n 2>/dev/null || echo 0) + 1)); echo $n >{self.tmp}/n; {active}; }}',
+            "journalctl": f'[[ "$1" != -t ]] || printf "%s" "{journal}"; [[ "$1" != -u ]] || echo "unit line"', "findmnt": "echo /"})
+
+    def test_remote_control_up_on_the_second_try_is_no_failure(self):
+        r = self.restart("(( n > 30 ))")
+        self.assertEqual(r.rc, 0, r)
+
+    def test_remote_control_that_quits_again_and_again_says_why(self):
+        r = self.restart("(( n % 30 < 3 ))", journal="Error: Workspace not trusted\n\n")
+        self.assertEqual(r.rc, 1, r)
+        self.assertIn("       Error: Workspace not trusted\n", r.out)
+        self.assertIn("[FAIL] Remote Control quits at start.", r.err)
+
+    def test_without_claudes_lines_systemds_are_shown(self):
+        self.assertIn("       unit line\n", self.restart("false").out)
 
     def test_install_counts_every_step(self):
         for new, total in ((True, 7), (False, 4)):
