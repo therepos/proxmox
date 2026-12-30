@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.30.1"
 
 set -euo pipefail
 
@@ -42,24 +42,41 @@ fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
 BUSY_PID=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
+  live_on || return 0
+  local msg="${1%...}" parent=$$
+  ( i=0; t0=$SECONDS
     while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
   [[ -n "$BUSY_PID" ]] || return 0
   kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -84,14 +101,64 @@ row() {
 }
 # <<< admonition
 
-C_GREEN="\e[32m"
-C_RED="\e[31m"
-C_YELLOW="\e[33m"
-C_DIM="\e[90m"
-C_RESET="\e[0m"
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 LOG_FILE="/tmp/pve-postinstall-auto.log"
-: > "$LOG_FILE"
+steps 5 "$LOG_FILE"
 
 # Back-compat wrapper used within this script:
 status_message() {
@@ -117,60 +184,6 @@ function disable_list_file() {
     local f=$1
     [[ -f "$f" ]] || return 0
     sed -i 's/^deb/#deb/g' "$f"
-}
-
-SPIN_FRAMES=("\xe2\xa0\x8b" "\xe2\xa0\x99" "\xe2\xa0\xb9" "\xe2\xa0\xb8" "\xe2\xa0\xbc" "\xe2\xa0\xb4" "\xe2\xa0\xa6" "\xe2\xa0\xa7" "\xe2\xa0\x87" "\xe2\xa0\x8f")
-
-function run_with_spinner() {
-    local msg=$1
-    shift
-
-    if [[ ! -t 1 ]]; then
-        info "${msg}"
-        if "$@" >>"$LOG_FILE" 2>&1; then
-            ok "${msg}"
-            return 0
-        else
-            fail "${msg} (see ${LOG_FILE})"
-        fi
-    fi
-
-    "$@" >>"$LOG_FILE" 2>&1 &
-    local pid=$!
-
-    local i=0 start now elapsed mins secs
-    start=$(date +%s)
-    tput civis 2>/dev/null || true
-
-    while kill -0 "$pid" 2>/dev/null; do
-        now=$(date +%s)
-        elapsed=$(( now - start ))
-        mins=$(( elapsed / 60 ))
-        secs=$(( elapsed % 60 ))
-        i=$(( (i + 1) % ${#SPIN_FRAMES[@]} ))
-        printf "\r${C_YELLOW}${SPIN_FRAMES[$i]}${C_RESET} %s ${C_DIM}(%d:%02d)${C_RESET} " \
-            "$msg" "$mins" "$secs"
-        sleep 0.2
-    done
-
-    wait "$pid"
-    local rc=$?
-    tput cnorm 2>/dev/null || true
-
-    now=$(date +%s)
-    elapsed=$(( now - start ))
-    mins=$(( elapsed / 60 ))
-    secs=$(( elapsed % 60 ))
-
-    if [[ $rc -eq 0 ]]; then
-        printf "\r${C_GREEN}\xe2\x9c\x94${C_RESET} %s ${C_DIM}(%d:%02d)${C_RESET}\e[K\n" \
-            "$msg" "$mins" "$secs"
-        return 0
-    else
-        printf "\r${C_RED}\xe2\x9c\x98${C_RESET} %s ${C_DIM}(failed, see ${LOG_FILE})${C_RESET}\e[K\n" \
-            "$msg"
-        exit 1
-    fi
 }
 
 # --- Preconditions -----------------------------------------------------------
@@ -299,14 +312,14 @@ cat > /usr/local/bin/pve-remove-nag.sh <<'EOF'
 #!/bin/sh
 WEB_JS=/usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
 if [ -s "$WEB_JS" ] && ! grep -q NoMoreNagging "$WEB_JS"; then
-    echo "Patching Web UI nag..."
+    echo "[INFO] Patching the web page"
     sed -i -e "/data\.status/ s/!//" -e "/data\.status/ s/active/NoMoreNagging/" "$WEB_JS"
 fi
 
 MOBILE_TPL=/usr/share/pve-yew-mobile-gui/index.html.tpl
 MARKER="<!-- MANAGED BLOCK FOR MOBILE NAG -->"
 if [ -f "$MOBILE_TPL" ] && ! grep -q "$MARKER" "$MOBILE_TPL"; then
-    echo "Patching Mobile UI nag..."
+    echo "[INFO] Patching the mobile page"
     printf "%s\n" \
       "$MARKER" \
       "<script>" \
@@ -340,7 +353,7 @@ EOF
 chmod 644 /etc/apt/apt.conf.d/no-nag-script
 
 # Reinstall toolkit to trigger the patch immediately
-apt --reinstall install -y proxmox-widget-toolkit >>"$LOG_FILE" 2>&1 \
+step "Reinstalling the widget toolkit" apt-get --reinstall install -y proxmox-widget-toolkit \
     || status_message "info" "Widget toolkit reinstall deferred to upgrade step"
 
 # --- HA + Corosync (single-node) ---------------------------------------------
@@ -351,25 +364,29 @@ status_message "info" "Disabling Corosync..."
 systemctl disable --now corosync 2>/dev/null || true
 
 # --- Upgrade -----------------------------------------------------------------
-run_with_spinner "Refreshing package lists..." \
-    apt-get update -qq
+step "Refreshing package lists" \
+    apt-get update -qq \
+    || exit 1
 
-run_with_spinner "Running full system upgrade (this takes a few minutes)..." \
+step "Upgrading the system" \
     apt-get -y -qq \
     -o Dpkg::Options::="--force-confold" \
     -o Dpkg::Options::="--force-confdef" \
-    dist-upgrade
+    dist-upgrade \
+    || exit 1
 
-run_with_spinner "Cleaning up unused packages..." \
-    apt-get -y -qq autoremove
+step "Removing unused packages" \
+    apt-get -y -qq autoremove \
+    || exit 1
 
-run_with_spinner "Clearing apt cache..." \
-    apt-get -y -qq autoclean
+step "Clearing the apt cache" \
+    apt-get -y -qq autoclean \
+    || exit 1
 
-status_message "success" "Post-install complete. Full log: ${LOG_FILE}"
+status_message "success" "Post-install complete in $(steps_time). Full log: ${LOG_FILE}"
 
 echo ""
-echo "Clear your browser cache / hard-reload (Ctrl+Shift+R) after reboot."
-echo "Rebooting in 10 seconds. Press Ctrl+C to cancel."
+info "After the reboot, reload the web page with Ctrl+Shift+R."
+warn "Rebooting in 10 seconds. Press Ctrl+C to cancel."
 sleep 10
 reboot

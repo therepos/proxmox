@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-30 · No live count in Webmin buttons (#323)
+
+1. **Problem:** a Webmin page can only grow, so a line redrawn with `\r` came out as a new line each time. Buttons therefore had no turning `/`, only `still working  0:15` every 15 s, and each script and repo drew progress its own way.
+2. **Fix:** a button's output goes through `live.pl`, which prints each redraw as HTML and lets CSS show the last one only. The live line is now the same in a terminal, in Webmin and in therepos/windows.
+3. **Watch for:** existing buttons change after one click on Update Commands on each machine. The page needs a browser from 2024 or later (CSS `:has`).
+
 ## 2026-12-30 · Remote Control failed on Claude Ubuntu updates (#322)
 
 1. **Problem:** the `claude-rc` service ran Remote Control on Claude Code's terminal sign-in, which had ended. The Claude app on the same VM has a sign-in of its own and serves Remote Control itself.

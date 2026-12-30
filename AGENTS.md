@@ -81,8 +81,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the waiting line `busy`/`busy_done` and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
-  `steps` = progress of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
+  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
+  `steps` = the steps of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-codes.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
@@ -176,14 +176,19 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
+- Status messages follow one standard here and in therepos/windows; change both together. Four tags: `[ OK ]` done or
+  as it should be, `[INFO]` a neutral fact, a wait or `Cancelled`, `[WARN]` take care, or an entry to correct,
+  `[FAIL]` it did not work. The text says the result without repeating the tag (no `Done`, `ERROR`, `FAILED`,
+  `Warning:`). While something runs there is one live line, `[ /  ] 3 of 8  Label  0:15`: the turning `/` sits where
+  the tag comes, the count only when the total is known, no drawn bar. It is replaced by `[ OK ] Label  0:15` or by
+  `[FAIL]`, the last log lines and `Full log:`. Only `live_line` (admonition block; `live` in the Python of
+  `setup-recovery.sh`) draws it, never a script's own spinner (lint checks).
 - Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
-  `step "Label" cmd...` (steps block): one live line with the bar, `x of y`, spinner and time; `[ OK ] Label  m:ss`
-  when done; on failure `[FAIL]`, the last log lines and the log path. A step runs in a subshell: it must not prompt
+  `step "Label" cmd...` (steps block), which shows that live line. A step runs in a subshell: it must not prompt
   or set variables the script needs, and its `ok`/`warn` lines go to the log, so wrap commands, not whole features.
-  Without a terminal (a Webmin button) no line can be redrawn, so each step starts with a line of its own,
-  `[INFO] 3 of 8  Label` (the count only, no drawn bar), and `still working  0:15` follows every 15 s. Never send a step to `/dev/null`: that
-  hides its start, so the button looks stuck; `STEP_QUIET=1 step ...` drops only its output and closing line; an update a button
-  runs sets it for apt, whose output buries those lines (it stays in the log, and a failed step shows its last lines). A wait longer
+  The live line shows on a terminal and in a Webmin button. Where no line can be redrawn (a scheduled run, output
+  saved to a file) each step starts with `[INFO] 3 of 8  Label`, and `still working  0:15` follows every 15 s. Never send a
+  step to `/dev/null`: that hides its start; `STEP_QUIET=1 step ...` drops only its output and closing line. A wait longer
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.
@@ -211,6 +216,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   prompt (USB Attach: drive and VM, `webmin-usb.sh`); a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks
   something runs a script fetched on each click (`report-pve.sh`, or a supporting `webmin-<what>.sh` such as
   `webmin-gpu.sh`) whose output is a Status screen: `ok`/`warn`/fail lines, the count, then `To fix:`.
+  A button's page cannot redraw a line, so `write_button` pipes the command through `live.pl` (`live_filter`, written beside
+  the `.cmd` files; the button's output is HTML, `raw 1`): it escapes the text, colours the tags and shows only the
+  last redraw of a line. `LIVE_PIPE` names that pipe, so `live_on` draws there and never into captured or saved output.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash <(printf '%s' "$src") <args>`: `bash <(wget ...)` succeeds on a
   failed download, and `bash -c "$src"` passes the script as one argument, which Linux caps at 131072 bytes (lint

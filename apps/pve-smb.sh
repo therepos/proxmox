@@ -19,7 +19,7 @@
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
 #   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.1"
 
 set -euo pipefail
 
@@ -40,24 +40,41 @@ fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
 BUSY_PID=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
+  live_on || return 0
+  local msg="${1%...}" parent=$$
+  ( i=0; t0=$SECONDS
     while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
   [[ -n "$BUSY_PID" ]] || return 0
   kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -748,9 +765,7 @@ GLOBAL_EOF
         echo "--- [$SHARE_NAME] -> $SHARE_PATH ---"
 
         if [[ ! -d "$SHARE_PATH" ]]; then
-            echo "ERROR: $SHARE_PATH does not exist. Mount the drive first"
-            echo "       (run setup-pve.sh and choose Mount a drive). Aborting."
-            exit 1
+            fail "$SHARE_PATH does not exist. Run setup-pve.sh > Mount a drive first."
         fi
 
         # Owner stays root (FileBrowser and force-user=root Samba create files
@@ -923,7 +938,7 @@ server_repair() {
     for ENTRY in "${SHARES[@]}"; do
         local SHARE_PATH="${ENTRY#*:}"
         [[ -d "$SHARE_PATH" ]] || { echo "Skipping $SHARE_PATH (not present)"; continue; }
-        echo "Repairing $SHARE_PATH ..."
+        info "Repairing $SHARE_PATH..."
         share_own "$SHARE_PATH" "${SHARE_OWNER}:${SHARE_OWNER_GROUP}"
         share_mode "$SHARE_PATH" u+rwX
         apply_share_access "$SHARE_PATH"
@@ -1162,7 +1177,7 @@ client_install() {
     prompt_smb_pass
 
     # Create credentials file
-    echo "Setting up credentials file at $SMB_CREDS_FILE..."
+    info "Setting up credentials file at $SMB_CREDS_FILE..."
     sudo mkdir -p "$(dirname "$SMB_CREDS_FILE")"
     cat <<EOF | sudo tee "$SMB_CREDS_FILE" >/dev/null
 username=$SMB_USER
@@ -1173,13 +1188,13 @@ EOF
 
     # Clean up any existing cifs entries for this host first
     if grep -q "//$HOST_IP/.*cifs" /etc/fstab 2>/dev/null; then
-        echo "Cleaning existing fstab entries for $HOST_IP..."
+        info "Cleaning existing fstab entries for $HOST_IP..."
 
         while IFS= read -r line; do
             local old_path
             old_path=$(echo "$line" | awk '{print $2}')
             if mountpoint -q "$old_path" 2>/dev/null; then
-                echo "  Unmounting $old_path..."
+                info "Unmounting $old_path..."
                 sudo umount "$old_path"
             fi
         done < <(grep "//$HOST_IP/.*cifs" /etc/fstab 2>/dev/null || true)
@@ -1199,12 +1214,12 @@ EOF
 
         # Unmount if already mounted
         if mountpoint -q "$MOUNT_PATH" 2>/dev/null; then
-            echo "Unmounting existing mount..."
+            info "Unmounting existing mount..."
             sudo umount "$MOUNT_PATH"
         fi
 
         # Mount the SMB share
-        echo "Mounting //$HOST_IP/$SHARE_NAME to $MOUNT_PATH..."
+        info "Mounting //$HOST_IP/$SHARE_NAME to $MOUNT_PATH..."
         sudo mount -t cifs "//$HOST_IP/$SHARE_NAME" "$MOUNT_PATH" \
             -o credentials="$SMB_CREDS_FILE",uid=1000,gid=1000,file_mode=0777,dir_mode=0777
 
@@ -1218,7 +1233,7 @@ EOF
 
         # Add to fstab
         FSTAB_ENTRY="//$HOST_IP/$SHARE_NAME $MOUNT_PATH cifs credentials=$SMB_CREDS_FILE,uid=1000,gid=1000,file_mode=0777,dir_mode=0777,_netdev,nofail 0 0"
-        echo "Adding to fstab for persistence..."
+        info "Adding to fstab for persistence..."
         echo "$FSTAB_ENTRY" | sudo tee -a /etc/fstab
     done
 
@@ -1226,7 +1241,7 @@ EOF
 
     echo ""
     ok "SMB mounts configured and persisted in /etc/fstab."
-    echo "All mounts configured and persisted in /etc/fstab"
+    ok "All mounts configured and persisted in /etc/fstab"
 }
 
 client_uninstall() {
@@ -1315,15 +1330,15 @@ client_uninstall() {
     # Unmount and remove selected entries
     for path in "${selected[@]}"; do
         if mountpoint -q "$path" 2>/dev/null; then
-            echo "Unmounting $path..."
+            info "Unmounting $path..."
             sudo umount "$path"
         fi
         if grep -q "//$HOST_IP/.*$path.*cifs" /etc/fstab 2>/dev/null; then
-            echo "Removing fstab entry for $path..."
+            info "Removing fstab entry for $path..."
             sudo sed -i "\|//$HOST_IP/.*$path.*cifs|d" /etc/fstab
         # Also match by mount path in second column
         elif grep -q " $path .*cifs" /etc/fstab 2>/dev/null; then
-            echo "Removing fstab entry for $path..."
+            info "Removing fstab entry for $path..."
             sudo sed -i "\| $path .*cifs|d" /etc/fstab
         fi
     done
@@ -1335,12 +1350,12 @@ client_uninstall() {
        ! mount | grep -q "//$HOST_IP/" 2>/dev/null; then
         # Remove credentials file
         if [[ -f "$SMB_CREDS_FILE" ]]; then
-            echo "Removing credentials file $SMB_CREDS_FILE..."
+            info "Removing credentials file $SMB_CREDS_FILE..."
             sudo rm -f "$SMB_CREDS_FILE"
         fi
 
         if dpkg -s cifs-utils &>/dev/null; then
-            echo "No SMB mounts remaining. Removing cifs-utils..."
+            info "No SMB mounts remaining. Removing cifs-utils..."
             sudo apt remove -y cifs-utils
         fi
     fi

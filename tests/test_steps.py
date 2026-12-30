@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Purpose: Without a terminal (a Webmin button) a long job shows every step's start, its count, and that it still works
+# Purpose: A long job shows every step, its count and that it still works, in a Webmin button and without any screen
 # =============================================================================
 # Usage:
 #   python3 -m unittest discover -s tests -p test_steps.py
@@ -13,6 +13,7 @@ from harness import ROOT, Script, TempCase
 
 HERMES = Script("apps/setup-hermes.sh")
 CLAUDE = Script("apps/setup-claudeubuntu.sh")
+WEBMIN = Script("apps/setup-webmin.sh")
 # a clock that runs 5 s per check, so waits take no real time
 CLOCK = "sleep() { SECONDS=$(( SECONDS + 5 )); command sleep 0.02; }\n"
 
@@ -47,6 +48,47 @@ class Steps(TempCase):
         r = self.run_code("steps 3 LOG; step Part true", env={"STEPS_OF": "8", "STEPS_DONE": "5"})
         self.assertIn(" 6 of 8  Part\n", r.out)
         self.assertTrue(log.read_text().startswith("earlier\n"))
+
+
+class WebminButton(TempCase):
+    """A button as write_button writes it, run by sh as Webmin does."""
+
+    def click(self, body):
+        job = self.write("job.sh", "\n".join(["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"),
+                                              f"steps 2 {self.tmp}/steps.log", body]))
+        r = WEBMIN.run(f"""WEBMIN_CUSTOM={self.tmp}/custom; button_params() {{ :; }}
+            button_cmd() {{ echo 'bash {job}'; }}; write_button "Update Commands"
+            sh -c "$(head -1 "$(button_file "Update Commands")")" && echo rc=0 || echo rc=$?""")
+        self.assertIn('<pre class="live">', r.out)
+        return r.out
+
+    def test_the_live_line_turns_and_counts(self):
+        out = self.click('step "One <a>" sleep 1.2; step Two true')
+        self.assertRegex(out, r"<s>\[ [|/\\-]  \] 1 of 2  One &lt;a&gt;  0:0\d</s>")
+        self.assertGreater(len(set(re.findall(r"<s>\[ (.)  \] 1 of 2", out))), 1)
+        self.assertRegex(out, r'<span><b style="color:#\w+">\[ OK \]</b> One &lt;a&gt;\s+0:0\d\n</span>')
+        self.assertNotIn("still working", out)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("rc=0", out)
+
+    def test_a_failure_keeps_its_reason_and_exit_code(self):
+        out = self.click('bad() { echo "no <net>"; return 3; }; step One bad || exit 7')
+        self.assertIn("[FAIL]</b> One", out)
+        self.assertIn("no &lt;net&gt;", out)
+        self.assertIn("rc=7", out)
+
+    def test_captured_and_saved_output_holds_no_live_line(self):
+        out = self.click('x="$(busy Wait; sleep 0.6; busy_done; echo clean)"; echo "got:$x."; '
+                         f'step One sleep 0.6 >{self.tmp}/saved; cat {self.tmp}/saved')
+        self.assertIn("got:clean.", out)
+        self.assertNotIn("<s>[", out)
+        self.assertIn("1 of 2  One", out)
+
+    def test_lines_redrawn_by_other_programs_stay_one_line(self):
+        out = self.click("printf 'Reading 5%%\\rReading 100%%\\r\\nend'")
+        self.assertIn("<span>Reading 100%\n</span>", out)
+        self.assertNotIn("<span>Reading 5%", out)
+        self.assertIn("<s>end</s></pre>", out)
 
 
 class HermesUpdate(TempCase):

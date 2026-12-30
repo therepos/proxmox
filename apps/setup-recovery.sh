@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.25.1"
+SCRIPT_VERSION="2026.12.30.1"
 
 set -euo pipefail
 
@@ -64,24 +64,41 @@ fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
 BUSY_PID=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
+  live_on || return 0
+  local msg="${1%...}" parent=$$
+  ( i=0; t0=$SECONDS
     while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
   [[ -n "$BUSY_PID" ]] || return 0
   kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -522,9 +539,20 @@ def wrap(m, indent=7):                    # continuation lines are indented, so 
                          break_on_hyphens=False) or [""]
 def say(tag, col, m, err=False):
     print((f"\033[{col}m{tag}\033[0m " if C else tag + " ") + "\n".join(wrap(m)), file=sys.stderr if err else sys.stdout, flush=True)
-def ok(m): say("[ OK ]", "1;32", m)
-def info(m): say("[INFO]", "1;36", m)
-def warn(m): say("[WARN]", "1;33", m, err=True)
+def ok(m): say("[ OK ]", "92", m)
+def info(m): say("[INFO]", "37", m)
+def warn(m): say("[WARN]", "93", m, err=True)
+_live = [0, 0.0, 0.0]                      # frame, start, last: the live line of the admonition block; no text clears it
+def live(m=""):
+    if not TTY: return
+    if not m: _live[0] = 0; sys.stderr.write("\r\033[2K"); sys.stderr.flush(); return
+    if not _live[0]: _live[1] = time.time()
+    if time.time() - _live[2] < 0.2: return
+    _live[2] = time.time()
+    t = int(time.time() - _live[1])
+    spin = "|/-\\"[_live[0] % 4]
+    sys.stderr.write(f"\r\033[2K\033[96m[ {spin}  ]\033[0m {m[:62]}  \033[90m{t // 60}:{t % 60:02d}\033[0m")
+    sys.stderr.flush(); _live[0] += 1
 def fit(m): m = " ".join(str(m).split()); return m if len(m) <= W else m[:W - 1].rstrip() + "…"
 
 def repo(dest):
@@ -543,9 +571,9 @@ def restic(dest, *args, check=True, stream=None):
             if m.get("message_type") == "summary": last = m
             elif m.get("message_type") == "status" and TTY:
                 done, tot = m.get("bytes_done", 0), m.get("total_bytes", 0) or 1
-                sys.stderr.write(f"\r       {stream}: {100 * done // tot:3d}%  ({gb(done)} of {gb(tot)})   ")
+                live(f"{stream}: {100 * done // tot}%  ({gb(done)} of {gb(tot)})")
         p.wait(); ef.seek(0); err = ef.read(); ef.close()
-        if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+        live()
         if p.returncode not in (0, 3): raise Fail(short(err) or f"restic exit {p.returncode}")
         if not last: raise Fail("restic gave no result")
         return last, p.returncode
@@ -1109,9 +1137,9 @@ def unpack(dest, sid, target, label):
         except ValueError: continue
         if TTY and m.get("message_type") == "status" and m.get("total_bytes"):
             done, tot = m.get("bytes_restored", 0), m["total_bytes"]
-            sys.stderr.write(f"\r       {label}: {100 * done // tot:3d}%  ({gb(done)} of {gb(tot)})   ")
+            live(f"{label}: {100 * done // tot}%  ({gb(done)} of {gb(tot)})")
     p.wait(); ef.seek(0); err = ef.read(); ef.close()
-    if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+    live()
     if p.returncode != 0: raise Fail(short(err) or "restore failed")
 
 def a_restore(target, dest="", sid=""):
@@ -1255,9 +1283,9 @@ def a_test(path, d):
         chunk = pr.stdout.read(4 << 20)
         if not chunk: break
         done += len(chunk)
-        if TTY: sys.stderr.write(f"\r       Reading back: {min(100, 100 * done // total):3d}%  ({gb(done)})   ")
+        live(f"Reading back: {min(100, 100 * done // total)}%  ({gb(done)})")
     pr.wait(); ef.seek(0); err = ef.read(); ef.close()
-    if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+    live()
     if pr.returncode != 0: raise Fail(f"Copy of {when} on {LABEL[d]} is damaged: {short(err)}")
     ok(f"Test passed: {os.path.basename(path)}, {gb(st.get('total_size', 0))} read back from {LABEL[d]} ({when})")
 
@@ -1354,7 +1382,7 @@ def main():
             print("Test email sent")
         else: raise Fail(f"unknown engine action {a[0]}")
     except Fail as e:
-        say("[FAIL]", "1;31", e, err=True); sys.exit(1)
+        say("[FAIL]", "91", e, err=True); sys.exit(1)
 
 main()
 PY
