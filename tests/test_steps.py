@@ -87,12 +87,13 @@ class Installers(TempCase):
 
     def docker(self, **stubs):
         docker = Script("apps/setup-docker.sh")
-        docker.text = docker.text.replace(docker.block("root"), "")   # it would start the published script through sudo
-        return docker.main(
+        text = docker.text.replace(docker.block("root"), "")   # it would start the published script through sudo
+        with unittest.mock.patch.object(docker, "text", text):
+            return docker.main(
             env={"UNIT_DIR": str(self.tmp), "WD_STATE_DIR": str(self.tmp / "wd"), "MAIL_CONF": str(self.tmp / "none")},
             paths={"/var/log": self.tmp / "log", "/etc/apt": self.tmp / "apt", "/var/lib/apt": self.tmp / "aptlib",
                    "command -v docker": f"test -f {self.tmp}/done", "[[ $EUID -eq 0 ]]": "true"},
-            stubs={"apt-get": f'[[ "$*" != *docker-ce* ]] || touch {self.tmp}/done', "curl": "echo key", "gpg": "cat >/dev/null",
+            stubs={"apt-get": f'[[ "$*" != *docker-ce* ]] || touch {self.tmp}/done', "curl": "echo key", "gpg": 'cat >"${!#}"',
                    "docker": "echo Docker version 29.1, build x", "systemctl": "[[ $1 != is-enabled ]]", "chmod": "", **stubs})
 
     def test_docker_installs_in_four_steps(self):
