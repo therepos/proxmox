@@ -5,6 +5,7 @@
 #   python3 -m unittest discover -s tests -p test_webmin_disk.py
 # =============================================================================
 
+import time
 import unittest
 
 from harness import Script, TempCase
@@ -14,8 +15,8 @@ DF = """case "$*" in *pcent*) printf 'Use%%\\n 42%%\\n' ;; *) printf 'B\\n 10737
 
 
 class Report(TempCase):
-    def report(self, du, docker="exit 1"):
-        return Script(SCRIPT).main("report", env={"MEDIA": str(self.tmp)}, stubs={
+    def report(self, du, docker="exit 1", **env):
+        return Script(SCRIPT).main("report", env={"MEDIA": str(self.tmp), **env}, stubs={
             "du": du, "df": DF, "docker": docker, "journalctl": "echo 'Archived logs take up 1.2G in the file system.'"})
 
     def test_checks_follow_when_du_fails(self):
@@ -25,6 +26,17 @@ class Report(TempCase):
                 self.assertEqual(r.rc, 0, r)
                 self.assertIn("2 passed, 1 warning", r.out)
                 self.assertIn("To fix:", r.out)
+
+    def test_the_saved_report_replaces_a_link_and_never_follows_it(self):
+        mine, out = self.write("mine", "keep"), self.tmp / "report.txt"
+        out.symlink_to(mine)
+        r = self.report("printf '9G\\t/\\n5G\\t/var\\n'", REPORT_FILE=str(out))
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(mine.read_text(), "keep")
+        self.assertFalse(out.is_symlink())
+        time.sleep(0.5)
+        self.assertIn("Report complete", out.read_text())
+        self.assertIn("5G", out.read_text())
 
     def test_checks_follow_when_docker_fails_halfway(self):
         r = self.report("exit 0", docker='[ "$1" = info ]')

@@ -30,6 +30,7 @@ ALL_HELPERS=(scripts/*.sh)
 ALL_PY=(scripts/*.py)
 
 if [[ -n "$BASE" ]]; then
+    git merge-base "$BASE" HEAD >/dev/null 2>&1 || { echo "[FAIL] No common commit with '$BASE': fetch it, or check the name"; exit 2; }
     mapfile -t CHANGED < <({ git diff --name-only --diff-filter=ACMR "$BASE"...HEAD
                              git diff --name-only --diff-filter=ACMR HEAD
                              git ls-files --others --exclude-standard; } 2>/dev/null | sort -u)
@@ -69,13 +70,17 @@ is_bootstrap() { [[ "$1" == '# bash <(wget'* || "$1" == '# bash -c "$(wget'* ]];
 
 # SCRIPT_VERSION: yyyy.mm.dd.n (UTC), a new one whenever a script changes since the base
 VBASE="${BASE:-}"; [[ -n "$VBASE" ]] || { git rev-parse -q --verify origin/main >/dev/null && VBASE=origin/main; }
+# where this branch left the base: a file the same as there did not change here, whatever main did since
+MBASE=""; [[ -z "$VBASE" ]] || MBASE="$(git merge-base "$VBASE" HEAD 2>/dev/null)" || MBASE="$VBASE"
+same_here() { [[ -n "$MBASE" ]] && git cat-file -e "$MBASE:$1" 2>/dev/null && git diff --quiet "$MBASE" -- "$1" 2>/dev/null; }
 ver_of() { sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' | head -1; }
-# supp_changed <apps/setup-app.sh>: 0 when one of its supporting scripts (apps/<app>-*.sh|py) differs from the base
+# supp_changed <apps/setup-app.sh>: 0 when one of its supporting scripts (apps/<app>-*.sh|py) changed here and differs from the base
 supp_changed() {
     local app s
     app="$(basename "$1" .sh)"; app="${app#setup-}"
     for s in apps/"$app"-*.sh apps/"$app"-*.py; do
         [[ -f "$s" ]] || continue
+        ! same_here "$s" || continue
         git cat-file -e "$VBASE:$s" 2>/dev/null || return 0
         git diff --quiet "$VBASE" -- "$s" 2>/dev/null || return 0
     done
@@ -88,6 +93,7 @@ ver_stale() {
     cur="$(ver_of < "$f")"
     [[ "$cur" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]] || return 0
     [[ -n "$VBASE" ]] && git cat-file -e "$VBASE:$f" 2>/dev/null || return 1
+    if same_here "$f"; then [[ "$f" == apps/setup-* ]] && supp_changed "$f" || return 1; fi
     local base; base="$(git show "$VBASE:$f"; echo x)"; base="${base%x}"
     # cmp stops at the first difference; 2>/dev/null hides the writers' "Broken pipe"
     if cmp -s <(printf '%s' "$base" 2>/dev/null | grep -v '^SCRIPT_VERSION=' 2>/dev/null) \
@@ -127,12 +133,12 @@ if (( FIX )); then
         fi
     done
     for f in "${APPS[@]}"; do
-        if grep -qE '^\s*menu "' "$f" && ! grep -qx '# >>> menu' "$f"; then
+        if grep -qE '^\s*menu "' "$f" && ! grep -qE '^# (>>>|<<<) menu$' "$f"; then
             awk '{print} /^# <<< admonition$/{print "# >>> menu"; print "# <<< menu"}' "$f" > "$f.tmp"
             cat "$f.tmp" > "$f" && rm -f "$f.tmp"
             echo "[FIX ] $f: added menu block"
         fi
-        if grep -qE '^\s*step "' "$f" && ! grep -qx '# >>> steps' "$f"; then
+        if grep -qE '^\s*step "' "$f" && ! grep -qE '^# (>>>|<<<) steps$' "$f"; then
             awk '{print} /^# <<< admonition$/{print "# >>> steps"; print "# <<< steps"}' "$f" > "$f.tmp"
             cat "$f.tmp" > "$f" && rm -f "$f.tmp"
             echo "[FIX ] $f: added steps block"
@@ -227,10 +233,17 @@ for f in "${APPS[@]}"; do
         || bad "$f" "own Proxmox host test: use is_pve_host, and need_host / need_vm \"Docker\" to refuse the wrong machine"
 done
 
+# read_found <exit code> <what ran>: a problem for each "<file>|<message>" line in $found, and one when the check itself crashed
+read_found() {
+    local f msg
+    while IFS='|' read -r f msg; do [[ -z "$f" ]] || bad "$f" "$msg"; done <<<"$found"
+    (( $1 == 0 )) || bad "scripts/lint.sh" "the $2 check stopped with an error (above)"
+}
+
 # --- Messages and questions: one line of at most 72 characters, no lists of names ---
-while IFS='|' read -r f msg; do bad "$f" "$msg"; done < <(python3 - "${APPS[@]}" <<'PY'
+found="$(python3 - "${APPS[@]}" <<'PY'
 import re, sys
-pat = re.compile(r'\b(ok|info|warn|fail)\s+"((?:[^"\\]|\\.)*)"')
+pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
 ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
 names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
 for f in sys.argv[1:]:
@@ -244,10 +257,43 @@ for f in sys.argv[1:]:
         if names.search(line):
             print(f"{f}|line {n}: question lists names; give a count")
 PY
-)
+)"; read_found $? message
+
+# --- Status messages: tags through ok/info/warn/fail, the live line through live_line ---
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
+word = re.compile(r'\becho\s+(?:-e\s+)?"\s*(?:(?:Done|ERROR|Error|FAILED|Failed|WARNING|Warning|SUCCESS)[.:!"]|[A-Z][a-z]+ing [^"]*\.\.\.")')
+draw = re.compile(r'(?:printf|echo -)\S*\s.*\\r(?!\\n)|(?:printf|echo)\s.*(?:\\xe2\\x9c|[\u2714\u2718\u2713\u2717])')
+for f in sys.argv[1:]:
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), open(f, encoding="utf-8").read())
+    for n, line in enumerate(src.split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if word.search(line):
+            print(f"{f}|line {n}: status text without a tag: use ok, info, warn or fail")
+        if re.search(r'\b(?:info|status_message "info") "[^"]*(?:\.\.\.|\u2026)"', line) and not re.search(r'\$\{\w+:0:\d+\}\.\.\."', line):
+            print(f"{f}|line {n}: a wait shown by info has no live line: use step, or working \"X...\" and then ok")
+        if re.search(r'\b(?:ok|status_message "success") "(?:(?:All )?[Dd]one\b|Finished|Update finished|Setup complete)|\bok "[^"]*\} of \$', line):
+            print(f"{f}|line {n}: closing line: say \"Completed: 1 updated, 8 already up to date\", never Done or N of M")
+        if re.search(r"exec\s+>+\s*>\(\s*tee", line):
+            print(f"{f}|line {n}: own log pipe hides the live line in Webmin: use log_to <file>")
+        if draw.search(line):
+            print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
+PY
+)"; read_found $? "status message"
+
+# --- report-pve.sh counts its sections ("3 of 26"): the totals match the collect calls ---
+[[ ! -f apps/report-pve.sh ]] || python3 - <<'PY' || bad "apps/report-pve.sh" "SECTIONS differs from the number of collect calls (host, or in guest_report)"
+import re, sys
+s = open("apps/report-pve.sh", encoding="utf-8").read()
+host, guest = (int(n) for n in re.findall(r"\bSECTIONS=(\d+)", s))
+sys.exit(host != len(re.findall(r"^collect ", s, re.M)) or guest != len(re.findall(r"^ +collect \"", s, re.M)))
+PY
 
 # --- Shared-block copies match the source (all scripts; fast) ----------------
-scripts/sync-codes.sh --check >/dev/null || bad "scripts/sync-codes.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
+scripts/sync-codes.sh --check | grep '^BROKEN: '
+(( PIPESTATUS[0] == 0 )) || bad "scripts/sync-codes.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
 
 # --- Menu helper: every option has a case branch ------------------------------
 MENUS=()
@@ -257,7 +303,7 @@ for f in "${APPS[@]}"; do
     MENUS+=("$f")
 done
 # one python run for every script
-(( ! ${#MENUS[@]} )) || while IFS='|' read -r f msg; do bad "$f" "$msg"; done < <(python3 - "${MENUS[@]}" <<'PY'
+found="$(python3 - "${MENUS[@]}" <<'PY'
 import re, shlex, sys
 for f in sys.argv[1:]:
     src = open(f).read().replace("\\\n", " ")
@@ -265,7 +311,7 @@ for f in sys.argv[1:]:
     for i, line in enumerate(lines):
         if not re.match(r'\s*menu "', line):
             continue
-        names = [o.split("|")[0] for o in shlex.split(line.strip())[1:]]
+        names = [o.split("|")[0] for o in shlex.split(line.strip(), comments=True)[1:]]
         body = []
         for l in lines[i + 1:]:
             body.append(l)
@@ -291,7 +337,7 @@ for f in sys.argv[1:]:
                 and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
             print(f"{f}|line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
         # An on/off row flips on the same screen: its branch, or a function it calls, ends with menu_stay
-        flips = {n.split("|")[0] for n in shlex.split(line.strip())[1:] if re.search(r"\|\[(\$|on|off)", n)}
+        flips = {n.split("|")[0] for n in shlex.split(line.strip(), comments=True)[1:] if re.search(r"\|\[(\$|on|off)", n)}
         for n in flips:
             m = re.search(r'(?:^|[\s|(])"?' + re.escape(n) + r'"?\s*\)(.*?);;', text, re.S)
             if not m or n.startswith("$"):
@@ -310,7 +356,7 @@ for f in sys.argv[1:]:
         if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
             print(f"{f}|line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")
 PY
-)
+)"; read_found $? menu
 
 # --- Headers (AGENTS.md "Documentation") -------------------------------------
 FENCE='# ============================================================================='
@@ -339,12 +385,14 @@ done
 
 # --- Readmes (shared format; all of them; fast) ------------------------------
 RFIX=(); (( FIX )) && RFIX=(--fix)
-while IFS= read -r l; do
+found="$(python3 scripts/lint-readme.py "${RFIX[@]}" README.md docs/*.md 2>&1)" || [[ "$found" == *"[FAIL] "* ]] \
+    || bad "scripts/lint-readme.py" "the readme check stopped with an error (below)"
+[[ -z "$found" ]] || while IFS= read -r l; do
     case "$l" in
         "[FAIL] "*) l="${l#\[FAIL\] }"; bad "${l%%: *}" "${l#*: }" ;;
         *)          echo "$l" ;;
     esac
-done < <(python3 scripts/lint-readme.py "${RFIX[@]}" README.md docs/*.md 2>&1)
+done <<<"$found"
 
 # --- Python ------------------------------------------------------------------
 for f in "${PY[@]}"; do
@@ -352,6 +400,23 @@ for f in "${PY[@]}"; do
     python3 -m py_compile "$f" 2>/dev/null || bad "$f" "python syntax error"
 done
 find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
+
+# --- Hermes chat commands: the help lists action words, the readme their values (all of them; fast) ---
+while IFS=$'\t' read -r f m; do bad "$f" "$m"; done < <(python3 - apps/hermes-*.py <<'PY'
+import ast, re, sys
+for path in sys.argv[1:]:
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read())
+    except SyntaxError:
+        continue  # reported above
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "usage" and len(n.args) == 3:
+            for a in getattr(n.args[2], "elts", []):
+                v = getattr(a, "value", None)
+                if isinstance(v, str) and not re.fullmatch(r"[a-z]+|<[a-z]+>", v):
+                    print(f"{path}\tline {a.lineno}: help lists the action word alone, not '{v}' (values go in the readme)")
+PY
+)
 
 if (( errors )); then
     echo "$errors problem(s)."

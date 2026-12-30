@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Purpose: Repository files and the progress line of pve-nosub.sh
+# Purpose: Repository files of pve-nosub.sh
 # =============================================================================
 # Usage:
 #   python3 -m unittest discover -s tests -p test_pve_nosub.py
@@ -53,31 +53,12 @@ class Sources(TempCase):
 
     def call(self):
         """The line of the PVE 9 branch that clears old lists."""
-        text = Script(SCRIPT).text.split("Migrating to deb822", 1)[1].split("\n", 2)[1]
-        return text.replace("/etc/apt/sources.list.d", str(self.tmp / "d"))
+        (line,) = [x for x in Script(SCRIPT).text.split("\n") if x.startswith("    remove_own_lists ")]
+        return line.replace("/etc/apt/sources.list.d", str(self.tmp / "d"))
 
     def test_no_lists_is_fine(self):
         (self.tmp / "d").mkdir()
         self.assertEqual(Script(SCRIPT).run(self.call()).rc, 0)
-
-
-class Spinner(TempCase):
-    def go(self, cmd):
-        return Script(SCRIPT).run(
-            f'LOG_FILE="{self.tmp}/log"; run_with_spinner "Working" {cmd}; echo next', stubs={"tput": 'echo "<$1>"'},
-            vars=["C_GREEN", "C_RED", "C_YELLOW", "C_DIM", "C_RESET", "SPIN_FRAMES"], paths={"[[ ! -t 1 ]]": "false"})
-
-    def test_a_failure_names_the_log_and_shows_the_cursor(self):
-        r = self.go("false")
-        self.assertEqual(r.rc, 1, r)
-        self.assertIn(f"failed, see {self.tmp}/log", r.out)
-        self.assertIn("<cnorm>", r.out)
-        self.assertNotIn("next", r.out)
-
-    def test_success_goes_on(self):
-        r = self.go("true")
-        self.assertEqual(r.rc, 0, r)
-        self.assertIn("next", r.out)
 
 
 if __name__ == "__main__":

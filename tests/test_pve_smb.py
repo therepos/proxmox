@@ -26,7 +26,7 @@ class Smb(TempCase):
         self.dpkg = {"dpkg": "exit 0", "dpkg-query": "echo " + ("installed" if state else "config-files")}
 
     def go(self, *args, env=None, **stubs):
-        base = {n: "" for n in ("apt", "groupadd", "getent", "useradd", "usermod", "id", "systemctl", "testparm",
+        base = {n: "" for n in ("apt-get", "groupadd", "getent", "useradd", "usermod", "id", "systemctl", "testparm",
                                 "chown", "chgrp", "setfacl", "smbpasswd", "pdbedit", "ip", "hostname", "sudo")}
         base["smbpasswd"] = "cat >/dev/null"   # reads the password, as the real one does
         return Script("apps/pve-smb.sh").main(
@@ -80,7 +80,7 @@ class Install(Smb):
         self.installed(False)
         r = self.go("--server-install")
         self.assertEqual(r.rc, 0, r)
-        self.assertTrue([c for c in r.calls if c.startswith("apt install") and " samba " in c], r)
+        self.assertTrue([c for c in r.calls if c.startswith("apt-get install") and " samba " in c], r)
 
     def test_private_files_stay_private_and_folders_get_the_group(self):
         key, app = self.write("sec/key", mode=0o600), self.write("sec/apps/db/file", mode=0o600)
@@ -154,7 +154,7 @@ class Uninstall(Smb):
 
     def test_the_acl_tools_stay_on_the_host(self):
         r = self.go("--server-uninstall")
-        (remove,) = [c.split() for c in r.calls if c.startswith("apt remove")]
+        (remove,) = [c.split() for c in r.calls if c.startswith("apt-get remove")]
         self.assertIn("samba", remove)
         self.assertNotIn("acl", remove)
 
