@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.8"
+SCRIPT_VERSION="2026.12.30.9"
 
 set -euo pipefail
 
@@ -123,10 +123,11 @@ BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
   local msg="${1%...}" parent=$BASHPID
   _BUSY_BY=$BASHPID
   ( i=0; t0="${2:-$SECONDS}"
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
     done; live_clear ) 2>/dev/null &
   BUSY_PID=$!
@@ -139,7 +140,7 @@ working() {
   info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
   local parent=$BASHPID
   ( t0=$SECONDS; beat=15
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       sleep 1; (( SECONDS - t0 >= beat )) || continue
       printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
@@ -148,7 +149,8 @@ working() {
 busy_done() {
   _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
   # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
   [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }

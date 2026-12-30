@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-30 · A stopped script could keep its caller waiting (#327)
+
+1. **Problem:** the turning line runs beside the script and checked with `kill -0` that the script was alive. That also answers yes for an ended script whose caller still reads its output, so a Webmin button could wait for ever. A script that ignores TERM while it cleans up never got rid of its line either.
+2. **Fix:** the line looks at `/proc/<pid>/exe`, which is gone as soon as the script ends, and is stopped with KILL.
+3. **Watch for:** nothing may rely on the line's own clean-up; `busy_done` clears it.
+
 ## 2026-12-30 · Waits without a live line in a dozen scripts (#325)
 
 1. **Problem:** `info "Restarting X..."` prints once and then nothing moves, so a slow wait looks stuck. Turning such lines live in place would have drawn over questions and command output that follow them.
