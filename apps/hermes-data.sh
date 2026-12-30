@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.2"
+SCRIPT_VERSION="2026.12.30.3"
 
 set -euo pipefail
 
@@ -25,10 +25,16 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
@@ -39,6 +45,7 @@ need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Prox
 _LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
 live_on() {
   local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
   if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
   if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
   _LIVE=/dev/tty
@@ -62,22 +69,39 @@ log_to() {
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
-# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
-BUSY_PID=""
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
-  local msg="${1%...}" parent=$$
-  ( i=0; t0=$SECONDS
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
     while kill -0 "$parent" 2>/dev/null; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while kill -0 "$parent" 2>/dev/null; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
   kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  live_clear
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -89,7 +113,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -297,6 +321,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -486,9 +511,10 @@ ensure_host_deps() {
     command -v curl >/dev/null || missing+=(curl)
     command -v jq   >/dev/null || missing+=(jq)
     if (( ${#missing[@]} )); then
-        info "Installing host prerequisites: ${missing[*]}"
+        working "Installing ${missing[*]}..."
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null 2>&1 \
             || fail "Could not install: ${missing[*]}. Install them manually and re-run."
+        ok "Installed ${missing[*]}"
     fi
 }
 
@@ -526,11 +552,11 @@ mp_add() {
 mp_attached() {
     local i
     pct exec "$1" -- mountpoint -q "$HOST_DATA" 2>/dev/null && return 0
-    info "Restarting the container to attach the folder..."
+    working "Restarting the container to attach the folder..."
     pct reboot "$1" >/dev/null 2>&1 || { pct stop "$1" >/dev/null 2>&1; pct start "$1" >/dev/null 2>&1; }
     for i in $(seq 1 20); do
         sleep 3
-        pct exec "$1" -- mountpoint -q "$HOST_DATA" 2>/dev/null && return 0
+        pct exec "$1" -- mountpoint -q "$HOST_DATA" 2>/dev/null && { ok "Container restarted"; return 0; }
     done
     return 1
 }
@@ -636,9 +662,9 @@ data_move() {
     mp_add "$id" || { warn "Could not add ${HOST_DATA} to CT ${id}."; return 1; }
     mp_attached "$id" || { warn "${HOST_DATA} is not mounted in CT ${id}. Nothing moved."; return 1; }
 
-    info "Stopping Hermes..."
+    working "Stopping Hermes..."
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose stop" >/dev/null 2>&1 || { move_undo 3; return 1; }
-    info "Copying $(mb "$size") MB..."
+    working "Copying $(mb "$size") MB..."
     # Copied inside the container, so owners map to the host by themselves.
     pct exec "$id" -- bash -c "command -v rsync >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rsync >/dev/null 2>&1
         if command -v rsync >/dev/null; then rsync -aH --numeric-ids ${DATA_DIR}/data/ ${HOST_DATA}/
@@ -652,7 +678,7 @@ data_move() {
     pct exec "$id" -- sh -c "mv ${DATA_DIR}/data ${old} && ln -s ${HOST_DATA} ${DATA_DIR}/data" || { move_undo 5 "$old"; return 1; }
     pct exec "$id" -- sed -i "s|^\( *- \)${DATA_DIR}/data:/opt/data\$|\1${HOST_DATA}:/opt/data|" "${DATA_DIR}/docker-compose.yml" \
         && on_host "$id" || { warn "Could not switch docker-compose.yml."; move_undo 6 "$old"; return 1; }
-    info "Starting Hermes on ${HOST_DATA}..."
+    working "Starting Hermes on ${HOST_DATA}..."
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null 2>&1 || { move_undo 6 "$old"; return 1; }
     for i in $(seq 1 12); do
         if [[ "$(pct exec "$id" -- docker inspect -f '{{.State.Running}}' hermes 2>/dev/null)" == true ]] \

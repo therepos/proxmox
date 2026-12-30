@@ -177,15 +177,21 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
 - Status messages follow one standard here and in therepos/windows; change both together. Four tags: `[ OK ]` done or
-  as it should be, `[INFO]` a neutral fact, a wait or `Cancelled`, `[WARN]` take care, or an entry to correct,
+  as it should be, `[INFO]` a neutral fact or `Cancelled`, `[WARN]` take care, or an entry to correct,
   `[FAIL]` it did not work. The text says the result without repeating the tag (no `Done`, `ERROR`, `FAILED`,
   `Warning:`). While something runs there is one live line, `[ /  ] 3 of 8  Label  0:15`: the turning `/` sits where
   the tag comes, the count only when the total is known, no drawn bar. It is replaced by `[ OK ] Label  0:15` or by
   `[FAIL]`, the last log lines and `Full log:`. Only `live_line` (admonition block; `live` in the Python of
-  `setup-recovery.sh`) draws it, never a script's own spinner (lint checks).
+  `setup-recovery.sh` and `setup-portainer.sh`) draws it, never a script's own spinner (lint checks).
+- Every wait is live, new scripts included: `step` for the slow commands of an install, `working "Restarting X..."` for a
+  single one between them (its `ok` ends it and shows the time; so do `info`, `warn`, `fail`, a banner, a menu and
+  `step`), `busy`/`busy_done` for a read whose result is not a line. An `info "..."` ending in dots is refused (lint).
+  Nothing else may print or ask while one runs: silence the command, or call `busy_done` first. Before a script or
+  step that shows lines of its own, say what follows with a plain `info` without dots.
 - Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
   `step "Label" cmd...` (steps block), which shows that live line. A step runs in a subshell: it must not prompt
   or set variables the script needs, and its `ok`/`warn` lines go to the log, so wrap commands, not whole features.
+  `set -e` is off inside a function run as `step ... || fail`: end each of its commands that can fail with `|| return 1`.
   The live line shows on a terminal and in a Webmin button. Where no line can be redrawn (a scheduled run, output
   saved to a file) each step starts with `[INFO] 3 of 8  Label`, and `still working  0:15` follows every 15 s. Never send a
   step to `/dev/null`: that hides its start; `STEP_QUIET=1 step ...` drops only its output and closing line. A wait longer

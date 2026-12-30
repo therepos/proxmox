@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.2"
+SCRIPT_VERSION="2026.12.30.3"
 
 set -euo pipefail
 
@@ -21,10 +21,16 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
@@ -35,6 +41,7 @@ need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Prox
 _LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
 live_on() {
   local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
   if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
   if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
   _LIVE=/dev/tty
@@ -58,22 +65,39 @@ log_to() {
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
-# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
-BUSY_PID=""
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
-  local msg="${1%...}" parent=$$
-  ( i=0; t0=$SECONDS
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
     while kill -0 "$parent" 2>/dev/null; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while kill -0 "$parent" 2>/dev/null; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
   kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  live_clear
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -85,7 +109,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -293,6 +317,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -421,6 +446,62 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 [[ $EUID -eq 0 ]] || fail "Run as root."
 
@@ -625,7 +706,7 @@ pin_hermes_ip() {
         return 0
     fi
     new="${net0/ip=dhcp/ip=${HERMES_IP}/${PREFIX},gw=${GW}}"
-    info "Fixing Hermes' IP at ${HERMES_IP} (Hermes restarts, about 30 seconds)..."
+    working "Fixing Hermes' IP at ${HERMES_IP} (Hermes restarts, about 30 seconds)..."
     pct set "$CTID" --net0 "$new" >/dev/null 2>&1 || true   # live apply can clash with the DHCP lease
     pct config "$CTID" | grep -q "^net0:.*ip=${HERMES_IP}/" || fail "Could not fix the IP of CT $CTID."
     pct reboot "$CTID" >/dev/null
@@ -658,12 +739,10 @@ host_pubkey() {
 }
 
 fetch_image() {
-    if [[ -s "$IMG_FILE" ]]; then ok "Ubuntu cloud image already downloaded."; return; fi
-    info "Downloading the Ubuntu cloud image (about 600 MB)..."
-    mkdir -p "$(dirname "$IMG_FILE")"
+    [[ ! -s "$IMG_FILE" ]] || return 0
+    mkdir -p "$(dirname "$IMG_FILE")" || return 1
     curl -fL --retry 3 -sS -o "${IMG_FILE}.part" "$IMG_URL" || { rm -f "${IMG_FILE}.part"; fail "Download failed: $IMG_URL"; }
     mv "${IMG_FILE}.part" "$IMG_FILE"
-    ok "Image downloaded."
 }
 
 write_keys() { # write_keys <file>: this host's key and Hermes' key
@@ -674,14 +753,13 @@ write_keys() { # write_keys <file>: this host's key and Hermes' key
 create_vm() {
     local keys fmt=""
     keys=$(mktemp)
-    undo() { rm -f "$keys"; qm destroy "$VMID" --purge >/dev/null 2>&1 || true; fail "$1 See $LOG_FILE"; }
+    undo() { rm -f "$keys"; qm destroy "$VMID" --purge >/dev/null 2>&1 || true; fail "$1"; }
     write_keys "$keys" || { rm -f "$keys"; fail "Could not read the SSH keys."; }
     [[ "$(pvesm status 2>/dev/null | awk -v s="$STORAGE" '$1 == s {print $2}' || true)" == dir ]] && fmt=",format=qcow2"
-    info "Creating VM $VMID ($VM_NAME)..."
     qm create "$VMID" --name "$VM_NAME" --ostype l26 --cpu host --cores "$CORES" \
         --memory $(( MEMORY_GB * 1024 )) --balloon 0 --agent enabled=1 --onboot 1 \
         --scsihw virtio-scsi-single --net0 "virtio,bridge=${BRIDGE},firewall=1" \
-        --serial0 socket --vga serial0 >/dev/null || { rm -f "$keys"; fail "qm create failed. See $LOG_FILE"; }
+        --serial0 socket --vga serial0 >/dev/null || { rm -f "$keys"; fail "qm create failed."; }
     qm set "$VMID" --scsi0 "${STORAGE}:0,import-from=${IMG_FILE},discard=on,iothread=1,ssd=1${fmt}" >/dev/null \
         || undo "Disk import failed."
     qm resize "$VMID" scsi0 "${DISK_GB}G" >/dev/null || undo "Disk resize failed."
@@ -690,7 +768,6 @@ create_vm() {
         --ipconfig0 "ip=${SB_IP}/${PREFIX},gw=${GW}" --nameserver "$DNS" >/dev/null \
         || undo "Cloud-init settings failed."
     rm -f "$keys"
-    ok "VM $VMID created."
 }
 
 # A hand-built VM may lack firewall=1 on its NIC, which makes its rules a no-op.
@@ -799,20 +876,18 @@ sb_ssh() {
 }
 
 start_and_wait() {
-    [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]] || qm start "$VMID" >/dev/null
-    info "Waiting for the sandbox (a first boot takes 1-3 minutes)..."
+    [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]] || qm start "$VMID" >/dev/null \
+        || fail "VM $VMID did not start."
     local t=0
     until sb_ssh true 2>/dev/null; do
         sleep 5; t=$((t + 5))
-        (( t > 600 )) && fail "The sandbox did not answer SSH within 10 minutes. See $LOG_FILE"
+        (( t > 600 )) && fail "The sandbox did not answer SSH within 10 minutes."
     done
-    ok "Sandbox is up at ${SB_IP}."
 }
 
 # Runs inside the VM as root. Safe to repeat.
 provision() {
-    info "Installing Docker, Chrome and the browser service (3-6 minutes)..."
-    sb_ssh "sudo bash -s -- '$VM_USER' '$SB_IP' '$CDP_PORT'" <<'REMOTE' || fail "Sandbox setup failed. See $LOG_FILE"
+    sb_ssh "sudo bash -s -- '$VM_USER' '$SB_IP' '$CDP_PORT'" <<'REMOTE' || fail "Sandbox setup failed."
 set -euo pipefail
 U="$1"; IP="$2"; PORT="$3"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
@@ -871,13 +946,12 @@ for _ in $(seq 1 20); do
 done
 echo "Chrome did not start" >&2; exit 1
 REMOTE
-    ok "Docker, Chrome and the browser service are ready."
 }
 
 hermes_conf_md5() { pct exec "$CTID" -- sh -c "cat '${HERMES_DATA}/config.yaml' '${HERMES_DATA}/.env' 2>/dev/null | md5sum"; }
 
 restart_hermes() {
-    info "Restarting Hermes to apply..."
+    working "Restarting Hermes to apply..."
     pct exec "$CTID" -- docker restart hermes >/dev/null || fail "Could not restart Hermes (CT $CTID)."
     local t=0
     until hermes_running; do sleep 3; t=$((t + 3)); (( t > 90 )) && fail "Hermes did not restart."; done
@@ -1004,7 +1078,7 @@ choose_settings() {
     SETTINGS_BACK=0
     VMID=$VMID_DEFAULT
     while vmid_used "$VMID"; do VMID=$((VMID + 1)); done
-    info "Looking for a free IP address..."
+    working "Looking for a free IP address..."
     SB_IP="$(pick_ip || true)"
     [[ -n "$SB_IP" ]] || warn "No free IP found automatically; you will be asked for one."
     VM_USER=$VM_USER_DEFAULT; CORES=$CORES_DEFAULT; MEMORY_GB=$MEMORY_GB_DEFAULT; DISK_GB=$DISK_GB_DEFAULT
@@ -1091,15 +1165,17 @@ action_install() {
     pin_hermes_ip
     ensure_hermes_key
     if [[ -z "$existing" ]]; then
-        fetch_image
-        create_vm
+        steps 4 "${LOG_FILE%.log}-steps.log"
+        step "Downloading Ubuntu (about 600 MB)" fetch_image || exit 1
+        step "Creating VM $VMID ($VM_NAME)" create_vm || exit 1
     else
+        steps 2 "${LOG_FILE%.log}-steps.log"
         ensure_vm_firewall_nic
     fi
     write_firewall
-    start_and_wait
+    step "Starting the sandbox (1-3 minutes)" start_and_wait || exit 1
     [[ -n "$existing" ]] && authorize_hermes_key
-    provision
+    step "Installing Docker and Chrome (3-6 min)" provision || exit 1
     snapshot_hermes
     wire_hermes
     local bad=0
