@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.4"
+SCRIPT_VERSION="2026.12.30.7"
 
 set -euo pipefail
 
@@ -90,10 +90,11 @@ BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
   local msg="${1%...}" parent=$BASHPID
   _BUSY_BY=$BASHPID
   ( i=0; t0="${2:-$SECONDS}"
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
     done; live_clear ) 2>/dev/null &
   BUSY_PID=$!
@@ -106,7 +107,7 @@ working() {
   info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
   local parent=$BASHPID
   ( t0=$SECONDS; beat=15
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       sleep 1; (( SECONDS - t0 >= beat )) || continue
       printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
@@ -115,7 +116,8 @@ working() {
 busy_done() {
   _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
   # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
   [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
@@ -277,9 +279,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -588,7 +592,7 @@ APP_DIR="/opt/llama"             # binaries: $APP_DIR/releases/<tag>, $APP_DIR/c
 CONF_DIR="/etc/llama"
 ENV_FILE="$CONF_DIR/env"
 # Words marking a model with refusals removed (same list as hermes-models.py; its guard reads the server name).
-UNCENSORED_RE='uncensored|abliterat|heretic|obliterat|unbound|dealign'
+UNCENSORED_RE='un[-_. ]?censor|decensor|derestrict|unrestrict|ablit|ablat|heretic|obliterat|unbound|dealign|jailbr'
 KNOWN_FILE="$CONF_DIR/models"           # other models switched to before: "name|repo|file|label"
 TUNING_FILE="$CONF_DIR/tuning"          # per model: "file:ctx|n_cpu_moe|tok/s|pinned|vision|vision_for"
 EXTRA_FILE="$CONF_DIR/extra"            # per model: "file|extra llama-server flags" (LLM_EXTRA sets them on a switch)

@@ -3,7 +3,7 @@
 # Name: PVE Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -64,10 +64,11 @@ BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
   local msg="${1%...}" parent=$BASHPID
   _BUSY_BY=$BASHPID
   ( i=0; t0="${2:-$SECONDS}"
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
     done; live_clear ) 2>/dev/null &
   BUSY_PID=$!
@@ -80,7 +81,7 @@ working() {
   info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
   local parent=$BASHPID
   ( t0=$SECONDS; beat=15
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       sleep 1; (( SECONDS - t0 >= beat )) || continue
       printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
@@ -89,7 +90,8 @@ working() {
 busy_done() {
   _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
   # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
   [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
@@ -194,9 +196,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -461,7 +465,7 @@ if [[ -n "$PV" ]]; then
 fi
 if [[ -z "$OS_DISK" ]]; then
     ROOT_SRC=$(findmnt -no SOURCE /)
-    PARENT=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | tail -1)
+    PARENT=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | tail -1 || true)
     [[ -n "$PARENT" ]] && OS_DISK="/dev/${PARENT}"
 fi
 
@@ -519,12 +523,24 @@ case "$action" in
                 done ;;
         esac
 
+        # A storage can also be a folder on a drive. Nothing to unmount there: never say that drive can be pulled out.
+        ON=$(findmnt -nro TARGET -T "$MNT_PATH" 2>/dev/null || true)
+        [[ "$ON" != /mnt/* || "$ON" == "${MNT_PATH%/}" ]] \
+            || status_message "error" "$MNT_PATH is a folder on the drive at $ON."
+
         echo ""
         read -p "Type 'yes' to unmount and remove ${MNT_PATH}: " confirm </dev/tty
         [[ "$confirm" != "yes" ]] && { status_message "info" "Cancelled."; exit 0; }
+        # Unmount first: a drive in use then keeps its storage and fstab line, so this can be tried again.
+        if findmnt -M "$MNT_PATH" >/dev/null 2>&1; then
+            umount "$MNT_PATH" || status_message "error" "Unmount failed (in use?)"
+        fi
         pvesm remove "$STORAGE_NAME" 2>/dev/null || true
-        umount "$MNT_PATH" || status_message "error" "Unmount failed (in use?)"
-        sed -i "\|${MNT_PATH}|d" /etc/fstab
+        # Only lines for this mount point go (not /mnt/sec2); the new file replaces the old one in one step.
+        cp -p /etc/fstab /etc/fstab.new
+        awk -v p="${MNT_PATH%/}" '/^[[:space:]]*#/ || ($2 != p && $2 != p "/")' /etc/fstab > /etc/fstab.new
+        mv /etc/fstab.new /etc/fstab
+        systemctl daemon-reload || true
         rmdir "$MNT_PATH" 2>/dev/null || true
         status_message "success" "Unmounted and cleaned up"
         exit 0
@@ -534,7 +550,8 @@ case "$action" in
 esac
 
 # --- MOUNT FLOW --------------------------------------------------------------
-# Scan for unmounted drives, filtered for sanity
+# Scan for unmounted drives, filtered for sanity. Raw output keeps an empty column in place, so a whole disk
+# without a filesystem is seen as one; the PARTTYPE is that of an EFI boot partition.
 MAP=()
 opts=()
 while IFS= read -r line; do
@@ -543,15 +560,15 @@ while IFS= read -r line; do
     SIZE=$(echo "$line" | awk '{print $3}')
 
     # Filter rules
-    [[ "$DEV" == /dev/mapper/* ]] && continue
+    # Disks of VMs and containers (LVM, ZFS volumes, disk images): they look unmounted while a guest uses them
+    [[ "$DEV" =~ ^/dev/(mapper/|zd|loop|nbd|rbd) ]] && continue
     [[ -n "$OS_DISK" && "$DEV" == "$OS_DISK"* ]] && continue
-    [[ -z "$FSTYPE" ]] && continue
-    [[ "$FSTYPE" == "LVM2_member" ]] && continue
-    [[ "$FSTYPE" == "swap" ]] && continue
+    case "$FSTYPE" in ""|swap|crypto_LUKS|*_member) continue ;; esac
 
     MAP+=("$DEV|$FSTYPE")
     opts+=("$DEV|$FSTYPE   $SIZE")
-done < <(lsblk -pnlo NAME,FSTYPE,SIZE,MOUNTPOINT | awk '$4 == ""')
+done < <(lsblk -rpno NAME,FSTYPE,SIZE,MOUNTPOINT,PARTTYPE \
+    | awk -F'[ ]' '$2 != "" && $4 == "" && tolower($5) != "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" && !seen[$1]++')
 
 if [[ ${#MAP[@]} -eq 0 ]]; then
     status_message "info" "No unmounted drives found."
@@ -568,9 +585,36 @@ case "$CHOICE" in
         done ;;
 esac
 
+UUID=$(blkid -s UUID -o value "$DEV" || true)
+[[ -n "$UUID" ]] || status_message "error" "$DEV has no ID (UUID), so it cannot be mounted at boot."
+
+# Prints why the drive cannot be mounted at /mnt/$1; nothing when it can. fstab splits on spaces, so a name with
+# one would leave a broken line that stops the next boot.
+name_problem() {
+    local path="/mnt/$1" owner
+    [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_-]*[A-Za-z0-9]$ ]] \
+        || { echo "Use 2 or more letters, digits, - or _, starting with a letter."; return 0; }
+    findmnt -M "$path" >/dev/null 2>&1 && { echo "$path is in use by a mounted drive."; return 0; }
+    owner=$(awk -v p="$path" '!/^[[:space:]]*#/ && ($2 == p || $2 == p "/") { print $1; exit }' /etc/fstab)
+    if [[ -n "$owner" ]]; then
+        # The line may name the drive another way (LABEL=, /dev/disk/by-id/...)
+        [[ "$owner" != *=* ]] || owner=$(findfs "$owner" 2>/dev/null || echo "$owner")
+        [[ "$owner" == *"$UUID"* || "$(readlink -f "$owner" || true)" == "$DEV" ]] \
+            || echo "$path belongs to another drive in /etc/fstab."
+    # Proxmox makes empty folders (dump, images) there while a drive is missing: those do not count.
+    elif [[ -n "$(find "$path" -mindepth 1 ! -type d -print -quit 2>/dev/null)" ]]; then
+        echo "$path has files in it."
+    fi
+}
+
 echo ""
-read -p "Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
-[[ -z "$MNT_NAME" ]] && status_message "error" "Required."
+while true; do
+    read -p "Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
+    [[ -z "$MNT_NAME" ]] && status_message "error" "Required."
+    problem=$(name_problem "$MNT_NAME")
+    [[ -n "$problem" ]] || break
+    warn "$problem"
+done
 MNT_PATH="/mnt/${MNT_NAME}"
 
 need_fs() {  # need_fs <command> <package>
@@ -584,13 +628,17 @@ case "$FSTYPE" in
     exfat) need_fs mount.exfat-fuse exfat-fuse ;;
 esac
 
-mkdir -p "$MNT_PATH"
-mount "$DEV" "$MNT_PATH" || status_message "error" "Mount failed."
+MADE=0; [[ -d "$MNT_PATH" ]] || { mkdir -p "$MNT_PATH"; MADE=1; }
+if ! mount "$DEV" "$MNT_PATH"; then
+    [[ $MADE -eq 0 ]] || rmdir "$MNT_PATH" 2>/dev/null || true
+    status_message "error" "Mount failed."
+fi
 AVAIL=$(df -h "$MNT_PATH" | awk 'NR==2 {print $4}')
 status_message "success" "Mounted $DEV → $MNT_PATH (${AVAIL} available)"
 
-UUID=$(blkid -s UUID -o value "$DEV")
-if ! grep -q "$UUID" /etc/fstab; then
+# A line that mounts this drive somewhere else does not count: this folder needs its own.
+if ! awk -v p="$MNT_PATH" '!/^[[:space:]]*#/ && ($2 == p || $2 == p "/") { f = 1 } END { exit !f }' /etc/fstab; then
+    [[ -z "$(tail -c1 /etc/fstab)" ]] || echo "" >> /etc/fstab
     echo "UUID=$UUID $MNT_PATH $FSTYPE defaults,nofail,x-systemd.device-timeout=10 0 2" >> /etc/fstab
     systemctl daemon-reload
 fi
@@ -602,7 +650,7 @@ REGISTERED=0
 if [[ "$reg" =~ ^[Yy]$ ]]; then
     if ! grep -q "^dir: ${MNT_NAME}\b" /etc/pve/storage.cfg 2>/dev/null; then
         pvesm add dir "$MNT_NAME" --path "$MNT_PATH" \
-            --content images,rootdir,vztmpl,iso,backup,snippets --shared 0 >/dev/null
+            --content images,rootdir,vztmpl,iso,backup,snippets --shared 0 --is_mountpoint yes >/dev/null
         status_message "success" "Registered as Proxmox storage '$MNT_NAME'"
         REGISTERED=1
     fi
@@ -610,4 +658,4 @@ fi
 
 banner "Done"
 echo "  Mount:    $MNT_PATH ($AVAIL)"
-[[ $REGISTERED -eq 1 ]] && echo "  Storage:  '$MNT_NAME'"
+if [[ $REGISTERED -eq 1 ]]; then echo "  Storage:  '$MNT_NAME'"; fi

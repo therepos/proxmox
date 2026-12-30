@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.4"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -82,10 +82,11 @@ BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
   local msg="${1%...}" parent=$BASHPID
   _BUSY_BY=$BASHPID
   ( i=0; t0="${2:-$SECONDS}"
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
     done; live_clear ) 2>/dev/null &
   BUSY_PID=$!
@@ -98,7 +99,7 @@ working() {
   info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
   local parent=$BASHPID
   ( t0=$SECONDS; beat=15
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       sleep 1; (( SECONDS - t0 >= beat )) || continue
       printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
@@ -107,7 +108,8 @@ working() {
 busy_done() {
   _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
   # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
   [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
@@ -206,12 +208,20 @@ status_message() {
 function disable_sources_file() {
     local f=$1
     [[ -f "$f" ]] || return 0
-    if grep -qi '^Enabled:' "$f"; then
-        sed -i 's/^[Ee]nabled:.*/Enabled: false/' "$f"
-    else
-        [[ -n "$(tail -c1 "$f")" ]] && echo "" >> "$f"
-        echo "Enabled: false" >> "$f"
-    fi
+    # Every stanza gets its own line, right under Types: (a line after a blank one would be a stanza by itself).
+    sed -i -e '/^Enabled:/Id' -e '/^Types:/Ia Enabled: false' "$f"
+}
+
+# Removes the .list files that hold only Proxmox or Debian repositories (replaced by .sources files on PVE 9);
+# those of other programs (Webmin, Tailscale, ...) stay, so they keep getting updates.
+function remove_own_lists() {
+    local f
+    for f in "$1"/*.list; do
+        [[ -f "$f" ]] || continue
+        if awk '/^[#[:space:]]*deb(-src)?[[:space:]]/ {
+                    if ($0 ~ /:\/\/([^\/[:space:]]*\.)?(proxmox\.com|debian\.org)(\/|[[:space:]])/) own = 1; else other = 1 }
+                END { exit !(own && !other) }' "$f"; then rm -f "$f"; fi
+    done
 }
 
 function disable_list_file() {
@@ -284,7 +294,7 @@ EOF
 
 else
     # Trixie (PVE 9): deb822 .sources format
-    rm -f /etc/apt/sources.list.d/*.list
+    remove_own_lists /etc/apt/sources.list.d
     sed -i '/proxmox/d;/'"${CODENAME}"'/d' /etc/apt/sources.list 2>/dev/null || true
     cat > /etc/apt/sources.list.d/debian.sources <<EOF
 Types: deb

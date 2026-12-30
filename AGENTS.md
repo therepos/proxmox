@@ -51,16 +51,16 @@ These apply in every therepos repo. This repo's own rules, outside this block, w
 
 ## Layout
 
-- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `docs/`, `sites/`, `.github/`.
-- Readmes (README.md and docs/) follow Shared rules > Documents; README.md is the model. Also: References then
-  Resources come last; a name that needs code marks (`<id>.pw`) goes in the text after a plain label, such as its
-  folder (`- **root** - `, then the file and what it is); Usage never says how to fetch or run the script, which
-  README.md says once. Leave out steps the script asks or shows itself, how it works inside, file modes and defaults.
-  Sub-notes follow the tree: an item inside another that has a note is indented 2 spaces under it, and a submenu with
-  noted options gets a note of its own. Arguments come after the recap, in code marks:
-  `**Settings** - stream quality and a fixed address: ` then `settings [performance|ip]`.
-  Lint runs the checker from `therepos/.github` (`.github/scripts/lint-readme.py`; `--fix` joins wrapped and converts
-  numbered notes); `README_LINT=<file>` uses a local copy.
+- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `tests/`, `docs/`, `sites/`, `.github/`.
+- Readmes (README.md and docs/) follow Shared rules > Documents; README.md is the model. Also: a name that needs code
+  marks (`<id>.pw`) goes in the text after a plain label, such as its folder (`- **root** - `, then the file and what
+  it is); Usage never says how to fetch or run the script, which README.md says once. Leave out steps the script asks
+  or shows itself, how it works inside, file modes and defaults. Sub-notes follow the tree: an item inside another
+  that has a note is indented 2 spaces under it, and a submenu with noted options gets a note of its own. Arguments
+  come after the recap, in code marks: `**Settings** - stream quality and a fixed address: ` then `settings [performance|ip]`.
+  The checker's master copy is `.github/scripts/lint-readme.py` in `therepos/.github`, which other repos call.
+  `scripts/lint-readme.py` here is a copy of it, kept so lint and the tests run offline (`--fix` joins wrapped and
+  converts numbered notes): change both together, with the `readme` skill in `therepos/skills`.
 - README.md: Usage, Structure (repo tree), Shared (the blocks of sync-codes.sh), References.
 - `docs/`: one readme per setup script, `<setup-name>.md`: Usage, a Structure tree (the menu), an App
   tree (where things live), and a Commands tree when the app adds chat commands, linked from
@@ -90,6 +90,11 @@ These apply in every therepos repo. This repo's own rules, outside this block, w
   `<upstream>.env`; its compose is the same file as `therepos/docker`'s, so change both together.
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
+- `tests/`  `test_<script without its dash>.py`, Python standard library only, header like `scripts/`. `harness.py` runs
+  one function of a script (`Script("apps/x.sh").run("code", stubs={"qm": "echo ok"}, paths={"/etc/pve": tmp})`) or the
+  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal and temp paths, and imports a Python helper
+  (`load_py`). A test never reaches the network or a real path: stub every command that would. `ci-test.yml` runs them on
+  every PR and push. A bug fix comes with a test that fails without it.
 - `sites/<project>/`: public pages Cloudflare publishes from `main` (`wrangler.jsonc` and `public/`), the same setup as
   `mcp-tasks/site` in `therepos/mcp`. The folder has the Cloudflare project's name; there: deploy command
   `npx wrangler deploy`, root directory `/sites/<project>`, watch path `sites/<project>/*`, preview builds off. Routes
@@ -648,17 +653,24 @@ read-only library of the photo folder (`/mnt/photos` in Immich) through Immich's
 line. A password Install generated is kept in `/etc/immich/admin.pw`; one the owner typed is not stored. No photo
 folder mounts the empty `<data>/no-photos`. `model-cache` carries a `CACHEDIR.TAG`, so backups skip it.
 The database image refuses a data folder that is not on a Linux filesystem (VirtIO-FS, NTFS, network shares), so
-`db_place` then sets `DB_DATA=/var/lib/immich/postgres` (on Install, and on Update while no database exists yet);
+`db_place` then sets `DB_DATA` to a folder on the VM's disk named after the data folder (`db_own`:
+`/var/lib/immich/postgres-mnt-sec-apps-immich`), on Install, and on Update while no database exists yet, so two data
+folders never share or take over a database. Older installs have the plain `/var/lib/immich/postgres` in their `.env` and
+keep it. A database already at that name (the data folder was emptied) is kept as `<db>.kept-<time>`.
 Immich's nightly dump in `library/backups` keeps the database in the app backups. Install > Restore from backup
-restores into the data folder chosen for this install (`RESTORE_TO` when it is not the default) and, when the copy
+restores into the data folder chosen for this install (`RESTORE_TO`, always set) and, when the copy
 brings no usable database folder, loads the newest dump into a new database before Immich starts (`db_load`: database
 `immich`, or `postgres` for an older dump of every database); a failed load removes the new database and the compose
-file, so Install can run again. With no dump it warns and installs fresh. Update (and `install` on an existing
-install) does the same load when the compose files exist but no database does, which is the state after a restore
-from setup-recovery's own menu; `db_load` never loads over a database that already has accounts. A copy restored into
-the folder Immich runs from names another `IMMICH_DATA` (`moved_copy`): the main screen says Restored from backup,
-and Update sets `IMMICH_DATA` (and a `no-photos` `PHOTOS_DIR`) to the folder, moves a database outside it (the install's
-own) to `<db>.pre-restore-<time>` and loads the copy.
+file, so Install can run again, and one cut off leaves `<db>.loading`, so the next run loads it again. With no dump it
+warns and installs fresh. Install over kept photos without a database loads the newest dump without asking. Update (and
+`install` on an existing install) does the same load when the compose files exist but no database does, which is the
+state after a restore from setup-recovery's own menu; `db_load` never loads over a database that already has accounts. A
+copy restored into the folder Immich runs from names another `IMMICH_DATA` (`moved_copy`): the main screen says Restored
+from backup, and Update sets `IMMICH_DATA` (and a `no-photos` `PHOTOS_DIR`) to the folder. An `.env` from a backup, or
+copied from another folder, may name a database on this VM that is not this folder's: `db_part` leaves that one where it
+is and gives the folder its own, loaded from the dump.
+The `.env` is edited in place, never emptied: it holds the only copy of the database password, and Uninstall keeps it.
+Uninstall > DELETE removes only the folders Immich made and the folder's own database.
 
 `vm-tweaks.sh` (setup-vm.sh > Tweaks, inside the VM) holds short system tweaks for the Ubuntu VM; the PVE host
 runs as root and gets a `pve-tweaks.sh` only when a host tweak exists. Each tweak is one `# --- <Name> ---` section with
@@ -708,10 +720,11 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 - `scripts/lint.sh --fix --changed origin/main` must pass. `--fix` repairs the bootstrap, the shared blocks and
   missing shared-block markers; fix the rest by hand. Options combine. `--changed` checks every script when
   `sync-codes.sh`, `lint.sh` or `ci-lint.yml` changed.
+- `python3 -m unittest discover -s tests` must pass (`-p test_x.py` for one file).
 - CI checks changed scripts on every PR and push (every script weekly, on a manual run, or when those files
   change) and commits safe fixes to the branch that was pushed: the PR branch, or `main` after a direct edit or
-  a merge (`lint: auto-fix ...` by `github-actions[bot]`), then starts a lint run and, on `main`, a script page
-  build for that commit. A run fails, and emails, only for what `--fix` cannot repair. Pull before pushing to
+  a merge (`lint: auto-fix ...` by `github-actions[bot]`), then starts a lint and a test run and, on `main`,
+  a script page build for that commit. A run fails, and emails, only for what `--fix` cannot repair. Pull before pushing to
   `main` from a clone: the bot may have added a commit.
 - Work on a branch and open a PR (`gh api repos/<owner>/<repo>/pulls`, body via `-F body=@file`; GraphQL `gh pr` commands
   are blocked here); merge it yourself, without asking, as soon as lint is green. Dry-run host-changing flows with stub `qm`/`pct`/`ssh` first on `PATH`

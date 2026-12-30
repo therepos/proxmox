@@ -7,7 +7,7 @@
 #   webmin-usb.sh attach <usb-port> <vmid>    pass the drive to the VM (moves it from another VM)
 #   webmin-usb.sh detach <usb-port>           give the drive back to the host
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -67,10 +67,11 @@ BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
   live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
   local msg="${1%...}" parent=$BASHPID
   _BUSY_BY=$BASHPID
   ( i=0; t0="${2:-$SECONDS}"
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
     done; live_clear ) 2>/dev/null &
   BUSY_PID=$!
@@ -83,7 +84,7 @@ working() {
   info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
   local parent=$BASHPID
   ( t0=$SECONDS; beat=15
-    while kill -0 "$parent" 2>/dev/null; do
+    while [[ -e /proc/$parent/exe ]]; do
       sleep 1; (( SECONDS - t0 >= beat )) || continue
       printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
     done ) 2>/dev/null &
@@ -92,7 +93,8 @@ working() {
 busy_done() {
   _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
   # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
   [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
@@ -123,14 +125,14 @@ SYS_USB="${SYS_USB:-/sys/bus/usb/devices}"
 QM_CONF="${QM_CONF:-/etc/pve/qemu-server}"
 
 vm_name() { awk '/^\[/ { exit } /^name:/ { print $2; exit }' "$QM_CONF/$1.conf" 2>/dev/null || true; }
-# "<vmid> <usbN>" for every VM whose live config passes USB device $1 (VID:PID)
+# "<vmid> <usbN>" for every VM whose live config passes USB device $1 (VID:PID) or its port $2
 vms_with() {
     local conf
     for conf in "$QM_CONF"/*.conf; do
         [[ -f "$conf" ]] || continue
-        awk -v id="$1" -v vm="$(basename "$conf" .conf)" '/^\[/ { exit }
+        awk -v id="$1" -v port="$2" -v vm="$(basename "$conf" .conf)" '/^\[/ { exit }
             /^usb[0-9]+:/ { v=$0; sub(/^usb[0-9]+: */, "", v); split(v, o, ",")
-                            if (o[1] == "host=" id) { k=$1; sub(/:$/, "", k); print vm, k } }' "$conf"
+                            if (o[1] == "host=" id || o[1] == "host=" port) { k=$1; sub(/:$/, "", k); print vm, k } }' "$conf"
     done
 }
 # A running VM without USB hotplug only sees the change after a restart.
@@ -160,7 +162,7 @@ ACTION="${1:-}"; DEV="${2:-}"
     || fail "That USB drive is no longer plugged in. Reload the page."
 ID="$(cat "$SYS_USB/$DEV/idVendor"):$(cat "$SYS_USB/$DEV/idProduct")"
 NAME=$(cat "$SYS_USB/$DEV/product" 2>/dev/null || true); NAME="${NAME:-USB drive}"
-mapfile -t IN < <(vms_with "$ID")
+mapfile -t IN < <(vms_with "$ID" "$DEV")
 
 case "$ACTION" in
     attach)

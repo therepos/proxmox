@@ -6,6 +6,7 @@
 # =============================================================================
 
 import re
+import subprocess
 import time
 import unittest
 import unittest.mock
@@ -63,6 +64,17 @@ class Working(TempCase):
     def test_captured_output_stays_clean(self):
         r = HERMES.run('v="$(working "Looking..." >&2; echo value)"; printf "<%s>" "$v"')
         self.assertIn("<value>", r.out)
+
+    def test_the_line_ends_with_the_script(self):
+        # exec skips the script's own clean-up; the caller reads until every holder of the output is gone
+        code = "\n".join([HERMES.block("admonition"), 'working "Long..."; exec true'])
+        p = subprocess.run(["bash", "-c", code], text=True, capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (0, "[INFO] Long\n"), p)
+
+    def test_a_script_that_ignores_term_still_ends_its_wait(self):
+        code = "\n".join([HERMES.block("admonition"), 'trap "" TERM; working "Long..."; ok Ready'])
+        p = subprocess.run(["bash", "-c", code], text=True, capture_output=True, timeout=10)
+        self.assertRegex(p.stdout, r"\[ OK \] Ready +0:0\d\n$")
 
     def test_nothing_draws_inside_a_step(self):
         r = HERMES.run(f'f() {{ working "Inner..."; ok "Inner done"; }}; steps 1 {self.tmp}/s.log; step Outer f')

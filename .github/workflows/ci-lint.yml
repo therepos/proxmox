@@ -85,8 +85,9 @@ jobs:
           fi
           if [ "$pushed" = 1 ]; then
             # a push made with GITHUB_TOKEN starts no workflow, so the fixed commit would
-            # have no lint result and the script page would keep the old version
+            # have no lint or test result and the script page would keep the old version
             gh workflow run ci-lint.yml --ref "$BRANCH"
+            gh workflow run ci-test.yml --ref "$BRANCH" || echo "::warning::no test run started for $BRANCH"
             if [ "$GITHUB_EVENT_NAME" = push ]; then gh workflow run ci-docs.yml --ref "$BRANCH"; fi
           fi
 
