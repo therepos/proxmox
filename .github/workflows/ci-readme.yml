@@ -1,16 +1,7 @@
-# Readme check for any therepos repository. In that repository:
-#   jobs:
-#     readme:
-#       uses: therepos/proxmox/.github/workflows/ci-readme.yml@main
+# Moved to therepos/.github. Kept so repositories that still call this one keep working.
 name: Readme
 on:
   workflow_call:
-    inputs:
-      files:
-        description: 'Readmes to check, separated by spaces'
-        type: string
-        default: README.md
-  workflow_dispatch:
     inputs:
       files:
         description: 'Readmes to check, separated by spaces'
@@ -22,13 +13,6 @@ permissions:
 
 jobs:
   readme:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Check
-        env:
-          FILES: ${{ inputs.files }}
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/therepos/proxmox/main/scripts/lint-readme.py -o "$RUNNER_TEMP/lint-readme.py"
-          # shellcheck disable=SC2086
-          python3 "$RUNNER_TEMP/lint-readme.py" $FILES
+    uses: therepos/.github/.github/workflows/ci-readme.yml@main
+    with:
+      files: ${{ inputs.files }}

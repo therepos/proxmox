@@ -376,7 +376,16 @@ while IFS= read -r l; do
         "[FAIL] "*) l="${l#\[FAIL\] }"; bad "${l%%: *}" "${l#*: }" ;;
         *)          echo "$l" ;;
     esac
-done < <(python3 scripts/lint-readme.py "${RFIX[@]}" README.md docs/*.md 2>&1)
+done < <(
+    # The checker lives in therepos/.github; README_LINT names a local copy to use instead.
+    rl="${README_LINT:-}"
+    if [[ -z "$rl" ]]; then
+        rl=$(mktemp)
+        curl -fsSL https://raw.githubusercontent.com/therepos/.github/main/.github/scripts/lint-readme.py -o "$rl" \
+            || { echo "[FAIL] README.md: readme checker not fetched from therepos/.github"; exit 0; }
+    fi
+    python3 "$rl" "${RFIX[@]}" README.md docs/*.md 2>&1
+)
 
 # --- Python ------------------------------------------------------------------
 for f in "${PY[@]}"; do
