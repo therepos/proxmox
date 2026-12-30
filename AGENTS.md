@@ -5,24 +5,62 @@ Browser tools live in `therepos/extensions`, Windows scripts in `therepos/window
 MCP servers in `therepos/mcp` (Docker images, deployed via `therepos/docker`).
 Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` must always work.
 
+<!-- BEGIN shared: only edit in therepos/.github -->
+## Shared rules
+
+These apply in every therepos repo. This repo's own rules, outside this block, win where they differ.
+
+### Owner
+
+- The owner is non-technical. Discuss first and show a plan or mock; change nothing until the owner says "build".
+- Answer with the conclusion in plain words, one to three sentences. Explain only when asked.
+- Say what was verified and what was not, and name what the owner should try: most things cannot be tested from here.
+- When the owner corrects a name, wording or format, apply it everywhere in the same change and record the rule
+  in AGENTS.md, so it is not corrected twice.
+- When a new term comes up, propose a one-line entry for GLOSSARY.md in therepos/.github: it is the owner's learning aid.
+
+### Documents
+
+- Recall notes are written for the owner: README.md, docs/ and guides. Rules are written for assistants: AGENTS.md.
+- History, reasons and plans go in AGENTS.md or log.md, never in recall notes.
+- Recall notes start at `## Usage` with no title, use `##` headings only, and end with References, then Resources.
+- Usage is one line: what it does and where.
+- A tree shows names only, with nothing beside the lines. Notes go under the tree, in its order, as
+  `- **label** - text`.
+- A note is one line, about 100 characters and 180 at most. It opens with a plain word, never code.
+- A note says what the item is for, or the one thing easily forgotten. Leave out what the name already says.
+- `ci-readme.yml` checks recall notes with `.github/scripts/lint-readme.py` from therepos/.github.
+
+### Files
+
+- AGENTS.md sits at the repo root. CLAUDE.md holds only `@AGENTS.md`, so every assistant reads the same rules.
+- Workflows are named `ci-<name>.yml`. Helpers used only by workflows live in `.github/scripts/`.
+- Interface text is for non-technical users: short labels, no jargon, errors that say what to do.
+
+### Safety
+
+- Never commit tokens, passwords, LAN IPs, serial numbers, MAC addresses or personal data: most repos are public.
+  Write `<host-ip>` in examples.
+- No AI model names in commits, comments or docs.
+- Push to `main` only as this repo's own rules say; with no rule, ask first. In some repos a push to `main`
+  publishes a release.
+- Run negative tests on a temp copy, never via `git checkout`, which drops uncommitted edits.
+- Check each edit landed before reporting it.
+- In cloud sessions use `gh api repos/...`: `gh pr` and other GraphQL commands are blocked there.
+<!-- END shared -->
+
 ## Layout
 
 - Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `tests/`, `docs/`, `sites/`, `.github/`.
-- Readmes (README.md and docs/) are recall notes, not a guide: sharp, direct, plain English, one line each.
-  README.md is the model for every readme here and in the owner's other repos: it starts at `## Usage`
-  (no title), uses `##` headings only, and References then Resources come last. Trees show structure with no comments
-  beside the lines; notes go under each tree as `- **label** - text`, never opening with code: code marks already
-  stand out, so they are never bold. A name that needs them (`<id>.pw`) goes in the text after a plain label, such as its
-  folder (`- **root** - `, then the file and what it is). Usage is one line: what it does and where (`Sets up Docker with a restart watchdog on the Docker VM.`),
-  never how to fetch or run the script, which README.md says once. A note is one line, about 100 characters and
-  180 at most: what the item is for, or the one thing easily forgotten (an address, a login, what is kept or lost).
-  Leave out steps the script asks or shows itself, how it works inside, file modes and defaults, and any item
-  whose name says it all. Sub-notes follow the tree: an item inside
-  another that has a note is indented 2 spaces under it, and a submenu with noted options gets a note of its own. Arguments
+- Readmes (README.md and docs/) follow Shared rules > Documents; README.md is the model. Also: a name that needs code
+  marks (`<id>.pw`) goes in the text after a plain label, such as its folder (`- **root** - `, then the file and what
+  it is); Usage never says how to fetch or run the script, which README.md says once. Leave out steps the script asks
+  or shows itself, how it works inside, file modes and defaults. Sub-notes follow the tree: an item inside another
+  that has a note is indented 2 spaces under it, and a submenu with noted options gets a note of its own. Arguments
   come after the recap, in code marks: `**Settings** - stream quality and a fixed address: ` then `settings [performance|ip]`.
-  `scripts/lint-readme.py` checks this (`--fix` joins wrapped and converts numbered notes) and lint runs it. Other repos call
-  `.github/workflows/ci-readme.yml`, which runs the copy on `main`, so a stricter check reaches them at once; the
-  `readme` skill in `therepos/skills` says how to write one. Change the three together.
+  The checker's master copy is `.github/scripts/lint-readme.py` in `therepos/.github`, which other repos call.
+  `scripts/lint-readme.py` here is a copy of it, kept so lint and the tests run offline (`--fix` joins wrapped and
+  converts numbered notes): change both together, with the `readme` skill in `therepos/skills`.
 - README.md: Usage, Structure (repo tree), Shared (the blocks of sync-codes.sh), References.
 - `docs/`: one readme per setup script, `<setup-name>.md`: Usage, a Structure tree (the menu), an App
   tree (where things live), and a Commands tree when the app adds chat commands, linked from
@@ -675,8 +713,7 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
   was fixed, not what the repo does. The PR that solves a problem needing a decision adds
   `## yyyy-mm-dd · <what was solved> (#<PR>)` with numbered points **Problem**, **Fix** and **Watch for**.
   Routine feature work is not logged.
-- Refinement: when the owner corrects a name, wording or format, apply it everywhere it occurs in the same
-  PR, record the rule here, and add a lint check when it can be checked mechanically.
+- Refinement: a rule recorded after the owner's correction gets a lint check when it can be checked mechanically.
 
 ## Before pushing
 
@@ -691,7 +728,4 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
   `main` from a clone: the bot may have added a commit.
 - Work on a branch and open a PR (`gh api repos/<owner>/<repo>/pulls`, body via `-F body=@file`; GraphQL `gh pr` commands
   are blocked here); merge it yourself, without asking, as soon as lint is green. Dry-run host-changing flows with stub `qm`/`pct`/`ssh` first on `PATH`
-  against a copy whose `/etc/pve` paths point to a temp dir. Run negative tests on a temp copy, never via `git checkout` (it drops uncommitted edits), and check each edit landed
-  (`git diff`) before reporting it.
-- Never commit tokens, LAN IPs, serial numbers or MAC addresses. Use `<host-ip>` in docs.
-- Do not put model names in commits, comments or docs.
+  against a copy whose `/etc/pve` paths point to a temp dir.
