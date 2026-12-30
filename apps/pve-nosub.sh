@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.1"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -33,33 +33,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -71,7 +123,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -84,14 +136,65 @@ row() {
 }
 # <<< admonition
 
-C_GREEN="\e[32m"
-C_RED="\e[31m"
-C_YELLOW="\e[33m"
-C_DIM="\e[90m"
-C_RESET="\e[0m"
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 LOG_FILE="/tmp/pve-postinstall-auto.log"
-: > "$LOG_FILE"
+steps 5 "$LOG_FILE"
 
 # Back-compat wrapper used within this script:
 status_message() {
@@ -117,60 +220,6 @@ function disable_list_file() {
     local f=$1
     [[ -f "$f" ]] || return 0
     sed -i 's/^deb/#deb/g' "$f"
-}
-
-SPIN_FRAMES=("\xe2\xa0\x8b" "\xe2\xa0\x99" "\xe2\xa0\xb9" "\xe2\xa0\xb8" "\xe2\xa0\xbc" "\xe2\xa0\xb4" "\xe2\xa0\xa6" "\xe2\xa0\xa7" "\xe2\xa0\x87" "\xe2\xa0\x8f")
-
-function run_with_spinner() {
-    local msg=$1
-    shift
-
-    if [[ ! -t 1 ]]; then
-        info "${msg}"
-        if "$@" >>"$LOG_FILE" 2>&1; then
-            ok "${msg}"
-            return 0
-        else
-            fail "${msg} (see ${LOG_FILE})"
-        fi
-    fi
-
-    "$@" >>"$LOG_FILE" 2>&1 &
-    local pid=$!
-
-    local i=0 start now elapsed mins secs
-    start=$(date +%s)
-    tput civis 2>/dev/null || true
-
-    while kill -0 "$pid" 2>/dev/null; do
-        now=$(date +%s)
-        elapsed=$(( now - start ))
-        mins=$(( elapsed / 60 ))
-        secs=$(( elapsed % 60 ))
-        i=$(( (i + 1) % ${#SPIN_FRAMES[@]} ))
-        printf "\r${C_YELLOW}${SPIN_FRAMES[$i]}${C_RESET} %s ${C_DIM}(%d:%02d)${C_RESET} " \
-            "$msg" "$mins" "$secs"
-        sleep 0.2
-    done
-
-    wait "$pid"
-    local rc=$?
-    tput cnorm 2>/dev/null || true
-
-    now=$(date +%s)
-    elapsed=$(( now - start ))
-    mins=$(( elapsed / 60 ))
-    secs=$(( elapsed % 60 ))
-
-    if [[ $rc -eq 0 ]]; then
-        printf "\r${C_GREEN}\xe2\x9c\x94${C_RESET} %s ${C_DIM}(%d:%02d)${C_RESET}\e[K\n" \
-            "$msg" "$mins" "$secs"
-        return 0
-    else
-        printf "\r${C_RED}\xe2\x9c\x98${C_RESET} %s ${C_DIM}(failed, see ${LOG_FILE})${C_RESET}\e[K\n" \
-            "$msg"
-        exit 1
-    fi
 }
 
 # --- Preconditions -----------------------------------------------------------
@@ -210,7 +259,6 @@ echo ""
 # --- Sources -----------------------------------------------------------------
 if [[ "$PVE_MAJOR" == "8" ]]; then
     # Bookworm: legacy .list format
-    status_message "info" "Correcting base Debian sources (.list)..."
     cat > /etc/apt/sources.list <<EOF
 deb http://deb.debian.org/debian ${CODENAME} main contrib
 deb http://deb.debian.org/debian ${CODENAME}-updates main contrib
@@ -219,30 +267,25 @@ EOF
     echo 'APT::Get::Update::SourceListWarnings::NonFreeFirmware "false";' \
         > /etc/apt/apt.conf.d/no-bookworm-firmware.conf
 
-    status_message "info" "Disabling pve-enterprise repo..."
     cat > /etc/apt/sources.list.d/pve-enterprise.list <<EOF
 # deb https://enterprise.proxmox.com/debian/pve ${CODENAME} pve-enterprise
 EOF
 
-    status_message "info" "Enabling pve-no-subscription repo..."
     cat > /etc/apt/sources.list.d/pve-install-repo.list <<EOF
 deb http://download.proxmox.com/debian/pve ${CODENAME} pve-no-subscription
 EOF
 
-    status_message "info" "Disabling ceph-enterprise repo..."
     cat > /etc/apt/sources.list.d/ceph.list <<EOF
 # deb https://enterprise.proxmox.com/debian/ceph-reef ${CODENAME} enterprise
 # deb http://download.proxmox.com/debian/ceph-reef ${CODENAME} no-subscription
 EOF
 
-    status_message "info" "Adding pve-test repo (disabled)..."
     cat > /etc/apt/sources.list.d/pvetest-for-beta.list <<EOF
 # deb http://download.proxmox.com/debian/pve ${CODENAME} pvetest
 EOF
 
 else
     # Trixie (PVE 9): deb822 .sources format
-    status_message "info" "Migrating to deb822 base sources (.sources)..."
     rm -f /etc/apt/sources.list.d/*.list
     sed -i '/proxmox/d;/'"${CODENAME}"'/d' /etc/apt/sources.list 2>/dev/null || true
     cat > /etc/apt/sources.list.d/debian.sources <<EOF
@@ -265,14 +308,11 @@ Components: main contrib
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
 
-    status_message "info" "Disabling pve-enterprise repo..."
     disable_sources_file /etc/apt/sources.list.d/pve-enterprise.sources
 
-    status_message "info" "Disabling ceph-enterprise repo..."
     disable_sources_file /etc/apt/sources.list.d/ceph.sources
     disable_sources_file /etc/apt/sources.list.d/ceph-enterprise.sources
 
-    status_message "info" "Enabling pve-no-subscription repo..."
     cat > /etc/apt/sources.list.d/proxmox.sources <<EOF
 Types: deb
 URIs: http://download.proxmox.com/debian/pve
@@ -281,7 +321,6 @@ Components: pve-no-subscription
 Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
 EOF
 
-    status_message "info" "Adding pve-test repo (disabled)..."
     cat > /etc/apt/sources.list.d/pve-test.sources <<EOF
 Types: deb
 URIs: http://download.proxmox.com/debian/pve
@@ -293,20 +332,21 @@ EOF
 fi
 
 # --- Subscription nag (web + mobile, via Helper-Scripts method) --------------
-status_message "info" "Disabling subscription nag..."
+ok "Package sources set to no-subscription"
+
 mkdir -p /usr/local/bin
 cat > /usr/local/bin/pve-remove-nag.sh <<'EOF'
 #!/bin/sh
 WEB_JS=/usr/share/javascript/proxmox-widget-toolkit/proxmoxlib.js
 if [ -s "$WEB_JS" ] && ! grep -q NoMoreNagging "$WEB_JS"; then
-    echo "Patching Web UI nag..."
+    echo "[INFO] Patching the web page"
     sed -i -e "/data\.status/ s/!//" -e "/data\.status/ s/active/NoMoreNagging/" "$WEB_JS"
 fi
 
 MOBILE_TPL=/usr/share/pve-yew-mobile-gui/index.html.tpl
 MARKER="<!-- MANAGED BLOCK FOR MOBILE NAG -->"
 if [ -f "$MOBILE_TPL" ] && ! grep -q "$MARKER" "$MOBILE_TPL"; then
-    echo "Patching Mobile UI nag..."
+    echo "[INFO] Patching the mobile page"
     printf "%s\n" \
       "$MARKER" \
       "<script>" \
@@ -340,36 +380,39 @@ EOF
 chmod 644 /etc/apt/apt.conf.d/no-nag-script
 
 # Reinstall toolkit to trigger the patch immediately
-apt --reinstall install -y proxmox-widget-toolkit >>"$LOG_FILE" 2>&1 \
+step "Reinstalling the widget toolkit" apt-get --reinstall install -y proxmox-widget-toolkit \
     || status_message "info" "Widget toolkit reinstall deferred to upgrade step"
 
 # --- HA + Corosync (single-node) ---------------------------------------------
-status_message "info" "Disabling HA services..."
 systemctl disable --now pve-ha-lrm pve-ha-crm 2>/dev/null || true
 
-status_message "info" "Disabling Corosync..."
 systemctl disable --now corosync 2>/dev/null || true
+ok "HA and Corosync off"
 
 # --- Upgrade -----------------------------------------------------------------
-run_with_spinner "Refreshing package lists..." \
-    apt-get update -qq
+step "Refreshing package lists" \
+    apt-get update -qq \
+    || exit 1
 
-run_with_spinner "Running full system upgrade (this takes a few minutes)..." \
+step "Upgrading the system" \
     apt-get -y -qq \
     -o Dpkg::Options::="--force-confold" \
     -o Dpkg::Options::="--force-confdef" \
-    dist-upgrade
+    dist-upgrade \
+    || exit 1
 
-run_with_spinner "Cleaning up unused packages..." \
-    apt-get -y -qq autoremove
+step "Removing unused packages" \
+    apt-get -y -qq autoremove \
+    || exit 1
 
-run_with_spinner "Clearing apt cache..." \
-    apt-get -y -qq autoclean
+step "Clearing the apt cache" \
+    apt-get -y -qq autoclean \
+    || exit 1
 
-status_message "success" "Post-install complete. Full log: ${LOG_FILE}"
+status_message "success" "Completed: post-install took $(steps_time). Full log: ${LOG_FILE}"
 
 echo ""
-echo "Clear your browser cache / hard-reload (Ctrl+Shift+R) after reboot."
-echo "Rebooting in 10 seconds. Press Ctrl+C to cancel."
+info "After the reboot, reload the web page with Ctrl+Shift+R."
+warn "Rebooting in 10 seconds. Press Ctrl+C to cancel."
 sleep 10
 reboot

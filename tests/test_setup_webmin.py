@@ -128,7 +128,7 @@ class Commands(WebminCase):
         self.assertEqual(r.out, "new\nsame\n", r)
         f = self.tmp / "etc-webmin/custom/1790200007.cmd"
         lines = f.read_text().splitlines()
-        self.assertEqual(lines[1:], ["Disk Cleanup", "root 0 0 0 0 0 0 0 -"])
+        self.assertEqual(lines[1:], ["Disk Cleanup", "root 1 0 0 1 0 0 0 -"])
         self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
 
     def test_own_commands_of_the_same_name_are_found(self):
@@ -149,7 +149,7 @@ class Commands(WebminCase):
         r = self.run_code("cmd_update")
         self.assertEqual(r.rc, 0, r)
         self.assertNotIn("old", f.read_text().splitlines())
-        self.assertEqual([p.name for p in f.parent.iterdir()], [f.name])
+        self.assertEqual(sorted(p.name for p in f.parent.iterdir()), [f.name, "live.pl"])
 
 
 class SavedReport(WebminCase):

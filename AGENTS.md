@@ -7,7 +7,7 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 
 ## Layout
 
-- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `docs/`, `.github/`.
+- Root: docs only (`AGENTS.md`, `CLAUDE.md`, `README.md`, `log.md`), plus `apps/`, `scripts/`, `tests/`, `docs/`, `sites/`, `.github/`.
 - Readmes (README.md and docs/) are recall notes, not a guide: sharp, direct, plain English, one line each.
   README.md is the model for every readme here and in the owner's other repos: it starts at `## Usage`
   (no title), uses `##` headings only, and References then Resources come last. Trees show structure with no comments
@@ -52,6 +52,17 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
   `<upstream>.env`; its compose is the same file as `therepos/docker`'s, so change both together.
 - `scripts/`  repo helpers, never run by users (docs generator, shared-block sync, lint). Header like the installers but
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
+- `tests/`  `test_<script without its dash>.py`, Python standard library only, header like `scripts/`. `harness.py` runs
+  one function of a script (`Script("apps/x.sh").run("code", stubs={"qm": "echo ok"}, paths={"/etc/pve": tmp})`) or the
+  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal and temp paths, and imports a Python helper
+  (`load_py`). A test never reaches the network or a real path: stub every command that would. `ci-test.yml` runs them on
+  every PR and push. A bug fix comes with a test that fails without it.
+- `sites/<project>/`: public pages Cloudflare publishes from `main` (`wrangler.jsonc` and `public/`), the same setup as
+  `mcp-tasks/site` in `therepos/mcp`. The folder has the Cloudflare project's name; there: deploy command
+  `npx wrangler deploy`, root directory `/sites/<project>`, watch path `sites/<project>/*`, preview builds off. Routes
+  stay on the Cloudflare project. `hermes-privacy` is the privacy policy Google asks for; it keeps
+  `html_handling: none`, as only `/privacy.html` is routed to it and the rest of that hostname is Hermes.
+  `docs/sites.md` is the owner's guide to them; keep it in step.
 - The script page (therepos.github.io/proxmox) is built by CI from each script's lines 2-4 with
   `scripts/docgen-pages.py` and deployed to GitHub Pages; nothing is committed.
 - Script page: title `Proxmox Scripts`, one row per script (name with its version below, purpose, icon buttons: copy command and
@@ -75,8 +86,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the waiting line `busy`/`busy_done` and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
-  `steps` = progress of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
+  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
+  `steps` = the steps of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-codes.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
@@ -84,7 +95,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
-- Say each thing once. An action on several items ends with one line and a count (`9 commands added`), not a line per
+- Say each thing once. An action on several items ends with one line and a count (`Completed: 9 commands added`), not a line per
   item, unless items can fail one by one; then only those that failed get their own line. Leave out what the title or
   status line already says (where the commands show). No closing lines that repeat the steps above them: a last
   `... ready` line is itself a step that checks it. Before adding a message, ask what the user would do differently
@@ -170,10 +181,29 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
+- Status messages follow one standard here and in therepos/windows; change both together. Four tags: `[ OK ]` done or
+  as it should be, `[INFO]` a neutral fact or `Cancelled`, `[WARN]` take care, or an entry to correct,
+  `[FAIL]` it did not work. The text says the result without repeating the tag (no `Done`, `ERROR`, `FAILED`,
+  `Warning:`). The last line of a job with several steps or items starts with `Completed:` and gives what changed and what did
+  not (`Completed: 1 command updated, 8 already up to date`, `Completed: updated in 1:20, 1 step failed` as `[WARN]`), never
+  `1 of 9`, which reads as progress (lint checks); one plain action does not (`Shortcut added`). While something runs there is one live line, `[ /  ] 3 of 8  Label  0:15`: the turning `/` sits where
+  the tag comes, the count only when the total is known, no drawn bar. It is replaced by `[ OK ] Label  0:15` or by
+  `[FAIL]`, the last log lines and `Full log:`. Only `live_line` (admonition block; `live` in the Python of
+  `setup-recovery.sh` and `setup-portainer.sh`) draws it, never a script's own spinner (lint checks).
+- Every wait is live, new scripts included: `step` for the slow commands of an install, `working "Restarting X..."` for a
+  single one between them (its `ok` ends it and shows the time; so do `info`, `warn`, `fail`, a banner, a menu and
+  `step`), `busy`/`busy_done` for a read whose result is not a line. An `info "..."` ending in dots is refused (lint).
+  Nothing else may print or ask while one runs: silence the command, or call `busy_done` first. Before a script or
+  step that shows lines of its own, say what follows with a plain `info` without dots.
 - Long installs run their slow commands (apt, builds, downloads, image pulls) as `steps <total> <log>` and
-  `step "Label" cmd...` (steps block): one live line with the bar, `x of y`, spinner and time; `[ OK ] Label  m:ss`
-  when done; on failure `[FAIL]`, the last log lines and the log path. A step runs in a subshell: it must not prompt
+  `step "Label" cmd...` (steps block), which shows that live line. A step runs in a subshell: it must not prompt
   or set variables the script needs, and its `ok`/`warn` lines go to the log, so wrap commands, not whole features.
+  `set -e` is off inside a function run as `step ... || fail`: end each of its commands that can fail with `|| return 1`.
+  The live line shows on a terminal and in a Webmin button. Where no line can be redrawn (a scheduled run, output
+  saved to a file) each step starts with `[INFO] 3 of 8  Label`, and `still working  0:15` follows every 15 s. Never send a
+  step to `/dev/null`: that hides its start; `STEP_QUIET=1 step ...` drops only its output and closing line. A wait longer
+  than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
+  total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
@@ -199,6 +229,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   prompt (USB Attach: drive and VM, `webmin-usb.sh`); a button that cannot work on that machine says why when clicked instead of being hidden. A button that checks
   something runs a script fetched on each click (`report-pve.sh`, or a supporting `webmin-<what>.sh` such as
   `webmin-gpu.sh`) whose output is a Status screen: `ok`/`warn`/fail lines, the count, then `To fix:`.
+  A button's page cannot redraw a line, so `write_button` pipes the command through `live.pl` (`live_filter`, written beside
+  the `.cmd` files; the button's output is HTML, `raw 1`): it escapes the text, colours the tags and shows only the
+  last redraw of a line. `LIVE_PIPE` names that pipe, so `live_on` draws there and never into captured or saved output.
 - Under `set -euo pipefail`, `v=$(cmd | grep ...)` with no match exits silently: add `|| true` inside `$( )` and check `v`.
   Run fetched scripts as `src=$(wget ...) || fail ...; bash <(printf '%s' "$src") <args>`: `bash <(wget ...)` succeeds on a
   failed download, and `bash -c "$src"` passes the script as one argument, which Linux caps at 131072 bytes (lint
@@ -247,8 +280,9 @@ Scripts that act differently on host vs VM detect with
 `is_pve_host` (admonition block) and expose a subcommand per side; they never ask the
 user which side they are on.
 
-Orchestrators that log their run: `[[ -t 1 ]] && export FORCE_COLOR=1`, then tee to the log
-through `sed 's/\x1b\[[0-9;]*m//g'`; keep logs outside dirs cleaned at the end.
+A script that logs its run calls `log_to "$LOG_FILE"` (admonition block) right after its shared blocks, never its own `tee`
+(lint checks): it keeps the colours and the live line on screen, in a Webmin button too, and leaves both out of the log.
+Keep logs outside dirs cleaned at the end.
 
 Backups go to the private repo `therepos/backups`, one folder per app, overwritten each run (git keeps history).
 A restore confirms first, stops the app, restores, always starts it again, and says what is not restored (secrets).
@@ -437,9 +471,11 @@ sign-in) and runs `hermes-tasks install`, which writes the `gt` plugin (`/gt add
 and the `google-tasks-add` skill, and enables the plugin. Both installs turn off and delete the plugin of the old command
 names (`contacts`, `gcontacts`, `task`, `gtasks`) when its `plugin.yaml` is ours, so it leaves Telegram's command menu.
 
-Hermes chat commands (`/gt`, `/gcal`, `/gc`) answer the bare command with one help layout: a header
+Hermes chat commands (`/gt`, `/gcal`, `/gc`, `/local`) answer the bare command with one help layout: a header
 `📖 **Command /<cmd>**` (the emoji of Hermes' own /help), `**Usage**:` and one `/<cmd> <action> <item>` line,
-`**List**:` with one `/<cmd> <action>` per line, and `**Reference**:` with
+`**List**:` with one `/<cmd> <action>` per line, the action word alone (`/gc dob`, never `/gc dob week|month`) or a
+value that stands alone (`/local <number>`); lint checks. The values it takes go in the readme's Commands tree, which
+the link opens. Then `**Reference**:` with
 `Refer to [GitHub readme](<docs/setup-hermes.md#commands URL>) for details.`, blank lines between the four. Every
 command builds it with `usage(<cmd>, <args>, <actions>)` from `apps/hermes-help.py` (`/opt/data/bin/hermes-help`,
 installed first in `GO_TOOLS`), never by hand: its installer bakes the text into the plugin at the `__USAGE__` mark.
@@ -640,6 +676,7 @@ a secret in a new kind of file adds its name pattern to `_secret_files`.
 - `scripts/lint.sh --fix --changed origin/main` must pass. `--fix` repairs the bootstrap, the shared blocks and
   missing shared-block markers; fix the rest by hand. Options combine. `--changed` checks every script when
   `sync-codes.sh`, `lint.sh` or `ci-lint.yml` changed.
+- `python3 -m unittest discover -s tests` must pass (`-p test_x.py` for one file).
 - CI checks changed scripts on every PR and push (every script weekly, on a manual run, or when those files
   change) and commits safe fixes to the branch that was pushed: the PR branch, or `main` after a direct edit or
   a merge (`lint: auto-fix ...` by `github-actions[bot]`), then starts a lint and a test run and, on `main`,

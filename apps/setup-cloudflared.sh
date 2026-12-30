@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2026.12.25.1"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -14,33 +14,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -52,7 +104,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -262,6 +314,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -390,6 +443,62 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-cloudflared.sh"
 # >>> root
@@ -445,9 +554,44 @@ action_reinstall() {
         cancelled "Cancelled"
         return 0
     fi
+    working "Removing the old container..."
     action_uninstall_silent
+    ok "Old container removed"
     EXISTING_CTID=""
     action_install
+}
+
+# These run as steps, where set -e is off: each command that must work says so.
+get_template() {
+    if pveam list "$TEMPLATE_STORAGE" | grep -q "$1"; then return 0; fi
+    pveam download "$TEMPLATE_STORAGE" "$1"
+}
+
+create_ct() {  # create_ct <ctid> <template> <password>
+    pct create "$1" "${TEMPLATE_STORAGE}:vztmpl/$2" \
+        --timezone host \
+        --hostname "$HOSTNAME" \
+        --cores "$CORES" --memory "$MEMORY" --swap "$MEMORY" \
+        --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
+        --rootfs "${STORAGE}:${DISK}" \
+        --unprivileged 1 --features nesting=1 --onboot 1 \
+        --password "$3" || return 1
+    pct start "$1" && sleep 5
+}
+
+start_tunnel() {  # start_tunnel <ctid> <token>
+    pct exec "$1" -- cloudflared service install "$2" >/dev/null 2>&1 || return 1   # its output could hold the token
+    sleep 5
+    pct exec "$1" -- systemctl is-active --quiet cloudflared && return 0
+    pct exec "$1" -- journalctl -u cloudflared --no-pager -n 20
+    return 1
+}
+
+update_ct() {  # update_ct <ctid>
+    pct exec "$1" -- bash -c "export LC_ALL=C
+        apt-get update -qq && apt-get install -y -qq --only-upgrade cloudflared && systemctl restart cloudflared" || return 1
+    sleep 3
+    pct exec "$1" -- systemctl is-active --quiet cloudflared
 }
 
 action_install() {
@@ -476,98 +620,54 @@ action_install() {
     done
     status_message "info" "Using CTID $ctid"
 
-    # Template
-    pveam update >/dev/null
-    local template
+    steps 5 /var/log/setup-cloudflared.log
+    step "Updating the template list" pveam update || fail "Could not read the template list. Check the internet."
+    local template lxc_password
     template=$(pveam available --section system | awk '/debian-12-standard/ {print $2}' | sort -V | tail -1)
-    if [[ -z "$template" ]]; then
-        status_message "error" "No Debian 12 template found."
-    fi
-    if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$template"; then
-        status_message "info" "Downloading template..."
-        pveam download "$TEMPLATE_STORAGE" "$template" >/dev/null
-    fi
+    [[ -n "$template" ]] || fail "No Debian 12 template found."
+    step "Downloading the container template" get_template "$template" || fail "Template download failed. Try again."
 
-    local lxc_password
     lxc_password=$(openssl rand -base64 16)
-
-    status_message "info" "Creating LXC..."
-    pct create "$ctid" "${TEMPLATE_STORAGE}:vztmpl/${template}" \
-        --timezone host \
-        --hostname "$HOSTNAME" \
-        --cores "$CORES" --memory "$MEMORY" --swap "$MEMORY" \
-        --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
-        --rootfs "${STORAGE}:${DISK}" \
-        --unprivileged 1 --features nesting=1 --onboot 1 \
-        --password "$lxc_password" >/dev/null
-
-    echo "$lxc_password" > "/root/.cloudflared-lxc-${ctid}.pw"
-    chmod 600 "/root/.cloudflared-lxc-${ctid}.pw"
-
-    pct start "$ctid"
-    sleep 5
-
-    status_message "info" "Installing cloudflared..."
-    pct exec "$ctid" -- bash -c "
+    step "Creating the container" create_ct "$ctid" "$template" "$lxc_password" || fail "Could not create CT ${ctid}."
+    (umask 077; printf '%s\n' "$lxc_password" > "/root/.cloudflared-lxc-${ctid}.pw")
+    step "Installing cloudflared" pct exec "$ctid" -- bash -c "
+        set -e -o pipefail
         export LC_ALL=C
         export LANG=C
         echo 'LC_ALL=C' > /etc/default/locale
-        apt update -qq >/dev/null 2>&1
-        apt install -y -qq curl >/dev/null 2>&1
+        apt-get update -qq
+        apt-get install -y -qq curl
         mkdir -p --mode=0755 /usr/share/keyrings
         curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
             | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
         echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared bookworm main' \
             > /etc/apt/sources.list.d/cloudflared.list
-        apt update -qq >/dev/null 2>&1
-        apt install -y -qq cloudflared >/dev/null 2>&1
-    "
-
-    status_message "info" "Registering tunnel..."
-    pct exec "$ctid" -- cloudflared service install "$cf_token" >/dev/null 2>&1
+        apt-get update -qq
+        apt-get install -y -qq cloudflared
+    " || fail "cloudflared was not installed in CT ${ctid}. Check its internet."
+    step "Connecting the tunnel" start_tunnel "$ctid" "$cf_token" || fail "The tunnel did not start. Check that the token is right."
     unset cf_token
     unset CF_TOKEN
 
-    sleep 5
-    if pct exec "$ctid" -- systemctl is-active --quiet cloudflared; then
-        status_message "success" "Tunnel is running."
-    else
-        echo ""
-        pct exec "$ctid" -- journalctl -u cloudflared --no-pager -n 20
-        status_message "error" "Cloudflared service failed to start. Check token validity."
-    fi
-
     echo ""
-    status_message "success" "Setup complete (CTID $ctid). Add public hostnames in Cloudflare dashboard to expose services."
+    status_message "success" "Completed: tunnel runs in CT $ctid. Add hostnames in Cloudflare"
 }
 
 action_update() {
     if [[ -z "$EXISTING_CTID" ]]; then
         status_message "error" "No Cloudflared LXC installed."
     fi
-    status_message "info" "Updating cloudflared in CTID $EXISTING_CTID..."
-    pct exec "$EXISTING_CTID" -- bash -c "
-        export LC_ALL=C
-        apt update -qq >/dev/null 2>&1
-        apt install -y -qq --only-upgrade cloudflared
-    "
-    pct exec "$EXISTING_CTID" -- systemctl restart cloudflared
-    sleep 3
-    if pct exec "$EXISTING_CTID" -- systemctl is-active --quiet cloudflared; then
-        local version
-        version=$(pct exec "$EXISTING_CTID" -- cloudflared --version | head -1)
-        status_message "success" "Updated and restarted. $version"
-    else
-        status_message "error" "Service failed to restart after update."
-    fi
+    steps 0 /var/log/setup-cloudflared.log
+    step "Updating cloudflared" update_ct "$EXISTING_CTID" || fail "cloudflared was not updated, or did not start again."
+    ok "$(pct exec "$EXISTING_CTID" -- cloudflared --version | head -1)"
 }
 
 action_uninstall_silent() {
     if [[ -n "$EXISTING_CTID" ]]; then
         # Cleanly remove the connector from Cloudflare's side
-        pct exec "$EXISTING_CTID" -- cloudflared service uninstall 2>/dev/null || true
-        pct stop "$EXISTING_CTID" 2>/dev/null || true
-        pct destroy "$EXISTING_CTID" --purge 2>/dev/null
+        pct exec "$EXISTING_CTID" -- cloudflared service uninstall >/dev/null 2>&1 || true
+        pct stop "$EXISTING_CTID" >/dev/null 2>&1 || true
+        pct destroy "$EXISTING_CTID" --purge >/dev/null 2>&1 || fail "Could not remove CT $EXISTING_CTID. Is it locked or protected?"
         rm -f "/root/.cloudflared-lxc-${EXISTING_CTID}.pw"
     fi
 }
@@ -583,7 +683,7 @@ action_uninstall() {
         cancelled "Cancelled"
         return 0
     fi
-    status_message "info" "Removing connector and destroying LXC $EXISTING_CTID..."
+    working "Removing the Cloudflared container..."
     action_uninstall_silent
     status_message "success" "Cloudflared LXC removed."
     info "The tunnel stays in Cloudflare. Delete it there if unused."

@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2026.12.25.1"
+SCRIPT_VERSION="2026.12.30.6"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -67,33 +67,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -105,7 +157,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -124,35 +176,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -160,19 +202,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -378,6 +423,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -508,7 +554,7 @@ choose_long(){
 # <<< menu
 # Back-compat aliases used within this script:
 say()  { ok "$@"; }
-err()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; }   # print-only (no exit)
+err()  { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; }   # print-only (no exit)
 die()  { fail "$@"; }
 
 prompt_yn() {
@@ -1077,35 +1123,32 @@ stop_vm_with_wait() {
   local has_agent=0
   if qm config "$vmid" 2>/dev/null | grep -qE '^agent:.*1'; then
     # Agent is configured; try graceful shutdown
-    info "Sending graceful shutdown to VM $vmid..."
-    if qm shutdown "$vmid" 2>/dev/null; then
+    working "Shutting down VM $vmid..."
+    if qm shutdown "$vmid" >/dev/null 2>&1; then
       has_agent=1
       local waited=0
       while vm_running "$vmid" && (( waited < 30 )); do
-        printf "."
         sleep "$interval"
         waited=$((waited + interval))
       done
-      echo
     fi
   fi
 
   # If no agent, or graceful shutdown didn't work, use qm stop
   if vm_running "$vmid"; then
     if [[ $has_agent -eq 0 ]]; then
-      info "No guest agent detected. Stopping VM $vmid directly..."
+      working "Stopping VM $vmid (no guest agent)..."
     else
-      warn "Graceful shutdown timed out. Stopping VM $vmid..."
+      warn "VM $vmid did not shut down in time"
+      working "Stopping VM $vmid..."
     fi
-    qm stop "$vmid" 2>&1 || true
+    qm stop "$vmid" >/dev/null 2>&1 || true
 
     local waited=0
     while vm_running "$vmid" && (( waited < 30 )); do
-      printf "."
       sleep "$interval"
       waited=$((waited + interval))
     done
-    echo
   fi
 
   # Last resort: force stop
@@ -1133,7 +1176,7 @@ start_vm_with_wait() {
     stop_vm_with_wait "$vmid" || return 1
   fi
 
-  info "Starting VM $vmid..."
+  working "Starting VM $vmid..."
   local start_output
   if ! start_output="$(qm start "$vmid" 2>&1)"; then
     err "Failed to start VM $vmid."
@@ -1151,7 +1194,7 @@ start_vm_with_wait() {
   # Wait briefly and verify it's actually running
   sleep 3
   if vm_running "$vmid"; then
-    say "VM $vmid is running with GPU passthrough!"
+    say "VM $vmid is running"
   else
     warn "VM $vmid was started but doesn't appear to be running."
     warn "Check the Proxmox UI or run: qm status $vmid"
@@ -1497,8 +1540,6 @@ mode_bind() {
 
     # Restart VMs that were running (they'll now run without the GPU)
     if [[ ${#vms_were_running[@]} -gt 0 ]]; then
-      echo
-      info "Restarting VM(s) that were running before (now without GPU)..."
       for vmid in "${vms_were_running[@]}"; do
         start_vm_with_wait "$vmid" || warn "Could not restart VM $vmid. Start it manually: qm start $vmid"
       done
@@ -1534,7 +1575,6 @@ mode_bind() {
   done
 
   if [[ $target_was_running -eq 1 ]]; then
-    info "Restarting VM $target with GPU passthrough..."
     start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
   else
     info "GPU passthrough needs the VM started from Proxmox, not from the guest."
@@ -1552,8 +1592,6 @@ mode_bind() {
   # Restart other VMs that were running (without GPU)
   for vmid in "${vms_were_running[@]+"${vms_were_running[@]}"}"; do
     [[ "$vmid" == "$target" ]] && continue
-    echo
-    info "Restarting VM $vmid (without GPU)..."
     start_vm_with_wait "$vmid" || warn "Could not restart VM $vmid. Start it manually: qm start $vmid"
   done
 
@@ -1853,7 +1891,7 @@ install_driver_selfhealing() {
 
     for n in $candidates; do
       BRANCH="$n"
-      info "Trying NVIDIA driver branch ${n} (${profile} profile)..."
+      working "Trying NVIDIA driver branch ${n} (${profile} profile)..."
       if ! try_install_branch "$profile" "$n"; then
         warn "Branch ${n} did not install cleanly — trying an older branch."
         purge_nvidia_packages
@@ -1877,7 +1915,7 @@ install_driver_selfhealing() {
 
     # Current sources exhausted. Escalate to the PPA once for newer branches.
     if [[ $ppa_tried -eq 0 && -z "${NVIDIA_DRIVER_VERSION:-}" ]]; then
-      info "No compatible driver here — checking the graphics-drivers PPA..."
+      working "Adding the graphics-drivers PPA..."
       enable_graphics_ppa
       ppa_tried=1
       continue
@@ -1899,7 +1937,7 @@ maybe_offer_reboot() {
     return 0
   fi
   if prompt_yn "Reboot now to finish? (recommended)" y; then
-    info "Rebooting..."
+    info "Rebooting"
     if has_cmd systemctl; then systemctl reboot; else reboot; fi
   else
     info "No problem — please reboot when convenient to finish."
@@ -1917,7 +1955,7 @@ mode_driver_install() {
   info "Driver profile: ${GPU_PROFILE}"
 
   # Check for NVIDIA GPU
-  info "Checking for NVIDIA GPU..."
+  working "Checking for NVIDIA GPU..."
   if ! lspci | grep -qi nvidia; then
     say "No NVIDIA GPU present — skipping NVIDIA driver."
     return 0
@@ -1950,7 +1988,7 @@ mode_driver_install() {
     if has_cmd nvidia-smi && nvidia-smi &>/dev/null; then
       warn "nvidia-smi works, but the ${GPU_PROFILE} stack failed — repairing."
     fi
-    info "Installing NVIDIA driver (${GPU_PROFILE} profile)..."
+    working "Installing NVIDIA driver (${GPU_PROFILE} profile)..."
     apt-get update -qq
 
     # Self-healing selection + install: picks the newest branch that actually
@@ -1976,7 +2014,7 @@ mode_driver_install() {
     say "NVIDIA Container Toolkit already set up for Docker. Skipping."
   elif has_cmd docker; then
     HAS_DOCKER=true
-    info "Docker detected. Installing NVIDIA Container Toolkit..."
+    working "Adding the Container Toolkit repository..."
 
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
       | gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg 2>/dev/null
@@ -1989,18 +2027,18 @@ mode_driver_install() {
     steps 0 /var/log/pve-gpu.log
     step "Installing NVIDIA Container Toolkit" apt-get install -y -qq nvidia-container-toolkit
 
-    info "Configuring Docker to use NVIDIA runtime..."
+    working "Configuring Docker to use NVIDIA runtime..."
     nvidia-ctk runtime configure --runtime=docker > /dev/null 2>&1
     say "Docker NVIDIA runtime configured."
 
-    info "Restarting Docker..."
+    working "Restarting Docker..."
     systemctl restart docker
     say "Docker restarted."
     HAS_CONTAINER_TK=true
 
     # Restart Kasm agent if it happens to be running
     if docker ps --format '{{.Names}}' | grep -q kasm_agent; then
-      info "Kasm agent detected. Restarting..."
+      working "Restarting the Kasm agent..."
       docker restart kasm_agent > /dev/null 2>&1
       say "Kasm agent restarted."
     fi
@@ -2045,7 +2083,7 @@ mode_driver_install() {
     info "Skipping stack verification until reboot (kernel module not yet loaded)."
     maybe_offer_reboot
   else
-    info "Verifying ${GPU_PROFILE} GPU stack..."
+    working "Verifying ${GPU_PROFILE} GPU stack..."
     if verify_gpu_stack; then
       say "GPU stack verified (${GPU_PROFILE})."
     else
@@ -2068,7 +2106,7 @@ mode_driver_update() {
   banner "NVIDIA GPU Driver — Update"
   echo ""
 
-  info "Checking for NVIDIA GPU..."
+  working "Checking for NVIDIA GPU..."
   if ! lspci | grep -qi nvidia; then
     say "No NVIDIA GPU present — nothing to update."
     return 0
@@ -2090,7 +2128,7 @@ mode_driver_update() {
   info "Installed profile: ${GPU_PROFILE}"
 
   export DEBIAN_FRONTEND=noninteractive
-  info "Refreshing package lists..."
+  working "Refreshing package lists..."
   apt-get update -qq
   [[ "$GPU_PROFILE" == "desktop" ]] && apt-get install -y -qq binutils > /dev/null 2>&1
 
@@ -2112,18 +2150,19 @@ mode_driver_update() {
 
   if [[ -n "$newest" && "$newest" -gt "$cur_branch" ]]; then
     # A newer branch exists → clean cross-branch switch (purge old, install new).
-    info "Newer driver branch: ${newest} (now ${cur_branch}). Updating..."
+    info "Newer driver branch: ${newest} (now ${cur_branch})"
+    working "Removing branch ${cur_branch}..."
     purge_nvidia_packages
     install_driver_selfhealing
     say "Updated to ${DRIVER_PKG}."
     NEEDS_REBOOT=true
   else
     # Already on the newest branch → look for an in-branch point-release update.
-    info "On the newest branch (${cur_branch}). Checking for point updates..."
+    working "Checking branch ${cur_branch} for updates..."
     local pkgs
     read -r -a pkgs <<<"$(profile_packages "$GPU_PROFILE" "$cur_branch")"
     if apt-get -s install --only-upgrade "${pkgs[@]}" 2>/dev/null | grep -qE '^Inst '; then
-      info "Applying point-release update for branch ${cur_branch}..."
+      working "Applying point-release update for branch ${cur_branch}..."
       apt-get install -y -qq --only-upgrade "${pkgs[@]}" > /dev/null 2>&1 \
         || die "Point-release update failed."
       if [[ "$GPU_PROFILE" == "desktop" ]]; then
@@ -2162,7 +2201,7 @@ mode_driver_uninstall() {
 
   # Remove NVIDIA Container Toolkit
   if dpkg -s nvidia-container-toolkit &>/dev/null; then
-    info "Removing NVIDIA Container Toolkit..."
+    working "Removing NVIDIA Container Toolkit..."
     apt-get remove -y -qq nvidia-container-toolkit > /dev/null 2>&1
     rm -f /etc/apt/sources.list.d/nvidia-container-toolkit.list 2>/dev/null
     rm -f /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg 2>/dev/null
@@ -2171,7 +2210,7 @@ mode_driver_uninstall() {
 
     # Reconfigure Docker runtime if Docker is present
     if has_cmd docker; then
-      info "Resetting Docker runtime config..."
+      working "Resetting Docker runtime config..."
       if [[ -f /etc/docker/daemon.json ]]; then
         # Remove nvidia runtime from daemon.json
         python3 -c "
@@ -2202,7 +2241,7 @@ except:
   local nvidia_pkgs
   nvidia_pkgs=$(dpkg -l | awk '/^ii/ && $2 ~ /^(nvidia-|libnvidia-)/ && $2 !~ /^nvidia-container/ {print $2}' || true)
   if [[ -n "$nvidia_pkgs" ]]; then
-    info "Removing NVIDIA driver packages..."
+    working "Removing NVIDIA driver packages..."
     # shellcheck disable=SC2086
     apt-get purge -y -qq $nvidia_pkgs > /dev/null 2>&1
     apt-get autoremove -y -qq > /dev/null 2>&1
@@ -2215,7 +2254,7 @@ except:
 
   # Remove PPA if added
   if compgen -G "/etc/apt/sources.list.d/graphics-drivers-*" >/dev/null; then
-    info "Removing graphics-drivers PPA..."
+    working "Removing graphics-drivers PPA..."
     add-apt-repository -y --remove ppa:graphics-drivers/ppa > /dev/null 2>&1 || true
     say "PPA removed."
   fi

@@ -243,7 +243,7 @@ read_found() {
 # --- Messages and questions: one line of at most 72 characters, no lists of names ---
 found="$(python3 - "${APPS[@]}" <<'PY'
 import re, sys
-pat = re.compile(r'\b(ok|info|warn|fail)\s+"((?:[^"\\]|\\.)*)"')
+pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
 ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
 names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
 for f in sys.argv[1:]:
@@ -258,6 +258,38 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: question lists names; give a count")
 PY
 )"; read_found $? message
+
+# --- Status messages: tags through ok/info/warn/fail, the live line through live_line ---
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
+word = re.compile(r'\becho\s+(?:-e\s+)?"\s*(?:(?:Done|ERROR|Error|FAILED|Failed|WARNING|Warning|SUCCESS)[.:!"]|[A-Z][a-z]+ing [^"]*\.\.\.")')
+draw = re.compile(r'(?:printf|echo -)\S*\s.*\\r(?!\\n)|(?:printf|echo)\s.*(?:\\xe2\\x9c|[\u2714\u2718\u2713\u2717])')
+for f in sys.argv[1:]:
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), open(f, encoding="utf-8").read())
+    for n, line in enumerate(src.split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if word.search(line):
+            print(f"{f}|line {n}: status text without a tag: use ok, info, warn or fail")
+        if re.search(r'\b(?:info|status_message "info") "[^"]*(?:\.\.\.|\u2026)"', line) and not re.search(r'\$\{\w+:0:\d+\}\.\.\."', line):
+            print(f"{f}|line {n}: a wait shown by info has no live line: use step, or working \"X...\" and then ok")
+        if re.search(r'\b(?:ok|status_message "success") "(?:(?:All )?[Dd]one\b|Finished|Update finished|Setup complete)|\bok "[^"]*\} of \$', line):
+            print(f"{f}|line {n}: closing line: say \"Completed: 1 updated, 8 already up to date\", never Done or N of M")
+        if re.search(r"exec\s+>+\s*>\(\s*tee", line):
+            print(f"{f}|line {n}: own log pipe hides the live line in Webmin: use log_to <file>")
+        if draw.search(line):
+            print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
+PY
+)"; read_found $? "status message"
+
+# --- report-pve.sh counts its sections ("3 of 26"): the totals match the collect calls ---
+[[ ! -f apps/report-pve.sh ]] || python3 - <<'PY' || bad "apps/report-pve.sh" "SECTIONS differs from the number of collect calls (host, or in guest_report)"
+import re, sys
+s = open("apps/report-pve.sh", encoding="utf-8").read()
+host, guest = (int(n) for n in re.findall(r"\bSECTIONS=(\d+)", s))
+sys.exit(host != len(re.findall(r"^collect ", s, re.M)) or guest != len(re.findall(r"^ +collect \"", s, re.M)))
+PY
 
 # --- Shared-block copies match the source (all scripts; fast) ----------------
 scripts/sync-codes.sh --check | grep '^BROKEN: '
@@ -368,6 +400,23 @@ for f in "${PY[@]}"; do
     python3 -m py_compile "$f" 2>/dev/null || bad "$f" "python syntax error"
 done
 find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
+
+# --- Hermes chat commands: the help lists action words, the readme their values (all of them; fast) ---
+while IFS=$'\t' read -r f m; do bad "$f" "$m"; done < <(python3 - apps/hermes-*.py <<'PY'
+import ast, re, sys
+for path in sys.argv[1:]:
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read())
+    except SyntaxError:
+        continue  # reported above
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "usage" and len(n.args) == 3:
+            for a in getattr(n.args[2], "elts", []):
+                v = getattr(a, "value", None)
+                if isinstance(v, str) and not re.fullmatch(r"[a-z]+|<[a-z]+>", v):
+                    print(f"{path}\tline {a.lineno}: help lists the action word alone, not '{v}' (values go in the readme)")
+PY
+)
 
 if (( errors )); then
     echo "$errors problem(s)."

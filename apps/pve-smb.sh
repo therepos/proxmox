@@ -19,7 +19,7 @@
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
 #   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
-SCRIPT_VERSION="2026.12.25.1"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -31,33 +31,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -69,7 +121,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -279,6 +331,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -407,6 +460,62 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 # >>> autofix
 AUTOFIX_CRON="${AUTOFIX_CRON:-/etc/cron.d/smb-share-autofix}"
 AUTOFIX_DIR="${AUTOFIX_DIR:-/etc/smb-share-autofix.d}"
@@ -694,13 +803,14 @@ server_autofix() {
     esac
 }
 
-server_install() {
-    info "Setting up Samba server..."
+apt_add() { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; }
+apt_del() { DEBIAN_FRONTEND=noninteractive apt-get remove -y "$@"; }
 
+server_install() {
     # Install samba if not present
     if ! dpkg -s samba &>/dev/null; then
-        info "Installing samba and dependencies..."
-        apt update -y && apt install -y samba samba-common-bin acl
+        steps 0 /var/log/pve-smb.log
+        step "Installing Samba" apt_add samba samba-common-bin acl || fail "Samba was not installed. Check the internet, then try again."
     else
         ok "Samba already installed."
     fi
@@ -750,9 +860,7 @@ GLOBAL_EOF
         echo "--- [$SHARE_NAME] -> $SHARE_PATH ---"
 
         if [[ ! -d "$SHARE_PATH" ]]; then
-            echo "ERROR: $SHARE_PATH does not exist. Mount the drive first"
-            echo "       (run setup-pve.sh and choose Mount a drive). Aborting."
-            exit 1
+            fail "$SHARE_PATH does not exist. Run setup-pve.sh > Mount a drive first."
         fi
 
         # Owner stays root (FileBrowser and force-user=root Samba create files
@@ -920,16 +1028,14 @@ server_adduser() {
 # writer that used a different UID). Safe to re-run; idempotent. Run this to
 # retro-fix VM/container write access on an already-installed share.
 server_repair() {
-    info "Repairing share permissions..."
-    echo ""
     for ENTRY in "${SHARES[@]}"; do
         local SHARE_PATH="${ENTRY#*:}"
-        [[ -d "$SHARE_PATH" ]] || { echo "Skipping $SHARE_PATH (not present)"; continue; }
-        echo "Repairing $SHARE_PATH ..."
+        [[ -d "$SHARE_PATH" ]] || { info "$SHARE_PATH does not exist, skipped"; continue; }
+        working "Repairing $SHARE_PATH..."
         share_own "$SHARE_PATH" "${SHARE_OWNER}:${SHARE_OWNER_GROUP}"
         share_mode "$SHARE_PATH" u+rwX
         apply_share_access "$SHARE_PATH"
-        ok "  done."
+        ok "$SHARE_PATH repaired"
     done
     echo ""
     echo "=== Repair complete ==="
@@ -990,9 +1096,6 @@ check_list(){
 
 server_uninstall() {
     local filter_names=("$@")
-    info "Uninstalling Samba server..."
-    echo ""
-
     # Build list of all shares from smb.conf
     local entries=()
     local paths=()
@@ -1075,25 +1178,23 @@ server_uninstall() {
     done < <(grep '^\[' /etc/samba/smb.conf 2>/dev/null || true)
 
     if [[ "$remaining" -eq 0 ]]; then
-        info "No shares remaining. Stopping Samba..."
+        working "Stopping Samba..."
         systemctl disable --now smbd 2>/dev/null || true
         server_autofix_off
 
         # Remove samba users from group
         for u in "${SAMBA_USERS[@]}"; do
-            smbpasswd -x "$u" 2>/dev/null || true
+            smbpasswd -x "$u" >/dev/null 2>&1 || true
         done
 
         if dpkg -s samba &>/dev/null; then
-            info "Removing samba..."
-            apt remove -y samba samba-common-bin acl
+            steps 0 /var/log/pve-smb.log
+            step "Removing Samba" apt_del samba samba-common-bin acl || warn "Samba's packages were not removed."
         fi
     else
-        info "Other shares remain. Restarting Samba..."
+        working "Restarting Samba for the shares that stay..."
         systemctl restart smbd
     fi
-
-    echo ""
     ok "Samba server uninstalled."
 }
 
@@ -1151,12 +1252,10 @@ check_client() {
 }
 
 client_install() {
-    info "Setting up SMB mounts..."
-
     # Install cifs-utils if not present
     if ! dpkg -s cifs-utils &>/dev/null; then
-        info "Installing cifs-utils..."
-        sudo apt update && sudo apt install -y cifs-utils
+        steps 0 /var/log/pve-smb.log
+        step "Installing cifs-utils" apt_add cifs-utils || fail "cifs-utils was not installed. Check the internet, then try again."
     else
         ok "cifs-utils already installed."
     fi
@@ -1164,7 +1263,6 @@ client_install() {
     prompt_smb_pass
 
     # Create credentials file
-    echo "Setting up credentials file at $SMB_CREDS_FILE..."
     sudo mkdir -p "$(dirname "$SMB_CREDS_FILE")"
     cat <<EOF | sudo tee "$SMB_CREDS_FILE" >/dev/null
 username=$SMB_USER
@@ -1175,14 +1273,13 @@ EOF
 
     # Clean up any existing cifs entries for this host first
     if grep -q "//$HOST_IP/.*cifs" /etc/fstab 2>/dev/null; then
-        echo "Cleaning existing fstab entries for $HOST_IP..."
-
         while IFS= read -r line; do
             local old_path
             old_path=$(echo "$line" | awk '{print $2}')
             if mountpoint -q "$old_path" 2>/dev/null; then
-                echo "  Unmounting $old_path..."
-                sudo umount "$old_path"
+                working "Unmounting $old_path..."
+                sudo umount "$old_path" || fail "$old_path is in use. Close what uses it, then try again."
+                ok "$old_path unmounted"
             fi
         done < <(grep "//$HOST_IP/.*cifs" /etc/fstab 2>/dev/null || true)
 
@@ -1201,12 +1298,12 @@ EOF
 
         # Unmount if already mounted
         if mountpoint -q "$MOUNT_PATH" 2>/dev/null; then
-            echo "Unmounting existing mount..."
+            working "Unmounting existing mount..."
             sudo umount "$MOUNT_PATH"
         fi
 
         # Mount the SMB share
-        echo "Mounting //$HOST_IP/$SHARE_NAME to $MOUNT_PATH..."
+        working "Mounting //$HOST_IP/$SHARE_NAME to $MOUNT_PATH..."
         sudo mount -t cifs "//$HOST_IP/$SHARE_NAME" "$MOUNT_PATH" \
             -o credentials="$SMB_CREDS_FILE",uid=1000,gid=1000,file_mode=0777,dir_mode=0777
 
@@ -1220,22 +1317,17 @@ EOF
 
         # Add to fstab
         FSTAB_ENTRY="//$HOST_IP/$SHARE_NAME $MOUNT_PATH cifs credentials=$SMB_CREDS_FILE,uid=1000,gid=1000,file_mode=0777,dir_mode=0777,_netdev,nofail 0 0"
-        echo "Adding to fstab for persistence..."
-        echo "$FSTAB_ENTRY" | sudo tee -a /etc/fstab
+        echo "$FSTAB_ENTRY" >> /etc/fstab
     done
 
     sudo systemctl daemon-reload
 
     echo ""
     ok "SMB mounts configured and persisted in /etc/fstab."
-    echo "All mounts configured and persisted in /etc/fstab"
 }
 
 client_uninstall() {
     local filter_paths=("$@")
-    info "Uninstalling SMB mounts..."
-    echo ""
-
     # Build list of all CIFS entries for this host
     local entries=()
     local statuses=()
@@ -1317,15 +1409,14 @@ client_uninstall() {
     # Unmount and remove selected entries
     for path in "${selected[@]}"; do
         if mountpoint -q "$path" 2>/dev/null; then
-            echo "Unmounting $path..."
-            sudo umount "$path"
+            working "Unmounting $path..."
+            sudo umount "$path" || fail "$path is in use. Close what uses it, then try again."
+            ok "$path unmounted"
         fi
         if grep -q "//$HOST_IP/.*$path.*cifs" /etc/fstab 2>/dev/null; then
-            echo "Removing fstab entry for $path..."
             sudo sed -i "\|//$HOST_IP/.*$path.*cifs|d" /etc/fstab
         # Also match by mount path in second column
         elif grep -q " $path .*cifs" /etc/fstab 2>/dev/null; then
-            echo "Removing fstab entry for $path..."
             sudo sed -i "\| $path .*cifs|d" /etc/fstab
         fi
     done
@@ -1337,13 +1428,12 @@ client_uninstall() {
        ! mount | grep -q "//$HOST_IP/" 2>/dev/null; then
         # Remove credentials file
         if [[ -f "$SMB_CREDS_FILE" ]]; then
-            echo "Removing credentials file $SMB_CREDS_FILE..."
             sudo rm -f "$SMB_CREDS_FILE"
         fi
 
         if dpkg -s cifs-utils &>/dev/null; then
-            echo "No SMB mounts remaining. Removing cifs-utils..."
-            sudo apt remove -y cifs-utils
+            steps 0 /var/log/pve-smb.log
+            step "Removing cifs-utils" apt_del cifs-utils || warn "cifs-utils was not removed."
         fi
     fi
 
