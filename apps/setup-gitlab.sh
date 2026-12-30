@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -24,33 +24,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -62,7 +114,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -154,9 +206,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -271,6 +325,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -399,9 +454,71 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
+# Started again as root by the root block: the shortcut belongs in the shell of the user who ran it (not under
+# sudo -i, whose shell is root's)
+if [[ $EUID -eq 0 && "${SUDO_USER:-root}" != root && "${SUDO_COMMAND:-}" == *"bash -c src="* ]]; then
+  _SH="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+  [[ -z "$_SH" || ! -d "$_SH" ]] || SHORTCUT_RC="$_SH/.bashrc"
+fi
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
@@ -409,17 +526,24 @@ shortcut_line() {
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_add() {
+  # A last line without a newline would run into the shortcut
+  if [[ -s "$SHORTCUT_RC" && -n "$(tail -c1 "$SHORTCUT_RC")" ]]; then echo >> "$SHORTCUT_RC"; fi
+  if [[ -e "$SHORTCUT_RC" ]]; then printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; return; fi
+  printf '%s\n' "$(shortcut_line)" > "$SHORTCUT_RC"
+  chown --reference="${SHORTCUT_RC%/*}" "$SHORTCUT_RC" 2>/dev/null || true
+}
 shortcut_info() { info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"; }
 shortcut_toggle() {
   local was=0; shortcut_on && was=1
   [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
   if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  shortcut_add
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
 # A shortcut of the older bash -c form moves to the current one.
 if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
-  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && shortcut_add; } || true
 fi
 # <<< shortcut
 
@@ -443,6 +567,7 @@ HUB_TAGS="https://hub.docker.com/v2/repositories/gitlab/gitlab-ce/tags"
 
 have_tty()  { { true </dev/tty; } 2>/dev/null; }
 installed() { [[ -f "$COMPOSE_FILE" ]]; }
+LOG=/var/log/setup-gitlab.log
 dc()        { docker compose -p gitlab -f "$COMPOSE_FILE" "$@"; }
 random_str() { head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-"$1"; }
 
@@ -580,16 +705,17 @@ next_tag() {  # next_tag <current x.y.z> <latest tag>
     printf '%s' "$2"
 }
 
-wait_healthy() {
-    local waited=0 st
-    info "Waiting for GitLab to start. The first start takes 5 to 10 minutes..."
-    while true; do
-        st=$(health)
-        [[ "$st" == "healthy" ]] && { ok "GitLab is running."; return 0; }
-        (( waited >= 1200 )) && { warn "GitLab is still starting after 20 minutes."; return 1; }
-        sleep 15; waited=$((waited + 15))
-        (( waited % 120 == 0 )) && info "Still starting ($((waited / 60)) min)..."
+wait_healthy() {  # runs as a step
+    local waited=0
+    until [[ "$(health)" == "healthy" ]]; do
+        (( waited < 1200 )) || { echo "GitLab is still starting after 20 minutes."; return 1; }
+        sleep 5; waited=$((waited + 5))
     done
+}
+# Starts GitLab with its present settings and waits until it answers.
+gl_start() {
+    step "Starting GitLab" dc up -d || fail "Could not start GitLab. Check: docker logs gitlab"
+    step "Waiting for GitLab (5 to 10 minutes)" wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
 }
 
 # --- Prechecks ---------------------------------------------------------------
@@ -647,7 +773,7 @@ json.dump(conf, open(path, "w"), indent=2)
 PY
     case "$rc" in
         3) ok "Docker already trusts GitLab's registry." ;;
-        0) info "Restarting Docker so it trusts GitLab's registry..."
+        0) working "Restarting Docker so it trusts GitLab's registry..."
            systemctl restart docker || fail "Docker did not restart. Check: systemctl status docker"
            ok "Docker restarted." ;;
         *) warn "/etc/docker/daemon.json not updated; registry needs $1:${PORT_REGISTRY}" ;;
@@ -662,7 +788,7 @@ API_TOKEN=""
 configure_gitlab() {
     local base out rtoken
     runner_registered && { ok "CI runner already registered."; return 0; }
-    info "Finishing setup inside GitLab (a minute or two)..."
+    working "Finishing setup inside GitLab (a minute or two)..."
     base="http://127.0.0.1:${PORT_WEB}/api/v4"
     API_TOKEN="$(random_str 40)"
     docker exec -e SETUP_TOKEN="$API_TOKEN" gitlab gitlab-rails runner '
@@ -696,9 +822,9 @@ action_install() {
     ensure_docker
     if installed; then
         banner "Repair GitLab"
-        info "GitLab is already installed. Checking that it runs..."
-        dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-        wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
+        info "GitLab is already installed"
+        steps 2 "$LOG"
+        gl_start
         configure_gitlab || true
         action_guide
         return 0
@@ -707,7 +833,7 @@ action_install() {
     banner "Install GitLab"
     precheck_install
     host=$(gitlab_host)
-    info "Looking up the newest GitLab version..."
+    working "Looking up the newest GitLab version..."
     tag=$(hub_tag)
     [[ -n "$tag" ]] || { warn "Could not reach Docker Hub for the version list; using 'latest'."; tag="latest"; }
 
@@ -755,11 +881,9 @@ action_install() {
 
     trust_registry "$host"
     write_compose "$tag" "$host"
-    info "Downloading GitLab (about 1.5 GB)..."
-    dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
-    info "Starting GitLab..."
-    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab. Then Install again."
+    steps 3 "$LOG"
+    step "Downloading GitLab (about 1.5 GB)" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    gl_start
     configure_gitlab || true
     action_guide
 }
@@ -865,7 +989,7 @@ action_upgrade() {
         return 0
     fi
 
-    info "Checking that GitLab finished its last upgrade..."
+    working "Checking that GitLab finished its last upgrade..."
     pending=$(docker exec gitlab gitlab-rails runner -e production \
         'puts Gitlab::Database::BackgroundMigration::BatchedMigration.queued.count' 2>/dev/null | tr -dc '0-9' || true)
     if [[ "${pending:-0}" != "0" ]]; then
@@ -895,14 +1019,12 @@ action_upgrade() {
     ok "Settings and secrets saved in ${backup}."
 
     sed -i -E "s|^( *image: gitlab/gitlab-ce:).*|\1${target}|" "$COMPOSE_FILE"
-    info "Downloading GitLab ${target%-ce.0}..."
-    if ! dc pull -q; then
+    steps 3 "$LOG"
+    if ! step "Downloading GitLab ${target%-ce.0}" dc pull -q; then
         cp -a "$backup/docker-compose.yml" "$COMPOSE_FILE"
         fail "Download failed. Nothing was changed; GitLab still runs ${cur}."
     fi
-    info "Restarting GitLab on the new version..."
-    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-    wait_healthy || fail "GitLab did not start after the upgrade. Check: docker logs gitlab"
+    gl_start
     ok "GitLab is now on $(version)."
     [[ "$target" == "$latest" ]] \
         || info "More steps remain: choose Upgrade tomorrow to reach ${latest%-ce.0}"
@@ -920,7 +1042,7 @@ admin_menu() {
             "Change email")
                 read -rp "  New email address: " email </dev/tty || email=""
                 [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || { warn "That is not an email address."; continue; }
-                info "Saving (about a minute)..."
+                working "Saving (about a minute)..."
                 if docker exec -e NEW_EMAIL="$email" gitlab gitlab-rails runner '
                         user = User.find_by_username("root")
                         user.email = ENV["NEW_EMAIL"]
@@ -931,7 +1053,7 @@ admin_menu() {
                 read -rp "  Set a new random password for 'root'? [y/N]: " c </dev/tty || c=n
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 pw="$(random_str 20)"
-                info "Saving (about a minute)..."
+                working "Saving (about a minute)..."
                 if docker exec -e NEW_PW="$pw" gitlab gitlab-rails runner '
                         user = User.find_by_username("root")
                         user.password = ENV["NEW_PW"]
@@ -952,6 +1074,7 @@ action_uninstall() {
     warn "This stops GitLab and removes its containers."
     read -rp "  Uninstall GitLab? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
+    working "Stopping GitLab..."
     dc down >/dev/null 2>&1 || warn "Could not remove the containers cleanly."
     rm -f "$COMPOSE_FILE"
     ok "GitLab removed. Its data is still in ${DATA_DIR}."
@@ -959,6 +1082,7 @@ action_uninstall() {
     warn "Deleting the data removes every repository, user and setting for good."
     read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
+        working "Deleting the data..."
         rm -rf "${DATA_DIR:?}"
         ok "Data deleted."
     else
@@ -982,9 +1106,8 @@ apply_address() {  # apply_address [web url] [pages url]; none = home network on
     tag=$(image_tag); host=$(gitlab_host)
     [[ -n "$tag" ]] || fail "Could not read GitLab's version from ${COMPOSE_FILE}."
     write_compose "$tag" "$host" "${1:-}" "${2:-}"
-    info "Restarting GitLab with the new address..."
-    dc up -d >/dev/null 2>&1 || fail "Could not start GitLab. Check: docker logs gitlab"
-    wait_healthy || fail "GitLab did not start. Check: docker logs gitlab"
+    steps 2 "$LOG"
+    gl_start
 }
 
 # ask_name <label> <default>: a valid host name into NAME (the default on Enter); 1 on a wrong entry.
