@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bash <(wget -qLO- https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh?$(date +%s))
 # Name: Claude
-# Purpose: Installs Claude Code (Remote Control) and Claude Desktop in Ubuntu VM.
+# Purpose: Installs Claude Desktop in the browser and Claude Code in Ubuntu VM.
 # =============================================================================
 # Usage:
 #   setup-claudeubuntu.sh                                             Menu
@@ -11,20 +11,19 @@
 #   setup-claudeubuntu.sh settings [performance|balanced|quality|ip]  Stream mode or fixed VM IP
 #   setup-claudeubuntu.sh connectors [github|github-off]              Connect or disconnect GitHub
 #   setup-claudeubuntu.sh logs                                        Show recent log lines
-#   setup-claudeubuntu.sh uninstall                                   Remove the desktop and the service
+#   setup-claudeubuntu.sh uninstall                                   Remove the desktop and Claude Code
 #
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
-# Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
+# Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.4"
 
 set -euo pipefail
 
 # --- Variables ---------------------------------------------------------------
-SERVICE_NAME="claude-rc"
-SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+RC_SERVICE_FILE="/etc/systemd/system/claude-rc.service"   # older versions only
 CONF_FILE="/etc/claude-rc.conf"
-TMUX_SESSION="claude"
+WEBMIN_CUSTOM="/etc/webmin/custom"
 DEFAULT_WORKDIR="/mnt/sec/media/shared"
 INSTALL_URL="https://claude.ai/install.sh"
 # Desktop bridge (Claude Desktop for Linux, Anthropic apt repo)
@@ -557,35 +556,20 @@ confirm() {
 }
 
 # Load settings so status/update/uninstall reuse them. Order: the saved config
-# (written by Install), else values read back from an existing service file
-# (a setup done by hand), else nothing. SETTINGS_SRC records which one won.
+# (written by Install), else values read back from an older version's service
+# file, else nothing. SETTINGS_SRC records which one won.
 load_conf() {
     SETTINGS_SRC="none"
     if [[ -f "$CONF_FILE" ]]; then
         # shellcheck disable=SC1090
         source "$CONF_FILE"
         SETTINGS_SRC="$CONF_FILE"
-    elif [[ -f "$SERVICE_FILE" ]]; then
-        CLAUDE_USER="$(awk -F= '/^User=/{print $2; exit}' "$SERVICE_FILE")"
-        CLAUDE_WORKDIR="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$SERVICE_FILE")"
-        CLAUDE_RC_NAME="$(grep -o -- '--name [^ '\'']*' "$SERVICE_FILE" | head -1 | cut -d' ' -f2)"
+    elif [[ -f "$RC_SERVICE_FILE" ]]; then
+        CLAUDE_USER="$(awk -F= '/^User=/{print $2; exit}' "$RC_SERVICE_FILE")"
+        CLAUDE_WORKDIR="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$RC_SERVICE_FILE")"
         SETTINGS_SRC="existing service (no ${CONF_FILE})"
     fi
     return 0
-}
-
-# Remote Control state, read from the live tmux screen of the service.
-# Echoes: connected | not-connected | not-running
-rc_state() {
-    local u="$1" pane last
-    as_user "$u" tmux has-session -t "$TMUX_SESSION" 2>/dev/null || { echo "not-running"; return; }
-    pane="$(as_user "$u" tmux capture-pane -p -t "$TMUX_SESSION" -S -300 2>/dev/null || true)"
-    last="$(grep -iE 'connected|reconnecting|failed|error|log ?in' <<<"$pane" | tail -1)"
-    if grep -qiE '(^|[^a-z])connected' <<<"$last" && ! grep -qiE 'not connected|disconnected|failed' <<<"$last"; then
-        echo "connected"
-    else
-        echo "not-connected"
-    fi
 }
 
 user_home()  { getent passwd "$1" | cut -d: -f6; }
@@ -615,9 +599,6 @@ pick_settings() {
     as_user "$CLAUDE_USER" test -w "$CLAUDE_WORKDIR" || \
         warn "'$CLAUDE_USER' cannot write to $CLAUDE_WORKDIR: Claude is read-only"
 
-    CLAUDE_RC_NAME="$(ask "Session name shown in the Claude app" "${CLAUDE_RC_NAME:-Server}")"
-    [[ "$CLAUDE_RC_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Use letters, digits, dot, dash or underscore only."
-
     save_conf
     ok "Settings saved to ${CONF_FILE}."
 }
@@ -626,7 +607,6 @@ save_conf() {
     cat > "$CONF_FILE" <<EOF
 CLAUDE_USER="${CLAUDE_USER}"
 CLAUDE_WORKDIR="${CLAUDE_WORKDIR}"
-CLAUDE_RC_NAME="${CLAUDE_RC_NAME}"
 CLAUDE_STREAM="${CLAUDE_STREAM:-$STREAM_DEFAULT}"
 EOF
     chmod 644 "$CONF_FILE"
@@ -645,7 +625,7 @@ install_steps() {
 install_packages() {
     export DEBIAN_FRONTEND=noninteractive
     step "Updating package lists" apt-get update -qq || fail "Could not update the package lists."
-    step "Installing tmux and curl" apt-get install -y -qq tmux curl || fail "Could not install tmux and curl."
+    step "Installing curl" apt-get install -y -qq curl || fail "Could not install curl."
 }
 
 install_claude() {
@@ -660,125 +640,22 @@ install_claude() {
     ok "Claude Code installed ($(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | head -1))."
 }
 
-# Login and the two one-time questions (trust folder, enable Remote Control)
-# need a human, so this step runs Remote Control once in the foreground.
-first_run() {
-    local bin home prev_dir=""
-    bin="$(claude_bin "$CLAUDE_USER")"; home="$(user_home "$CLAUDE_USER")"
-
-    # Set up before for this folder: the login and both answers are saved, so
-    # the foreground check has nothing to ask. Asking again is the repair path.
-    [[ -f "$SERVICE_FILE" ]] && prev_dir="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$SERVICE_FILE")"
-    local relogin=1
-    if [[ -f "${home}/.claude/.credentials.json" ]]; then
-        if [[ "$prev_dir" == "$CLAUDE_WORKDIR" ]]; then
-            if ! confirm "Remote Control is already set up. Set it up again?" "N"; then
-                ok "Keeping the existing login and Remote Control setup."
-                return 0
-            fi
-        elif ! confirm "Already logged in. Log in again?" "N"; then
-            ok "Using the existing login."
-            relogin=0
-        fi
-    fi
-    if (( relogin )); then
-        echo ""
-        info "Log in with your Claude account (Pro/Max). Choose the claude.ai option."
-        info "The VM has no browser: open the link it shows on your phone or laptop,"
-        info "sign in, then paste the code back here."
-        echo ""
-        as_user "$CLAUDE_USER" "$bin" auth login </dev/tty || fail "Login failed. Re-run Install to try again."
-        ok "Logged in."
-    fi
-
-    echo ""
-    info "One-time check: Remote Control starts in the foreground now."
-    info "  - If asked 'Trust ${CLAUDE_WORKDIR}?' answer y"
-    info "  - If asked 'Enable Remote Control?' answer y"
-    info "  - When it shows 'Connected', press Ctrl+C. Setup then continues."
-    echo ""
-    confirm "Ready?" "Y" || fail "Cancelled."
-
-    # A running service already serves the folder and the check would refuse
-    # to start; stop it for now. write_service starts it again afterwards.
-    if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-        info "Stopping the running '${SERVICE_NAME}' service for the check..."
-        systemctl stop "$SERVICE_NAME" 2>/dev/null || true
-    fi
-    as_user "$CLAUDE_USER" tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
-
-    # Let Ctrl+C stop only the child, not this script.
-    trap ':' INT
-    (cd "$CLAUDE_WORKDIR" && as_user "$CLAUDE_USER" "$bin" remote-control --name "$CLAUDE_RC_NAME" </dev/tty) || true
-    trap - INT
-    echo ""
-    ok "One-time check done."
+# Older versions ran Remote Control as a service of its own, on Claude Code's
+# separate sign-in. The Claude app does it now, on the app's sign-in.
+remove_rc() {
+    [[ -f "$RC_SERVICE_FILE" ]] || return 0
+    [[ -f "$CONF_FILE" ]] || save_conf
+    systemctl disable --now claude-rc >/dev/null 2>&1 || true
+    rm -f "$RC_SERVICE_FILE"
+    systemctl daemon-reload || true
+    # Webmin's Update ClaudeUbuntu button looked for that service to find the install.
+    grep -lsF "$RC_SERVICE_FILE" "$WEBMIN_CUSTOM"/*.cmd 2>/dev/null \
+        | xargs -r sed -i "s#${RC_SERVICE_FILE}#${DESKTOP_SERVICE_FILE}#g" || true
+    ok "Old Remote Control service removed. The Claude app does this."
 }
 
-# Up for 5 seconds in a row. The service starts again by itself 30 seconds after
-# a failed start, so wait for that second try too.
-rc_stays_up() {
-    local up=0 _
-    for _ in $(seq 1 45); do
-        sleep 1
-        if systemctl is-active --quiet "$SERVICE_NAME"; then up=$(( up + 1 )); else up=0; fi
-        (( up < 5 )) || return 0
-    done
-    return 1
-}
-
-# Claude's own last lines (the service logs them when it quits), else systemd's.
-rc_reason() { # rc_reason <since, in epoch seconds>
-    local out
-    out="$(journalctl -t "$SERVICE_NAME" --since "@$1" -o cat --no-pager 2>/dev/null | grep '[[:alnum:]]' | tail -n 6 || true)"
-    [[ -n "$out" ]] || out="$(journalctl -u "$SERVICE_NAME" --since "@$1" -o cat --no-pager 2>/dev/null | grep '[[:alnum:]]' | tail -n 6 || true)"
-    printf '%s\n' "${out:-No reason in the system log.}" | sed 's/^[[:space:]]*/       /'
-}
-
-write_service() {
-    local home tmux_bin; home="$(user_home "$CLAUDE_USER")"
-    tmux_bin="$(command -v tmux)" || fail "tmux not found."
-
-    # Wait for the shared folder only if it lives on a separate mount.
-    local mount_dep=""
-    local mnt; mnt="$(findmnt -n -o TARGET --target "$CLAUDE_WORKDIR" 2>/dev/null || true)"
-    [[ -n "$mnt" && "$mnt" != "/" ]] && mount_dep="RequiresMountsFor=${mnt}"
-
-    cat > "$SERVICE_FILE" <<EOF
-[Unit]
-Description=Claude Code Remote Control
-After=network-online.target
-Wants=network-online.target
-${mount_dep}
-
-[Service]
-Type=forking
-User=${CLAUDE_USER}
-Environment=HOME=${home}
-Environment=PATH=${home}/.local/bin:/usr/local/bin:/usr/bin:/bin
-WorkingDirectory=${CLAUDE_WORKDIR}
-ExecStart=${tmux_bin} new-session -d -s ${TMUX_SESSION} -c ${CLAUDE_WORKDIR} 'claude remote-control --name ${CLAUDE_RC_NAME}; tmux capture-pane -p -S -40 | grep . | logger -t ${SERVICE_NAME}'
-ExecStop=-${tmux_bin} kill-session -t ${TMUX_SESSION}
-Restart=always
-RestartSec=30
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    # A leftover manual session would block the service from starting.
-    as_user "$CLAUDE_USER" "$tmux_bin" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
-
-    systemctl daemon-reload
-    systemctl enable "$SERVICE_NAME" >/dev/null 2>&1
-    local since; since="$(date +%s)"
-    systemctl restart "$SERVICE_NAME" || true
-    rc_stays_up || { rc_reason "$since"; fail "Remote Control quits at start."; }
-    ok "Boot service '${SERVICE_NAME}' enabled and running."
-}
-
-# Unattended steps first (packages take minutes), then the two steps that need
-# a human (Claude login, browser password), then the services.
+# Unattended steps first (packages take minutes), then the browser password,
+# then the service.
 do_install() {
     banner "Install"
     pick_settings
@@ -786,23 +663,14 @@ do_install() {
     install_packages
     install_claude
     install_desktop
-    first_run
-    write_service
     set_kasm_password
     write_kasm_config
+    remove_rc
     print_done
 }
 
 print_done() {
     banner "Install Complete"
-    echo ""
-    echo "  Claude Code"
-    echo "  Use it        Claude app -> Code tab -> tap '$(hostname)' under Devices"
-    echo "                or https://claude.ai/code in any browser"
-    echo "  Folder        ${CLAUDE_WORKDIR}"
-    echo "  Live view     sudo -u ${CLAUDE_USER} tmux attach -t ${TMUX_SESSION}"
-    echo "                (detach with Ctrl+B then D, never Ctrl+C)"
-    echo "  Restart       sudo systemctl restart ${SERVICE_NAME}"
     echo ""
     echo "  Claude Desktop (browser)"
     echo "  Open          https://$(hostname -I 2>/dev/null | awk '{print $1}'):${DESKTOP_PORT}"
@@ -814,7 +682,14 @@ print_done() {
     echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under Settings"
     echo "  Restart       sudo systemctl restart ${DESKTOP_SERVICE}"
     echo ""
-    echo "  Both start automatically on every boot."
+    echo "  Remote Control (your phone and other devices)"
+    echo "  Turn on       in the app: Settings > Code > Remote Control > Continue and start,"
+    echo "                then Add folder: ${CLAUDE_WORKDIR}"
+    echo "  Use it        Claude app -> Code tab -> tap '$(hostname)' under Devices"
+    echo ""
+    echo "  Claude Code   run claude in a terminal; it has a sign-in of its own"
+    echo ""
+    echo "  The desktop starts on every boot."
     echo ""
 }
 
@@ -828,44 +703,20 @@ do_status() {
         [[ -z "$u" || "$u" == "root" ]] && u="$(getent passwd 1000 | cut -d: -f1)"
     fi
 
-    local bin="" ver="not installed" login="-" svc rc rc_txt tmux_txt gh_txt="-"
+    local bin="" ver="not installed" login="-" gh_txt="-"
     if [[ -n "$u" ]]; then
         bin="$(claude_bin "$u")"
         if [[ -x "$bin" ]]; then
             ver="installed ($(as_user "$u" "$bin" --version 2>/dev/null | awk '{print $1; exit}'))  ${bin}"
-            [[ -f "$(user_home "$u")/.claude/.credentials.json" ]] && login="logged in" || login="NOT logged in"
+            as_user "$u" "$bin" auth status >/dev/null 2>&1 && login="signed in" || login="not signed in (the app has its own sign-in)"
         fi
     fi
-    tmux_txt="$(command -v tmux >/dev/null && echo installed || echo 'not installed')"
     [[ -n "$u" ]] && gh_txt="$(gh_state "$u")"
-
-    if [[ -f "$SERVICE_FILE" ]]; then
-        local act ena
-        act="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || true)"
-        ena="$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null || true)"
-        svc="${SERVICE_NAME}  ${act:-unknown} / ${ena:-unknown}"
-        [[ "$ena" == "enabled" ]] && svc+=" (starts on boot)"
-    else
-        svc="not set up"
-    fi
-
-    rc="$( [[ -n "$u" ]] && command -v tmux >/dev/null && rc_state "$u" || echo not-running )"
-    case "$rc" in
-        connected)     rc_txt="Connected  (name: ${CLAUDE_RC_NAME:-?})" ;;
-        not-connected) rc_txt="Running, NOT connected  -> attach to see why, or re-run Install to log in" ;;
-        *)             rc_txt="Not running"
-                       if [[ "${act:-}" == activating || "${act:-}" == failed ]]; then
-                           rc_txt+="  -> it quits at start; choose Logs to see why"
-                       fi ;;
-    esac
 
     banner "Status"
     row "Claude Code"    "$ver"
-    row "Login"          "$login"
+    row "Code sign-in"        "$login"
     row "GitHub"         "$gh_txt"
-    row "tmux"           "$tmux_txt"
-    row "Service"        "$svc"
-    row "Remote Control" "$rc_txt"
     row "Desktop"        "$(desktop_state "$u")"
     row "Streaming"      "$( [[ -f "$DESKTOP_SERVICE_FILE" ]] && stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}" || echo - )"
     row "User"           "${u:--}"
@@ -876,35 +727,28 @@ do_status() {
 }
 
 # --- Update ------------------------------------------------------------------
-restart_remote() {
-    if [[ -f "$SERVICE_FILE" && -n "${CLAUDE_WORKDIR:-}" && -n "${CLAUDE_RC_NAME:-}" ]]; then
-        write_service
-    else
-        systemctl restart "$SERVICE_NAME"
-    fi
-}
-
 do_update() {
     load_conf
     [[ -n "${CLAUDE_USER:-}" ]] || fail "Not installed. Run Install first."
-    local bin total=2 failed=0 old new brave done_in note=""
+    local bin total=1 failed=0 old new brave done_in note=""
     bin="$(claude_bin "$CLAUDE_USER")"
     [[ -x "$bin" ]] || fail "Claude Code not found at $bin."
     old="$(pkg_ver claude-desktop)"
-    [[ -z "$old" ]] || total=5
+    [[ -z "$old" ]] || total=4
 
     export DEBIAN_FRONTEND=noninteractive
     # In Webmin apt's output would bury the steps; it goes to the log, and a failed step still shows its last lines.
     _step_tty || local STEP_QUIET=1
     steps "$total" "$STEPS_FILE"
     step "Updating Claude Code" as_user "$CLAUDE_USER" "$bin" update || failed=$(( failed + 1 ))
-    step "Restarting Remote Control" restart_remote || failed=$(( failed + 1 ))
     if [[ -n "$old" ]]; then
         step "Updating package lists" apt-get update -qq || failed=$(( failed + 1 ))
         step "Updating Claude Desktop" apt-get install -y -qq --only-upgrade claude-desktop || failed=$(( failed + 1 ))
         install_browser || failed=$(( failed + 1 ))
     fi
     done_in="$(steps_time)"
+    # Without the app, that service is the only remote access: it stays.
+    [[ -z "$old" ]] || remove_rc
 
     new="$(pkg_ver claude-desktop)"; brave="$(pkg_ver brave-browser)"
     ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}${brave:+, Brave ${brave}}"
@@ -1407,19 +1251,13 @@ do_uninstall() {
     if [[ -n "$(pkg_ver claude-desktop)" ]] && confirm "Remove Claude Desktop and its browser desktop?" "Y"; then
         desktop_remove
     fi
-    confirm "Remove the '${SERVICE_NAME}' boot service?" "N" || { info "Boot service kept"; return 0; }
-    systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
-    rm -f "$SERVICE_FILE"
-    systemctl daemon-reload
-    [[ -n "${CLAUDE_USER:-}" ]] && as_user "$CLAUDE_USER" tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
-    ok "Service removed."
-
-    if [[ -n "${CLAUDE_USER:-}" ]] && confirm "Also remove Claude Code and its login for '${CLAUDE_USER}'?" "N"; then
+    if [[ -n "${CLAUDE_USER:-}" ]] && confirm "Remove Claude Code and its login for '${CLAUDE_USER}'?" "N"; then
         local home; home="$(user_home "$CLAUDE_USER")"
+        remove_rc
         rm -rf "${home}/.local/bin/claude" "${home}/.local/share/claude" "${home}/.claude" "${home}/.claude.json"
         ok "Claude Code removed; your files in ${CLAUDE_WORKDIR:-the folder} stay"
     fi
-    rm -f "$CONF_FILE"
+    [[ -f "$DESKTOP_SERVICE_FILE" || ( -n "${CLAUDE_USER:-}" && -x "$(claude_bin "$CLAUDE_USER")" ) ]] || rm -f "$CONF_FILE"
 }
 
 # --- Logs --------------------------------------------------------------------
@@ -1434,32 +1272,26 @@ desktop_connections() { # desktop_connections <lines>
     echo "${out:-(none recorded yet; run Install once to start recording)}"
 }
 
-# Last lines of both services, so nobody has to remember journalctl.
+# Last lines of the desktop service, so nobody has to remember journalctl.
 do_logs() {
     banner "Logs"
-    local svc
-    for svc in "$SERVICE_NAME" "$DESKTOP_SERVICE"; do
-        echo ""
-        info "${svc} (latest last)"
-        journalctl -u "$svc" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
-    done
+    info "${DESKTOP_SERVICE} (latest last)"
+    journalctl -u "$DESKTOP_SERVICE" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
     echo ""
     info "Browser desktop connections (latest last)"
     desktop_connections 25 | sed 's/^ */       /'
-    echo ""
-    info "Lines tagged '${SERVICE_NAME}:' show Remote Control's last screen"
-    info "Usual fix: Install, keep the defaults, answer y to 'Set it up again?'"
 }
 
-# Main menu status line: is Remote Control connected?
-rc_summary() {
-    local u; u="$(claude_user)"
-    if [[ -n "$u" ]] && command -v tmux >/dev/null && [[ "$(rc_state "$u")" == connected ]]; then
-        ok "Remote Control connected."
-    elif [[ -f "$SERVICE_FILE" ]]; then
-        info "Remote Control not connected. Choose Status, then Logs."
-    else
+# Main menu status line: is the desktop, and with it the Claude app, up?
+desktop_summary() {
+    local ip
+    if [[ ! -f "$DESKTOP_SERVICE_FILE" ]]; then
         info "Not installed yet. Choose Install."
+    elif systemctl is-active --quiet "$DESKTOP_SERVICE"; then
+        ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        ok "Desktop running: https://${ip}:${DESKTOP_PORT}"
+    else
+        warn "Desktop not running. Choose Logs."
     fi
 }
 
@@ -1484,7 +1316,7 @@ esac
 
 while true; do
     banner "Claude Ubuntu"
-    rc_summary
+    desktop_summary
     # Main menu
     menu "Install" "Status" "Update" "Settings" "Connectors" "Logs" "Uninstall"
     case "$CHOICE" in

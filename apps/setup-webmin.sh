@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.1"
 
 set -euo pipefail
 
@@ -441,7 +441,7 @@ BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790200010 17
 # Buttons no longer offered (the old Local LLM Status and Update); refresh_buttons deletes them.
 RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
-CLAUDE_UNIT="/etc/systemd/system/claude-rc.service"
+CLAUDE_UNIT="/etc/systemd/system/claude-desktop.service"
 
 is_installed() { dpkg -s webmin &>/dev/null; }
 is_running() { systemctl is-active --quiet webmin 2>/dev/null; }

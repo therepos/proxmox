@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-30 · Remote Control failed on Claude Ubuntu updates (#322)
+
+1. **Problem:** the `claude-rc` service ran Remote Control on Claude Code's terminal sign-in, which had ended. The Claude app on the same VM has a sign-in of its own and serves Remote Control itself.
+2. **Fix:** the service is gone; the app does it alone. Update removes the service where the app is installed and points Webmin's Update ClaudeUbuntu button at the desktop service, which it now looks for.
+3. **Watch for:** remote access stops while the app is closed. It opens again with the desktop, on every boot.
+
 ## 2026-12-25 · Scheduled backups ran nothing and reported success (#292)
 
 1. **Problem:** since the rename to `setup-recovery.sh` (#236) the timer and plug-in units held `printf %s`. In a unit `%s` is systemd's name for the user's shell, so the unit ran an empty shell and ended well: no backup, no email, nothing in History.
