@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-30 · Update Hermes still had no live count in Webmin (#324)
+
+1. **Problem:** the live line is drawn only on the button's own pipe. Four scripts send their output through a `tee` of their own for the log, so theirs is another pipe. The test called the update function alone and missed it.
+2. **Fix:** the shared `log_to` replaces every hand-made `tee` and moves the live line to the new pipe; lint rejects a `tee` of a script's own. The test now runs the whole script through a button.
+3. **Watch for:** a script that logs ends before its last lines are out, so a button's exit code can come before them; `live.pl` allows for that.
+
 ## 2026-12-30 · No live count in Webmin buttons (#323)
 
 1. **Problem:** a Webmin page can only grow, so a line redrawn with `\r` came out as a new line each time. Buttons therefore had no turning `/`, only `still working  0:15` every 15 s, and each script and repo drew progress its own way.

@@ -259,6 +259,8 @@ for f in sys.argv[1:]:
             continue
         if word.search(line):
             print(f"{f}|line {n}: status text without a tag: use ok, info, warn or fail")
+        if re.search(r"exec\s+>+\s*>\(\s*tee", line):
+            print(f"{f}|line {n}: own log pipe hides the live line in Webmin: use log_to <file>")
         if draw.search(line):
             print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
 PY
