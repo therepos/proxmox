@@ -99,7 +99,8 @@ class WebminButton(TempCase):
         self.assertRegex(log.read_text(), r"^\[ OK \] One +0:0\d\na\n\[ OK \] Last\n$")
 
     def test_update_hermes_as_a_whole_script(self):
-        text = HERMES.text.replace("/etc/pve", str(self.tmp / "pve")).replace('LOG_DIR="/var/log"', f'LOG_DIR="{self.tmp}"')
+        # without the root block, which would start the published script again through sudo
+        text = HERMES.text.replace(HERMES.block("root"), "").replace("/etc/pve", str(self.tmp / "pve")).replace('LOG_DIR="/var/log"', f'LOG_DIR="{self.tmp}"')
         self.write("pve/.version")
         self.write("pve/lxc/120.conf", "hostname: hermes\n")
         pct = """case "$*" in
