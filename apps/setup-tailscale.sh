@@ -3,7 +3,7 @@
 # Name: Tailscale
 # Purpose: Installs Tailscale subnet router LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.4"
 
 set -euo pipefail
 
@@ -676,7 +676,7 @@ action_install() {
     pct exec "$ctid" -- tailscale up --advertise-routes="$lan_subnet" --accept-routes
 
     echo ""
-    status_message "success" "Setup complete (CTID $ctid, subnet $lan_subnet)."
+    status_message "success" "Completed: Tailscale runs in CT $ctid, subnet $lan_subnet"
     print_subnet_instructions "$lan_subnet"
 }
 

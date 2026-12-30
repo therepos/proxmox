@@ -110,6 +110,15 @@ class Installers(TempCase):
         self.assertNotIn("s3cret", r.text + (self.tmp / "k.log").read_text())
 
 
+class UpdateCommands(TempCase):
+    def test_the_result_does_not_read_as_progress(self):
+        for new, on, want in ((1, 9, "1 command updated, 8 already up to date"), (0, 9, "all 9 commands already up to date"),
+                              (9, 9, "9 commands updated")):
+            r = Script("apps/setup-webmin.sh").run(
+                f"is_installed() {{ :; }}; refresh_buttons() {{ N_NEW={new}; N_ON={on}; }}; cmd_update")
+            self.assertEqual(r.out, f"[ OK ] Completed: {want}\n")
+
+
 class WebminButton(TempCase):
     """A button as write_button writes it, run by sh as Webmin does."""
 
@@ -182,7 +191,7 @@ class WebminButton(TempCase):
         out = self.click(text, "update", {"pct": pct, "pveversion": "", "wget": f"cat {llm}", "sleep": 'command -p sleep "$(( ${1%.*} > 2 ? 0 : 1 ))"'})
         self.assertRegex(out, r"<s>\[ .  \] 1 of 6  Downloading the latest version  0:0\d</s>")
         self.assertRegex(out, r"<s>\[ .  \] 4 of 6  Adding rules  0:0\d</s>")
-        self.assertRegex(out, r"\[ OK \]</b> Update finished in \d+:\d\d\.")
+        self.assertRegex(out, r"\[ OK \]</b> Completed: updated in \d+:\d\d\.")
         self.assertNotIn("still working", out)
         self.assertNotIn("Image pulled", out)
         self.assertIn("rc=0", out)
@@ -232,7 +241,7 @@ class HermesUpdate(TempCase):
             (1, 8, "Downloading the latest version"), (2, 8, "Starting Hermes"), (3, 8, "Checking the Google libraries"),
             (4, 8, "Updating commands and Google skills"), (5, 8, "Restarting Hermes"),
             (6, 8, "Adding rules"), (7, 8, "Rules ready")], r)
-        self.assertRegex(r.out.strip().splitlines()[-1], r"^\[ OK \] Update finished in \d+:\d\d\.")
+        self.assertRegex(r.out.strip().splitlines()[-1], r"^\[ OK \] Completed: updated in \d+:\d\d\.")
 
     def test_without_google(self):
         r = self.update(google=False)
@@ -242,7 +251,7 @@ class HermesUpdate(TempCase):
         r = self.update(google=True, pull="exit 1")
         self.assertNotEqual(r.rc, 0)
         self.assertTrue(any("docker compose up -d" in c for c in r.calls), r)
-        self.assertNotIn("Update finished", r.text)
+        self.assertNotIn("Completed", r.text)
 
 
 def counts(out):
@@ -290,7 +299,7 @@ class ClaudeUbuntu(TempCase):
         self.assertNotIn("Reading database", r.text)
         self.assertIn("[ OK ] Claude Code 2.1.0, Claude Desktop 2.0, Brave 1.1\n", r.out)
         self.assertRegex(r.out.strip().splitlines()[-1],
-                         r"^\[ OK \] Update finished in \d+:\d\d\. Restart Claude Desktop to use it\.$")
+                         r"^\[ OK \] Completed: updated in \d+:\d\d\. Restart Claude Desktop to use it\.$")
 
     def test_brave_already_there_is_only_updated(self):
         r = self.update()
@@ -319,7 +328,7 @@ class ClaudeUbuntu(TempCase):
             r = self.update(brave="", repo=False)
         self.assertIn("Brave key fingerprint mismatch", r.text)
         self.assertFalse((self.tmp / "apt/new.list").exists())
-        self.assertIn("failed steps: 1.", r.err)
+        self.assertIn(", 1 step failed.", r.err)
 
     def test_without_the_desktop(self):
         r = self.update(desktop="")
@@ -330,7 +339,7 @@ class ClaudeUbuntu(TempCase):
         self.assertEqual(len(counts(r.out)), 4, r)
         self.assertRegex(r.text, r"\[FAIL\] Updating Claude Desktop")
         self.assertIn("E: held packages", r.text)
-        self.assertRegex(r.err, r"\[WARN\] Update finished in \d+:\d\d, failed steps: 1\.")
+        self.assertRegex(r.err, r"\[WARN\] Completed: updated in \d+:\d\d, 1 step failed\.")
 
     def old_service(self, **kw):
         self.write("claude-rc.service", "x")

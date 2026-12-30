@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.7"
+SCRIPT_VERSION="2026.12.30.8"
 
 set -euo pipefail
 
@@ -786,10 +786,12 @@ do_update() {
     new="$(pkg_ver claude-desktop)"; brave="$(pkg_ver brave-browser)"
     ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}${brave:+, Brave ${brave}}"
     [[ "$new" == "$old" ]] || note=" Restart Claude Desktop to use it."
-    if (( failed )); then
-        warn "Update finished in ${done_in}, failed steps: ${failed}.${note}"
+    if (( failed == 1 )); then
+        warn "Completed: updated in ${done_in}, 1 step failed.${note}"
+    elif (( failed )); then
+        warn "Completed: updated in ${done_in}, ${failed} steps failed.${note}"
     else
-        ok "Update finished in ${done_in}.${note}"
+        ok "Completed: updated in ${done_in}.${note}"
     fi
 }
 

@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.4"
 
 set -euo pipefail
 
@@ -947,7 +947,7 @@ run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it 
 start_portainer(){
   run_portainer "$(data_mount)" || fail "Container failed to start"
   local ip; ip=$(hostname -I | awk '{print $1}')
-  ok "Portainer is up at https://${ip}:${PORT_HTTPS}"
+  ok "${1:-}Portainer is up at https://${ip}:${PORT_HTTPS}"
 }
 
 tree_sum(){ # tree_sum <dir> -> "<entries> <bytes>"
@@ -1158,7 +1158,7 @@ flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup
     restore_app_data "${names[@]}"
   fi
   engine redeploy-all || true
-  ok "Done. Log in with your account from the backup."
+  ok "Completed: log in with your account from the backup"
 }
 
 flow_fresh(){
@@ -1202,7 +1202,7 @@ do_install(){
 do_update(){
   steps 0 /var/log/setup-portainer.log
   step "Downloading Portainer" docker pull "${IMAGE}" || fail "Download failed. Check this VM's internet, then try again."
-  if in_volume; then move_data; else start_portainer; fi
+  if in_volume; then move_data; else start_portainer "Completed: "; fi
 }
 
 menu_settings(){

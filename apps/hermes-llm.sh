@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.4"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -1137,7 +1137,7 @@ llm_remove() {
             llm_cache_save
         fi
         if (( n == 1 && ${#pick[@]} == 1 )); then ok "${mlabel} removed, ${total} GB freed"
-        elif (( n )); then ok "${n} models removed, ${total} GB freed"; fi
+        elif (( n )); then ok "Completed: ${n} models removed, ${total} GB freed"; fi
     done
 }
 

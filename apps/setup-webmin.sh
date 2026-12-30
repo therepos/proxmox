@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.4"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -809,8 +809,11 @@ refresh_buttons() {
 cmd_update() {
     is_installed || fail "Webmin is not installed. Run this again and choose Install."
     refresh_buttons
-    if (( N_NEW )); then ok "Commands updated: ${N_NEW} of ${N_ON}"
-    else ok "Commands already up to date: ${N_ON}"; fi
+    local s=s same=$(( N_ON - N_NEW ))
+    (( N_NEW != 1 )) || s=""
+    if (( N_NEW == 0 )); then ok "Completed: all ${N_ON} commands already up to date"
+    elif (( same )); then ok "Completed: ${N_NEW} command${s} updated, ${same} already up to date"
+    else ok "Completed: ${N_NEW} command${s} updated"; fi
 }
 
 # The user's own buttons with the same title (made by hand before this script added them).
@@ -861,7 +864,7 @@ add_all() { # add_all [place]; place: where they show, for a caller whose screen
         if button_on "$b"; then n=$((n + 1)); else bad=1; fi
     done
     (( n != 1 )) || s=""
-    if (( n )); then ok "${n} command${s} added${1:+: $1}"
+    if (( n )); then ok "Completed: ${n} command${s} added${1:+: $1}"
     elif (( ! bad )); then ok "All commands already on"; fi
 }
 
@@ -886,13 +889,13 @@ remove_all() {
     n=${#mine[@]}; s=s; (( n != 1 )) || s=""
     if (( n )); then
         read -rp "  Remove ${s:+all }${n} command${s}? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "${n} command${s} removed"
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "Completed: ${n} command${s} removed"
         else info "Nothing removed"; fi
     fi
     n=${#own[@]}; s=s; (( n != 1 )) || s=""
     if (( n )); then
         read -rp "  Also remove ${n} you made in Webmin? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "${n} command${s} removed"
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Completed: ${n} command${s} removed"
         else info "Kept your ${n} command${s}"; fi
     fi
     return 0
