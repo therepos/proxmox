@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -21,33 +21,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -59,7 +111,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -150,9 +202,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -267,6 +321,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -395,13 +450,68 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 [[ $EUID -eq 0 ]] || fail "Run as root."
 
 LOG_FILE="/var/log/hermessb-$(date +%F).log"
 : >>"$LOG_FILE"; chmod 0644 "$LOG_FILE"
-[[ -t 1 ]] && export FORCE_COLOR=1
-exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >> "$LOG_FILE")) 2>&1
+log_to "$LOG_FILE"
 
 # --- Config ------------------------------------------------------------------
 VM_NAME="hermes-sb"
@@ -441,6 +551,12 @@ yes_no() { # yes_no "question" -> true on Enter/y; false on n or no tty
     read -rp "  $1 [Y/n]: " a </dev/tty || return 1
     [[ ! "$a" =~ ^[Nn] ]]
 }
+no_yes() { # no_yes "question" -> true on y only; for what cannot be undone or can cut off access
+    local a=""
+    has_tty || return 1
+    read -rp "  $1 [y/N]: " a </dev/tty || return 1
+    [[ "$a" =~ ^[Yy] ]]
+}
 
 ip2int() { local a b c d; IFS=. read -r a b c d <<<"$1"; echo $(( (a << 24) + (b << 16) + (c << 8) + d )); }
 int2ip() { echo "$(( ($1 >> 24) & 255 )).$(( ($1 >> 16) & 255 )).$(( ($1 >> 8) & 255 )).$(( $1 & 255 ))"; }
@@ -462,7 +578,7 @@ ip_free() {
     [[ "$ip" != "$HOST_IP" && "$ip" != "$GW" && "$ip" != "$HERMES_IP" ]] || return 1
     grep -qsE "ip=${ip//./\\.}/" /etc/pve/nodes/*/qemu-server/*.conf /etc/pve/nodes/*/lxc/*.conf && return 1
     ping -c1 -W1 "$ip" >/dev/null 2>&1 && return 1
-    ip neigh show "$ip" 2>/dev/null | grep -q lladdr && return 1
+    ip neigh show "$ip" 2>/dev/null | grep lladdr >/dev/null && return 1
     return 0
 }
 
@@ -492,7 +608,8 @@ detect_host() {
     GW=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}' || true)
     [[ -n "$GW" ]] || fail "No default gateway on this host."
     DNS=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null || true)
-    valid_ip "${DNS:-x}" && [[ "$DNS" != 127.* ]] || DNS="$GW"
+    # Only this host reaches its own resolvers: 127.* and Tailscale's 100.100.100.100
+    valid_ip "${DNS:-x}" && [[ "$DNS" != 127.* && "$DNS" != 100.100.100.100 ]] || DNS="$GW"
     local m; m=$(( (0xFFFFFFFF << (32 - PREFIX)) & 0xFFFFFFFF ))
     NET_CIDR="$(int2ip $(( $(ip2int "$HOST_IP") & m )))/${PREFIX}"
 }
@@ -530,7 +647,7 @@ hermes_uid() {
     echo "$uid"
 }
 hx() { pct exec "$CTID" -- docker exec -u "$HERMES_UID" -e HOME=/opt/data -e HERMES_HOME=/opt/data hermes hermes "$@"; }
-hermes_running() { pct exec "$CTID" -- docker ps --filter name=^hermes$ --filter status=running -q 2>/dev/null | grep -q .; }
+hermes_running() { pct exec "$CTID" -- docker ps --filter name=^hermes$ --filter status=running -q 2>/dev/null | grep . >/dev/null; }
 
 # Hermes must exist; offer its installer when it does not.
 detect_hermes() {
@@ -568,19 +685,30 @@ hermes_env() { [[ -n "$CTID" ]] && pct exec "$CTID" -- sed -n "s/^$1=//p" "${HER
 sb_addr() {
     local ip; ip="$(vm_ip "$1")"
     [[ -n "$ip" ]] || ip="$(hermes_env TERMINAL_SSH_HOST || true)"
-    echo "$ip"
+    if valid_ip "$ip"; then echo "$ip"; fi
 }
 
 # Fills settings from an existing sandbox; a hand-built one has no cloud-init, so fall back to Hermes' settings.
+# Hermes can write those itself and this host's root logs in with them, so only a plain user on another LAN machine.
 load_existing() {
+    local ns
     VMID="$1"
     SB_IP="$(sb_addr "$VMID")"; VM_USER="$(vm_user "$VMID")"
-    [[ -n "$VM_USER" ]] || VM_USER="$(hermes_env TERMINAL_SSH_USER || true)"
+    if [[ -n "$SB_IP" && -z "$(vm_ip "$VMID")" ]]; then
+        in_subnet "$SB_IP" && [[ "$SB_IP" != "$HOST_IP" && "$SB_IP" != "$GW" && "$SB_IP" != "$HERMES_IP" ]] || SB_IP=""
+    fi
+    if [[ -z "$VM_USER" ]]; then
+        VM_USER="$(hermes_env TERMINAL_SSH_USER || true)"
+        [[ "$VM_USER" =~ ^[a-z][a-z0-9_-]{0,30}$ && "$VM_USER" != root ]] || VM_USER=""
+    fi
+    # The firewall must let through the DNS server the VM asks, not the one this host uses today.
+    ns="$(vm_conf "$VMID" | awk '$1 == "nameserver:" {print $2; exit}')"
+    if valid_ip "$ns" && [[ "$ns" != 100.100.100.100 ]]; then DNS="$ns"; fi
     [[ -n "$SB_IP" && -n "$VM_USER" ]]
 }
 
 pick_storage() {
-    if pvesm status --content images 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx local-lvm; then
+    if pvesm status --content images 2>/dev/null | awk 'NR>1 {print $1}' | grep -x local-lvm >/dev/null; then
         echo local-lvm
     else
         pvesm status --content images 2>/dev/null | awk 'NR>1 && $3 == "active" {print $1; exit}'
@@ -600,9 +728,9 @@ pin_hermes_ip() {
         return 0
     fi
     new="${net0/ip=dhcp/ip=${HERMES_IP}/${PREFIX},gw=${GW}}"
-    info "Fixing Hermes' IP at ${HERMES_IP} (Hermes restarts, about 30 seconds)..."
+    working "Fixing Hermes' IP at ${HERMES_IP} (Hermes restarts, about 30 seconds)..."
     pct set "$CTID" --net0 "$new" >/dev/null 2>&1 || true   # live apply can clash with the DHCP lease
-    pct config "$CTID" | grep -q "^net0:.*ip=${HERMES_IP}/" || fail "Could not fix the IP of CT $CTID."
+    pct config "$CTID" | grep "^net0:.*ip=${HERMES_IP}/" >/dev/null || fail "Could not fix the IP of CT $CTID."
     pct reboot "$CTID" >/dev/null
     local t=0
     until hermes_running; do
@@ -633,12 +761,10 @@ host_pubkey() {
 }
 
 fetch_image() {
-    if [[ -s "$IMG_FILE" ]]; then ok "Ubuntu cloud image already downloaded."; return; fi
-    info "Downloading the Ubuntu cloud image (about 600 MB)..."
-    mkdir -p "$(dirname "$IMG_FILE")"
+    [[ ! -s "$IMG_FILE" ]] || return 0
+    mkdir -p "$(dirname "$IMG_FILE")" || return 1
     curl -fL --retry 3 -sS -o "${IMG_FILE}.part" "$IMG_URL" || { rm -f "${IMG_FILE}.part"; fail "Download failed: $IMG_URL"; }
     mv "${IMG_FILE}.part" "$IMG_FILE"
-    ok "Image downloaded."
 }
 
 write_keys() { # write_keys <file>: this host's key and Hermes' key
@@ -649,14 +775,13 @@ write_keys() { # write_keys <file>: this host's key and Hermes' key
 create_vm() {
     local keys fmt=""
     keys=$(mktemp)
-    undo() { rm -f "$keys"; qm destroy "$VMID" --purge >/dev/null 2>&1 || true; fail "$1 See $LOG_FILE"; }
+    undo() { rm -f "$keys"; qm destroy "$VMID" --purge >/dev/null 2>&1 || true; fail "$1"; }
     write_keys "$keys" || { rm -f "$keys"; fail "Could not read the SSH keys."; }
     [[ "$(pvesm status 2>/dev/null | awk -v s="$STORAGE" '$1 == s {print $2}' || true)" == dir ]] && fmt=",format=qcow2"
-    info "Creating VM $VMID ($VM_NAME)..."
     qm create "$VMID" --name "$VM_NAME" --ostype l26 --cpu host --cores "$CORES" \
         --memory $(( MEMORY_GB * 1024 )) --balloon 0 --agent enabled=1 --onboot 1 \
         --scsihw virtio-scsi-single --net0 "virtio,bridge=${BRIDGE},firewall=1" \
-        --serial0 socket --vga serial0 >/dev/null || { rm -f "$keys"; fail "qm create failed. See $LOG_FILE"; }
+        --serial0 socket --vga serial0 >/dev/null || { rm -f "$keys"; fail "qm create failed."; }
     qm set "$VMID" --scsi0 "${STORAGE}:0,import-from=${IMG_FILE},discard=on,iothread=1,ssd=1${fmt}" >/dev/null \
         || undo "Disk import failed."
     qm resize "$VMID" scsi0 "${DISK_GB}G" >/dev/null || undo "Disk resize failed."
@@ -665,7 +790,6 @@ create_vm() {
         --ipconfig0 "ip=${SB_IP}/${PREFIX},gw=${GW}" --nameserver "$DNS" >/dev/null \
         || undo "Cloud-init settings failed."
     rm -f "$keys"
-    ok "VM $VMID created."
 }
 
 # A hand-built VM may lack firewall=1 on its NIC, which makes its rules a no-op.
@@ -686,7 +810,7 @@ authorize_hermes_key() {
             || fail "Could not add Hermes' key to the sandbox."
         ok "Hermes' current SSH key added to the sandbox."
     fi
-    if qm config "$VMID" | grep -q '^ciuser:'; then
+    if qm config "$VMID" | grep '^ciuser:' >/dev/null; then
         keys=$(mktemp); write_keys "$keys" && qm set "$VMID" --sshkeys "$keys" >/dev/null; rm -f "$keys"
     fi
 }
@@ -694,16 +818,17 @@ authorize_hermes_key() {
 # Switching on a firewall that exists but is off would also activate the user's dormant rules.
 firewall_precheck() {
     local cfw=/etc/pve/firewall/cluster.fw active pin
-    [[ -f "$cfw" ]] || return 0
-    grep -qx 'enable: 1' "$cfw" && return 0
-    pin=$(sed -n 's/^policy_in: *//p' "$cfw" || true)
-    active=$(grep -lx 'enable: 1' /etc/pve/firewall/*.fw /etc/pve/nodes/*/host.fw 2>/dev/null | tr '\n' ' ' || true)
+    if grep -qsx 'enable: 1' "$cfw"; then return 0; fi
+    pin=$(sed -n 's/^policy_in: *//p' "$cfw" 2>/dev/null || true)
+    active=$(grep -lx 'enable: 1' /etc/pve/firewall/*.fw /etc/pve/nodes/*/host.fw 2>/dev/null \
+        | grep -vF "/firewall/${VMID}.fw" | tr '\n' ' ' || true)
+    [[ -f "$cfw" || -n "$active" ]] || return 0
     warn "The Proxmox firewall is set up on this host but switched off."
     echo "       The sandbox needs it on. That also activates your existing settings:"
     echo "       incoming policy: ${pin:-ACCEPT (will be added)}"
     echo "       files with rules switched on: ${active:-none}"
     [[ "${pin^^}" == DROP ]] && warn "Incoming DROP can cut off web UI access over Tailscale or VPN."
-    yes_no "Switch the Proxmox firewall on?" || fail "Cancelled. Nothing changed."
+    no_yes "Switch the Proxmox firewall on?" || fail "Cancelled. Nothing changed."
 }
 
 # Inbound: SSH from the LAN (keys only) and the browser port from Hermes only.
@@ -713,7 +838,7 @@ write_firewall() {
     mkdir -p /etc/pve/firewall
     if [[ ! -f "$cfw" ]]; then
         printf '[OPTIONS]\nenable: 1\npolicy_in: ACCEPT\npolicy_out: ACCEPT\n' > "$cfw"
-        ok "Proxmox firewall on (allows everything; only the sandbox is restricted)"; changed=1
+        ok "Proxmox firewall on; only rules you already had and the sandbox's apply"; changed=1
     elif ! grep -qx 'enable: 1' "$cfw"; then
         # The datacenter default for incoming is DROP; keep the host open unless a policy is set.
         local tmp; tmp=$(mktemp)
@@ -760,34 +885,32 @@ OUT DROP -dest 255.255.255.255 # broadcast
 OUT DROP -dest ::/0 # no IPv6: link-local would reach the LAN"
     old=$(cat "/etc/pve/firewall/${VMID}.fw" 2>/dev/null || true)
     if [[ "$new" != "$old" ]]; then printf '%s\n' "$new" > "/etc/pve/firewall/${VMID}.fw"; changed=1; fi
-    if (( changed )) || ! pve-firewall status 2>/dev/null | grep -q 'enabled/running'; then
+    if (( changed )) || ! pve-firewall status 2>/dev/null | grep 'enabled/running' >/dev/null; then
         pve-firewall restart >/dev/null 2>&1 || true
         sleep 3
     fi
-    pve-firewall status 2>/dev/null | grep -q 'enabled/running' || fail "The Proxmox firewall did not start. Check: pve-firewall status"
+    pve-firewall status 2>/dev/null | grep 'enabled/running' >/dev/null || fail "The Proxmox firewall did not start. Check: pve-firewall status"
     ok "Firewall rules for VM $VMID in place."
 }
 
 sb_ssh() {
     ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${SB_IP}" "$@"
+        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -- "${VM_USER}@${SB_IP}" "$@"
 }
 
 start_and_wait() {
-    [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]] || qm start "$VMID" >/dev/null
-    info "Waiting for the sandbox (a first boot takes 1-3 minutes)..."
+    [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]] || qm start "$VMID" >/dev/null \
+        || fail "VM $VMID did not start."
     local t=0
     until sb_ssh true 2>/dev/null; do
         sleep 5; t=$((t + 5))
-        (( t > 600 )) && fail "The sandbox did not answer SSH within 10 minutes. See $LOG_FILE"
+        (( t > 600 )) && fail "The sandbox did not answer SSH within 10 minutes."
     done
-    ok "Sandbox is up at ${SB_IP}."
 }
 
 # Runs inside the VM as root. Safe to repeat.
 provision() {
-    info "Installing Docker, Chrome and the browser service (3-6 minutes)..."
-    sb_ssh "sudo bash -s -- '$VM_USER' '$SB_IP' '$CDP_PORT'" <<'REMOTE' || fail "Sandbox setup failed. See $LOG_FILE"
+    sb_ssh "sudo bash -s -- '$VM_USER' '$SB_IP' '$CDP_PORT'" <<'REMOTE' || fail "Sandbox setup failed."
 set -euo pipefail
 U="$1"; IP="$2"; PORT="$3"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
@@ -801,12 +924,17 @@ if ! command -v google-chrome >/dev/null; then
   wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
   $APT install -y -qq /tmp/chrome.deb >/dev/null
   rm -f /tmp/chrome.deb
+else
+  $APT install -y -qq google-chrome-stable >/dev/null || echo "Chrome was not updated" >&2
 fi
 
 changed=0
 put() { # put <file> <content>: write only when different
   if ! printf '%s\n' "$2" | cmp -s - "$1" 2>/dev/null; then printf '%s\n' "$2" > "$1"; changed=1; fi
 }
+# Ubuntu's own nightly updates take Chrome too, and a Chrome that still runs the replaced version restarts.
+put /etc/apt/apt.conf.d/52hermes-chrome 'Unattended-Upgrade::Allowed-Origins { "Google LLC:stable"; };
+DPkg::Post-Invoke { "if readlink /proc/$(systemctl show -p MainPID --value chrome-cdp)/exe | grep -q deleted; then systemctl restart chrome-cdp; fi || true"; };'
 put /etc/systemd/system/chrome-cdp.service "[Unit]
 Description=Headless Chrome for Hermes (CDP)
 After=network-online.target
@@ -846,13 +974,12 @@ for _ in $(seq 1 20); do
 done
 echo "Chrome did not start" >&2; exit 1
 REMOTE
-    ok "Docker, Chrome and the browser service are ready."
 }
 
 hermes_conf_md5() { pct exec "$CTID" -- sh -c "cat '${HERMES_DATA}/config.yaml' '${HERMES_DATA}/.env' 2>/dev/null | md5sum"; }
 
 restart_hermes() {
-    info "Restarting Hermes to apply..."
+    working "Restarting Hermes to apply..."
     pct exec "$CTID" -- docker restart hermes >/dev/null || fail "Could not restart Hermes (CT $CTID)."
     local t=0
     until hermes_running; do sleep 3; t=$((t + 3)); (( t > 90 )) && fail "Hermes did not restart."; done
@@ -949,14 +1076,16 @@ self_test() {
 }
 
 snapshot_clean() {
-    qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean && qm delsnapshot "$VMID" clean >/dev/null
+    qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null && qm delsnapshot "$VMID" clean >/dev/null
     qm snapshot "$VMID" clean --description "Fresh sandbox, made by hermes-sandbox" >/dev/null \
         && ok "Saved restore point 'clean' (used by Reset)." \
         || warn "No restore point saved, so Reset will not work. Can $STORAGE snapshot?"
 }
 
 snapshot_hermes() {
-    pct listsnapshot "$CTID" 2>/dev/null | grep -qw pre-sandbox && return 0
+    # Proxmox cannot snapshot a container with a host folder in it; setup-recovery backs Hermes up.
+    if pct config "$CTID" 2>/dev/null | grep -E '^mp[0-9]+: /' >/dev/null; then return 0; fi
+    pct listsnapshot "$CTID" 2>/dev/null | grep -w pre-sandbox >/dev/null && return 0
     pct snapshot "$CTID" pre-sandbox --description "Hermes before the sandbox, made by hermes-sandbox" >/dev/null 2>&1 \
         && ok "Saved restore point 'pre-sandbox' for Hermes." \
         || warn "Could not snapshot Hermes; continuing."
@@ -979,7 +1108,7 @@ choose_settings() {
     SETTINGS_BACK=0
     VMID=$VMID_DEFAULT
     while vmid_used "$VMID"; do VMID=$((VMID + 1)); done
-    info "Looking for a free IP address..."
+    working "Looking for a free IP address..."
     SB_IP="$(pick_ip || true)"
     [[ -n "$SB_IP" ]] || warn "No free IP found automatically; you will be asked for one."
     VM_USER=$VM_USER_DEFAULT; CORES=$CORES_DEFAULT; MEMORY_GB=$MEMORY_GB_DEFAULT; DISK_GB=$DISK_GB_DEFAULT
@@ -1066,15 +1195,17 @@ action_install() {
     pin_hermes_ip
     ensure_hermes_key
     if [[ -z "$existing" ]]; then
-        fetch_image
-        create_vm
+        steps 4 "${LOG_FILE%.log}-steps.log"
+        step "Downloading Ubuntu (about 600 MB)" fetch_image || exit 1
+        step "Creating VM $VMID ($VM_NAME)" create_vm || exit 1
     else
+        steps 2 "${LOG_FILE%.log}-steps.log"
         ensure_vm_firewall_nic
     fi
     write_firewall
-    start_and_wait
+    step "Starting the sandbox (1-3 minutes)" start_and_wait || exit 1
     [[ -n "$existing" ]] && authorize_hermes_key
-    provision
+    step "Installing Docker and Chrome (3-6 min)" provision || exit 1
     snapshot_hermes
     wire_hermes
     local bad=0
@@ -1083,7 +1214,7 @@ action_install() {
         fail "$bad check(s) failed. Fix the cause, then Install repairs in place"
     fi
     # A repaired sandbox keeps its restore point: it may already hold Hermes' work.
-    if [[ -z "$existing" ]] || ! qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean; then
+    if [[ -z "$existing" ]] || ! qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null; then
         snapshot_clean
     fi
     summary
@@ -1152,9 +1283,9 @@ action_guide() {
 
 action_reset() {
     need_sandbox
-    qm listsnapshot "$VMID" 2>/dev/null | grep -qw clean || fail "No restore point 'clean'. Choose Install to recreate it."
+    qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null || fail "No restore point 'clean'. Choose Install to recreate it."
     warn "This erases everything Hermes did in the sandbox since it was set up"
-    yes_no "Reset the sandbox?" || { cancelled "Cancelled"; return 0; }
+    no_yes "Reset the sandbox?" || { cancelled "Cancelled"; return 0; }
     qm rollback "$VMID" clean >/dev/null || fail "Rollback failed. See $LOG_FILE"
     start_and_wait
     ok "Sandbox reset."
@@ -1162,18 +1293,27 @@ action_reset() {
 }
 
 hermes_local() {
-    terminal_to_hermes_settings || return 1
+    if terminal_in_sandbox; then terminal_to_hermes_settings || return 1; fi
     pct exec "$CTID" -- sed -i -E '/^[[:space:]]+cdp_url:/d' "${HERMES_DATA}/config.yaml" || return 1
     restart_hermes
 }
 
 action_disconnect() {
-    need_sandbox
+    detect_host
+    detect_hermes
+    VMID="$(find_vmid)"; SB_IP=""; VM_USER=""
+    if [[ -n "$VMID" ]]; then
+        load_existing "$VMID" || fail "Unknown IP or user of VM $VMID ($VM_NAME). Uninstall, then Install."
+    else  # the VM is gone, but Hermes may still point at it
+        SB_IP="$(pct exec "$CTID" -- sed -nE "s|^[[:space:]]+cdp_url: .*//([0-9.]+):${CDP_PORT}.*|\1|p" "${HERMES_DATA}/config.yaml" 2>/dev/null | head -1 || true)"
+        valid_ip "$SB_IP" || fail "No sandbox yet. Choose Install."
+        VM_USER="$(hermes_env TERMINAL_SSH_USER || true)"  # only to know a terminal folder that was the VM's
+    fi
     hermes_wired || terminal_in_sandbox || { info "Hermes is not using the sandbox. Nothing to do."; return 0; }
     warn "Hermes' browser goes back into its own container, without the LAN block."
-    yes_no "Disconnect Hermes from the sandbox?" || { cancelled "Cancelled"; return 0; }
-    hermes_local
-    ok "Hermes disconnected. The sandbox VM is kept; Install reconnects it."
+    no_yes "Disconnect Hermes from the sandbox?" || { cancelled "Cancelled"; return 0; }
+    hermes_local || fail "Could not switch Hermes back to its own container."
+    ok "Hermes disconnected${VMID:+; the VM is kept, Install reconnects it}"
 }
 
 action_uninstall() {
@@ -1184,11 +1324,27 @@ action_uninstall() {
     load_existing "$VMID" || true
     warn "This deletes VM $VMID ($VM_NAME), its firewall rules and restore point"
     echo "       Hermes goes back to browsing in its own container."
-    echo "       Hermes' memory, skills and settings are kept. Its 'pre-sandbox' restore point is removed."
+    echo "       Hermes' memory, skills and settings are kept."
+    if [[ -n "$CTID" ]] && pct listsnapshot "$CTID" 2>/dev/null | grep -w pre-sandbox >/dev/null; then
+        echo "       Its 'pre-sandbox' restore point is removed."
+    fi
     local c=""
     has_tty && { read -rp "  Type 'yes' to confirm: " c </dev/tty || c=""; }
     [[ "$c" == "yes" ]] || { cancelled "Cancelled"; return 0; }
-    if [[ -n "$CTID" && -n "$SB_IP" ]] && { hermes_wired || terminal_in_sandbox; }; then
+    if [[ -z "$CTID" ]] && CTID="$(find_ctid)"; then
+        # Hermes is there but stopped. Its settings must let go of the sandbox first, or it opens no page again.
+        working "Starting Hermes to change its settings..."
+        [[ "$(pct status "$CTID" | awk '{print $2}')" == "running" ]] || pct start "$CTID" >/dev/null \
+            || fail "Could not start Hermes (CT $CTID); the sandbox is kept."
+        pct exec "$CTID" -- true || fail "Could not reach Hermes (CT $CTID); the sandbox is kept."
+        load_existing "$VMID" || true
+        if hermes_wired || terminal_in_sandbox; then
+            pct exec "$CTID" -- docker start hermes >/dev/null 2>&1 || true
+            detect_hermes
+        fi
+        busy_done
+    fi
+    if [[ -n "$CTID" ]] && { hermes_wired || terminal_in_sandbox; }; then
         hermes_local || fail "Could not switch Hermes back to its own container; the sandbox is kept."
         ok "Hermes disconnected."
     fi
@@ -1199,7 +1355,7 @@ action_uninstall() {
     [[ -n "$SB_IP" ]] && { ssh-keygen -q -R "$SB_IP" -f /root/.ssh/known_hosts >/dev/null 2>&1 || true; }
     if [[ -n "$CTID" ]]; then
         pct exec "$CTID" -- sh -c "rm -f '$HERMES_KEY' '${HERMES_KEY}.pub'; [ -n '$SB_IP' ] && [ -f '${HERMES_DATA}/.ssh/known_hosts' ] && ssh-keygen -q -R '$SB_IP' -f '${HERMES_DATA}/.ssh/known_hosts' >/dev/null 2>&1; rm -f '${HERMES_DATA}/.ssh/known_hosts.old'; true"
-        if pct listsnapshot "$CTID" 2>/dev/null | grep -qw pre-sandbox; then pct delsnapshot "$CTID" pre-sandbox >/dev/null 2>&1 || true; fi
+        if pct listsnapshot "$CTID" 2>/dev/null | grep -w pre-sandbox >/dev/null; then pct delsnapshot "$CTID" pre-sandbox >/dev/null 2>&1 || true; fi
     fi
     rm -f "$IMG_FILE"
     ok "Sandbox removed. The Proxmox firewall stays on, restricting nothing."

@@ -45,7 +45,7 @@ class Repo(TempCase):
         if ok:
             self.write("ok")
         # install and rm of the package lists would touch real paths, so /var/lib/apt is swapped too
-        return D.run('log(){ ok "$@"; }; OS_ID=debian OS_CODENAME=trixie ARCH=amd64; install_repo', env={"OK": str(self.tmp / "ok")},
+        return D.run('log(){ ok "$@"; }; OS_ID=debian OS_CODENAME=trixie ARCH=amd64 SUPPORTED_CODENAME=trixie; install_repo', env={"OK": str(self.tmp / "ok")},
                      stubs={"curl": self.CURL, "gpg": self.GPG, "apt-get": ""},
                      paths={"/etc/apt": self.tmp / "apt", "/var/lib/apt": self.tmp / "lists"})
 

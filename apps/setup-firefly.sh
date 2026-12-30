@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.7"
 
 set -euo pipefail
 
@@ -25,33 +25,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -63,7 +115,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -155,9 +207,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -272,6 +326,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -403,6 +458,12 @@ choose_long(){
 
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
+# Started again as root by the root block: the shortcut belongs in the shell of the user who ran it (not under
+# sudo -i, whose shell is root's)
+if [[ $EUID -eq 0 && "${SUDO_USER:-root}" != root && "${SUDO_COMMAND:-}" == *"bash -c src="* ]]; then
+  _SH="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+  [[ -z "$_SH" || ! -d "$_SH" ]] || SHORTCUT_RC="$_SH/.bashrc"
+fi
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
@@ -410,17 +471,24 @@ shortcut_line() {
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_add() {
+  # A last line without a newline would run into the shortcut
+  if [[ -s "$SHORTCUT_RC" && -n "$(tail -c1 "$SHORTCUT_RC")" ]]; then echo >> "$SHORTCUT_RC"; fi
+  if [[ -e "$SHORTCUT_RC" ]]; then printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; return; fi
+  printf '%s\n' "$(shortcut_line)" > "$SHORTCUT_RC"
+  chown --reference="${SHORTCUT_RC%/*}" "$SHORTCUT_RC" 2>/dev/null || true
+}
 shortcut_info() { info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"; }
 shortcut_toggle() {
   local was=0; shortcut_on && was=1
   [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
   if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  shortcut_add
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
 # A shortcut of the older bash -c form moves to the current one.
 if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
-  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && shortcut_add; } || true
 fi
 # <<< shortcut
 
@@ -431,35 +499,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -467,19 +525,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -522,7 +583,7 @@ locate() {
     if [[ "$f" == */compose/docker-compose.yml && -f "$f" ]]; then
         DATA_DIR="${f%/compose/docker-compose.yml}"
     else
-        DATA_DIR="$DEF_DATA"
+        DATA_DIR="${DEF_DATA%/}"
     fi
     set_paths
 }
@@ -537,13 +598,16 @@ dc() { docker compose -p firefly --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@";
 # Settings live in the compose .env (mode 600), one KEY='value' per line.
 env_get() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$ENV_FILE" 2>/dev/null | tail -n 1 || true; }
 env_set() {  # env_set KEY VALUE; an empty value removes the key
-    local tmp
+    local tmp="${ENV_FILE}.new"
     mkdir -p "$(dirname "$ENV_FILE")"
-    touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
-    tmp=$(mktemp)
-    grep -v "^$1=" "$ENV_FILE" >"$tmp" || true
-    [[ -n "$2" ]] && printf "%s='%s'\n" "$1" "$2" >>"$tmp"
-    cat "$tmp" >"$ENV_FILE"; rm -f "$tmp"
+    touch "$ENV_FILE" && chmod 600 "$ENV_FILE" || fail "Could not write ${ENV_FILE}."
+    # Written beside the old file and moved over it only when complete, so a full disk can't empty it.
+    if ( umask 077; rm -f "$tmp"; rc=0
+         grep -v "^$1=" "$ENV_FILE" >"$tmp" || rc=$?
+         (( rc < 2 )) || exit 1
+         [[ -z "$2" ]] || printf "%s='%s'\n" "$1" "$2" >>"$tmp" ) && mv -f "$tmp" "$ENV_FILE"; then return 0; fi
+    rm -f "$tmp"
+    fail "Could not save the settings. Is the disk full?"
 }
 
 lan_ip() { local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true); printf '%s' "${ip:-localhost}"; }
@@ -598,6 +662,8 @@ last_line() {
     ok "Last import: ${at}, ${name}, ${added} added"
 }
 
+# The statements folder of an earlier install or of the backup, when it is on this VM.
+old_statements() { local p; p=$(env_get STATEMENTS_DIR); [[ ! -d "$p" ]] || printf '%s' "$p"; }
 short_path() { local p="${1%/}"; printf '%s' "${p#/mnt/sec/media/shared/}"; }
 
 # --- Prechecks ---------------------------------------------------------------
@@ -623,7 +689,7 @@ precheck_install() {  # precheck_install <port>
         [[ "$proj" == "firefly" ]] && continue
         fail "Another app already has a container named ${ctr}. Remove it first."
     done
-    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${1}\$"; then
+    if ss -ltn 2>/dev/null | awk '{print $4}' | grep ":${1}\$" >/dev/null; then
         fail "Another app already uses port ${1} on this VM. Choose another port."
     fi
     share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
@@ -636,19 +702,48 @@ precheck_install() {  # precheck_install <port>
     fi
 }
 
+# The first thing in a folder that is not Firefly's (empty when there is none).
+other_files() {  # other_files <folder>
+    find "$1/" -mindepth 1 -maxdepth 1 ! -name db ! -name secrets ! -name upload ! -name import-bankstatement \
+        ! -name compose ! \( -name lost+found -empty \) -print -quit 2>/dev/null || true
+}
+# A data folder is Firefly's own: new, empty, or from an earlier install.
+check_data() {  # check_data <path>
+    [[ "$1" == /?* && "$1" != *"'"* ]] || { warn "Use a full path, like ${DEF_DATA}."; return 1; }
+    [[ ! -s "$1/secrets/app_key" ]] || return 0
+    [[ -z "$(other_files "$1")" ]] || { warn "${1} holds other files. Choose a new or empty folder."; return 1; }
+}
+# A restore makes the folder equal to the backup: what the backup does not have is deleted.
+restore_ok() {
+    local c
+    if [[ -n "$(other_files "$DATA_DIR")" ]]; then
+        warn "${DATA_DIR} holds other files; a restore would delete them"
+        info "Move them away, or go Back and choose another data folder"
+        return 1
+    fi
+    [[ -n "$(find "$DATA_DIR"/{db,secrets,upload,import-bankstatement}/ -type f -print -quit 2>/dev/null || true)" ]] || return 0
+    warn "This deletes files in ${DATA_DIR} that the backup lacks"
+    read -rp "  Replace this folder with the backup? [y/N]: " c </dev/tty || c=n
+    [[ "$c" =~ ^[Yy] ]] || { cancelled "Not restored"; return 1; }
+}
+
 # A full path, made if missing. Prints nothing; returns 1 with a warning when unusable.
 check_folder() {  # check_folder <path>
     [[ "$1" == /* ]] || { warn "Use a full path, like ${DEF_STATEMENTS}."; return 1; }
     [[ "$1" != *"'"* ]] || { warn "The folder name can't contain a ' character."; return 1; }
+    # An older install may have it there already; that one keeps working.
+    [[ "${1%/}/" != "${DATA_DIR%/}/"* || "$1" == "$(env_get STATEMENTS_DIR)" ]] \
+        || { warn "Choose a folder outside Firefly's data folder."; return 1; }
     [[ -d "$1" ]] && return 0
     mkdir -p "$1" 2>/dev/null || { warn "Could not make ${1}."; return 1; }
     info "Made ${1}"
 }
 
 # --- Telegram ----------------------------------------------------------------
-tg_send() {  # tg_send <bot token> <chat id> <text>
-    curl -fsS --max-time 20 -o /dev/null "https://api.telegram.org/bot${1}/sendMessage" \
-        --data-urlencode "chat_id=${2}" --data-urlencode "text=${3}" 2>/dev/null
+tg_send() {  # tg_send <bot token> <chat id> <text>; the token never appears in a command line
+    [[ "$1" != *[\"\\]* ]] || return 1
+    curl -fsS --max-time 20 -o /dev/null -K - --data-urlencode "chat_id=${2}" --data-urlencode "text=${3}" \
+        <<<"url = \"https://api.telegram.org/bot${1}/sendMessage\"" 2>/dev/null
 }
 tg_state() { if [[ -n "$(env_get TELEGRAM_BOT_TOKEN)" ]]; then printf on; else printf off; fi; }
 
@@ -692,7 +787,7 @@ wait_web() {
     local waited=0
     while ! web_up; do
         (( waited >= 300 )) && { warn "Firefly did not answer after 5 minutes. Check: docker logs firefly"; return 1; }
-        (( waited == 0 )) && info "Waiting for Firefly to start..."
+        (( waited == 0 )) && working "Waiting for Firefly to start..."
         sleep 5; waited=$((waited + 5))
     done
     ok "Firefly started at $(web_url)"
@@ -704,7 +799,7 @@ wait_account() {
     connected && { ok "Import connected to Firefly"; return 0; }
     info "Open that address and register. The first account is the owner."
     have_tty || return 0
-    info "Waiting for your account (Enter to skip)..."
+    working "Waiting for your account (Enter to skip)..."
     for (( i = 0; i < 360; i++ )); do
         connected && { ok "Import connected to Firefly"; return 0; }
         if read -rsn1 -t 5 k </dev/tty; then
@@ -719,18 +814,19 @@ wait_account() {
 backup_restore() {
     local src rc=0
     src=$(wget -qLO- "${BACKUP_TOOL_URL}?$(date +%s)" 2>/dev/null) && [[ -n "$src" ]] || return 2
-    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?
+    # Without RESTORE_TO the copy would go to the folder it was backed up from.
+    RESTORE_TO="$DATA_DIR" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$src") restore firefly || rc=$?
     return "$rc"
 }
 
 # --- Actions -----------------------------------------------------------------
 action_install() {
-    local st port c rc
+    local st port c rc chosen=0
     ensure_docker
     locate
     if installed; then
         banner "Start Firefly"
-        info "Firefly is already installed. Starting it..."
+        working "Firefly is already installed. Starting it..."
         dc up -d >>"$LOG" 2>&1 || fail "Could not start Firefly. Check: ${LOG}"
         wait_web || return 1
         wait_account
@@ -738,7 +834,7 @@ action_install() {
     fi
 
     banner "Install Firefly"
-    st="$DEF_STATEMENTS"; port="$DEF_PORT"
+    st=$(old_statements); st="${st:-$DEF_STATEMENTS}"; port="$DEF_PORT"
     echo ""
     echo "  Statements folder  ${st}"
     echo "  Data folder        ${DATA_DIR}"
@@ -759,14 +855,13 @@ action_install() {
                         read -rp "  Statements folder [${st}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
-                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then st="$c"; menu_back
+                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then st="$c"; chosen=1; menu_back
                         else warn "Use a full path, like ${DEF_STATEMENTS}."; fi ;;
                     "Data folder")
                         read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
-                        elif [[ "$c" == /?* && "$c" != *"'"* ]]; then DATA_DIR="$c"; set_paths; menu_back
-                        else warn "Use a full path, like /mnt/sec/apps/firefly."; fi ;;
+                        elif check_data "$c"; then DATA_DIR="$c"; set_paths; menu_back; fi ;;
                     Port)
                         read -rp "  Port [${port}]: " c </dev/tty || c=""
                         if [[ -z "$c" ]]; then menu_back
@@ -780,7 +875,7 @@ action_install() {
     precheck_install "$port"
 
     TG_TOKEN=""; TG_CHAT=""
-    if have_tty; then
+    if have_tty && [[ "$(tg_state)" == "off" ]]; then
         read -rp "  Telegram messages after each import? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] && { tg_ask || true; }
     fi
@@ -795,6 +890,7 @@ action_install() {
                 Back)          return 0 ;;
                 "Start fresh") break ;;
                 "Restore from backup")
+                    restore_ok || continue
                     rc=0; backup_restore || rc=$?
                     case "$rc" in
                         0) ok "Firefly's data restored to ${DATA_DIR}"; break ;;
@@ -805,17 +901,17 @@ action_install() {
         done
     fi
 
-    mkdir -p "${DATA_DIR}/compose"
-    : >"$ENV_FILE"; chmod 600 "$ENV_FILE"
+    # The .env of an earlier install or of the backup is kept, with its Telegram and other settings.
+    c=$(old_statements)
+    if (( ! chosen )) && [[ -n "$c" ]]; then st="$c"; fi
     env_set FIREFLY_DATA "$DATA_DIR"
     env_set STATEMENTS_DIR "$st"
     env_set FIREFLY_PORT "$port"
     env_set TZ "$(host_tz)"
-    env_set TELEGRAM_BOT_TOKEN "$TG_TOKEN"
-    env_set TELEGRAM_CHAT_ID "$TG_CHAT"
+    if [[ -n "$TG_TOKEN" ]]; then env_set TELEGRAM_BOT_TOKEN "$TG_TOKEN"; env_set TELEGRAM_CHAT_ID "$TG_CHAT"; fi
 
     steps 3 "$LOG"
-    step "Download Firefly stack" fetch_compose || { rm -f "$ENV_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
+    step "Download Firefly stack" fetch_compose || fail "Download failed. Check this VM's internet, then Install again."
     step "Download Firefly" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     step "Start Firefly" dc up -d || fail "Could not start Firefly. Check: ${LOG}"
     wait_web || return 1
@@ -912,21 +1008,28 @@ action_guide() {
 }
 
 action_uninstall() {
-    local c
+    local c d st
     installed || { info "Firefly is not installed. Nothing to do."; return 0; }
     banner "Uninstall Firefly"
     warn "This stops Firefly and removes its containers."
     read -rp "  Uninstall Firefly? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
     dc down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
-    rm -f "$COMPOSE_FILE" "$ENV_FILE"
+    rm -f "$COMPOSE_FILE"
     ok "Firefly removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every account, transaction and setting."
     read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
-        rm -rf "${DATA_DIR:?}"
+        # Only what Firefly made: the folder may hold other files too, such as the statements.
+        st=$(env_get STATEMENTS_DIR)
+        for d in db secrets upload import-bankstatement; do
+            [[ -n "$st" && "${st%/}/" == "${DATA_DIR}/${d}/"* ]] || rm -rf "${DATA_DIR:?}/${d}"
+        done
+        rm -f "$ENV_FILE"
+        rmdir "${DATA_DIR}/compose" "$DATA_DIR" 2>/dev/null || true
         ok "Data deleted."
+        [[ ! -d "$DATA_DIR" ]] || info "Other files in ${DATA_DIR} were kept"
     else
         info "Data kept. Install with the same data folder brings Firefly back."
     fi

@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.7"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -67,33 +67,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -105,7 +157,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -124,35 +176,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -160,19 +202,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -259,9 +304,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -376,6 +423,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -506,7 +554,7 @@ choose_long(){
 # <<< menu
 # Back-compat aliases used within this script:
 say()  { ok "$@"; }
-err()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; }   # print-only (no exit)
+err()  { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; }   # print-only (no exit)
 die()  { fail "$@"; }
 
 prompt_yn() {
@@ -517,7 +565,8 @@ prompt_yn() {
   fi
   local hint="[y/N]"
   [[ "${default,,}" == "y" ]] && hint="[Y/n]"
-  read -r -p "$q $hint: " ans
+  { true </dev/tty; } 2>/dev/null || return 1  # nobody to ask: never assume yes, whatever the default
+  read -r -p "$q $hint: " ans </dev/tty
   ans="${ans:-$default}"
   [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]
 }
@@ -605,7 +654,8 @@ load_state() {
 }
 
 write_state() {
-  cat >"$STATE_FILE" <<EOF
+  mkdir -p "$STATE_DIR" || return 1  # Revert removes it, and the menu goes on
+  write_file_atomic "$STATE_FILE" <<EOF
 # gpu-setup state (auto-generated). Remove only via: gpu-setup revert
 STATE_VERSION="1"
 STATE_CREATED_AT="${STATE_CREATED_AT:-$TS}"
@@ -690,7 +740,8 @@ driver_in_use() {
 
 # FIX: tighter regex — original had operator precedence bug matching partial names
 host_has_nvidia_modules_loaded() {
-  lsmod | grep -Eq '^(nvidia|nvidia_drm|nvidia_modeset|nvidia_uvm|nouveau) '
+  # Not lsmod | grep -q: grep stops at the match, lsmod then fails on the closed pipe and pipefail hides the hit
+  grep -Eq '^(nvidia|nvidia_drm|nvidia_modeset|nvidia_uvm|nouveau) ' <<<"$(lsmod)"
 }
 
 list_vms() {
@@ -699,7 +750,7 @@ list_vms() {
 
 vm_running() {
   local vmid="$1"
-  qm status "$vmid" 2>/dev/null | grep -q 'status: running'
+  qm status "$vmid" 2>/dev/null | grep 'status: running' >/dev/null
 }
 
 vm_exists() {
@@ -707,15 +758,41 @@ vm_exists() {
   qm status "$vmid" >/dev/null 2>&1
 }
 
+# The hostpci lines of a VM config (on stdin) that hold this GPU function: by its address, as the whole card
+# (All Functions, 0000:01:00) or through a resource mapping.
+hostpci_lines_for_addr() {
+  local maps=/etc/pve/mapping/pci.cfg
+  [[ -f "$maps" ]] || maps=/dev/null
+  awk -v addr="${1,,}" '
+    function holds(list,   n, i, p) {
+      n = split(tolower(list), p, ";")
+      for (i = 1; i <= n; i++) {
+        if (p[i] !~ /^[0-9a-f]+:[0-9a-f]+:/) p[i] = "0000:" p[i]
+        if (p[i] == addr || p[i] == card) return 1
+      }
+      return 0
+    }
+    BEGIN { card = addr; sub(/\.[0-9a-f]+$/, "", card) }
+    inmaps && /^[^ \t#]/ { name = $1; next }
+    inmaps { if (match($0, /[ \t,]path=[^, \t]+/) && holds(substr($0, RSTART + 6, RLENGTH - 6))) map[name] = 1; next }
+    /^\[/ { exit }
+    /^hostpci[0-9]+:/ {
+      v = $0; sub(/^hostpci[0-9]+:[ \t]*/, "", v)
+      n = split(v, o, ",")
+      for (i = 1; i <= n; i++) {
+        sub(/^host=/, "", o[i])
+        if ((o[i] ~ /^mapping=/ && substr(o[i], 9) in map) || (o[i] !~ /=/ && holds(o[i]))) { print; break }
+      }
+    }' inmaps=1 "$maps" inmaps=0 -
+}
+
 find_vm_assignments_for_addr() {
   local addr="$1"
-  local short="${addr#0000:}"
   local vmid f
   # The config files, not qm list and qm config: those take about a second per VM.
   for f in $(ls /etc/pve/qemu-server/*.conf 2>/dev/null | sort -V); do
     vmid="$(basename "$f" .conf)"
-    awk -v vm="$vmid" -v a="$addr" -v s="$short" '/^\[/ { exit }
-      $1 ~ /^hostpci[0-9]+:/ { if (index($0,a) || index($0,s)) print vm " " $0 }' "$f" 2>/dev/null || true
+    hostpci_lines_for_addr "$addr" <"$f" 2>/dev/null | sed "s/^/$vmid /" || true
   done
 }
 
@@ -767,18 +844,22 @@ check_iommu_group_isolation() {
 }
 
 # --- File helpers ------------------------------------------------------------
+# Fails with the old file untouched when the new one could not be written in full (disk full) or is empty.
 write_file_atomic() {
   local path="${1:?write_file_atomic: missing destination path}"
   local tmp="${path}.tmp.$$"
-  cat >"$tmp"
-  mv "$tmp" "$path"
+  if cat >"$tmp" && [[ -s "$tmp" ]] && mv "$tmp" "$path"; then return 0; fi
+  rm -f "$tmp"
+  return 1
 }
 
 remove_exact_line_from_file() {
   local file="$1" line="$2"
   [[ -f "$file" ]] || return 0
   grep -qxF "$line" "$file" || return 0
-  awk -v l="$line" '$0 != l' "$file" > "${file}.tmp.$$" && mv "${file}.tmp.$$" "$file"
+  if awk -v l="$line" '$0 != l' "$file" > "${file}.tmp.$$" && mv "${file}.tmp.$$" "$file"; then return 0; fi
+  rm -f "${file}.tmp.$$"
+  return 1
 }
 
 # IOMMU kernel flags (tracked)
@@ -787,118 +868,141 @@ cmdline_has_token() {
   [[ " $text " == *" $token "* ]]
 }
 
+# The kernel line is what the host boots from: it is only replaced when the new one is complete, and the boot
+# entries are only rebuilt after that.
+write_kernel_cmdline() {
+  local new="$1"
+  if [[ " $new" != *" root="* ]]; then
+    err "/etc/kernel/cmdline would have no root=. It was not changed."
+    return 1
+  fi
+  write_file_atomic /etc/kernel/cmdline <<<"$new"
+}
+
+# Splits the GRUB kernel line into GRUB_VAR, GRUB_Q (its quote), GRUB_VAL and GRUB_TAIL (a comment). Returns 1 for a
+# line that cannot be edited safely (no quotes, quotes inside, set twice).
+read_grub_line() {
+  local f="/etc/default/grub" line re
+  GRUB_VAR="GRUB_CMDLINE_LINUX_DEFAULT"
+  grep -q "^${GRUB_VAR}=" "$f" || GRUB_VAR="GRUB_CMDLINE_LINUX"
+  line="$(grep "^${GRUB_VAR}=" "$f" || true)"
+  re="^${GRUB_VAR}=([\"'])([^\"']*)([\"'])([[:space:]]*(#.*)?)$"
+  [[ "$line" != *$'\n'* && "$line" =~ $re && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[3]}" ]] || return 1
+  GRUB_Q="${BASH_REMATCH[1]}" GRUB_VAL="${BASH_REMATCH[2]}" GRUB_TAIL="${BASH_REMATCH[4]}"
+}
+
+write_grub_line() {
+  local f="/etc/default/grub" text
+  text="$(L="${GRUB_VAR}=${GRUB_Q}$1${GRUB_Q}${GRUB_TAIL}" awk -v v="${GRUB_VAR}=" '
+    index($0, v) == 1 { print ENVIRON["L"]; next } { print }' "$f")" || return 1
+  [[ -n "$text" ]] || return 1
+  write_file_atomic "$f" <<<"$text"
+}
+
+refresh_boot_entries() {
+  local cmd=(update-grub)
+  if [[ "$1" == "systemd-boot" ]]; then
+    cmd=(proxmox-boot-tool refresh)
+    if ! grep -qE '(^|[[:space:]])root=' /etc/kernel/cmdline; then
+      err "/etc/kernel/cmdline has no root=. Repair it before any reboot."
+      return 1
+    fi
+  fi
+  "${cmd[@]}" >/dev/null && return 0
+  err "Boot entries not updated: '${cmd[*]}' failed."
+  err "Do not reboot before that command runs without an error."
+  return 1
+}
+
+# Sets FLAGS_CHANGED=1 when it added flags. Stops the script, with the old kernel line back in place, on any failure.
 enable_iommu_kernel_flags_if_missing() {
+  FLAGS_CHANGED=0
   local tokens; tokens="$(iommu_flag_tokens_for_cpu)"
   [[ -n "$tokens" ]] || die "Unsupported CPU vendor; cannot determine IOMMU flags."
 
-  local method; method="$(boot_method_detect)"
+  local method f cur t added_tokens=()
+  method="$(boot_method_detect)"
   BOOT_METHOD="$method"
-
-  local changed=0
-  local added_tokens=()
-
   if [[ "$method" == "systemd-boot" ]]; then
-    local f="/etc/kernel/cmdline"
-    [[ -f "$f" ]] || die "systemd-boot detected but /etc/kernel/cmdline not found."
-    local cur; cur="$(cat "$f")"
-    local t
-    for t in $tokens; do
-      if ! cmdline_has_token "$cur" "$t"; then
-        cur="${cur} ${t}"
-        added_tokens+=("$t")
-        changed=1
-      fi
-    done
-    if [[ $changed -eq 1 ]]; then
-      write_file_atomic "$f" <<<"$(echo "$cur" | tr -s ' ' | sed 's/^ //;s/ $//')"
-      proxmox-boot-tool refresh
-      IOMMU_FLAGS_ADDED="${added_tokens[*]}"
-      write_state
-      say "Enabled IOMMU kernel flags: ${IOMMU_FLAGS_ADDED}"
-    fi
+    f="/etc/kernel/cmdline"
+    cur="$(cat "$f")"
   else
-    local f="/etc/default/grub"
+    f="/etc/default/grub"
     [[ -f "$f" ]] || die "GRUB config not found at /etc/default/grub"
-
-    local var line cur_val new_val
-    if grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f"; then
-      var="GRUB_CMDLINE_LINUX_DEFAULT"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f")"
+    if read_grub_line; then
+      cur="$GRUB_VAL"
     else
-      var="GRUB_CMDLINE_LINUX"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX=' "$f" || true)"
-      [[ -n "$line" ]] || die "No GRUB_CMDLINE_LINUX* line found."
-    fi
-
-    cur_val="$(echo "$line" | sed -E 's/^[A-Z0-9_]+=//;s/^"//;s/"$//')"
-    new_val="$cur_val"
-    local t
-    for t in $tokens; do
-      if ! cmdline_has_token "$new_val" "$t"; then
-        new_val="${new_val} ${t}"
-        added_tokens+=("$t")
-        changed=1
-      fi
-    done
-
-    if [[ $changed -eq 1 ]]; then
-      new_val="$(echo "$new_val" | tr -s ' ' | sed 's/^ //;s/ $//')"
-      sed -i -E "s|^${var}=\".*\"|${var}=\"${new_val//|/\\|}\"|" "$f"
-      update-grub || true
-      IOMMU_FLAGS_ADDED="${added_tokens[*]}"
-      write_state
-      say "Enabled IOMMU kernel flags: ${IOMMU_FLAGS_ADDED}"
+      # Not a line to edit, but fine when the flags are already in it
+      cur="$(grep '^GRUB_CMDLINE_LINUX' "$f" | tr "\"'\n" '   ' || true)"
+      for t in $tokens; do
+        cmdline_has_token "$cur" "$t" || die "Add '$tokens' to the kernel line in $f yourself."
+      done
+      return 0
     fi
   fi
 
-  echo "$changed"
+  for t in $tokens; do
+    if ! cmdline_has_token "$cur" "$t"; then
+      cur="${cur} ${t}"
+      added_tokens+=("$t")
+    fi
+  done
+  (( ${#added_tokens[@]} )) || return 0
+  cur="$(echo "$cur" | tr -s ' ' | sed 's/^ //;s/ $//')"
+
+  # Tracked before the change, so Revert always knows about it
+  local before="$IOMMU_FLAGS_ADDED" old="${f}.old.$$" applied=1
+  IOMMU_FLAGS_ADDED="${added_tokens[*]}"
+  write_state || die "Could not write $STATE_FILE. No kernel flags were changed."
+  if ! cp -p "$f" "$old"; then
+    applied=0
+  elif [[ "$method" == "systemd-boot" ]]; then
+    write_kernel_cmdline "$cur" || applied=0
+  else
+    write_grub_line "$cur" || applied=0
+  fi
+  if (( applied )) && ! refresh_boot_entries "$method"; then
+    applied=0
+    mv "$old" "$f" || die "Could not put $f back. The old one is $old."
+  fi
+  rm -f "$old"
+  if (( ! applied )); then
+    IOMMU_FLAGS_ADDED="$before"
+    write_state || true
+    die "Kernel flags not added; $f is as it was."
+  fi
+  FLAGS_CHANGED=1
+  say "Enabled IOMMU kernel flags: ${IOMMU_FLAGS_ADDED}"
 }
 
+# Returns 1, with the flags still tracked so Revert can be run again, when the boot entries were not updated.
 remove_iommu_kernel_flags_we_added() {
   ensure_state
   load_state
-  [[ -n "${IOMMU_FLAGS_ADDED:-}" ]] || { echo 0; return; }
+  [[ -n "${IOMMU_FLAGS_ADDED:-}" ]] || return 0
 
-  local method="${BOOT_METHOD:-}"
+  local method="${BOOT_METHOD:-}" cur t
   [[ -n "$method" ]] || method="$(boot_method_detect)"
-  local tokens="$IOMMU_FLAGS_ADDED"
-
   if [[ "$method" == "systemd-boot" ]]; then
-    local f="/etc/kernel/cmdline"
-    local cur; cur="$(cat "$f")"
-    local t
-    for t in $tokens; do
-      cur="$(echo " $cur " | sed -E "s/[[:space:]]${t}[[:space:]]/ /g" | sed 's/^ //;s/ $//')"
-    done
-    cur="$(echo "$cur" | tr -s ' ')"
-    write_file_atomic "$f" <<<"$cur"
-    proxmox-boot-tool refresh
+    cur="$(cat /etc/kernel/cmdline)" || return 1
   else
-    local f="/etc/default/grub"
-    local var line cur_val new_val
-    if grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f"; then
-      var="GRUB_CMDLINE_LINUX_DEFAULT"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f")"
-    else
-      var="GRUB_CMDLINE_LINUX"
-      line="$(grep -E '^GRUB_CMDLINE_LINUX=' "$f" || true)"
-      [[ -n "$line" ]] || die "No GRUB_CMDLINE_LINUX* line found."
-    fi
-    cur_val="$(echo "$line" | sed -E 's/^[A-Z0-9_]+=//;s/^"//;s/"$//')"
-    new_val="$cur_val"
-    local t
-    for t in $tokens; do
-      new_val="$(echo " $new_val " | sed -E "s/[[:space:]]${t}[[:space:]]/ /g" | sed 's/^ //;s/ $//')"
-    done
-    new_val="$(echo "$new_val" | tr -s ' ' | sed 's/^ //;s/ $//')"
-    sed -i -E "s|^${var}=\".*\"|${var}=\"${new_val//|/\\|}\"|" "$f"
-    update-grub || true
+    read_grub_line || { warn "The kernel line in /etc/default/grub cannot be edited here."; return 1; }
+    cur="$GRUB_VAL"
   fi
+  for t in $IOMMU_FLAGS_ADDED; do
+    cur="$(echo " $cur " | sed -E "s/[[:space:]]${t}[[:space:]]/ /g" | sed 's/^ //;s/ $//')"
+  done
+  cur="$(echo "$cur" | tr -s ' ' | sed 's/^ //;s/ $//')"
+  if [[ "$method" == "systemd-boot" ]]; then
+    write_kernel_cmdline "$cur" || return 1
+  else
+    write_grub_line "$cur" || return 1
+  fi
+  refresh_boot_entries "$method" || return 1
 
   IOMMU_FLAGS_ADDED=""
   BOOT_METHOD="$method"
   write_state
-  echo 1
 }
 
 # VFIO host config (tracked)
@@ -921,6 +1025,8 @@ ensure_vfio_modules_boot() {
   load_state
   local f="/etc/modules"
   touch "$f"
+  # A last line without a newline would swallow the first name added below
+  [[ ! -s "$f" || -z "$(tail -c1 "$f")" ]] || echo >> "$f"
 
   # FIX: vfio_virqfd was merged into vfio in kernel 5.16+; only add if it exists as a module
   local required_modules=(vfio vfio_pci vfio_iommu_type1)
@@ -932,22 +1038,31 @@ ensure_vfio_modules_boot() {
   local m
   for m in "${required_modules[@]}"; do
     if ! grep -qxF "$m" "$f" 2>/dev/null; then
-      echo "$m" >> "$f"
+      echo "$m" >> "$f" || die "Could not write $f."
       added+=("$m")
     fi
   done
 
   if [[ ${#added[@]} -gt 0 ]]; then
     VFIO_MODULE_LINES_ADDED="${added[*]}"
-    write_state
+    write_state || die "Could not write $STATE_FILE."
     echo 1
   else
     echo 0
   fi
 }
 
+write_modprobe_file() {
+  local text; text="$(cat)"
+  [[ -f "$1" && "$(cat "$1")" == "$text" ]] && return 0
+  write_file_atomic "$1" <<<"$text" || die "Could not write $1."
+  VFIO_FILES_CHANGED=1
+}
+
+# Sets VFIO_FILES_CHANGED=1 when a file is new or its content changed (another GPU).
 write_vfio_and_blacklist_files() {
   local funcs=("$@")
+  VFIO_FILES_CHANGED=0
   local ids_csv; ids_csv="$(compute_ids_csv_for_funcs "${funcs[@]}")"
 
   # Fallback defaults: guarantee these are set even if globals were lost
@@ -955,18 +1070,18 @@ write_vfio_and_blacklist_files() {
   local f_noub="${MODPROBE_BL_NOUVEAU:-/etc/modprobe.d/gpu-setup-blacklist-nouveau.conf}"
   local f_nvid="${MODPROBE_BL_NVIDIA:-/etc/modprobe.d/gpu-setup-blacklist-nvidia.conf}"
 
-  write_file_atomic "$f_vfio" <<EOF
+  write_modprobe_file "$f_vfio" <<EOF
 # managed by gpu-setup — do not edit manually
 options vfio-pci ids=${ids_csv} disable_vga=1
 EOF
 
-  write_file_atomic "$f_noub" <<'EOF'
+  write_modprobe_file "$f_noub" <<'EOF'
 # managed by gpu-setup — do not edit manually
 blacklist nouveau
 options nouveau modeset=0
 EOF
 
-  write_file_atomic "$f_nvid" <<'EOF'
+  write_modprobe_file "$f_nvid" <<'EOF'
 # managed by gpu-setup — do not edit manually
 blacklist nvidia
 blacklist nvidia_drm
@@ -989,15 +1104,14 @@ remove_vfio_and_blacklist_files() {
 remove_vfio_module_lines_we_added() {
   ensure_state
   load_state
-  [[ -n "${VFIO_MODULE_LINES_ADDED:-}" ]] || { echo 0; return; }
+  [[ -n "${VFIO_MODULE_LINES_ADDED:-}" ]] || return 0
   local f="/etc/modules"
   local m
   for m in $VFIO_MODULE_LINES_ADDED; do
-    remove_exact_line_from_file "$f" "$m"
+    remove_exact_line_from_file "$f" "$m" || return 1
   done
   VFIO_MODULE_LINES_ADDED=""
   write_state
-  echo 1
 }
 
 # --- VM menu -----------------------------------------------------------------
@@ -1023,19 +1137,30 @@ prompt_vmid_menu() {
 }
 
 # --- VM bind/switch helpers --------------------------------------------------
+vm_is_q35() { grep -qE '^machine:.*q35' <<<"$(qm config "$1" 2>/dev/null)"; }
+
+# True when the VM already holds every GPU function, on lines it can start with. --current: a running VM does not
+# have what is still pending.
+vm_has_gpu() {
+  local vmid="$1" cfg lines f; shift
+  cfg="$(qm config "$vmid" --current 1 2>/dev/null)" || return 1
+  for f in "$@"; do
+    lines="$(hostpci_lines_for_addr "$f" <<<"$cfg")"
+    [[ -n "$lines" ]] || return 1
+    if grep -qE 'pcie=(1|on|yes|true)' <<<"$lines" && ! grep -qE '^machine:.*q35' <<<"$cfg"; then return 1; fi
+  done
+}
+
 remove_from_vm_if_present() {
   local vmid="$1"; shift
-  local addr
+  local addr line
   for addr in "$@"; do
-    while read -r _ rest; do
-      [[ -n "$rest" ]] || continue
-      local key
-      key="$(echo "$rest" | awk -F: '{print $1}')"
-      [[ -n "$key" ]] || continue
-      warn "Removing $key from VM $vmid"
-      run_qm set "$vmid" --delete "$key"
-    done < <(qm config "$vmid" 2>/dev/null | awk -v a="$addr" -v s="${addr#0000:}" '
-      $1 ~ /^hostpci[0-9]+:/ && (index($0,a) || index($0,s)) {print "X " $0}')
+    while read -r line; do
+      [[ -n "$line" ]] || continue
+      # The whole line: its options (romfile, x-vga) are not kept anywhere else
+      warn "Removing from VM $vmid: $line"
+      run_qm set "$vmid" --delete "${line%%:*}"
+    done < <(qm config "$vmid" 2>/dev/null | hostpci_lines_for_addr "$addr")
   done
 }
 
@@ -1047,15 +1172,19 @@ add_funcs_to_vm() {
   used="$(qm config "$vmid" 2>/dev/null | awk -F: '/^hostpci[0-9]+:/{gsub("hostpci","",$1); print $1}' | sort -n | paste -sd, -)"
   local slots=() i
   for i in $(seq 0 9); do
-    if ! echo ",$used," | grep -q ",$i,"; then slots+=("$i"); fi
+    if ! echo ",$used," | grep ",$i," >/dev/null; then slots+=("$i"); fi
   done
+
+  # pcie=1 on another machine type (i440fx) stops the VM from starting
+  local opt=",pcie=1"
+  vm_is_q35 "$vmid" || opt=""
 
   local idx=0 f short
   for f in "${funcs[@]}"; do
     [[ ${#slots[@]} -gt $idx ]] || die "No free hostpci slots on VM $vmid (all 10 used)."
     short="${f#0000:}"
     info "Adding $short to VM $vmid as hostpci${slots[$idx]}"
-    run_qm set "$vmid" --"hostpci${slots[$idx]}" "${short},pcie=1"
+    run_qm set "$vmid" --"hostpci${slots[$idx]}" "${short}${opt}"
     idx=$((idx+1))
   done
 }
@@ -1071,48 +1200,28 @@ stop_vm_with_wait() {
     return 0
   fi
 
-  # Check if guest agent is available — if not, skip straight to qm stop
-  local has_agent=0
-  if qm config "$vmid" 2>/dev/null | grep -qE '^agent:.*1'; then
-    # Agent is configured; try graceful shutdown
-    info "Sending graceful shutdown to VM $vmid..."
-    if qm shutdown "$vmid" 2>/dev/null; then
-      has_agent=1
-      local waited=0
-      while vm_running "$vmid" && (( waited < 30 )); do
-        printf "."
-        sleep "$interval"
-        waited=$((waited + interval))
-      done
-      echo
-    fi
-  fi
-
-  # If no agent, or graceful shutdown didn't work, use qm stop
-  if vm_running "$vmid"; then
-    if [[ $has_agent -eq 0 ]]; then
-      info "No guest agent detected. Stopping VM $vmid directly..."
-    else
-      warn "Graceful shutdown timed out. Stopping VM $vmid..."
-    fi
-    qm stop "$vmid" 2>&1 || true
-
-    local waited=0
-    while vm_running "$vmid" && (( waited < 30 )); do
-      printf "."
+  # Also without a guest agent: Proxmox then presses the VM's power button (ACPI)
+  local waited=0
+  working "Shutting down VM $vmid (up to 3 minutes)..."
+  if qm shutdown "$vmid" --timeout 180 >/dev/null 2>&1; then
+    # A VM under HA is still running here: the shutdown was only requested
+    while vm_running "$vmid" && (( waited < 180 )); do
       sleep "$interval"
       waited=$((waited + interval))
     done
-    echo
   fi
 
-  # Last resort: force stop
   if vm_running "$vmid"; then
-    warn "VM $vmid still running. Force-stopping..."
-    qm stop "$vmid" --forceStop 1 2>&1 || true
-    sleep 5
+    warn "VM $vmid did not shut down in time"
+    working "Stopping VM $vmid..."
+    qm stop "$vmid" >/dev/null 2>&1 || true
+    waited=0
+    while vm_running "$vmid" && (( waited < 30 )); do
+      sleep "$interval"
+      waited=$((waited + interval))
+    done
     if vm_running "$vmid"; then
-      err "Could not stop VM $vmid after multiple attempts."
+      err "Could not stop VM $vmid."
       return 1
     fi
   fi
@@ -1131,7 +1240,7 @@ start_vm_with_wait() {
     stop_vm_with_wait "$vmid" || return 1
   fi
 
-  info "Starting VM $vmid..."
+  working "Starting VM $vmid..."
   local start_output
   if ! start_output="$(qm start "$vmid" 2>&1)"; then
     err "Failed to start VM $vmid."
@@ -1149,11 +1258,21 @@ start_vm_with_wait() {
   # Wait briefly and verify it's actually running
   sleep 3
   if vm_running "$vmid"; then
-    say "VM $vmid is running with GPU passthrough!"
+    say "VM $vmid is running"
   else
     warn "VM $vmid was started but doesn't appear to be running."
     warn "Check the Proxmox UI or run: qm status $vmid"
   fi
+}
+
+# Runs when Bind ends early (an error, Ctrl+C): the VMs it switched off start again.
+restart_stopped_vms() {
+  local vmid
+  for vmid in $STOPPED_VMS; do
+    vm_running "$vmid" && continue
+    working "Starting VM $vmid again..."
+    if qm start "$vmid" >/dev/null 2>&1; then ok "VM $vmid started again"; else warn "Could not start VM $vmid."; fi
+  done
 }
 
 # --- Modes -------------------------------------------------------------------
@@ -1192,15 +1311,14 @@ mode_status() {
 
   echo
   echo "  VM assignments:"
-  local any=0 assigns
-  for f in "${FUNCS[@]}"; do
-    assigns="$(find_vm_assignments_for_addr "$f" || true)"
-    if [[ -n "$assigns" ]]; then
-      any=1
-      echo "$assigns" | awk '{vm=$1; $1=""; sub(/^ /,""); print "    VM " vm ": " $0}'
-    fi
-  done
-  [[ $any -eq 0 ]] && echo "    (not assigned to any VM)"
+  local assigns
+  # One line can hold every function of the card: show it once
+  assigns="$(for f in "${FUNCS[@]}"; do find_vm_assignments_for_addr "$f"; done | awk '!seen[$0]++' || true)"
+  if [[ -n "$assigns" ]]; then
+    echo "$assigns" | awk '{vm=$1; $1=""; sub(/^ /,""); print "    VM " vm ": " $0}'
+  else
+    echo "    (not assigned to any VM)"
+  fi
 
   # Show state file status
   echo
@@ -1307,22 +1425,32 @@ mode_enable() {
   fi
 
   ensure_state; load_state
-  GPU_PCI_FUNCS="${FUNCS[*]}"; write_state
+  GPU_PCI_FUNCS="${FUNCS[*]}"
+  write_state || die "Could not write $STATE_FILE. Nothing was changed."
 
   local changes=0
 
-  local flags_changed
-  flags_changed="$(enable_iommu_kernel_flags_if_missing)"
-  [[ "$flags_changed" == "1" ]] && changes=1
+  enable_iommu_kernel_flags_if_missing
+  [[ "$FLAGS_CHANGED" == "1" ]] && changes=1
 
   if ! iommu_active; then
     warn "IOMMU is not active yet."
-    if [[ "$flags_changed" == "1" ]]; then
+    if [[ "$FLAGS_CHANGED" == "1" ]]; then
       warn "Reboot required to activate IOMMU after adding kernel flags."
       echo
       info "After reboot, run this script again and choose Enable."
       exit 0
     fi
+    local t
+    for t in $(iommu_flag_tokens_for_cpu); do
+      cmdline_has_token "$(cat /proc/cmdline)" "$t" && continue
+      # An earlier run may have ended before the boot entries got the flags
+      refresh_boot_entries "$BOOT_METHOD" || die "IOMMU is not active."
+      err "The kernel flags are set, but this start did not use them ($t)."
+      info "Reboot and choose Enable again. If this stays, the host starts"
+      info "from another boot loader than the one that got the flags."
+      die "IOMMU is not active."
+    done
     echo
     err "IOMMU is not active and no kernel flags were missing."
     err "This usually means VT-d (Intel) or AMD-Vi is disabled in BIOS."
@@ -1343,12 +1471,8 @@ mode_enable() {
   mod_changed="$(ensure_vfio_modules_boot)"
   [[ "$mod_changed" == "1" ]] && changes=1
 
-  local wrote=0
-  if [[ ! -f "$MODPROBE_VFIO" || ! -f "$MODPROBE_BL_NOUVEAU" || ! -f "$MODPROBE_BL_NVIDIA" ]]; then
-    wrote=1
-  fi
   write_vfio_and_blacklist_files "${FUNCS[@]}"
-  [[ "$wrote" == "1" ]] && changes=1
+  [[ "$VFIO_FILES_CHANGED" == "1" ]] && changes=1
 
   update-initramfs -u
   say "initramfs updated"
@@ -1443,6 +1567,13 @@ mode_bind() {
     return 0
   fi
 
+  # Writing the lines again would drop their options (romfile, x-vga)
+  local target_has=0
+  if [[ "$target" != "__FREE__" ]] && vm_has_gpu "$target" "${FUNCS[@]}"; then
+    target_has=1
+    say "VM $target already has the GPU; its GPU settings stay as they are."
+  fi
+
   # Collect all VMs that need to be stopped before we can proceed
   local vms_to_stop=()
   local vms_were_running=()  # track which VMs to restart after changes
@@ -1450,11 +1581,12 @@ mode_bind() {
 
   # Running VMs that currently reference the GPU
   for vmid in "${REF_VMS[@]}"; do
+    [[ $target_has -eq 1 && "$vmid" == "$target" ]] && continue
     vm_running "$vmid" && vms_to_stop+=("$vmid")
   done
 
   # Target VM (if assigning, not freeing) may also be running
-  if [[ "$target" != "__FREE__" ]] && [[ "$target" != "__EXIT__" ]]; then
+  if [[ "$target" != "__FREE__" && $target_has -eq 0 ]]; then
     if vm_running "$target"; then
       # Avoid duplicates
       local already=0
@@ -1473,9 +1605,12 @@ mode_bind() {
     info "VMs will be automatically restarted after changes are applied."
     echo
     if prompt_yn "Stop VM(s) ${vms_to_stop[*]}, apply changes, and restart?"; then
+      STOPPED_VMS=""
+      trap restart_stopped_vms EXIT
       for vmid in "${vms_to_stop[@]}"; do
         stop_vm_with_wait "$vmid" || die "Could not stop VM $vmid. Please stop it manually and try again."
         vms_were_running+=("$vmid")
+        STOPPED_VMS+=" $vmid"
       done
     else
       die "Cannot proceed while VM(s) are running. Stop them manually and try again."
@@ -1495,12 +1630,11 @@ mode_bind() {
 
     # Restart VMs that were running (they'll now run without the GPU)
     if [[ ${#vms_were_running[@]} -gt 0 ]]; then
-      echo
-      info "Restarting VM(s) that were running before (now without GPU)..."
       for vmid in "${vms_were_running[@]}"; do
         start_vm_with_wait "$vmid" || warn "Could not restart VM $vmid. Start it manually: qm start $vmid"
       done
     fi
+    trap - EXIT
     return 0
   fi
 
@@ -1511,15 +1645,17 @@ mode_bind() {
     [[ "$vmid" == "$target" ]] && continue
     remove_from_vm_if_present "$vmid" "${FUNCS[@]}"
   done
-  # Avoid duplicates in target
-  remove_from_vm_if_present "$target" "${FUNCS[@]}" || true
-  add_funcs_to_vm "$target" "${FUNCS[@]}"
+  if [[ $target_has -eq 0 ]]; then
+    # Avoid duplicates in target
+    remove_from_vm_if_present "$target" "${FUNCS[@]}" || true
+    add_funcs_to_vm "$target" "${FUNCS[@]}"
 
-  echo
-  say "═══════════════════════════════════════"
-  say " GPU bound to VM $target successfully!"
-  say "═══════════════════════════════════════"
-  echo
+    echo
+    say "═══════════════════════════════════════"
+    say " GPU bound to VM $target successfully!"
+    say "═══════════════════════════════════════"
+    echo
+  fi
 
   # Restart VMs that were running
   # Target VM always gets restarted (it now has the GPU)
@@ -1532,13 +1668,12 @@ mode_bind() {
   done
 
   if [[ $target_was_running -eq 1 ]]; then
-    info "Restarting VM $target with GPU passthrough..."
     start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
-  else
+  elif ! vm_running "$target"; then
     info "GPU passthrough needs the VM started from Proxmox, not from the guest."
     echo
     if prompt_yn "Start VM $target now?"; then
-      start_vm_with_wait "$target"
+      start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
     else
       echo
       info "When you're ready, start the VM with:"
@@ -1550,10 +1685,10 @@ mode_bind() {
   # Restart other VMs that were running (without GPU)
   for vmid in "${vms_were_running[@]+"${vms_were_running[@]}"}"; do
     [[ "$vmid" == "$target" ]] && continue
-    echo
-    info "Restarting VM $vmid (without GPU)..."
     start_vm_with_wait "$vmid" || warn "Could not restart VM $vmid. Start it manually: qm start $vmid"
   done
+
+  trap - EXIT
 
   echo
   info "Once the VM is running, install NVIDIA drivers inside the VM."
@@ -1582,8 +1717,18 @@ mode_revert() {
 
   # Optional: remove GPU from VMs
   if prompt_yn "Also remove GPU from all VMs (hostpci entries)?"; then
-    local gpu; choose_gpu || return 0; gpu="$CHOSEN_GPU"
-    mapfile -t FUNCS < <(sibling_functions "$gpu")
+    if [[ -n "$(detect_nvidia_gpu_addrs)" ]]; then
+      choose_gpu || { cancelled; return 0; }
+      mapfile -t FUNCS < <(sibling_functions "$CHOSEN_GPU")
+    else
+      # The card was taken out: use the address Enable saved, unless another device sits there now
+      read -r -a FUNCS <<<"${GPU_PCI_FUNCS:-}"
+      local slot="${FUNCS[0]:-}"; slot="${slot#0000:}"
+      if [[ -z "$slot" || -n "$(lspci -s "${slot%.*}")" ]]; then
+        FUNCS=()
+        warn "No NVIDIA GPU found; the VMs were left as they are."
+      fi
+    fi
 
     # FIX: filter empties
     local raw_vms=()
@@ -1622,8 +1767,8 @@ mode_revert() {
   remove_vfio_and_blacklist_files
   say "Removed script VFIO binding + blacklists"
 
-  remove_vfio_module_lines_we_added >/dev/null || true
-  remove_iommu_kernel_flags_we_added >/dev/null || true
+  remove_vfio_module_lines_we_added || warn "Could not clean up /etc/modules."
+  remove_iommu_kernel_flags_we_added || warn "Kernel flags not removed. Fix the error above and choose Revert again."
 
   update-initramfs -u
   say "initramfs updated"
@@ -1713,7 +1858,8 @@ check_glibc_compat() {
   [[ -n "$glcore" ]] || return 0
   glibc_ver=$(ldd --version 2>/dev/null | head -1 | grep -oP '\d+\.\d+$' || true)
   [[ -n "$glibc_ver" ]] || return 0
-  if nm -D "$glcore" 2>/dev/null | grep -q '__malloc_hook'; then
+  # Not nm | grep -q: grep stops at the match, nm then fails on the closed pipe and pipefail hides the hit
+  if grep -q '__malloc_hook' <<<"$(nm -D "$glcore" 2>/dev/null)"; then
     if [[ "$(printf '%s\n2.36\n' "$glibc_ver" | sort -V | head -1)" == "2.36" ]]; then
       # Too old for this system's glibc. The self-healing installer handles the
       # fix automatically (newer branch / PPA escalation); no user action needed.
@@ -1738,7 +1884,7 @@ verify_gpu_stack() {
     # to stderr and are irrelevant — grep only for enumerated deviceName lines.
     local devices
     devices=$(vulkaninfo --summary 2>/dev/null | grep -oP 'deviceName\s+=\s+\K.*' || true)
-    echo "$devices" | grep -viE 'llvmpipe|lavapipe' | grep -q . || return 1
+    echo "$devices" | grep -viE 'llvmpipe|lavapipe' | grep . >/dev/null || return 1
 
     # glibc symbol compatibility (silent CPU fallback otherwise).
     check_glibc_compat || return 1
@@ -1763,14 +1909,14 @@ profile_packages() {
 }
 
 # Candidate branch numbers for a profile, newest first. Desktop needs a plain
-# (non-server) nvidia-driver-N package; compute can use any branch number.
+# (non-server) nvidia-driver-N package; compute can use any branch number. Prints nothing when there is none.
 list_candidate_branches() {
   local profile="$1" list
   list=$(ubuntu-drivers list 2>/dev/null || true)
   if [[ "$profile" == "desktop" ]]; then
-    echo "$list" | grep -v -- '-server' | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++'
+    echo "$list" | grep -v -- '-server' | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++' || true
   else
-    echo "$list" | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++'
+    echo "$list" | grep -oP 'nvidia-driver-\K[0-9]+' | sort -rn | awk '!seen[$0]++' || true
   fi
 }
 
@@ -1779,9 +1925,9 @@ list_candidate_branches() {
 detect_installed_profile() {
   local pkgs
   pkgs=$(dpkg -l 2>/dev/null | awk '/^ii/ {print $2}' || true)
-  if echo "$pkgs" | grep -qE '^nvidia-driver-[0-9]+$'; then
+  if echo "$pkgs" | grep -E '^nvidia-driver-[0-9]+$' >/dev/null; then
     echo "desktop"
-  elif echo "$pkgs" | grep -qE '^nvidia-headless-[0-9]+'; then
+  elif echo "$pkgs" | grep -E '^nvidia-headless-[0-9]+' >/dev/null; then
     echo "compute"
   else
     echo ""
@@ -1793,7 +1939,7 @@ detect_installed_branch() {
   dpkg -l 2>/dev/null \
     | awk '/^ii/ {print $2}' \
     | grep -oP '^nvidia-(driver|headless)-\K[0-9]+' \
-    | sort -rn | head -1
+    | sort -rn | head -1 || true
 }
 
 # Enable the graphics-drivers PPA (source of newer branches) and refresh.
@@ -1804,16 +1950,32 @@ enable_graphics_ppa() {
   apt-get update -qq || true
 }
 
-# Purge every NVIDIA driver/userspace package (not the container toolkit) and
+# Purge every NVIDIA driver/userspace package (not the container toolkit or its
+# libnvidia-container libraries: Docker needs them for every GPU container) and
 # refresh the linker cache. Used for cross-branch switches and fallback cleanup.
 purge_nvidia_packages() {
   local pkgs
-  pkgs=$(dpkg -l 2>/dev/null | awk '/^ii/ && $2 ~ /^(nvidia-|libnvidia-)/ && $2 !~ /^nvidia-container/ {print $2}' || true)
+  pkgs=$(dpkg -l 2>/dev/null | awk '/^ii/ && $2 ~ /^(nvidia-|libnvidia-)/ && $2 !~ /^(lib)?nvidia-container/ {print $2}' || true)
   [[ -n "$pkgs" ]] || return 0
   # shellcheck disable=SC2086
   apt-get purge -y -qq $pkgs > /dev/null 2>&1 || true
-  apt-get autoremove -y -qq > /dev/null 2>&1 || true
+  [[ "${1:-}" == "keep-deps" ]] || apt-get autoremove -y -qq > /dev/null 2>&1 || true
   ldconfig || true
+}
+
+# Download one profile+branch without installing it: nothing on the machine changes, so a
+# failure here (no network, disk full, no such package) leaves the present driver working.
+download_branch() {
+  local pkgs
+  read -r -a pkgs <<<"$(profile_packages "$1" "$2")"
+  apt-get install -y -qq --download-only "${pkgs[@]}" > /dev/null 2>&1
+}
+
+# True when apt knows this branch but cannot fit it beside the NVIDIA packages already here (other versions of them).
+branch_is_blocked() {
+  local pkgs
+  read -r -a pkgs <<<"$(profile_packages "$1" "$2")"
+  ! apt-get install -s "${pkgs[@]}" > /dev/null 2>&1 && apt-cache show "${pkgs[0]}" > /dev/null 2>&1
 }
 
 # Attempt to install one profile+branch. Returns apt's success/failure.
@@ -1851,7 +2013,19 @@ install_driver_selfhealing() {
 
     for n in $candidates; do
       BRANCH="$n"
-      info "Trying NVIDIA driver branch ${n} (${profile} profile)..."
+      working "Trying NVIDIA driver branch ${n} (${profile} profile)..."
+      # Only for packages that block it, not a failed download. No working driver is lost: this runs when the
+      # present one failed its check.
+      if branch_is_blocked "$profile" "$n"; then
+        warn "Other NVIDIA packages are in the way"
+        working "Removing them..."
+        purge_nvidia_packages
+        working "Trying NVIDIA driver branch ${n} (${profile} profile)..."
+      fi
+      if ! download_branch "$profile" "$n"; then
+        warn "Branch ${n} could not be downloaded."
+        continue
+      fi
       if ! try_install_branch "$profile" "$n"; then
         warn "Branch ${n} did not install cleanly — trying an older branch."
         purge_nvidia_packages
@@ -1875,7 +2049,7 @@ install_driver_selfhealing() {
 
     # Current sources exhausted. Escalate to the PPA once for newer branches.
     if [[ $ppa_tried -eq 0 && -z "${NVIDIA_DRIVER_VERSION:-}" ]]; then
-      info "No compatible driver here — checking the graphics-drivers PPA..."
+      working "Adding the graphics-drivers PPA..."
       enable_graphics_ppa
       ppa_tried=1
       continue
@@ -1897,11 +2071,16 @@ maybe_offer_reboot() {
     return 0
   fi
   if prompt_yn "Reboot now to finish? (recommended)" y; then
-    info "Rebooting..."
+    info "Rebooting"
     if has_cmd systemctl; then systemctl reboot; else reboot; fi
   else
     info "No problem — please reboot when convenient to finish."
   fi
+}
+
+install_binutils() {
+  apt-get install -y -qq binutils > /dev/null 2>&1 \
+    || warn "binutils did not install; skipping the driver library check."
 }
 
 mode_driver_install() {
@@ -1915,8 +2094,8 @@ mode_driver_install() {
   info "Driver profile: ${GPU_PROFILE}"
 
   # Check for NVIDIA GPU
-  info "Checking for NVIDIA GPU..."
-  if ! lspci | grep -qi nvidia; then
+  working "Checking for NVIDIA GPU..."
+  if ! lspci | grep -i nvidia >/dev/null; then
     say "No NVIDIA GPU present — skipping NVIDIA driver."
     return 0
   fi
@@ -1930,7 +2109,7 @@ mode_driver_install() {
   step "Updating package lists" apt-get update -qq
   step "Installing prerequisites" apt-get install -y -qq ubuntu-drivers-common curl gnupg2 ca-certificates
   # binutils provides 'nm', used by the glibc compatibility guard (desktop only).
-  [[ "${GPU_PROFILE}" == "desktop" ]] && apt-get install -y -qq binutils > /dev/null 2>&1
+  if [[ "${GPU_PROFILE}" == "desktop" ]]; then install_binutils; fi
 
   # Install NVIDIA driver
   local NEEDS_REBOOT=false
@@ -1942,13 +2121,13 @@ mode_driver_install() {
   # profile's real verification passes. A working nvidia-smi with a broken
   # graphics stack (the original bug) now falls through and repairs.
   if has_cmd nvidia-smi && nvidia-smi &>/dev/null && verify_gpu_stack; then
-    CURRENT_DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+    CURRENT_DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || true)
     say "NVIDIA driver already installed and verified (version: ${CURRENT_DRIVER}, profile: ${GPU_PROFILE}). Skipping driver install."
   else
     if has_cmd nvidia-smi && nvidia-smi &>/dev/null; then
       warn "nvidia-smi works, but the ${GPU_PROFILE} stack failed — repairing."
     fi
-    info "Installing NVIDIA driver (${GPU_PROFILE} profile)..."
+    working "Installing NVIDIA driver (${GPU_PROFILE} profile)..."
     apt-get update -qq
 
     # Self-healing selection + install: picks the newest branch that actually
@@ -1967,38 +2146,42 @@ mode_driver_install() {
   local HAS_CONTAINER_TK=false
 
   if has_cmd docker && dpkg -s nvidia-container-toolkit &>/dev/null \
-     && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
+     && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep nvidia >/dev/null; then
     # Already set up: reinstalling would restart Docker and every container
     HAS_DOCKER=true
     HAS_CONTAINER_TK=true
     say "NVIDIA Container Toolkit already set up for Docker. Skipping."
   elif has_cmd docker; then
     HAS_DOCKER=true
-    info "Docker detected. Installing NVIDIA Container Toolkit..."
+    working "Adding the Container Toolkit repository..."
 
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
       | gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg 2>/dev/null
 
-    curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-      | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-      | tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
+    # Checked before it is saved: an error page in this folder breaks every later apt-get update
+    local tk_list
+    tk_list=$(curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+      | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' || true)
+    grep -q '^deb ' <<<"$tk_list" && [[ "$tk_list" != *"<"* ]] \
+      || die "Could not download the NVIDIA Container Toolkit source list."
+    echo "$tk_list" > /etc/apt/sources.list.d/nvidia-container-toolkit.list
 
     apt-get update -qq
     steps 0 /var/log/pve-gpu.log
     step "Installing NVIDIA Container Toolkit" apt-get install -y -qq nvidia-container-toolkit
 
-    info "Configuring Docker to use NVIDIA runtime..."
+    working "Configuring Docker to use NVIDIA runtime..."
     nvidia-ctk runtime configure --runtime=docker > /dev/null 2>&1
     say "Docker NVIDIA runtime configured."
 
-    info "Restarting Docker..."
+    working "Restarting Docker..."
     systemctl restart docker
     say "Docker restarted."
     HAS_CONTAINER_TK=true
 
     # Restart Kasm agent if it happens to be running
-    if docker ps --format '{{.Names}}' | grep -q kasm_agent; then
-      info "Kasm agent detected. Restarting..."
+    if docker ps --format '{{.Names}}' | grep kasm_agent >/dev/null; then
+      working "Restarting the Kasm agent..."
       docker restart kasm_agent > /dev/null 2>&1
       say "Kasm agent restarted."
     fi
@@ -2043,7 +2226,7 @@ mode_driver_install() {
     info "Skipping stack verification until reboot (kernel module not yet loaded)."
     maybe_offer_reboot
   else
-    info "Verifying ${GPU_PROFILE} GPU stack..."
+    working "Verifying ${GPU_PROFILE} GPU stack..."
     if verify_gpu_stack; then
       say "GPU stack verified (${GPU_PROFILE})."
     else
@@ -2066,8 +2249,8 @@ mode_driver_update() {
   banner "NVIDIA GPU Driver — Update"
   echo ""
 
-  info "Checking for NVIDIA GPU..."
-  if ! lspci | grep -qi nvidia; then
+  working "Checking for NVIDIA GPU..."
+  if ! lspci | grep -i nvidia >/dev/null; then
     say "No NVIDIA GPU present — nothing to update."
     return 0
   fi
@@ -2088,13 +2271,18 @@ mode_driver_update() {
   info "Installed profile: ${GPU_PROFILE}"
 
   export DEBIAN_FRONTEND=noninteractive
-  info "Refreshing package lists..."
+  working "Refreshing package lists..."
   apt-get update -qq
-  [[ "$GPU_PROFILE" == "desktop" ]] && apt-get install -y -qq binutils > /dev/null 2>&1
+  if [[ "$GPU_PROFILE" == "desktop" ]]; then install_binutils; fi
 
   local cur_branch cur_ver newest
   cur_branch="$(detect_installed_branch)"
-  cur_ver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)"
+  if ! cur_ver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null)"; then
+    warn "The installed driver does not work. Repairing it..."
+    mode_driver_install
+    return
+  fi
+  cur_ver="${cur_ver%%$'\n'*}"
   if [[ -z "$cur_branch" ]]; then
     info "Could not determine the installed branch — reinstalling."
     mode_driver_install
@@ -2110,18 +2298,27 @@ mode_driver_update() {
 
   if [[ -n "$newest" && "$newest" -gt "$cur_branch" ]]; then
     # A newer branch exists → clean cross-branch switch (purge old, install new).
-    info "Newer driver branch: ${newest} (now ${cur_branch}). Updating..."
-    purge_nvidia_packages
+    info "Newer driver branch: ${newest} (now ${cur_branch})"
+    local n found=""
+    for n in ${NVIDIA_DRIVER_VERSION:-$(list_candidate_branches "$GPU_PROFILE")}; do
+      [[ -n "${NVIDIA_DRIVER_VERSION:-}" || "$n" -gt "$cur_branch" ]] || break
+      working "Downloading branch ${n}..."
+      if download_branch "$GPU_PROFILE" "$n"; then found="$n"; break; fi
+      warn "Branch ${n} could not be downloaded."
+    done
+    [[ -n "$found" ]] || die "Could not download a newer driver. The present driver stays."
+    working "Removing branch ${cur_branch}..."
+    purge_nvidia_packages keep-deps  # the download left out what is installed now
     install_driver_selfhealing
     say "Updated to ${DRIVER_PKG}."
     NEEDS_REBOOT=true
   else
     # Already on the newest branch → look for an in-branch point-release update.
-    info "On the newest branch (${cur_branch}). Checking for point updates..."
+    working "Checking branch ${cur_branch} for updates..."
     local pkgs
     read -r -a pkgs <<<"$(profile_packages "$GPU_PROFILE" "$cur_branch")"
-    if apt-get -s install --only-upgrade "${pkgs[@]}" 2>/dev/null | grep -qE '^Inst '; then
-      info "Applying point-release update for branch ${cur_branch}..."
+    if apt-get -s install --only-upgrade "${pkgs[@]}" 2>/dev/null | grep -E '^Inst ' >/dev/null; then
+      working "Applying point-release update for branch ${cur_branch}..."
       apt-get install -y -qq --only-upgrade "${pkgs[@]}" > /dev/null 2>&1 \
         || die "Point-release update failed."
       if [[ "$GPU_PROFILE" == "desktop" ]]; then
@@ -2160,7 +2357,7 @@ mode_driver_uninstall() {
 
   # Remove NVIDIA Container Toolkit
   if dpkg -s nvidia-container-toolkit &>/dev/null; then
-    info "Removing NVIDIA Container Toolkit..."
+    working "Removing NVIDIA Container Toolkit..."
     apt-get remove -y -qq nvidia-container-toolkit > /dev/null 2>&1
     rm -f /etc/apt/sources.list.d/nvidia-container-toolkit.list 2>/dev/null
     rm -f /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg 2>/dev/null
@@ -2169,7 +2366,7 @@ mode_driver_uninstall() {
 
     # Reconfigure Docker runtime if Docker is present
     if has_cmd docker; then
-      info "Resetting Docker runtime config..."
+      working "Resetting Docker runtime config..."
       if [[ -f /etc/docker/daemon.json ]]; then
         # Remove nvidia runtime from daemon.json
         python3 -c "
@@ -2200,7 +2397,7 @@ except:
   local nvidia_pkgs
   nvidia_pkgs=$(dpkg -l | awk '/^ii/ && $2 ~ /^(nvidia-|libnvidia-)/ && $2 !~ /^nvidia-container/ {print $2}' || true)
   if [[ -n "$nvidia_pkgs" ]]; then
-    info "Removing NVIDIA driver packages..."
+    working "Removing NVIDIA driver packages..."
     # shellcheck disable=SC2086
     apt-get purge -y -qq $nvidia_pkgs > /dev/null 2>&1
     apt-get autoremove -y -qq > /dev/null 2>&1
@@ -2213,7 +2410,7 @@ except:
 
   # Remove PPA if added
   if compgen -G "/etc/apt/sources.list.d/graphics-drivers-*" >/dev/null; then
-    info "Removing graphics-drivers PPA..."
+    working "Removing graphics-drivers PPA..."
     add-apt-repository -y --remove ppa:graphics-drivers/ppa > /dev/null 2>&1 || true
     say "PPA removed."
   fi

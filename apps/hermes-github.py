@@ -6,13 +6,14 @@
   hermes-github status              one line: CONNECTED ... / NO_APP / NOT_INSTALLED ... / ERROR ...
   hermes-github check               app, permissions, installation, repos
   hermes-github repos               repos the app can reach: name private protected
-  hermes-github disconnect          uninstall the app from the account and delete local files
+  hermes-github disconnect          uninstall the app from the account and delete local files; prints the
+                                    app's name, then STILL_INSTALLED when GitHub did not uninstall it
   hermes-github install-gh          download the gh CLI and put the app-token wrapper in front of it
   hermes-github setup-git           commit as <app>[bot] and push with app tokens
   hermes-github token               print an installation token (for the gh wrapper; do not run by hand)
   hermes-github get                 git credential helper
 """
-import base64, io, json, os, platform, subprocess, sys, tarfile, time, urllib.error, urllib.request
+import base64, calendar, io, json, os, platform, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 
 SECRETS = Path(os.environ.get("HERMES_SECRETS", "/opt/data/secrets"))
@@ -33,11 +34,14 @@ RULESET = "protect main"
 
 def _write_private(path, text):
     SECRETS.mkdir(mode=0o700, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=SECRETS, prefix=path.name + ".")  # own name (0600): gh and git may run together
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def b64(b):
@@ -84,7 +88,8 @@ def installation_id(jwt, refresh=False):
 def token():
     if CACHE.exists():
         c = json.loads(CACHE.read_text())
-        if c.get("exp", 0) - 300 > time.time():
+        same = c.get("installation_id") == conf().get("installation_id")  # reinstalled: GitHub revoked the old token
+        if same and c.get("exp", 0) - 300 > time.time():
             return c["token"]
     jwt = app_jwt()
     iid = installation_id(jwt)
@@ -99,8 +104,8 @@ def token():
         if not iid:
             raise SystemExit("NOT_INSTALLED: the GitHub App is not installed on any repository yet")
         t = api("POST", f"/app/installations/{iid}/access_tokens", f"Bearer {jwt}")
-    exp = time.mktime(time.strptime(t["expires_at"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
-    _write_private(CACHE, json.dumps({"token": t["token"], "exp": exp}))
+    exp = calendar.timegm(time.strptime(t["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+    _write_private(CACHE, json.dumps({"token": t["token"], "exp": exp, "installation_id": iid}))
     return t["token"]
 
 
@@ -173,6 +178,60 @@ def cmd_repos():
     for r in repos():
         print(f"{r['name']} {'private' if r['private'] else 'public'} "
               f"{'protected' if protected(r['full_name'], tok) else 'unprotected'}")
+
+
+def cmd_disconnect():
+    slug, left = "", False
+    if CONF.exists() and KEY.exists():
+        try:
+            slug = conf().get("app_slug", "")
+            jwt = app_jwt()
+            iid = installation_id(jwt, refresh=True)
+            if iid:
+                api("DELETE", f"/app/installations/{iid}", f"Bearer {jwt}")
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:  # a damaged file too: delete the key
+            left = getattr(e, "code", 0) != 404  # 404: the app is already deleted on GitHub
+    for p in (KEY, CONF, CACHE):
+        if p.exists():
+            p.unlink()
+    print(slug)
+    if left:
+        print("STILL_INSTALLED")
+
+
+def cmd_install_gh():
+    BIN.mkdir(parents=True, exist_ok=True)
+    real = BIN / "gh-real"
+    if not real.exists():
+        arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine(), "amd64")
+        rel = api("GET", "/repos/cli/cli/releases/latest")
+        ver = rel["tag_name"].lstrip("v")
+        url = f"https://github.com/cli/cli/releases/download/v{ver}/gh_{ver}_linux_{arch}.tar.gz"
+        with urllib.request.urlopen(url, timeout=120) as r:
+            data = r.read()
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            member = next(m for m in t.getmembers() if m.name.endswith("/bin/gh"))
+            real.write_bytes(t.extractfile(member).read())
+        real.chmod(0o755)
+    wrapper = BIN / "gh"
+    wrapper.write_text(WRAPPER % (SELF, real))
+    wrapper.chmod(0o755)
+    print(subprocess.run([str(real), "--version"], capture_output=True, text=True).stdout.split("\n")[0])
+
+
+def _git(*args):
+    os.makedirs(os.path.expanduser("~"), exist_ok=True)
+    subprocess.run(["git", "config", "--global", *args], check=False)
+
+
+def cmd_setup_git():
+    slug = conf()["app_slug"]
+    uid = api("GET", f"/users/{slug}%5Bbot%5D")["id"]
+    _git("user.name", f"{slug}[bot]")
+    _git("user.email", f"{uid}+{slug}[bot]@users.noreply.github.com")
+    _git("--unset-all", "credential.https://github.com.helper")
+    _git("credential.https://github.com.helper", f"!{SELF}")
+    print(f"{slug}[bot]")
 
 
 def cmd_unset_git():
