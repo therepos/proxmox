@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+# Purpose: Tests of scripts/lint.sh in a small copy of the repo: versions, and problems it must not miss
+# =============================================================================
+# Usage:
+#   python3 -m unittest discover -s tests -p test_lint.py
+# =============================================================================
+
+import datetime
+import os
+import re
+import shutil
+import subprocess
+import unittest
+
+from harness import ROOT, TempCase
+
+README = "## Usage\n\nOne line.\n\n## Structure\n\n- **a** - text\n"
+TODAY = datetime.datetime.now(datetime.timezone.utc).strftime("%Y.%m.%d")
+
+
+class LintCase(TempCase):
+    """A repo with two scripts; origin/main is its first commit."""
+
+    MAIN, PART = "apps/setup-webmin.sh", "apps/webmin-gpu.sh"
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        shutil.copytree(ROOT / "scripts", self.repo / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        (self.repo / "apps").mkdir()
+        for f in (self.MAIN, self.PART):
+            shutil.copy(ROOT / f, self.repo / f)
+            self.edit(f, lambda s: re.sub(r'(?m)^SCRIPT_VERSION=.*', 'SCRIPT_VERSION="2020.01.01.1"', s, count=1))
+        self.write("repo/README.md", README)
+        self.write("repo/docs/setup-webmin.md", README)
+        self.write("bin/shellcheck", "#!/bin/sh\nexit 0\n", 0o755)   # slow, and not what these tests are about
+        self.env = {"PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "HOME": str(self.tmp), "LANG": "C.UTF-8",
+                    **{f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "t"), ("EMAIL", "t@t"))}}
+        self.git("init", "-q", "-b", "main")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, text=True, capture_output=True).stdout
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x")
+
+    def edit(self, path, change):
+        f = self.repo / path
+        old = f.read_text()
+        new = change(old)
+        f.write_text(new)
+        return old != new
+
+    def lint(self, *args):
+        r = subprocess.run(["bash", "scripts/lint.sh", *args], cwd=self.repo, env=self.env, text=True, capture_output=True)
+        r.text = r.stdout + r.stderr
+        return r
+
+    def version(self, path):
+        return re.search(r'(?m)^SCRIPT_VERSION="(.*)"', (self.repo / path).read_text())[1]
+
+
+class Versions(LintCase):
+    def test_a_changed_script_gets_a_new_version_and_only_that_one(self):
+        self.edit(self.MAIN, lambda s: s + "# changed\n")
+        r = self.lint("--changed", "origin/main")
+        self.assertEqual(r.returncode, 1, r.text)
+        self.assertIn("SCRIPT_VERSION", r.text)
+        r = self.lint("--fix")
+        self.assertEqual(r.returncode, 0, r.text)
+        self.assertEqual(self.version(self.MAIN), f"{TODAY}.1")
+        self.assertEqual(self.version(self.PART), "2020.01.01.1")
+
+    def test_a_second_change_the_same_day_counts_up(self):
+        self.edit(self.MAIN, lambda s: s.replace("2020.01.01.1", f"{TODAY}.9"))
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.edit(self.MAIN, lambda s: s + "# changed\n")
+        self.lint("--fix")
+        self.assertEqual(self.version(self.MAIN), f"{TODAY}.10")
+
+    def test_a_changed_part_gives_its_setup_script_a_new_version(self):
+        self.edit(self.PART, lambda s: s + "# changed\n")
+        r = self.lint("--fix", "--changed", "origin/main")
+        self.assertEqual(r.returncode, 0, r.text)
+        self.assertEqual([self.version(f) for f in (self.MAIN, self.PART)], [f"{TODAY}.1"] * 2)
+
+    def test_a_branch_behind_main_leaves_scripts_it_did_not_change(self):
+        # main moves on in both scripts, the branch only touches lint.sh (which checks every script)
+        self.git("checkout", "-qb", "ahead")
+        for f in (self.MAIN, self.PART):
+            self.edit(f, lambda s: s.replace("2020.01.01.1", "2020.01.02.1") + "# newer\n")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.edit("scripts/lint.sh", lambda s: s + "# a comment\n")
+        self.commit()
+        r = self.lint("--fix", "--changed", "origin/main")
+        self.assertEqual(r.returncode, 0, r.text)
+        self.assertEqual(self.git("status", "--porcelain"), "", r.text)
+        # a script it does change gets a version above the one on main
+        self.edit(self.PART, lambda s: s + "# mine\n")
+        self.lint("--fix", "--changed", "origin/main")
+        self.assertEqual([self.version(f) for f in (self.MAIN, self.PART)], [f"{TODAY}.1"] * 2)
+
+
+class NothingMissed(LintCase):
+    def test_an_unknown_base_fails(self):
+        r = self.lint("--changed", "origin/nope")
+        self.assertNotEqual(r.returncode, 0, r.text)
+        self.assertNotIn("[ OK ]", r.text)
+
+    def test_a_menu_option_without_a_branch_is_found_beside_a_comment(self):
+        self.edit(self.MAIN, lambda s: s + 'x() {\n  menu "Bogus" "Back"  # don\'t\n  case "$CHOICE" in\n    Back) return 0 ;;\n  esac\n}\n')
+        r = self.lint()
+        self.assertEqual(r.returncode, 1, r.text)
+        self.assertIn("'Bogus'", r.text)
+
+    def test_a_menu_line_the_check_cannot_read_is_a_problem(self):
+        # one line of a string over several lines: bash accepts it, the check cannot split it
+        self.edit(self.PART, lambda s: s + 'x() {\n  menu "One" "Back" "\n"\n  case "$CHOICE" in *) : ;; esac\n}\n')
+        r = self.lint("--fix")
+        self.assertEqual(r.returncode, 1, r.text)
+        self.assertIn("menu check stopped", r.text)
+
+    def test_a_readme_check_that_crashes_is_a_problem(self):
+        (self.repo / "README.md").write_bytes(b"## Usage\n\n\xff\xfe\n")
+        r = self.lint()
+        self.assertEqual(r.returncode, 1, r.text)
+        self.assertIn("readme check stopped", r.text)
+
+    def test_a_readme_problem_is_counted(self):
+        self.write("repo/docs/setup-webmin.md", README.replace("## Usage", "## Use"))
+        r = self.lint()
+        self.assertEqual(r.returncode, 1, r.text)
+        self.assertNotIn("stopped", r.text)
+
+    def test_a_lost_marker_is_reported_and_nothing_is_cut(self):
+        for marker in ("# <<< menu\n", "# >>> menu\n"):
+            with self.subTest(marker):
+                self.git("checkout", "-q", "--", ".")
+                self.assertTrue(self.edit(self.MAIN, lambda s: s.replace(marker, "")))
+                before = len((self.repo / self.MAIN).read_text())
+                r = self.lint("--fix")
+                self.assertEqual(r.returncode, 1, r.text)
+                self.assertIn("setup-webmin.sh: menu", r.text)
+                self.assertLess(abs(len((self.repo / self.MAIN).read_text()) - before), 5)   # only the version
+
+    def test_an_edit_inside_a_block_is_put_back(self):
+        # the block still matches sync-codes.sh, so the script ends the same as on main
+        self.edit(self.MAIN, lambda s: s.replace('ok()   { printf', 'ok()   { echo hacked; printf'))
+        r = self.lint("--fix")
+        self.assertEqual(r.returncode, 0, r.text)
+        self.assertEqual(self.git("status", "--porcelain"), "", r.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

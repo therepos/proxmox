@@ -12,7 +12,7 @@ import unittest
 from harness import Script, TempCase
 
 PATH = "apps/setup-gitlab.sh"
-VARS = ("PORT_WEB", "HUB_TAGS", "API_TOKEN")
+VARS = ("LOG", "PORT_WEB", "HUB_TAGS", "API_TOKEN")
 IP = "192.0.2.10"
 
 # read answers its questions from ANSWERS, menu picks from PICKS; everything else reads as usual.
@@ -173,7 +173,7 @@ class Folder(GitLab):
 
 class Install(GitLab):
     # action_install stops after the download, before anything that needs a real GitLab
-    INSTALL = "start_gitlab() { :; }; configure_gitlab() { :; }; action_guide() { :; }; action_install\n"
+    INSTALL = "gl_start() { :; }; configure_gitlab() { :; }; action_guide() { :; }; action_install\n"
 
     def test_reinstall_keeps_version_address_and_domain(self):
         self.installed(host="198.51.100.1", urls="https://git.example.com https://pages.example.com")

@@ -168,11 +168,11 @@ Telegram
     ├── address <name>
     ├── phone <name>
     ├── email <name>
-    ├── birthday week
-    ├── birthday month
-    ├── birthday quarter
-    ├── birthday <month>
-    ├── birthday <year>
+    ├── dob week
+    ├── dob month
+    ├── dob quarter
+    ├── dob <month>
+    ├── dob <year>
     ├── show <name>
     ├── notes <name>
     ├── find <name>
@@ -191,7 +191,7 @@ Telegram
 - **/gcal** - your Google Calendar, e.g. `/gcal add dentist fri 3pm for 90m`.
   - **move, delete** - name the event by its title or its number in the last list.
 - **/gc** - your Google Contacts, e.g. `/gc phone ann tan`.
-  - **birthday** - who has a birthday in that time, and the age they turn.
+  - **dob** - who has a birthday in that time, and the age they turn.
   - **sync, load** - copies a person from the primary to the secondary account, and back.
 - **ok, no** - answers a preview. Nothing changes until you say `ok`.
 - **Uncensored models** - can only use the web, look at pictures, and read and write `@apphub/hermes` in the shared folder.
