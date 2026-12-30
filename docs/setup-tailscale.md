@@ -15,7 +15,7 @@ Tailscale
 
 - **Install** - open the sign-in link it prints, then approve the route.
 - **Approve the route** - once, at `login.tailscale.com/admin/machines` > `tailscale` > Edit route settings.
-- **Reinstall** - builds a new container with a new sign-in.
+- **Reinstall** - builds a new container with a new sign-in. The old one is deleted once the new device's route is approved.
 - **Update** - installs the newest Tailscale.
 - **Status** - address, version and whether the route is approved.
 - **Uninstall** - deletes the container. Remove the device on the Tailscale machines page too.

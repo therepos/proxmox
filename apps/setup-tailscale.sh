@@ -3,7 +3,7 @@
 # Name: Tailscale
 # Purpose: Installs Tailscale subnet router LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2026.12.30.7"
 
 set -euo pipefail
 
@@ -559,6 +559,7 @@ print_subnet_instructions() {
     echo "  1. Go to https://login.tailscale.com/admin/machines"
     echo "  2. Find '$HOSTNAME' -> ... -> Edit route settings"
     echo "  3. Tick $subnet and Save"
+    echo "  4. ... -> Disable key expiry, or the sign-in ends after 180 days"
     echo ""
     echo "  Reach any LAN device from your tailnet at its normal IP,"
     echo "  e.g. <device-ip>:8080"
@@ -583,46 +584,128 @@ EXISTING_CTID=""
 
 # --- Actions -----------------------------------------------------------------
 
+# Protection or a lock makes pct refuse to delete the container, so look before anything is stopped
+check_removable() {
+    local why
+    why=$(awk '/^\[/ { exit } $1 == "protection:" && $2 == 1 { print "protected"; exit } $1 == "lock:" { print $2; exit }' \
+        "/etc/pve/lxc/$1.conf" 2>/dev/null || true)
+    case "$why" in
+        "")        return 0 ;;
+        protected) fail "LXC $1 is protected. Turn that off in its Options first." ;;
+        *)         fail "LXC $1 is locked ($why). Try again when that is done." ;;
+    esac
+}
+
+remove_lxc() {
+    local id="$1" out
+    pct stop "$id" >/dev/null 2>&1 || true
+    out=$(pct destroy "$id" --purge 2>&1) || {
+        busy_done; printf '%s\n' "$out" >&2
+        fail "Could not delete LXC $id. Try: pct destroy $id --purge"
+    }
+    rm -f "/root/.tailscale-lxc-${id}.pw"
+}
+
+# Reinstall builds the new container beside the old one. NEW_CTID is set only once pct created it, so when the build
+# fails or is stopped, only that new container is deleted and the old one keeps running.
+NEW_CTID=""
+NEW_ROUTE=""
+drop_new() {
+    local id="$NEW_CTID"
+    [[ -n "$id" ]] || return 0
+    trap '' HUP INT TERM
+    set +e
+    NEW_CTID=""
+    working "Deleting the unfinished LXC $id..."
+    pct stop "$id" >/dev/null 2>&1
+    if pct destroy "$id" --purge >/dev/null 2>&1; then ok "Unfinished LXC $id deleted"
+    else warn "Could not delete LXC $id. Try: pct destroy $id --purge"; fi
+    rm -f "/root/.tailscale-lxc-${id}.pw"
+    info "LXC $EXISTING_CTID was kept as it was."
+}
+
+# True once Tailscale has approved the new device's route. --peers=false: the old router lists the same route
+route_approved() {
+    local _
+    for _ in 1 2 3 4 5; do
+        if pct exec "$NEW_CTID" -- tailscale status --json --peers=false </dev/null 2>/dev/null \
+            | grep -F "\"$NEW_ROUTE\"" >/dev/null; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+# Each signal deletes the new container by itself: one that comes just as the script ends would skip the EXIT trap
+undo_on() {
+    trap drop_new EXIT
+    trap 'drop_new; exit 130' INT
+    trap 'drop_new; exit 129' HUP
+    trap 'drop_new; exit 143' TERM
+}
+undo_off() { NEW_CTID=""; trap - EXIT INT HUP TERM; }
+
 action_reinstall() {
-    local confirm=""
-    warn "Reinstall deletes LXC $EXISTING_CTID and builds a new one."
+    local confirm="" answer="" addr
+    check_removable "$EXISTING_CTID"
+    warn "Reinstall builds a new LXC, then deletes LXC $EXISTING_CTID."
+    warn "The new one needs a new sign-in and its route approved again."
     read -rp "Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0
     fi
-    working "Removing the old container..."
-    action_uninstall_silent
-    ok "Old container removed"
-    EXISTING_CTID=""
+    undo_on
     action_install
+    addr=$(pct exec "$NEW_CTID" -- tailscale ip -4 </dev/null 2>/dev/null | head -1 || true)
+    info "Do this for the new device${addr:+, address $addr}, not the old one."
+    # The old router carries the LAN until the new route is approved, maybe this very session. So look, whatever was
+    # pressed: a stray Enter, or the route saved on the old device, would leave no way in.
+    while true; do
+        read -rp "Press Enter once the route is saved (Ctrl+C keeps LXC $EXISTING_CTID): " answer </dev/tty \
+            || fail "No answer."
+        if route_approved; then break; fi
+        if [[ "$answer" == DELETE ]]; then break; fi
+        warn "Not approved yet. DELETE instead of Enter goes on anyway."
+    done
+    undo_off
+    # This session may run through the old router: finish even when it is cut off
+    trap '' HUP
+    working "Deleting the old LXC $EXISTING_CTID..."
+    # Signed out, so its route does not stay behind on a device that is gone
+    timeout 30 pct exec "$EXISTING_CTID" -- tailscale logout </dev/null >/dev/null 2>&1 || true
+    remove_lxc "$EXISTING_CTID"
+    trap - HUP
+    ok "Old LXC $EXISTING_CTID deleted."
+    info "Remove the offline device at login.tailscale.com/admin/machines"
 }
 
 # These run as steps, where set -e is off: each command that must work says so.
 get_template() {
-    if pveam list "$TEMPLATE_STORAGE" | grep -q "$1"; then return 0; fi
+    if pveam list "$TEMPLATE_STORAGE" | grep "$1" >/dev/null; then return 0; fi
     pveam download "$TEMPLATE_STORAGE" "$1"
 }
 
-create_ct() {  # create_ct <ctid> <template> <password>
-    pct create "$1" "${TEMPLATE_STORAGE}:vztmpl/$2" \
+create_ct() {  # create_ct <ctid> <template> <password>: created or not at all, so a failed Reinstall knows what is its own
+    local out
+    out=$(pct create "$1" "${TEMPLATE_STORAGE}:vztmpl/$2" \
         --timezone host \
         --hostname "$HOSTNAME" \
         --cores "$CORES" --memory "$MEMORY" --swap "$MEMORY" \
         --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
         --rootfs "${STORAGE}:${DISK}" \
         --unprivileged 1 --features nesting=1 --onboot 1 \
-        --password "$3" || return 1
-    # TUN device
+        --password "$3" 2>&1) || { busy_done; printf '%s\n' "$out" >&2; fail "Could not create CT $1."; }
+}
+
+start_ct() {  # start_ct <ctid>: started with the TUN device, and it reaches Tailscale
+    local i
     cat >> "/etc/pve/lxc/$1.conf" <<EOF || return 1
 lxc.cgroup2.devices.allow: c 10:200 rwm
 lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 EOF
-    pct start "$1"
-}
-
-wait_net() {
-    local i
+    pct start "$1" || return 1
     for i in $(seq 1 30); do
         pct exec "$1" -- getent hosts tailscale.com && return 0
         sleep 2
@@ -647,7 +730,7 @@ action_install() {
     fi
     status_message "info" "Detected LAN subnet: $lan_subnet"
 
-    steps 5 /var/log/setup-tailscale.log
+    steps 4 /var/log/setup-tailscale.log
     step "Updating the template list" pveam update || fail "Could not read the template list. Check the internet."
     local template lxc_password
     template=$(pveam available --section system | awk '/debian-12-standard/ {print $2}' | sort -V | tail -1)
@@ -655,9 +738,15 @@ action_install() {
     step "Downloading the container template" get_template "$template" || fail "Template download failed. Try again."
 
     lxc_password=$(openssl rand -base64 16)
-    step "Creating the container" create_ct "$ctid" "$template" "$lxc_password" || fail "Could not create CT ${ctid}."
+    working "Creating the container..."
+    # A connection that drops here would leave a container nobody cleans up: finish creating it first
+    trap '' HUP INT
+    create_ct "$ctid" "$template" "$lxc_password"
+    # Reinstall: from here a failure deletes this new container (drop_new)
+    if [[ -n "$EXISTING_CTID" ]]; then NEW_CTID="$ctid"; NEW_ROUTE="$lan_subnet"; undo_on; else trap - HUP INT; fi
+    ok "Container created"
     (umask 077; printf '%s\n' "$lxc_password" > "/root/.tailscale-lxc-${ctid}.pw")
-    step "Waiting for the container's network" wait_net "$ctid" || fail "CT ${ctid} has no network. Check ${BRIDGE} and DHCP."
+    step "Starting the container" start_ct "$ctid" || fail "CT ${ctid} has no network. Check ${BRIDGE} and DHCP."
     step "Installing Tailscale" pct exec "$ctid" -- bash -c "
         set -e
         export LC_ALL=C
@@ -677,7 +766,8 @@ action_install() {
     echo -e "${CYAN}=============================================="
     echo "  Open the URL below in your browser to log in:"
     echo -e "==============================================${RESET}"
-    pct exec "$ctid" -- tailscale up --advertise-routes="$lan_subnet" --accept-routes
+    pct exec "$ctid" -- tailscale up --advertise-routes="$lan_subnet" --accept-routes \
+        || fail "Not signed in to Tailscale (CTID $ctid)."
 
     echo ""
     status_message "success" "Completed: Tailscale runs in CT $ctid, subnet $lan_subnet"
@@ -688,21 +778,22 @@ action_update() {
     if [[ -z "$EXISTING_CTID" ]]; then
         status_message "error" "No Tailscale LXC installed."
     fi
+    local before
+    before=$(pct exec "$EXISTING_CTID" -- tailscale version 2>/dev/null | head -1 || true)
     steps 0 /var/log/setup-tailscale.log
+    # Error-Mode=any: apt otherwise calls an unreachable or unsigned package list a success
     step "Updating Tailscale" pct exec "$EXISTING_CTID" -- bash -c "
+        set -e
         export LC_ALL=C
-        apt-get update -qq && apt-get install -y -qq --only-upgrade tailscale
+        apt-get update -qq -o APT::Update::Error-Mode=any
+        apt-get install -y -qq --only-upgrade tailscale
     " || fail "Tailscale was not updated. Is CT $EXISTING_CTID running, with internet?"
     local version
     version=$(pct exec "$EXISTING_CTID" -- tailscale version | head -1)
-    status_message "success" "Tailscale is at version $version"
-}
-
-action_uninstall_silent() {
-    if [[ -n "$EXISTING_CTID" ]]; then
-        pct stop "$EXISTING_CTID" >/dev/null 2>&1 || true
-        pct destroy "$EXISTING_CTID" --purge >/dev/null 2>&1 || fail "Could not remove CT $EXISTING_CTID. Is it locked or protected?"
-        rm -f "/root/.tailscale-lxc-${EXISTING_CTID}.pw"
+    if [[ "$version" == "$before" ]]; then
+        status_message "success" "Already the newest. Version: $version"
+    else
+        status_message "success" "Tailscale updated. Version: $version"
     fi
 }
 
@@ -711,6 +802,7 @@ action_uninstall() {
         status_message "error" "No Tailscale LXC installed."
     fi
     local confirm=""
+    check_removable "$EXISTING_CTID"
     warn "Uninstall deletes LXC $EXISTING_CTID and signs it out of Tailscale."
     read -rp "Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
@@ -719,7 +811,7 @@ action_uninstall() {
     fi
     working "Removing the Tailscale container..."
     pct exec "$EXISTING_CTID" -- tailscale logout >/dev/null 2>&1 || true
-    action_uninstall_silent
+    remove_lxc "$EXISTING_CTID"
     status_message "success" "Tailscale LXC removed."
     info "Also remove the device at login.tailscale.com/admin/machines"
 }
@@ -763,25 +855,32 @@ action_status() {
         warn "Could not query tailscale (LXC stopped or not authenticated)"
         return
     fi
+    if [[ "$(echo "$json" | jq -r '.BackendState // ""' 2>/dev/null || true)" == NeedsLogin ]]; then
+        warn "Signed out of Tailscale. Reinstall signs in again."
+        return
+    fi
 
-    # Routes this node offers, minus the auto-added /32 and /128 self-routes
-    advertised=$(echo "$json" | jq -r '
-        (.Self.AllowedIPs // [])
+    # AllowedIPs holds the node's own addresses (/32, /128) and the approved routes
+    approved=$(echo "$json" | jq -r '
+        (.Self.AllowedIPs // []) + (.Self.PrimaryRoutes // [])
         - (.Self.TailscaleIPs // [] | map(. + "/32", . + "/128"))
-        | .[]' 2>/dev/null | grep -v '^$' || true)
+        | .[]' 2>/dev/null || true)
+    # The routes this node offers, approved or not, are only in its settings
+    advertised=$({
+        pct exec "$EXISTING_CTID" -- tailscale debug prefs 2>/dev/null | jq -r '.AdvertiseRoutes // [] | .[]' 2>/dev/null || true
+        printf '%s\n' "$approved"
+    } | sort -u | grep -v '^$' || true)
 
     if [[ -z "$advertised" ]]; then
         info "No subnet routes advertised"
         return
     fi
 
-    approved=$(echo "$json" | jq -r '.Self.PrimaryRoutes // [] | .[]' 2>/dev/null || true)
-
     local pending=0 route
     local LAST_PENDING_ROUTE=""
     while IFS= read -r route; do
         [[ -z "$route" ]] && continue
-        if echo "$approved" | grep -qx "$route"; then
+        if echo "$approved" | grep -xF "$route" >/dev/null; then
             ok "$route (approved)"
         else
             warn "$route advertised but NOT approved"
@@ -797,15 +896,26 @@ action_status() {
 
 # --- Menu --------------------------------------------------------------------
 
+# tailscaled keeps running when signed out (expired key, device removed), so ask for its state
+ts_state() {
+    pct exec "$EXISTING_CTID" -- tailscale status --json 2>/dev/null \
+        | sed -n 's/.*"BackendState": *"\([^"]*\)".*/\1/p' | head -1 || true
+}
+
 menu_status() {
+    local state=""
     if [[ -z "$EXISTING_CTID" ]]; then
         info "Not installed"
     elif [[ "$(pct status "$EXISTING_CTID" 2>/dev/null || true)" != *running* ]]; then
         warn "Installed, container stopped (CTID $EXISTING_CTID)"
-    elif pct exec "$EXISTING_CTID" -- systemctl is-active --quiet tailscaled 2>/dev/null; then
-        ok "Tailscale running (CTID $EXISTING_CTID)"
     else
-        warn "Installed, Tailscale not running (CTID $EXISTING_CTID)"
+        state=$(ts_state)
+        case "$state" in
+            Running|Starting) ok "Tailscale running (CTID $EXISTING_CTID)" ;;
+            NeedsLogin)       warn "Signed out of Tailscale, Reinstall signs in (CTID $EXISTING_CTID)" ;;
+            NeedsMachineAuth) warn "Waiting for device approval in Tailscale (CTID $EXISTING_CTID)" ;;
+            *)                warn "Installed, Tailscale not running (CTID $EXISTING_CTID)" ;;
+        esac
     fi
 }
 
