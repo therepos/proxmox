@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.10"
+SCRIPT_VERSION="2026.12.30.11"
 
 set -euo pipefail
 
@@ -606,6 +606,12 @@ load_conf() {
         CLAUDE_WORKDIR="$(awk -F= '/^WorkingDirectory=/{print $2; exit}' "$RC_SERVICE_FILE")"
         SETTINGS_SRC="existing service (no ${CONF_FILE})"
     fi
+    # The desktop keeps the port it runs on, unless CLAUDE_DESKTOP_PORT asks for another.
+    if [[ -z "${CLAUDE_DESKTOP_PORT:-}" && -n "${CLAUDE_USER:-}" ]]; then
+        local port
+        port="$(awk '/^ *websocket_port:/{print $2; exit}' "$(user_home "$CLAUDE_USER")/.vnc/kasmvnc.yaml" 2>/dev/null || true)"
+        [[ ! "$port" =~ ^[0-9]+$ ]] || DESKTOP_PORT="$port"
+    fi
     return 0
 }
 
@@ -623,7 +629,7 @@ pick_settings() {
     load_conf
     local def_user="${CLAUDE_USER:-${SUDO_USER:-}}"
     [[ -z "$def_user" || "$def_user" == "root" ]] && \
-        def_user="$(getent passwd 1000 | cut -d: -f1)"
+        def_user="$(getent passwd 1000 | cut -d: -f1 || true)"
 
     echo ""
     info "Claude runs as a normal user (not root). It works inside one folder."
@@ -737,7 +743,7 @@ do_status() {
     local u="${CLAUDE_USER:-}"
     if [[ -z "$u" ]]; then
         u="${SUDO_USER:-}"
-        [[ -z "$u" || "$u" == "root" ]] && u="$(getent passwd 1000 | cut -d: -f1)"
+        [[ -z "$u" || "$u" == "root" ]] && u="$(getent passwd 1000 | cut -d: -f1 || true)"
     fi
 
     local bin="" ver="not installed" login="-" gh_txt="-"
@@ -802,9 +808,21 @@ do_update() {
 # --- Static IP ---------------------------------------------------------------
 # Pins the VM's LAN address so tunnel routes survive reboots. Uses 'netplan try',
 # which reverts automatically if you do not confirm within 120 seconds.
+# Until the new address is confirmed, any way out (a lost SSH session too) puts the old files back.
+restore_netplan() { # restore_netplan <backup folder>
+    trap - EXIT
+    trap '' HUP INT TERM   # a second signal must not stop this halfway
+    cp -a "$1/." /etc/netplan/
+    [[ -e "$1/01-static.yaml" ]] || rm -f /etc/netplan/01-static.yaml
+    netplan apply || true
+}
+
 do_static_ip() {
     command -v netplan >/dev/null || fail "netplan not found (not Ubuntu?)."
-    local iface cur_cidr cur_ip prefix gw mac new_ip dns
+    local iface cur_cidr cur_ip prefix gw mac new_ip dns nets
+    # The new file holds one network card; any other card, VLAN or bridge would be lost.
+    nets="$(netplan get 2>/dev/null | grep -v '^    renderer:' | grep -c '^    [^ -]' || true)"
+    (( nets < 2 )) || fail "This VM has ${nets} networks set up. Change them in /etc/netplan by hand"
     iface="$(ip route show default | awk '{print $5; exit}')"
     [[ -n "$iface" ]] || fail "No default route found."
     cur_cidr="$(ip -4 -o addr show dev "$iface" | awk '{print $4; exit}')"
@@ -841,6 +859,8 @@ do_static_ip() {
         echo "network: {config: disabled}" > /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
     fi
 
+    # shellcheck disable=SC2064  # the folder of this run
+    trap "restore_netplan '$bak'" EXIT
     find /etc/netplan -maxdepth 1 -name '*.yaml' -delete
     cat > /etc/netplan/01-static.yaml <<EOF
 network:
@@ -865,16 +885,20 @@ EOF
     info "From another device run:  ping ${new_ip}"
     info "If it replies, press ENTER below to keep it; otherwise it reverts."
     echo ""
-    netplan try --timeout 120 </dev/tty || true
+    # Its exit code is 0 after a revert too, so only its own words tell; tee -i lets Ctrl+C reach netplan alone.
+    local out
+    out="$(mktemp)"
+    PYTHONUNBUFFERED=1 netplan try --timeout 120 </dev/tty 2>&1 | tee -i "$out" || true
 
-    if ip -4 -o addr show dev "$iface" | grep -q " ${new_ip}/"; then
+    if grep -q "Configuration accepted" "$out" && ip -4 -o addr show dev "$iface" | grep " ${new_ip}/" >/dev/null; then
+        trap - EXIT
+        rm -f "$out"
         ok "Static IP ${new_ip} active and saved."
         info "Update Cloudflare tunnel routes that used the old IP"
     else
-        warn "New IP not active; restoring previous netplan files."
-        find /etc/netplan -maxdepth 1 -name '*.yaml' -delete
-        cp -a "$bak/." /etc/netplan/
-        netplan apply || true
+        rm -f "$out"
+        warn "New IP not confirmed; restoring previous netplan files."
+        restore_netplan "$bak"
         fail "Reverted. Nothing changed."
     fi
 }
@@ -1039,7 +1063,7 @@ EOF
 
 add_claude_desktop() {
     curl -fsSLo "$DESKTOP_KEY_FILE" "$DESKTOP_KEY_URL" || fail "Key download failed. Check access to downloads.claude.ai."
-    gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${DESKTOP_KEY_FPR}:" \
+    gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${DESKTOP_KEY_FPR}:" >/dev/null \
         || { rm -f "$DESKTOP_KEY_FILE"; fail "Signing key fingerprint mismatch. Not installing."; }
     echo "$DESKTOP_REPO_LINE" > "$DESKTOP_REPO_FILE" || return 1
     apt-get update -qq && apt-get install -y -qq claude-desktop
@@ -1097,7 +1121,7 @@ brave_installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' brave-browser 2
 get_brave() {
     if ! grep -rqs 'brave-browser-apt-release' "$APT_SOURCES"; then
         curl -fsSLo "$BROWSER_KEY_FILE" "$BROWSER_KEY_URL" || fail "Key download failed. Check access to brave.com."
-        gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${BROWSER_KEY_FPR}:" \
+        gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep "^fpr:::::::::${BROWSER_KEY_FPR}:" >/dev/null \
             || { rm -f "$BROWSER_KEY_FILE"; fail "Brave key fingerprint mismatch. Not installing."; }
         echo "$BROWSER_REPO_LINE" > "$BROWSER_REPO_FILE" || return 1
         apt-get update -qq || return 1
@@ -1195,7 +1219,7 @@ claude_user() {
     local u="${CLAUDE_USER:-}"
     if [[ -z "$u" ]]; then
         u="${SUDO_USER:-}"
-        [[ -z "$u" || "$u" == "root" ]] && u="$(getent passwd 1000 | cut -d: -f1)"
+        [[ -z "$u" || "$u" == "root" ]] && u="$(getent passwd 1000 | cut -d: -f1 || true)"
     fi
     echo "$u"
 }

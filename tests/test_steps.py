@@ -117,7 +117,7 @@ class Installers(TempCase):
     def test_kasm_passwords_stay_out_of_the_log(self):
         kasm = Script("apps/setup-kasm.sh")
         self.write("kasm_release/install.sh", 'echo "  password: s3cret"; echo "args $#"; exit 4')
-        r = kasm.run(f"cd {self.tmp}; steps 1 {self.tmp}/k.log; "
+        r = kasm.run(f"KASM_DL={self.tmp}; steps 1 {self.tmp}/k.log; "
                      'step Installing kasm_installer --admin-password s3cret || echo "rc=$?"')
         self.assertIn("rc=4", r.out)
         self.assertNotIn("s3cret", r.text + (self.tmp / "k.log").read_text())
