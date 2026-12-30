@@ -51,7 +51,8 @@ proxmox
 │   ├── config
 │   ├── miniserv.conf
 │   └── custom
-│       └── <id>.cmd
+│       ├── <id>.cmd
+│       └── live.pl
 ├── /var/tmp/.webmin
 └── /root/.bashrc
 ```

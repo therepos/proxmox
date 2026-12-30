@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.1"
+SCRIPT_VERSION="2026.12.30.2"
 
 set -euo pipefail
 
@@ -50,24 +50,41 @@ fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done.
 BUSY_PID=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
+  live_on || return 0
+  local msg="${1%...}" parent=$$
+  ( i=0; t0=$SECONDS
     while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
   [[ -n "$BUSY_PID" ]] || return 0
   kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -105,33 +122,14 @@ steps() {
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
-_step_start() {
-  if (( STEP_TOTAL > 0 )); then info "${STEP_N} of ${STEP_TOTAL}  $1"; else info "$1"; fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
   local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-  else
-    _step_start "$label"
-  fi
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
   if (( live || quiet )); then
     ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
@@ -142,16 +140,16 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    if (( live )); then _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
     elif (( SECONDS - t0 >= beat )); then
       printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
     fi
-    fr=$(( fr + 1 )); sleep 0.25
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
     (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0

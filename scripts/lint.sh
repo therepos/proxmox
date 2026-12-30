@@ -246,6 +246,24 @@ for f in sys.argv[1:]:
 PY
 )
 
+# --- Status messages: tags through ok/info/warn/fail, the live line through live_line ---
+while IFS='|' read -r f msg; do bad "$f" "$msg"; done < <(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
+word = re.compile(r'\becho\s+(?:-e\s+)?"\s*(?:(?:Done|ERROR|Error|FAILED|Failed|WARNING|Warning|SUCCESS)[.:!"]|[A-Z][a-z]+ing [^"]*\.\.\.")')
+draw = re.compile(r'(?:printf|echo -)\S*\s.*\\r(?!\\n)|(?:printf|echo)\s.*(?:\\xe2\\x9c|[\u2714\u2718\u2713\u2717])')
+for f in sys.argv[1:]:
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), open(f, encoding="utf-8").read())
+    for n, line in enumerate(src.split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if word.search(line):
+            print(f"{f}|line {n}: status text without a tag: use ok, info, warn or fail")
+        if draw.search(line):
+            print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
+PY
+)
+
 # --- Shared-block copies match the source (all scripts; fast) ----------------
 scripts/sync-codes.sh --check >/dev/null || bad "scripts/sync-codes.sh" "shared blocks out of sync (scripts/lint.sh --fix)"
 
