@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.29.1"
+SCRIPT_VERSION="2026.12.30.1"
 
 set -euo pipefail
 
@@ -45,6 +45,7 @@ DESKTOP_SERVICE_FILE="/etc/systemd/system/${DESKTOP_SERVICE}.service"
 DESKTOP_DISPLAY=":1"
 DESKTOP_PORT="${CLAUDE_DESKTOP_PORT:-8444}"
 CONN_LOG="connections.log"   # in ~/.vnc: browser connects and disconnects, kept across restarts
+STEPS_FILE="/var/log/setup-claudeubuntu.log"
 AUTOLOGIN_FILE="/etc/lightdm/lightdm.conf.d/50-autologin.conf"   # older versions only
 SLEEP_TARGETS="sleep.target suspend.target hibernate.target hybrid-sleep.target"
 DESKTOP_PKGS="xfce4 xfce4-terminal dbus-x11 gnome-keyring ssl-cert"
@@ -636,12 +637,19 @@ EOF
 }
 
 # --- Install -----------------------------------------------------------------
+# Steps of the unattended part, counted first so the bar covers all of it.
+install_steps() {
+    local n=5
+    [[ -x "$(claude_bin "$CLAUDE_USER")" ]] || n=$(( n + 1 ))
+    [[ -n "$(pkg_ver claude-desktop)" ]]    || n=$(( n + 1 ))
+    [[ -n "$(pkg_ver kasmvncserver)" ]]     || n=$(( n + 1 ))
+    echo "$n"
+}
+
 install_packages() {
-    info "Installing tmux and curl..."
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq tmux curl >/dev/null
-    ok "tmux and curl installed."
+    step "Updating package lists" apt-get update -qq || fail "Could not update the package lists."
+    step "Installing tmux and curl" apt-get install -y -qq tmux curl || fail "Could not install tmux and curl."
 }
 
 install_claude() {
@@ -650,7 +658,6 @@ install_claude() {
         ok "Claude Code already installed ($(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | head -1))."
         return 0
     fi
-    steps 0 /var/log/setup-claudeubuntu.log
     step "Installing Claude Code for '${CLAUDE_USER}'" as_user "$CLAUDE_USER" bash -c "curl -fsSL ${INSTALL_URL} | bash" \
         || fail "Claude Code install failed. Check internet access from the VM."
     [[ -x "$bin" ]] || fail "Install finished but $bin is missing."
@@ -760,6 +767,7 @@ EOF
 do_install() {
     banner "Install"
     pick_settings
+    steps "$(install_steps)" "$STEPS_FILE"
     install_packages
     install_claude
     install_desktop
@@ -853,31 +861,50 @@ do_status() {
 }
 
 # --- Update ------------------------------------------------------------------
-do_update() {
-    load_conf
-    [[ -n "${CLAUDE_USER:-}" ]] || fail "Not installed. Run Install first."
-    local bin; bin="$(claude_bin "$CLAUDE_USER")"
-    [[ -x "$bin" ]] || fail "Claude Code not found at $bin."
-    info "Updating Claude Code..."
-    as_user "$CLAUDE_USER" "$bin" update || warn "Update command reported an error."
+restart_remote() {
     if [[ -f "$SERVICE_FILE" && -n "${CLAUDE_WORKDIR:-}" && -n "${CLAUDE_RC_NAME:-}" ]]; then
-        ( write_service ) || warn "Remote Control quits at start. Choose Logs to see why."
+        write_service
     else
         systemctl restart "$SERVICE_NAME"
     fi
-    ok "Updated to $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | head -1). Service restarted."
-    if [[ -n "$(pkg_ver claude-desktop)" ]]; then
-        info "Updating Claude Desktop..."
-        apt-get update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --only-upgrade claude-desktop >/dev/null \
-            || warn "Claude Desktop update failed."
-        ok "Claude Desktop $(pkg_ver claude-desktop). Restart the app to use it."
-        if [[ -n "$(pkg_ver firefox)" && ! -e /snap/bin/firefox ]]; then
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --only-upgrade firefox >/dev/null \
-                || warn "Firefox update failed."
+}
+
+do_update() {
+    load_conf
+    [[ -n "${CLAUDE_USER:-}" ]] || fail "Not installed. Run Install first."
+    local bin total=2 failed=0 old new browser=0 done_in note=""
+    bin="$(claude_bin "$CLAUDE_USER")"
+    [[ -x "$bin" ]] || fail "Claude Code not found at $bin."
+    old="$(pkg_ver claude-desktop)"
+    if [[ -n "$old" ]]; then
+        total=5
+        if [[ -n "$(pkg_ver firefox)" && ! -e /snap/bin/firefox ]]; then browser=1; else total=6; fi
+    fi
+
+    export DEBIAN_FRONTEND=noninteractive
+    # In Webmin apt's output would bury the bar; it goes to the log, and a failed step still shows its last lines.
+    _step_tty || local STEP_QUIET=1
+    steps "$total" "$STEPS_FILE"
+    step "Updating Claude Code" as_user "$CLAUDE_USER" "$bin" update || failed=$(( failed + 1 ))
+    step "Restarting Remote Control" restart_remote || failed=$(( failed + 1 ))
+    if [[ -n "$old" ]]; then
+        step "Updating package lists" apt-get update -qq || failed=$(( failed + 1 ))
+        step "Updating Claude Desktop" apt-get install -y -qq --only-upgrade claude-desktop || failed=$(( failed + 1 ))
+        if (( browser )); then
+            step "Updating Firefox" apt-get install -y -qq --only-upgrade firefox || failed=$(( failed + 1 ))
         else
             install_browser
         fi
+    fi
+    done_in="$(steps_time)"
+
+    new="$(pkg_ver claude-desktop)"
+    ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}"
+    [[ "$new" == "$old" ]] || note=" Restart Claude Desktop to use it."
+    if (( failed )); then
+        warn "Update finished in ${done_in}, failed steps: ${failed}.${note}"
+    else
+        ok "Update finished in ${done_in}.${note}"
     fi
 }
 
@@ -992,16 +1019,10 @@ remove_autologin() {
     ok "Console auto-login removed."
 }
 
-install_kasmvnc() {
-    if [[ -n "$(pkg_ver kasmvncserver)" ]]; then
-        ok "KasmVNC already installed ($(pkg_ver kasmvncserver))."
-        return 0
-    fi
-    local codename arch url tmp
+add_kasmvnc() {
+    local codename arch url tmp assets
     codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
     arch="$(dpkg --print-architecture)"
-    info "Finding the KasmVNC package for ${codename} (${arch})..."
-    local assets
     assets="$(curl -fsSL https://api.github.com/repos/kasmtech/KasmVNC/releases/latest \
         | grep -o '"browser_download_url": *"[^"]*\.deb"' | cut -d'"' -f4)" \
         || fail "Cannot reach GitHub to find KasmVNC."
@@ -1011,11 +1032,18 @@ install_kasmvnc() {
         [[ -n "$url" ]] || fail "No KasmVNC package for ${codename}/${arch}."
         warn "No KasmVNC build for ${codename}; using the Ubuntu 24.04 (noble) one."
     fi
-    tmp="$(mktemp -d)"
+    tmp="$(mktemp -d)" || return 1
     curl -fsSLo "${tmp}/${url##*/}" "$url" || fail "KasmVNC download failed."
-    apt-get install -y -qq "${tmp}/${url##*/}" >/dev/null || fail "KasmVNC install failed."
+    apt-get install -y -qq "${tmp}/${url##*/}" || return 1
     rm -rf "$tmp"
-    ok "KasmVNC $(pkg_ver kasmvncserver) installed."
+}
+
+install_kasmvnc() {
+    if [[ -n "$(pkg_ver kasmvncserver)" ]]; then
+        ok "KasmVNC already installed ($(pkg_ver kasmvncserver))."
+        return 0
+    fi
+    step "Installing KasmVNC" add_kasmvnc || fail "KasmVNC install failed."
 }
 
 # Browser login for KasmVNC: username = the Linux user, password asked here.
@@ -1118,6 +1146,14 @@ EOF
     ok "Boot service '${DESKTOP_SERVICE}' enabled and running."
 }
 
+add_claude_desktop() {
+    curl -fsSLo "$DESKTOP_KEY_FILE" "$DESKTOP_KEY_URL" || fail "Key download failed. Check access to downloads.claude.ai."
+    gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${DESKTOP_KEY_FPR}:" \
+        || { rm -f "$DESKTOP_KEY_FILE"; fail "Signing key fingerprint mismatch. Not installing."; }
+    echo "$DESKTOP_REPO_LINE" > "$DESKTOP_REPO_FILE" || return 1
+    apt-get update -qq && apt-get install -y -qq claude-desktop
+}
+
 # Packages and files for the browser desktop. Idempotent; the browser password
 # and the KasmVNC config are done afterwards by do_install.
 install_desktop() {
@@ -1125,8 +1161,6 @@ install_desktop() {
     info "Desktop runs as '${CLAUDE_USER}' via KasmVNC on port ${DESKTOP_PORT}"
 
     export DEBIAN_FRONTEND=noninteractive
-    steps 0 /var/log/setup-claudeubuntu.log
-    step "Updating package lists" apt-get update -qq || fail "Could not update the package lists."
     # shellcheck disable=SC2086
     step "Installing a minimal XFCE desktop" apt-get install -y -qq --no-install-recommends $DESKTOP_PKGS \
         || fail "Desktop package install failed."
@@ -1145,13 +1179,7 @@ EOF
     ok "Sleep/suspend masked, screen blanking off."
 
     if [[ -z "$(pkg_ver claude-desktop)" ]]; then
-        info "Adding Anthropic's apt repository..."
-        curl -fsSLo "$DESKTOP_KEY_FILE" "$DESKTOP_KEY_URL" || fail "Key download failed. Check access to downloads.claude.ai."
-        gpg --show-keys --with-colons "$DESKTOP_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${DESKTOP_KEY_FPR}:" \
-            || { rm -f "$DESKTOP_KEY_FILE"; fail "Signing key fingerprint mismatch. Not installing."; }
-        echo "$DESKTOP_REPO_LINE" > "$DESKTOP_REPO_FILE"
-        apt-get update -qq
-        step "Installing claude-desktop" apt-get install -y -qq claude-desktop || fail "claude-desktop install failed."
+        step "Installing Claude Desktop" add_claude_desktop || fail "Claude Desktop install failed."
     fi
     ok "Claude Desktop $(pkg_ver claude-desktop) installed."
 
@@ -1169,27 +1197,30 @@ EOF
     usermod -aG ssl-cert "$CLAUDE_USER"
 }
 
-# Firefox for links the app opens (Update available, sign-in pages). Ubuntu's
-# snap build refuses to start inside the desktop service, so use Mozilla's .deb.
-install_browser() {
-    local home; home="$(user_home "$CLAUDE_USER")"
-    export DEBIAN_FRONTEND=noninteractive
+# Claude Desktop opens its sign-in and update links in the VM's browser, and the
+# minimal desktop has none. Ubuntu's snap Firefox refuses to start inside the
+# desktop service, so use Mozilla's .deb.
+prepare_browser() {
     if command -v snap >/dev/null && snap list firefox >/dev/null 2>&1; then
-        info "Replacing the snap Firefox (it cannot start in this desktop)..."
-        snap remove firefox >/dev/null 2>&1 || warn "Could not remove the snap Firefox."
+        snap remove firefox || warn "Could not remove the snap Firefox."
     fi
     # Newer Firefox packages may ship their own mozilla.sources; a second entry breaks apt.
     if [[ ! -f "$BROWSER_REPO_FILE" && ! -f /etc/apt/sources.list.d/mozilla.sources ]]; then
-        info "Adding Mozilla's apt repository..."
-        install -d -m 0755 /etc/apt/keyrings
+        install -d -m 0755 /etc/apt/keyrings || return 1
         curl -fsSLo "$BROWSER_KEY_FILE" "$BROWSER_KEY_URL" || fail "Key download failed. Check access to packages.mozilla.org."
         gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${BROWSER_KEY_FPR}:" \
             || { rm -f "$BROWSER_KEY_FILE"; fail "Mozilla key fingerprint mismatch. Not installing."; }
-        echo "$BROWSER_REPO_LINE" > "$BROWSER_REPO_FILE"
-        printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > "$BROWSER_PIN_FILE"
+        printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > "$BROWSER_PIN_FILE" || return 1
+        echo "$BROWSER_REPO_LINE" > "$BROWSER_REPO_FILE" || return 1
     fi
     apt-get update -qq
-    steps 0 /var/log/setup-claudeubuntu.log
+}
+
+# Two steps of the caller's bar.
+install_browser() {
+    local home; home="$(user_home "$CLAUDE_USER")"
+    export DEBIAN_FRONTEND=noninteractive
+    step "Preparing Firefox" prepare_browser || fail "Could not add Mozilla's Firefox packages."
     step "Installing Firefox" apt-get install -y -qq --allow-downgrades firefox xdg-utils || fail "Firefox install failed."
     [[ -x /usr/bin/firefox ]] || fail "Firefox installed but /usr/bin/firefox is missing."
 

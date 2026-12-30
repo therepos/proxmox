@@ -182,7 +182,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   or set variables the script needs, and its `ok`/`warn` lines go to the log, so wrap commands, not whole features.
   Without a terminal (a Webmin button) no line can be redrawn, so each step starts with a line of its own,
   `[INFO] [#####-----] 3 of 8  Label`, and `still working  0:15` follows every 15 s. Never send a step to `/dev/null`: that
-  hides its start, so the button looks stuck; `STEP_QUIET=1 step ...` drops only its output and closing line. A wait longer
+  hides its start, so the button looks stuck; `STEP_QUIET=1 step ...` drops only its output and closing line; an update a button
+  runs sets it for apt, whose output buries the bar (it stays in the log, and a failed step shows its last lines). A wait longer
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   bar: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.

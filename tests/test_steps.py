@@ -11,6 +11,7 @@ import unittest
 from harness import ROOT, Script, TempCase
 
 HERMES = Script("apps/setup-hermes.sh")
+CLAUDE = Script("apps/setup-claudeubuntu.sh")
 # a clock that runs 5 s per check, so waits take no real time
 CLOCK = "sleep() { SECONDS=$(( SECONDS + 5 )); command sleep 0.02; }\n"
 
@@ -96,6 +97,79 @@ class HermesUpdate(TempCase):
         self.assertNotEqual(r.rc, 0)
         self.assertTrue(any("docker compose up -d" in c for c in r.calls), r)
         self.assertNotIn("Update finished", r.text)
+
+
+def counts(out):
+    return [(int(a), int(b), c) for a, b, c in re.findall(r"^\[INFO\] \[[#-]{20}\] (\d+) of (\d+)  (.*)$", out, re.M)]
+
+
+class ClaudeUbuntu(TempCase):
+    VARS = ("SERVICE_NAME", "BROWSER_KEY_FILE", "BROWSER_KEY_URL", "BROWSER_KEY_FPR", "BROWSER_REPO_LINE")
+
+    def setup_code(self, desktop="1.0", firefox="150", kasm="1", claude=True):
+        """Settings and package versions as files, so a stub apt-get can change them."""
+        for name, ver in (("claude-desktop", desktop), ("firefox", firefox), ("kasmvncserver", kasm)):
+            self.write(f"pkg/{name}", ver)
+        if claude:
+            self.write(".local/bin/claude", "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").chmod(0o755)
+        t = self.tmp
+        return f"""
+            CLAUDE_USER=u; CLAUDE_WORKDIR={t}; CLAUDE_RC_NAME=s; SERVICE_FILE={t}/none; STEPS_FILE={t}/steps.log
+            BROWSER_REPO_FILE={t}/mozilla.list; BROWSER_PIN_FILE={t}/pin; : >"$BROWSER_REPO_FILE"
+            load_conf() {{ :; }}; user_home() {{ echo {t}; }}; as_user() {{ shift; "$@"; }}; chown() {{ :; }}
+            pkg_ver() {{ cat {t}/pkg/$1 2>/dev/null || true; }}
+            """
+
+    def update(self, apt="", **kw):
+        code = self.setup_code(**kw)
+        # the desktop's own files need a real VM; only the steps before them are under test
+        code += 'install_browser() { step "Preparing Firefox" prepare_browser; step "Installing Firefox" apt-get install firefox; }\n'
+        stubs = {"apt-get": f'echo "Reading database ... 5%"\n{apt}', "systemctl": "exit 0", "snap": "exit 1"}
+        return CLAUDE.run(CLOCK + code + "do_update", vars=self.VARS, stubs=stubs)
+
+    def test_one_bar_and_an_end(self):
+        r = self.update(apt=f'case "$*" in *claude-desktop*) printf 2.0 >{self.tmp}/pkg/claude-desktop ;; esac')
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(counts(r.out), [
+            (1, 5, "Updating Claude Code"), (2, 5, "Restarting Remote Control"), (3, 5, "Updating package lists"),
+            (4, 5, "Updating Claude Desktop"), (5, 5, "Updating Firefox")], r)
+        self.assertNotIn("Reading database", r.text)
+        self.assertIn("[ OK ] Claude Code 2.1.0, Claude Desktop 2.0\n", r.out)
+        self.assertRegex(r.out.strip().splitlines()[-1],
+                         r"^\[ OK \] Update finished in \d+:\d\d\. Restart Claude Desktop to use it\.$")
+
+    def test_missing_firefox_is_counted(self):
+        r = self.update(firefox="")
+        self.assertEqual([c[:2] for c in counts(r.out)], [(n, 6) for n in range(1, 7)], r)
+        self.assertRegex(r.out.strip().splitlines()[-1], r"Update finished in \d+:\d\d\.$")
+
+    def test_without_the_desktop(self):
+        r = self.update(desktop="")
+        self.assertEqual([c[:2] for c in counts(r.out)], [(1, 2), (2, 2)], r)
+
+    def test_a_failed_step_goes_on_and_is_named(self):
+        r = self.update(apt='case "$*" in *claude-desktop*) echo "E: held packages"; exit 100 ;; esac')
+        self.assertEqual(len(counts(r.out)), 5, r)
+        self.assertRegex(r.text, r"\[FAIL\] Updating Claude Desktop")
+        self.assertIn("E: held packages", r.text)
+        self.assertRegex(r.err, r"\[WARN\] Update finished in \d+:\d\d, failed steps: 1\.")
+
+    def test_install_counts_every_step(self):
+        for new, total in ((True, 8), (False, 5)):
+            with self.subTest(new=new):
+                have = {} if not new else {"desktop": "", "firefox": "", "kasm": ""}
+                (self.tmp / ".local/bin/claude").unlink(missing_ok=True)
+                code = self.setup_code(claude=not new, **have) + """
+                    declared=$(install_steps)
+                    ran=0; step() { ran=$(( ran + 1 )); [[ "$1" != *"Claude Code"* ]] || { mkdir -p "$(dirname "$(claude_bin u)")"; printf '#!/bin/bash\\n' >"$(claude_bin u)"; chmod +x "$(claude_bin u)"; }; }
+                    remove_autologin() { :; }; ok() { :; }; info() { :; }
+                    systemctl() { :; }; usermod() { :; }; update-alternatives() { :; }; fail() { :; }
+                    DESKTOP_PORT=1; DESKTOP_PKGS=x; SLEEP_TARGETS=x; INSTALL_URL=x
+                    install_packages; install_claude; install_desktop
+                    echo "declared=$declared ran=$ran"
+                    """
+                r = CLAUDE.run(code, vars=self.VARS)
+                self.assertIn(f"declared={total} ran={total}", r.out, r)
 
 
 class Convention(unittest.TestCase):
