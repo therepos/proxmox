@@ -7,6 +7,7 @@
 
 import re
 import unittest
+import unittest.mock
 
 from harness import ROOT, Script, TempCase
 
@@ -105,26 +106,33 @@ def counts(out):
 
 class ClaudeUbuntu(TempCase):
     VARS = ("SERVICE_NAME", "BROWSER_KEY_FILE", "BROWSER_KEY_URL", "BROWSER_KEY_FPR", "BROWSER_REPO_LINE")
+    BRAVE_REPO = "deb https://brave-browser-apt-release.s3.brave.com stable main\n"
 
-    def setup_code(self, desktop="1.0", firefox="150", kasm="1", claude=True):
+    def setup_code(self, desktop="1.0", brave="1.1", kasm="1", claude=True, repo=True, default="brave-browser"):
         """Settings and package versions as files, so a stub apt-get can change them."""
-        for name, ver in (("claude-desktop", desktop), ("firefox", firefox), ("kasmvncserver", kasm)):
+        for name, ver in (("claude-desktop", desktop), ("brave-browser", brave), ("kasmvncserver", kasm)):
             self.write(f"pkg/{name}", ver)
         if claude:
             self.write(".local/bin/claude", "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").chmod(0o755)
         t = self.tmp
+        self.write("apt/brave.list" if repo else "apt/other.list", self.BRAVE_REPO if repo else "")
+        self.write(".config/xfce4/helpers.rc", f"WebBrowser={default}\n" if default else "")
         return f"""
             CLAUDE_USER=u; CLAUDE_WORKDIR={t}; CLAUDE_RC_NAME=s; SERVICE_FILE={t}/none; STEPS_FILE={t}/steps.log
-            BROWSER_REPO_FILE={t}/mozilla.list; BROWSER_PIN_FILE={t}/pin; : >"$BROWSER_REPO_FILE"
+            APT_SOURCES={t}/apt; BROWSER_REPO_FILE={t}/apt/new.list; BROWSER_KEY_FILE={t}/key
             load_conf() {{ :; }}; user_home() {{ echo {t}; }}; as_user() {{ shift; "$@"; }}; chown() {{ :; }}
+            brave_installed() {{ [[ -s {t}/pkg/brave-browser ]]; }}
             pkg_ver() {{ cat {t}/pkg/$1 2>/dev/null || true; }}
             """
 
+    @staticmethod
+    def fpr():
+        return CLAUDE.var("BROWSER_KEY_FPR").split('"')[1]
+
     def update(self, apt="", **kw):
         code = self.setup_code(**kw)
-        # the desktop's own files need a real VM; only the steps before them are under test
-        code += 'install_browser() { step "Preparing Firefox" prepare_browser; step "Installing Firefox" apt-get install firefox; }\n'
-        stubs = {"apt-get": f'echo "Reading database ... 5%"\n{apt}', "systemctl": "exit 0", "snap": "exit 1"}
+        stubs = {"apt-get": f'echo "Reading database ... 5%"\n{apt}', "systemctl": "exit 0", "update-alternatives": "exit 0",
+                 "xdg-mime": "exit 0", "curl": "exit 0", "gpg": f"echo 'fpr:::::::::{self.fpr()}:'"}
         return CLAUDE.run(CLOCK + code + "do_update", vars=self.VARS, stubs=stubs)
 
     def test_one_bar_and_an_end(self):
@@ -132,16 +140,40 @@ class ClaudeUbuntu(TempCase):
         self.assertEqual(r.rc, 0, r)
         self.assertEqual(counts(r.out), [
             (1, 5, "Updating Claude Code"), (2, 5, "Restarting Remote Control"), (3, 5, "Updating package lists"),
-            (4, 5, "Updating Claude Desktop"), (5, 5, "Updating Firefox")], r)
+            (4, 5, "Updating Claude Desktop"), (5, 5, "Updating Brave")], r)
         self.assertNotIn("Reading database", r.text)
-        self.assertIn("[ OK ] Claude Code 2.1.0, Claude Desktop 2.0\n", r.out)
+        self.assertIn("[ OK ] Claude Code 2.1.0, Claude Desktop 2.0, Brave 1.1\n", r.out)
         self.assertRegex(r.out.strip().splitlines()[-1],
                          r"^\[ OK \] Update finished in \d+:\d\d\. Restart Claude Desktop to use it\.$")
 
-    def test_missing_firefox_is_counted(self):
-        r = self.update(firefox="")
-        self.assertEqual([c[:2] for c in counts(r.out)], [(n, 6) for n in range(1, 7)], r)
-        self.assertRegex(r.out.strip().splitlines()[-1], r"Update finished in \d+:\d\d\.$")
+    def test_brave_already_there_is_only_updated(self):
+        r = self.update()
+        brave = [c for c in r.calls if "brave" in c]
+        self.assertEqual(brave, ["apt-get install -y -qq --only-upgrade brave-browser"], r)
+        self.assertFalse([c for c in r.calls if c.startswith(("curl", "xdg-mime", "update-alternatives"))], r)
+        self.assertNotIn("default browser", r.out)
+
+    def test_missing_brave_is_installed_and_made_the_default(self):
+        for old in ("", "firefox"):
+            with self.subTest(old=old):
+                r = self.update(brave="", repo=False, default=old)
+                self.assertEqual(counts(r.out)[-1], (5, 5, "Installing Brave"), r)
+                self.assertIn("apt-get install -y -qq brave-browser xdg-utils", r.calls)
+                self.assertIn("brave-browser-apt-release", (self.tmp / "apt/new.list").read_text())
+                self.assertEqual((self.tmp / ".config/xfce4/helpers.rc").read_text(), "WebBrowser=brave-browser\n")
+                self.assertFalse([c for c in r.calls if "firefox" in c], r)
+                (self.tmp / "apt/new.list").unlink()
+
+    def test_a_browser_the_user_chose_stays(self):
+        self.update(brave="", default="google-chrome")
+        self.assertEqual((self.tmp / ".config/xfce4/helpers.rc").read_text(), "WebBrowser=google-chrome\n")
+
+    def test_a_wrong_key_stops_brave(self):
+        with unittest.mock.patch.object(ClaudeUbuntu, "fpr", staticmethod(lambda: "BAD")):
+            r = self.update(brave="", repo=False)
+        self.assertIn("Brave key fingerprint mismatch", r.text)
+        self.assertFalse((self.tmp / "apt/new.list").exists())
+        self.assertIn("failed steps: 1.", r.err)
 
     def test_without_the_desktop(self):
         r = self.update(desktop="")
@@ -155,9 +187,9 @@ class ClaudeUbuntu(TempCase):
         self.assertRegex(r.err, r"\[WARN\] Update finished in \d+:\d\d, failed steps: 1\.")
 
     def test_install_counts_every_step(self):
-        for new, total in ((True, 8), (False, 5)):
+        for new, total in ((True, 7), (False, 4)):
             with self.subTest(new=new):
-                have = {} if not new else {"desktop": "", "firefox": "", "kasm": ""}
+                have = {} if not new else {"desktop": "", "brave": "", "kasm": ""}
                 (self.tmp / ".local/bin/claude").unlink(missing_ok=True)
                 code = self.setup_code(claude=not new, **have) + """
                     declared=$(install_steps)
