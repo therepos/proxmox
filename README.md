@@ -14,21 +14,25 @@ proxmox
 │   └── setup-<appname>
 │       └── <appname>-<feature>
 ├── docs
-└── scripts
-    ├── sync-codes.sh
-    ├── lint.sh
-    ├── lint-readme.py
-    └── docgen-pages.py
+├── sites
+├── scripts
+│   ├── sync-codes.sh
+│   ├── lint.sh
+│   ├── lint-readme.py
+│   └── docgen-pages.py
+└── tests
 ```
 
 - **AGENTS.md** - the rules every script follows.
 - **workflows** - on every change, GitHub checks the scripts, rebuilds the script page and deletes merged branches.
 - **apps** - the scripts.
-- **docs** - one readme per setup script.
+- **docs** - one readme per setup script, and one for the sites.
+- **sites** - public pages Cloudflare publishes on every change, such as the Hermes privacy policy.
 - **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
 - **lint-readme.py** - checks that every readme follows the format of this one.
 - **docgen-pages.py** - builds the script page from the top lines of each script.
+- **tests** - run parts of the scripts against stand-in commands, on every change; nothing real is touched.
 
 ## Shared
 
@@ -66,5 +70,6 @@ sync-codes.sh
 - [setup-tailscale](docs/setup-tailscale.md)
 - [setup-vm](docs/setup-vm.md)
 - [setup-webmin](docs/setup-webmin.md)
+- [sites](docs/sites.md)
 - [Proxmox community scripts](https://community-scripts.github.io/ProxmoxVE/)
 - [Proxmox helper scripts](https://github.com/tteck/Proxmox)

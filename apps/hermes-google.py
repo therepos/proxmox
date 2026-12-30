@@ -2749,7 +2749,7 @@ PLUGIN_PY = r'''"""gc: the /gc command, answered by hermes-google with no model 
 Written by `hermes-google install-skill` (apps/hermes-google.py in therepos/proxmox); local edits are overwritten.
 The reply is exactly what hermes-google printed, so nothing can be summarised, reworded or invented.
     /gc address|phone|email <name>            -> contacts-show --field ...  (one detail per match)
-    /gc birthday [week|month|quarter|jan..dec|yyyy] -> contacts-birthdays (secondary; default week)
+    /gc dob [week|month|quarter|jan..dec|yyyy] -> contacts-birthdays (secondary; default week)
     /gc show <name> / notes <name>            -> contacts-show [--notes]   (the full card / the notes)
     /gc find <name>                           -> contacts-find             (short masked list)
     ... in primary | in secondary                   -> only that account (default: both)
@@ -2805,7 +2805,7 @@ def _route(rest: str):
     action, name = action.rstrip(_TRAIL).lower(), name.strip()
     if action in ANSWERS or action.isdigit():
         return ("run", ["contacts-reply", "--text", rest])
-    if action == "birthday":
+    if action == "dob":
         period = name.lower().rstrip(_TRAIL) or "week"
         if period in PERIODS:
             return ("run", ["contacts-birthdays", "--account", "secondary", "--period", period])
@@ -2815,7 +2815,7 @@ def _route(rest: str):
             return ("run", ["contacts-birthdays", "--account", "secondary", "--month", month])
         if re.fullmatch(r"(19|20)\d\d|2100", period):
             return ("run", ["contacts-birthdays", "--account", "secondary", "--year", period])
-        return ("reply", 'Birthdays for a period: "/gc birthday week", "month", "quarter", a month like '
+        return ("reply", 'Birthdays for a period: "/gc dob week", "month", "quarter", a month like '
                          '"jan" or a year like "2027". One person\'s birthday: "/gc show ann tan".')
     if action in FIELDS + ("show", "notes", "find", "sync", "load", "delete") and not name:
         return ("reply", f'Say who, e.g. "/gc {action} ann tan".')
@@ -2888,8 +2888,8 @@ async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
 
 
 def register(ctx):
-    ctx.register_command("gc", _contacts, description="Google Contacts: address, birthday, show, find, sync, load, delete",
-                         args_hint="address <name> | birthday week|jan | show <name> | find <name> | ok")
+    ctx.register_command("gc", _contacts, description="Google Contacts: address, dob, show, find, sync, load, delete",
+                         args_hint="address <name> | dob week|jan | show <name> | find <name> | ok")
 '''
 
 
@@ -3002,11 +3002,9 @@ def _help_usage(command="gc"):
             loader.exec_module(mod)
             if command == "gcal":
                 return mod.usage("gcal", "<action> <event> <when>",
-                                 ["list today|tomorrow|fri|week|month", "add <title> <when>",
-                                  "move <title|number> <when>", "delete <title|number>", "ok", "no"])
+                                 ["list", "add", "move", "delete", "ok", "no"])
             return mod.usage("gc", "<action> <contact-name>",
-                             ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete",
-                              "birthday week|month|quarter|jan..dec|yyyy"])
+                             ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete", "dob"])
     raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.")
 
 

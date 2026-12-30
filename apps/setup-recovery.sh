@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.25.2"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -55,33 +55,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -93,7 +145,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -184,9 +236,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -301,6 +355,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -431,6 +486,12 @@ choose_long(){
 # <<< menu
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
+# Started again as root by the root block: the shortcut belongs in the shell of the user who ran it (not under
+# sudo -i, whose shell is root's)
+if [[ $EUID -eq 0 && "${SUDO_USER:-root}" != root && "${SUDO_COMMAND:-}" == *"bash -c src="* ]]; then
+  _SH="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+  [[ -z "$_SH" || ! -d "$_SH" ]] || SHORTCUT_RC="$_SH/.bashrc"
+fi
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
 shortcut_line() {
   # shellcheck disable=SC2016  # expanded when the shortcut runs
@@ -438,17 +499,24 @@ shortcut_line() {
 }
 shortcut_on() { grep -qxF "$(shortcut_line)" "$SHORTCUT_RC" 2>/dev/null; }
 shortcut_state() { if shortcut_on; then printf on; else printf off; fi; }
+shortcut_add() {
+  # A last line without a newline would run into the shortcut
+  if [[ -s "$SHORTCUT_RC" && -n "$(tail -c1 "$SHORTCUT_RC")" ]]; then echo >> "$SHORTCUT_RC"; fi
+  if [[ -e "$SHORTCUT_RC" ]]; then printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; return; fi
+  printf '%s\n' "$(shortcut_line)" > "$SHORTCUT_RC"
+  chown --reference="${SHORTCUT_RC%/*}" "$SHORTCUT_RC" 2>/dev/null || true
+}
 shortcut_info() { info "Shortcut: '$(shortcut_name)' in a new shell runs the latest version"; }
 shortcut_toggle() {
   local was=0; shortcut_on && was=1
   [[ -f "$SHORTCUT_RC" ]] && sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC"
   if (( was )); then ok "Shortcut removed."; return 0; fi
-  printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"
+  shortcut_add
   ok "Shortcut added. In a new shell, type: $(shortcut_name)"
 }
 # A shortcut of the older bash -c form moves to the current one.
 if [[ -f "$SHORTCUT_RC" ]] && grep -q "^$(shortcut_name)() { bash -c " "$SHORTCUT_RC" 2>/dev/null; then
-  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && printf '%s\n' "$(shortcut_line)" >> "$SHORTCUT_RC"; } || true
+  { sed -i "/^$(shortcut_name)() /d" "$SHORTCUT_RC" && shortcut_add; } || true
 fi
 # <<< shortcut
 
@@ -523,9 +591,20 @@ def wrap(m, indent=7):                    # continuation lines are indented, so 
                          break_on_hyphens=False) or [""]
 def say(tag, col, m, err=False):
     print((f"\033[{col}m{tag}\033[0m " if C else tag + " ") + "\n".join(wrap(m)), file=sys.stderr if err else sys.stdout, flush=True)
-def ok(m): say("[ OK ]", "1;32", m)
-def info(m): say("[INFO]", "1;36", m)
-def warn(m): say("[WARN]", "1;33", m, err=True)
+def ok(m): say("[ OK ]", "92", m)
+def info(m): say("[INFO]", "37", m)
+def warn(m): say("[WARN]", "93", m, err=True)
+_live = [0, 0.0, 0.0]                      # frame, start, last: the live line of the admonition block; no text clears it
+def live(m=""):
+    if not TTY: return
+    if not m: _live[0] = 0; sys.stderr.write("\r\033[2K"); sys.stderr.flush(); return
+    if not _live[0]: _live[1] = time.time()
+    if time.time() - _live[2] < 0.2: return
+    _live[2] = time.time()
+    t = int(time.time() - _live[1])
+    spin = "|/-\\"[_live[0] % 4]
+    sys.stderr.write(f"\r\033[2K\033[96m[ {spin}  ]\033[0m {m[:62]}  \033[90m{t // 60}:{t % 60:02d}\033[0m")
+    sys.stderr.flush(); _live[0] += 1
 def fit(m): m = " ".join(str(m).split()); return m if len(m) <= W else m[:W - 1].rstrip() + "…"
 
 def repo(dest):
@@ -544,9 +623,9 @@ def restic(dest, *args, check=True, stream=None):
             if m.get("message_type") == "summary": last = m
             elif m.get("message_type") == "status" and TTY:
                 done, tot = m.get("bytes_done", 0), m.get("total_bytes", 0) or 1
-                sys.stderr.write(f"\r       {stream}: {100 * done // tot:3d}%  ({gb(done)} of {gb(tot)})   ")
+                live(f"{stream}: {100 * done // tot}%  ({gb(done)} of {gb(tot)})")
         p.wait(); ef.seek(0); err = ef.read(); ef.close()
-        if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+        live()
         if p.returncode not in (0, 3): raise Fail(short(err) or f"restic exit {p.returncode}")
         if not last: raise Fail("restic gave no result")
         return last, p.returncode
@@ -1195,9 +1274,9 @@ def unpack(dest, sid, target, label):
         except ValueError: continue
         if TTY and m.get("message_type") == "status" and m.get("total_bytes"):
             done, tot = m.get("bytes_restored", 0), m["total_bytes"]
-            sys.stderr.write(f"\r       {label}: {100 * done // tot:3d}%  ({gb(done)} of {gb(tot)})   ")
+            live(f"{label}: {100 * done // tot}%  ({gb(done)} of {gb(tot)})")
     p.wait(); ef.seek(0); err = ef.read(); ef.close()
-    if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+    live()
     if p.returncode != 0: raise Fail(short(err) or "restore failed")
 
 def a_restore(target, dest="", sid=""):
@@ -1347,9 +1426,9 @@ def a_test(path, d):
         chunk = pr.stdout.read(4 << 20)
         if not chunk: break
         done += len(chunk)
-        if TTY: sys.stderr.write(f"\r       Reading back: {min(100, 100 * done // total):3d}%  ({gb(done)})   ")
+        live(f"Reading back: {min(100, 100 * done // total)}%  ({gb(done)})")
     pr.wait(); ef.seek(0); err = ef.read(); ef.close()
-    if TTY: sys.stderr.write("\r" + " " * 70 + "\r")
+    live()
     if pr.returncode != 0: raise Fail(f"Copy of {when} on {LABEL[d]} is damaged: {short(err)}")
     ok(f"Test passed: {os.path.basename(path)}, {gb(st.get('total_size', 0))} read back from {LABEL[d]} ({when})")
 
@@ -1449,7 +1528,7 @@ def main():
             print("Test email sent")
         else: raise Fail(f"unknown engine action {a[0]}")
     except Fail as e:
-        say("[FAIL]", "1;31", e, err=True); sys.exit(1)
+        say("[FAIL]", "91", e, err=True); sys.exit(1)
 
 main()
 PY
@@ -1470,7 +1549,7 @@ gh_latest(){ # gh_latest owner/repo -> version without the v
 need_restic(){
   command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null || fail "Could not install rsync"
   command -v restic >/dev/null && return
-  info "Installing restic…"
+  working "Installing restic..."
   command -v curl >/dev/null && command -v bunzip2 >/dev/null || apt-get install -y -qq curl bzip2 >/dev/null
   local v a t; a="$(dpkg --print-architecture)"; v="$(gh_latest restic/restic)" || fail "Could not reach GitHub"
   t="$(mktemp -d)"
@@ -1485,7 +1564,7 @@ need_restic(){
 }
 need_rclone(){
   command -v rclone >/dev/null && [[ "$(rclone version 2>/dev/null | head -1)" != *v1.6* ]] && return
-  info "Installing rclone…"
+  working "Installing rclone..."
   command -v unzip >/dev/null && command -v curl >/dev/null || apt-get install -y -qq curl unzip >/dev/null
   local src; src="$(curl -fsSL https://rclone.org/install.sh)" || fail "Could not download the rclone installer"
   bash -c "$src" >/dev/null 2>&1 || command -v rclone >/dev/null || fail "rclone install failed"
@@ -1632,7 +1711,7 @@ for cand in (t, ):
   done
   _menu_drain   # drop the rest of a multi-line paste, so it cannot answer the next question
   mkdir -p "$CONF_DIR"; chmod 700 "$CONF_DIR"
-  info "Connecting to OneDrive…"
+  working "Connecting to OneDrive..."
   # rclone's own pick of drive can be one that fails, and then it asks again forever: name the main drive
   local drive
   drive="$(TOK="$tok" python3 -c '
@@ -1742,13 +1821,14 @@ measure(){ # measure [-q] <path>...: fill SIZE for paths not measured yet
   [[ "${1:-}" == -q ]] && { quiet=1; shift; }
   for p in "$@"; do [[ -n "${SIZE[$p]:-}" ]] || need+=("$p"); done
   (( ${#need[@]} )) || return 0
-  (( quiet )) || info "Measuring folder sizes…"
+  (( quiet )) || working "Measuring folder sizes..."
   while IFS=$'\t' read -r p b; do [[ -n "$p" ]] && SIZE[$p]="$b"; done < <(engine sizes-of "${need[@]}")
+  busy_done
 }
 room(){ # room <dest>: FREE (bytes free there, empty when unknown) and HAVE (bytes its last backup covered)
   if [[ -z "${ROOM[$1]+x}" ]]; then
-    [[ "$1" == onedrive ]] && info "Checking free space on OneDrive…"
-    ROOM[$1]="$(engine free "$1" </dev/null || true)"
+    [[ "$1" == onedrive ]] && working "Checking free space on OneDrive..."
+    ROOM[$1]="$(engine free "$1" </dev/null || true)"; busy_done
   fi
   IFS='|' read -r FREE HAVE <<<"${ROOM[$1]}"; HAVE="${HAVE:-0}"
 }
@@ -1920,10 +2000,10 @@ EOF
   t="$(ask_secret '  GitHub token (Enter cancels)')"
   [[ -n "$t" ]] || { cancelled "Cancelled"; return 0; }
   who="$(GITHUB_BACKUP_TOKEN="$t" engine github-check)" || { warn "Nothing changed. Check the token and try again."; return 0; }
-  command -v git >/dev/null || { info "Installing git…"; apt-get install -y -qq git >/dev/null || fail "Could not install git"; }
+  command -v git >/dev/null || { working "Installing git..."; apt-get install -y -qq git >/dev/null || fail "Could not install git"; ok "git installed"; }
   GITHUB_BACKUP_TOKEN="$t"; export GITHUB_BACKUP_TOKEN; save_conf
   ok "GitHub accepted the token: $who"
-  info "Copying them now…"
+  info "Copying them now"
   engine github-mirror || warn "Not everything was copied; the next backup tries again"
 }
 
@@ -2041,7 +2121,7 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     if (( new[i] < cur[i] )); then dec+=("${kinds[i]}"); elif (( new[i] > cur[i] )); then up=1; fi
   done
   if (( ${#dec[@]} )); then
-    info "Checking which copies that deletes…"
+    working "Checking which copies that deletes..."
     rc=0; out="$(engine retention-preview "$d" "${new[@]}" 2>/dev/null)" || rc=$?
     IFS='|' read -r n oc on <<<"$out"
     if (( rc )) || [[ ! "$n" =~ ^[0-9]+$ ]]; then          # not reachable (drive unplugged): say it in general
@@ -2228,7 +2308,7 @@ dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it w
         else
           need_restic; first=1
           while IFS='|' read -r x t r; do if [[ "$x" == "$d" && -n "$t" ]]; then first=0; fi; done < <(engine status 2>/dev/null || true)
-          if (( first )); then info "First backup…"; fi
+          if (( first )); then info "First backup"; fi
           run_backup "$d" || true
         fi ;;
       "Reconnect")   need_restic; if prepare_dest onedrive; then save_conf; fi ;;
@@ -2255,7 +2335,7 @@ browse(){ # browse <dest>: look only
   local -A newest=() nid=() nsize=() hist=() pg=() hl=() lsc=() gn=()
   per=$(menu_per 3)                                   # More, Older copies, Back
   base="Recovery > Backup > $(mlabel "$d") > Browse"
-  info "Reading the copies on $(the_label "$d")…"
+  working "Reading the copies on $(the_label "$d")..."
   out="$(engine copies "$d")" || return 1
   while IFS=$'\t' read -r id when p b; do               # newest first, so the first row of a path is its newest copy
     [[ -n "$p" ]] || continue
@@ -2432,7 +2512,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
     esac
   fi
   title="$_MENU_TITLE"
-  info "Reading the copies on $(the_label "$d")…"
+  working "Reading the copies on $(the_label "$d")..."
   out="$(engine backed-up "$d")" || return 0
   if [[ -z "$out" ]]; then info "No copies on $(the_label "$d") yet"; return 0; fi
   while IFS=$'\t' read -r name path when sid; do names+=("$name"); P[$name]="$path"; W[$name]="$when"; S[$name]="$sid"; done <<<"$out"
@@ -2480,7 +2560,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
         for x in "${sel[@]}"; do R_NAME+=("${x##*/}"); R_PATH+=("${P[$x]}"); R_SID+=("${S[$x]}"); R_WHEN+=("${W[$x]}"); done
         if (( n == 1 )); then restore_to "$d" "${R_NAME[0]} ${W[$name]}"; else restore_to "$d" "$n items, latest"; fi ;;
       "Restore historical")
-        info "Looking for older copies…"
+        working "Looking for older copies..."
         days=(); cnt=(); got=()
         for x in "${sel[@]}"; do opts+=("${P[$x]}"); done
         mapfile -t vs < <(engine versions "$d" "${opts[@]}"); opts=()
