@@ -23,7 +23,7 @@ Claude Ubuntu
 
 - **Install** - `Install, sign-in` signs in with your Claude account, `Install, browser login` sets the password for the browser desktop, `Install, again` fixes Remote Control.
 - **Desktop** - open `https://<host-ip>:8444` and accept the certificate warning.
-- **Update** - updates Claude Code, Claude Desktop and Firefox.
+- **Update** - updates Claude Code, Claude Desktop and Firefox, which opens the sign-in links of Claude Desktop.
 - **Settings** - stream quality and a fixed address: `settings [performance|balanced|quality|ip]`
   - **Improve stream performance** - for tunnels and slow links (default).
   - **Improve stream quality** - for the home network.
@@ -78,4 +78,4 @@ Ubuntu VM
 - **01-static.yaml** - the fixed address from Fix VM IP.
 - **99-disable-network-config.cfg** - keeps the fixed address after a reboot.
 - **netplan backup** - `netplan-backup-<time>` holds the network settings from before Fix VM IP.
-- **setup-claudeubuntu.log** - the install log.
+- **setup-claudeubuntu.log** - the log of the last install or update.
