@@ -48,7 +48,7 @@ VM
 │       └── history.json
 ├── /mnt/sec/media/photos
 ├── /var/lib/immich
-│   └── postgres
+│   └── postgres-<data-folder>
 ├── /etc/immich
 │   └── admin.pw
 └── docker
@@ -64,7 +64,7 @@ VM
   - **docker-compose.yml** - replaced on Update, so don't edit it.
   - **.env** - photo folder, ports and GPU settings. Change it from the menu.
   - **library** - uploads, thumbnails and a nightly copy of the database.
-  - **postgres** - the database. In `/var/lib/immich` when the data folder is on a shared or Windows drive.
+  - **postgres** - the database. In `/var/lib/immich`, one per data folder, when that is on a shared or Windows drive.
   - **model-cache** - the analysis models. Safe to delete, they download again.
   - **stopped.json** - services paused for a batch, to start again after a crash.
   - **history.json** - the last 20 GPU batches.
