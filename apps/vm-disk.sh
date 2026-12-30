@@ -12,7 +12,7 @@
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -24,33 +24,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -62,7 +114,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -153,9 +205,11 @@ _menu_read() {
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
   # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
   while true; do
+    _k=""                     # the last key stays in it when the terminal is gone and nothing is read
     IFS= read -rsn1 -t 0.2 _k </dev/tty && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
+    [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
     (( _rc > 128 )) || { _menu_echo_on; exit 0; }
   done
   [[ "$_k" == $'\033' ]] || return 0
@@ -270,6 +324,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -409,7 +464,7 @@ asknum() { # asknum "prompt" min max default
             read -rp "$p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number."; continue; }
+        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number." >&2; continue; }
         (( in>=min && in<=max )) && { echo "$in"; return; }
     done
 }
@@ -430,10 +485,11 @@ VMID="${VMID:-200}"            # VM to operate on (host side)
 # The exact in-guest growth recipe. Detects root LV -> VG -> PV -> disk/part on
 # its own, so it works on any standard Ubuntu LVM layout (not just sda3). It is
 # safe to re-run: growpart NOCHANGE and an already-full LV are tolerated.
-# Prints the resulting 'df -h /' line as its last output.
+# Prints the resulting 'df -h /' line as its last output, after NOT_GROWN when root kept its size.
 read -r -d '' GUEST_GROW <<'GROWEOF' || true
 set -e
 root=$(findmnt -no SOURCE /)
+before=$(df -B1 --output=size / | tail -1)
 case "$root" in
   /dev/mapper/*|/dev/*vg*/*) : ;;   # looks like an LVM LV
   *) echo "NOT_LVM $root"; df -h / | tail -1; exit 0 ;;
@@ -441,12 +497,13 @@ esac
 vg=$(lvs --noheadings -o vg_name "$root" 2>/dev/null | tr -d ' ')
 pv=$(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v v="$vg" '$2==v{print $1; exit}')
 disk=$(lsblk -no PKNAME "$pv" 2>/dev/null | head -1)
-pnum=$(echo "$pv" | grep -oE '[0-9]+$')
+pnum=$(echo "$pv" | grep -oE '[0-9]+$' || true)   # none when LVM uses the whole disk
 command -v growpart >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1 || true; apt-get install -y cloud-guest-utils >/dev/null 2>&1 || true; }
 for r in /sys/class/scsi_disk/*/device/rescan; do echo 1 > "$r" 2>/dev/null || true; done
 [ -n "$disk" ] && [ -n "$pnum" ] && growpart "/dev/$disk" "$pnum" 2>/dev/null || true
 pvresize "$pv" >/dev/null 2>&1 || true
 lvextend -r -l +100%FREE "$root" >/dev/null 2>&1 || true
+[ "$(df -B1 --output=size / | tail -1)" -gt "$before" ] || echo NOT_GROWN
 df -h / | tail -1
 GROWEOF
 
@@ -483,16 +540,28 @@ host_detect_disk() {
     order="$(grep -oE '^boot:.*order=[^,[:space:]]*' <<<"$cfg" | sed 's/.*order=//')"
     IFS=';' read -ra _bo <<<"$order"
     for d in "${_bo[@]}"; do
-        grep -qE "^${d}:.*size=" <<<"$cfg" && { echo "$d"; return; }
+        grep -E "^${d}:.*size=" <<<"$cfg" | grep -v 'media=cdrom' >/dev/null && { echo "$d"; return; }
     done
     # Fallback: first disk-like entry that carries a size=.
     for d in $(grep -oE '^(scsi|virtio|sata|ide)[0-9]+:' <<<"$cfg" | tr -d ':'); do
-        grep -qE "^${d}:.*size=" <<<"$cfg" && { echo "$d"; return; }
+        grep -E "^${d}:.*size=" <<<"$cfg" | grep -v 'media=cdrom' >/dev/null && { echo "$d"; return; }
     done
+    return 0
 }
 
+# Whole GB, rounded down; empty when unknown. Proxmox writes the largest unit that divides the size (1T, 2252M).
 host_disk_size_gb() { # host_disk_size_gb <disk>
-    qm config "$VMID" 2>/dev/null | grep "^${1}:" | grep -oE 'size=[0-9]+G' | grep -oE '[0-9]+'
+    local s
+    s="$(qm config "$VMID" 2>/dev/null | grep "^${1}:" | grep -oE 'size=[0-9]+[KMGT]?' || true)"
+    s="${s#size=}"
+    case "$s" in
+        "") ;;
+        *T) echo $(( ${s%T} * 1024 )) ;;
+        *G) echo "${s%G}" ;;
+        *M) echo $(( ${s%M} / 1024 )) ;;
+        *K) echo $(( ${s%K} / 1048576 )) ;;
+        *)  echo $(( s / 1073741824 )) ;;
+    esac
 }
 
 host_status() {
@@ -527,6 +596,16 @@ host_expand() {
     echo "  Current disk: ${disk}, ${cur}G"
     echo ""
 
+    # A disk cannot shrink again, so check first that the guest can use the space
+    local layout
+    # shellcheck disable=SC2016  # expanded in the guest
+    layout="$(guest_run 30 'r=$(findmnt -no SOURCE /); if lvs "$r" >/dev/null 2>&1; then echo LVM; else echo "NOT_LVM $r"; fi')" || true
+    case "$layout" in
+        LVM)      ;;
+        NOT_LVM*) fail "The VM's root is not on LVM; Expand cannot grow it. Nothing changed." ;;
+        *)        fail "Could not read the disk layout in the VM. Nothing changed." ;;
+    esac
+
     if [[ -n "${ADD_GB:-}" ]]; then
         [[ "$ADD_GB" =~ ^[0-9]+$ ]] && (( ADD_GB >= 1 )) || fail "ADD_GB='${ADD_GB}' is not a valid number of GB."
         add="$ADD_GB"
@@ -534,24 +613,28 @@ host_expand() {
         add="$(asknum 'How many GB to add' 1 65536 128)"
     fi
 
-    # [1/4] resize the virtual disk on the host
-    info "[1/4] Resizing ${disk} by +${add}G..."
+    # 1. resize the virtual disk on the host
+    working "Adding ${add} GB to ${disk}..."
     qm disk resize "$VMID" "$disk" "+${add}G" >/dev/null 2>&1 \
         || fail "Resize failed — check free space on the storage pool (pvesm status)."
     ok "Disk resized (now $((cur + add))G)."
 
-    # [2-3/4] grow partition -> PV -> LV -> filesystem inside the guest
-    info "[2/4] Growing partition, PV, LV and filesystem inside the guest..."
+    # 2. grow partition -> PV -> LV -> filesystem inside the guest
+    working "Growing the filesystem in the VM..."
     local result rc=0
     result="$(guest_run 240 "$GUEST_GROW")" || rc=$?
     if (( rc != 0 )); then
-        fail "In-guest growth failed (exit ${rc}); disk resized. Retry: Expand"
+        # Not Expand here again: that would enlarge the disk once more
+        fail "Growth in the VM failed (exit ${rc}). In the VM: Disk space > Expand"
     fi
-    ok "[3/4] Guest storage extended."
+    if grep -qx NOT_GROWN <<<"$result"; then
+        fail "Root in the VM did not grow. In the VM: Disk space > Expand"
+    fi
+    ok "Filesystem in the VM grown"
 
-    # [4/4] report
+    # 3. report
     echo ""
-    info "[4/4] Result (df -h / inside the VM):"
+    info "Result (df -h / inside the VM):"
     echo "$result" | tail -1 | sed 's/^/      /'
     echo ""
     ok "Disk expanded end-to-end with no downtime."
@@ -576,7 +659,8 @@ vm_status() {
     df -h /
 
     section "2. TOP-LEVEL SPACE HOGS"
-    du -h / --max-depth=1 2>/dev/null | sort -rh | head -10
+    # du always misses some of its own /proc entries; other file systems (shared folders) are not this disk
+    { du -xh / --max-depth=1 2>/dev/null || true; } | sort -rh | head -10
 
     if command -v docker >/dev/null 2>&1; then
         section "3. DOCKER STORAGE SPLIT"
@@ -586,12 +670,12 @@ vm_status() {
         du -sh /var/lib/docker /var/lib/containerd 2>/dev/null || true
 
         section "5. CONTAINER WRITABLE LAYERS (data NOT on a mount)"
-        docker ps -s --format '{{.Names}}\t{{.Size}}' 2>/dev/null | sort -t$'\t' -k2 -rh | head -10
+        docker ps -s --format '{{.Names}}\t{{.Size}}' 2>/dev/null | sort -t$'\t' -k2 -rh | head -10 || true
 
         section "6. ORPHANED IMAGES CHECK"
         local imgs active
-        imgs=$(( $(ctr -n moby images ls 2>/dev/null | wc -l) - 1 ))
-        active=$(docker ps -q 2>/dev/null | wc -l)
+        imgs=$(( $(ctr -n moby images ls 2>/dev/null | wc -l || true) - 1 ))
+        active=$(docker ps -q 2>/dev/null | wc -l || true)
         (( imgs < 0 )) && imgs=0
         echo "Stored images: $imgs  |  Active containers: $active"
         if (( imgs <= active )); then
@@ -607,7 +691,7 @@ vm_status() {
     section "7. VG FREE SPACE (room to grow inside the VM)"
     local vfree
     vgs 2>/dev/null || info "No LVM volume group found."
-    vfree=$(vgs --noheadings -o vg_free --units g 2>/dev/null | tr -d ' g<' | cut -d. -f1)
+    vfree=$(vgs --noheadings -o vg_free --units g 2>/dev/null | tr -d ' g<' | cut -d. -f1 || true)
     vfree=${vfree:-0}
 
     section "CONCLUSION"
@@ -640,7 +724,7 @@ vm_expand() {
     vg="$(lvs --noheadings -o vg_name "$root" 2>/dev/null | tr -d ' ')"
     pv="$(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v v="$vg" '$2==v{print $1; exit}')"
     disk="$(lsblk -no PKNAME "$pv" 2>/dev/null | head -1)"
-    pnum="$(echo "$pv" | grep -oE '[0-9]+$')"
+    pnum="$(echo "$pv" | grep -oE '[0-9]+$' || true)"   # none when LVM uses the whole disk
 
     # If the host enlarged the disk, the partition/PV may need to catch up first.
     for r in /sys/class/scsi_disk/*/device/rescan; do echo 1 > "$r" 2>/dev/null || true; done
@@ -662,7 +746,7 @@ vm_expand() {
         return 0
     fi
 
-    info "Extending root LV to claim ${free_gib} GiB free in VG '${vg}'..."
+    working "Extending root LV to claim ${free_gib} GiB free in VG '${vg}'..."
     if lvextend -r -l +100%FREE "$root" >/dev/null 2>&1; then
         ok "Filesystem extended. Root is now $(df -h / | awk 'NR==2{print $2}')."
     else
