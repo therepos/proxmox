@@ -374,7 +374,7 @@ class Sections(TempCase):
     def collect(self, code, limit=1):
         head = f"OUT='{self.tmp}/out'; _WORKDIR='{self.tmp}'; SECTION_TIMEOUT={limit}; : >\"$OUT\"; "
         t = time.monotonic()
-        r = R.run(head + code, vars=KEYS, timeout=20)
+        r = R.run(head + code, vars=[*KEYS, "_SEC_N"], timeout=20)
         return r, (self.tmp / "out").read_text(), time.monotonic() - t
 
     def test_result_is_noted(self):
