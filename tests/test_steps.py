@@ -74,7 +74,9 @@ class Installers(TempCase):
     """Whole installs against stub commands: each slow command is a counted step, and a failed one stops the run."""
 
     def docker(self, **stubs):
-        return Script("apps/setup-docker.sh").main(
+        docker = Script("apps/setup-docker.sh")
+        docker.text = docker.text.replace(docker.block("root"), "")   # it would start the published script through sudo
+        return docker.main(
             env={"UNIT_DIR": str(self.tmp), "WD_STATE_DIR": str(self.tmp / "wd"), "MAIL_CONF": str(self.tmp / "none")},
             paths={"/var/log": self.tmp / "log", "/etc/apt": self.tmp / "apt", "/var/lib/apt": self.tmp / "aptlib",
                    "command -v docker": f"test -f {self.tmp}/done", "[[ $EUID -eq 0 ]]": "true"},
