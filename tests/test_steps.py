@@ -105,7 +105,7 @@ def counts(out):
 
 
 class ClaudeUbuntu(TempCase):
-    VARS = ("SERVICE_NAME", "BROWSER_KEY_FILE", "BROWSER_KEY_URL", "BROWSER_KEY_FPR", "BROWSER_REPO_LINE")
+    VARS = ("BROWSER_KEY_FILE", "BROWSER_KEY_URL", "BROWSER_KEY_FPR", "BROWSER_REPO_LINE")
     BRAVE_REPO = "deb https://brave-browser-apt-release.s3.brave.com stable main\n"
 
     def setup_code(self, desktop="1.0", brave="1.1", kasm="1", claude=True, repo=True, default="brave-browser"):
@@ -118,7 +118,8 @@ class ClaudeUbuntu(TempCase):
         self.write("apt/brave.list" if repo else "apt/other.list", self.BRAVE_REPO if repo else "")
         self.write(".config/xfce4/helpers.rc", f"WebBrowser={default}\n" if default else "")
         return f"""
-            CLAUDE_USER=u; CLAUDE_WORKDIR={t}; CLAUDE_RC_NAME=s; SERVICE_FILE={t}/none; STEPS_FILE={t}/steps.log
+            CLAUDE_USER=u; CLAUDE_WORKDIR={t}; STREAM_DEFAULT=s; CONF_FILE={t}/conf; WEBMIN_CUSTOM={t}/custom
+            RC_SERVICE_FILE={t}/claude-rc.service; DESKTOP_SERVICE_FILE={t}/claude-desktop.service; STEPS_FILE={t}/steps.log
             APT_SOURCES={t}/apt; BROWSER_REPO_FILE={t}/apt/new.list; BROWSER_KEY_FILE={t}/key
             load_conf() {{ :; }}; user_home() {{ echo {t}; }}; as_user() {{ shift; "$@"; }}; chown() {{ :; }}
             brave_installed() {{ [[ -s {t}/pkg/brave-browser ]]; }}
@@ -139,8 +140,8 @@ class ClaudeUbuntu(TempCase):
         r = self.update(apt=f'case "$*" in *claude-desktop*) printf 2.0 >{self.tmp}/pkg/claude-desktop ;; esac')
         self.assertEqual(r.rc, 0, r)
         self.assertEqual(counts(r.out), [
-            (1, 5, "Updating Claude Code"), (2, 5, "Restarting Remote Control"), (3, 5, "Updating package lists"),
-            (4, 5, "Updating Claude Desktop"), (5, 5, "Updating Brave")], r)
+            (1, 4, "Updating Claude Code"), (2, 4, "Updating package lists"),
+            (3, 4, "Updating Claude Desktop"), (4, 4, "Updating Brave")], r)
         self.assertNotIn("Reading database", r.text)
         self.assertIn("[ OK ] Claude Code 2.1.0, Claude Desktop 2.0, Brave 1.1\n", r.out)
         self.assertRegex(r.out.strip().splitlines()[-1],
@@ -157,7 +158,7 @@ class ClaudeUbuntu(TempCase):
         for old in ("", "firefox"):
             with self.subTest(old=old):
                 r = self.update(brave="", repo=False, default=old)
-                self.assertEqual(counts(r.out)[-1], (5, 5, "Installing Brave"), r)
+                self.assertEqual(counts(r.out)[-1], (4, 4, "Installing Brave"), r)
                 self.assertIn("apt-get install -y -qq brave-browser xdg-utils", r.calls)
                 self.assertIn("brave-browser-apt-release", (self.tmp / "apt/new.list").read_text())
                 self.assertEqual((self.tmp / ".config/xfce4/helpers.rc").read_text(), "WebBrowser=brave-browser\n")
@@ -177,36 +178,31 @@ class ClaudeUbuntu(TempCase):
 
     def test_without_the_desktop(self):
         r = self.update(desktop="")
-        self.assertEqual([c[:2] for c in counts(r.out)], [(1, 2), (2, 2)], r)
+        self.assertEqual([c[:2] for c in counts(r.out)], [(1, 1)], r)
 
     def test_a_failed_step_goes_on_and_is_named(self):
         r = self.update(apt='case "$*" in *claude-desktop*) echo "E: held packages"; exit 100 ;; esac')
-        self.assertEqual(len(counts(r.out)), 5, r)
+        self.assertEqual(len(counts(r.out)), 4, r)
         self.assertRegex(r.text, r"\[FAIL\] Updating Claude Desktop")
         self.assertIn("E: held packages", r.text)
         self.assertRegex(r.err, r"\[WARN\] Update finished in \d+:\d\d, failed steps: 1\.")
 
-    def restart(self, active, journal=""):
-        code = self.setup_code() + f"""
-            SERVICE_FILE={self.tmp}/svc; : >"$SERVICE_FILE"; TMUX_SESSION=s
-            step() {{ shift; "$@"; }}; as_user() {{ :; }}; command() {{ [[ "$1" == -v ]] && echo /usr/bin/tmux; }}; sleep() {{ :; }}
-            restart_remote"""
-        return CLAUDE.run(code, vars=self.VARS, stubs={
-            "systemctl": f'[[ "$1" != is-active ]] || {{ n=$(($(cat {self.tmp}/n 2>/dev/null || echo 0) + 1)); echo $n >{self.tmp}/n; {active}; }}',
-            "journalctl": f'[[ "$1" != -t ]] || printf "%s" "{journal}"; [[ "$1" != -u ]] || echo "unit line"', "findmnt": "echo /"})
+    def old_service(self, **kw):
+        self.write("claude-rc.service", "x")
+        button = self.write("custom/1790200009.cmd", f"if [ -f {self.tmp}/claude-rc.service ]; then update; fi\n")
+        return self.update(**kw), button
 
-    def test_remote_control_up_on_the_second_try_is_no_failure(self):
-        r = self.restart("(( n > 30 ))")
+    def test_update_removes_the_old_remote_control_service(self):
+        r, button = self.old_service()
         self.assertEqual(r.rc, 0, r)
+        self.assertFalse((self.tmp / "claude-rc.service").exists())
+        self.assertIn("systemctl disable --now claude-rc", r.calls)
+        self.assertEqual(button.read_text(), f"if [ -f {self.tmp}/claude-desktop.service ]; then update; fi\n")
+        self.assertIn('CLAUDE_USER="u"', (self.tmp / "conf").read_text())
 
-    def test_remote_control_that_quits_again_and_again_says_why(self):
-        r = self.restart("(( n % 30 < 3 ))", journal="Error: Workspace not trusted\n\n")
-        self.assertEqual(r.rc, 1, r)
-        self.assertIn("       Error: Workspace not trusted\n", r.out)
-        self.assertIn("[FAIL] Remote Control quits at start.", r.err)
-
-    def test_without_claudes_lines_systemds_are_shown(self):
-        self.assertIn("       unit line\n", self.restart("false").out)
+    def test_without_the_app_that_service_stays(self):
+        r, _ = self.old_service(desktop="")
+        self.assertTrue((self.tmp / "claude-rc.service").exists(), r)
 
     def test_install_counts_every_step(self):
         for new, total in ((True, 7), (False, 4)):
