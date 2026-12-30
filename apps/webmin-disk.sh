@@ -7,7 +7,7 @@
 #   webmin-disk.sh report   largest folders, Docker images and media folders, then the checks
 #   webmin-disk.sh clean    unused Docker images and build cache, old logs, crash dumps, package cache
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.4"
 
 set -euo pipefail
 
@@ -243,7 +243,7 @@ do_clean() {
     if command -v apt-get &>/dev/null; then apt-get clean >/dev/null 2>&1 || { warn "Package cache not cleared"; bad=1; }; fi
     after=$(disk_free)
     freed=$((after - before)); ((freed > 0)) || freed=0
-    ok "Freed $(human "$freed"): $(human "$after") free of $(human "$(disk_size)")"
+    ok "Completed: freed $(human "$freed"), $(human "$after") free of $(human "$(disk_size)")"
     pct=$(disk_pct)
     ((pct < 80)) || info "Still ${pct}% used: Report Storage shows what takes the rest"
     return "$bad"

@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.4"
 
 set -euo pipefail
 
@@ -407,7 +407,7 @@ step "Clearing the apt cache" \
     apt-get -y -qq autoclean \
     || exit 1
 
-status_message "success" "Post-install complete in $(steps_time). Full log: ${LOG_FILE}"
+status_message "success" "Completed: post-install took $(steps_time). Full log: ${LOG_FILE}"
 
 echo ""
 info "After the reboot, reload the web page with Ctrl+Shift+R."

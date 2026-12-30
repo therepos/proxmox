@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.4"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -1285,7 +1285,7 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     pct exec "$EXISTING_CTID" -- docker restart hermes >/dev/null; sleep 15
     if hx "$EXISTING_CTID" send --to telegram \
          "Hermes is online and ready." >/dev/null 2>&1; then
-        ok "Done. Check Telegram for a test message."
+        ok "Completed: check Telegram for a test message"
     else
         warn "Saved, but the test message failed. Run this again and choose Logs."
     fi
@@ -1363,7 +1363,7 @@ action_update() {
     STEP_QUIET=1 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
     (( ! google )) || STEPS_OF="$total" STEPS_DONE=3 run_accounts google-update
     STEPS_OF="$total" STEPS_DONE=$(( total - 3 )) run_llm tools
-    ok "Update finished in $(steps_time). Memory, skills and jobs were kept."
+    ok "Completed: updated in $(steps_time). Memory, skills and jobs were kept"
 }
 
 action_logs() {

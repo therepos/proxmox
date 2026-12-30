@@ -90,7 +90,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
-- Say each thing once. An action on several items ends with one line and a count (`9 commands added`), not a line per
+- Say each thing once. An action on several items ends with one line and a count (`Completed: 9 commands added`), not a line per
   item, unless items can fail one by one; then only those that failed get their own line. Leave out what the title or
   status line already says (where the commands show). No closing lines that repeat the steps above them: a last
   `... ready` line is itself a step that checks it. Before adding a message, ask what the user would do differently
@@ -179,7 +179,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Status messages follow one standard here and in therepos/windows; change both together. Four tags: `[ OK ]` done or
   as it should be, `[INFO]` a neutral fact or `Cancelled`, `[WARN]` take care, or an entry to correct,
   `[FAIL]` it did not work. The text says the result without repeating the tag (no `Done`, `ERROR`, `FAILED`,
-  `Warning:`). While something runs there is one live line, `[ /  ] 3 of 8  Label  0:15`: the turning `/` sits where
+  `Warning:`). The last line of a job with several steps or items starts with `Completed:` and gives what changed and what did
+  not (`Completed: 1 command updated, 8 already up to date`, `Completed: updated in 1:20, 1 step failed` as `[WARN]`), never
+  `1 of 9`, which reads as progress (lint checks); one plain action does not (`Shortcut added`). While something runs there is one live line, `[ /  ] 3 of 8  Label  0:15`: the turning `/` sits where
   the tag comes, the count only when the total is known, no drawn bar. It is replaced by `[ OK ] Label  0:15` or by
   `[FAIL]`, the last log lines and `Full log:`. Only `live_line` (admonition block; `live` in the Python of
   `setup-recovery.sh` and `setup-portainer.sh`) draws it, never a script's own spinner (lint checks).

@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.3"
+SCRIPT_VERSION="2026.12.30.4"
 
 set -euo pipefail
 
@@ -646,7 +646,7 @@ action_install() {
     unset CF_TOKEN
 
     echo ""
-    status_message "success" "Setup complete (CTID $ctid). Add public hostnames in Cloudflare dashboard to expose services."
+    status_message "success" "Completed: tunnel runs in CT $ctid. Add hostnames in Cloudflare"
 }
 
 action_update() {

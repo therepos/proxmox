@@ -261,6 +261,8 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: status text without a tag: use ok, info, warn or fail")
         if re.search(r'\b(?:info|status_message "info") "[^"]*(?:\.\.\.|\u2026)"', line) and not re.search(r'\$\{\w+:0:\d+\}\.\.\."', line):
             print(f"{f}|line {n}: a wait shown by info has no live line: use step, or working \"X...\" and then ok")
+        if re.search(r'\b(?:ok|status_message "success") "(?:(?:All )?[Dd]one\b|Finished|Update finished|Setup complete)|\bok "[^"]*\} of \$', line):
+            print(f"{f}|line {n}: closing line: say \"Completed: 1 updated, 8 already up to date\", never Done or N of M")
         if re.search(r"exec\s+>+\s*>\(\s*tee", line):
             print(f"{f}|line {n}: own log pipe hides the live line in Webmin: use log_to <file>")
         if draw.search(line):
