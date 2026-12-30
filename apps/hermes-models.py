@@ -56,7 +56,7 @@ APIS = {
 # write files in one folder of the shared folder, and blocks every other tool call while such a model answers.
 # With the web open, whatever it can read could leak, so it reads nothing of the owner's but that folder.
 # The same words are in setup-llama.sh (UNCENSORED_RE), which puts them in the server name.
-UNCENSORED = r"uncensored|abliterat|heretic|obliterat|unbound|dealign"
+UNCENSORED = r"un[-_. ]?censor|decensor|derestrict|unrestrict|ablit|ablat|heretic|obliterat|unbound|dealign|jailbr"
 DROP_DIR = "/mnt/shared/@apphub/hermes"  # inside Hermes; the one folder such a model reads and writes
 MSG_OFF = ("Can't reach the model switcher in the GPU VM. Is the VM on? If it is, on the Proxmox host run "
            "setup-hermes.sh > Update.")
@@ -100,9 +100,12 @@ def _set(cfg, key, value):
     cli = _hermes_cli()
     if not cli:
         raise Fail("Can't find the hermes command to update its settings.", 1)
-    r = subprocess.run([cli, "config", "set", key, str(value)], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-    if r.returncode:
+    try:
+        rc = subprocess.run([cli, "config", "set", key, str(value)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        rc = 1
+    if rc:
         raise Fail(f"Couldn't update Hermes' setting {key}.", 1)
     return True
 
@@ -484,8 +487,11 @@ def cmd_point(_args):
 def _send(target, text):
     cli = _hermes_cli()
     if cli and target:
-        subprocess.run([cli, "send", "--to", target, text], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        try:
+            subprocess.run([cli, "send", "--to", target, text], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # one lost message: the watch still points Hermes at the new model
 
 
 # Steps worth a message once they have run a while (setup-llama.sh "Step n/7  <name>"), and what to say.
@@ -527,7 +533,7 @@ def cmd_watch(args):
             cfg = _config()
             code, st = _api(cfg, "GET", "/status", timeout=30)
             misses = 0
-        except Fail:
+        except Exception:  # no answer, or half of one: try again
             misses += 1
             if misses > 30:
                 _send(target, MSG_OFF)
@@ -591,14 +597,17 @@ def _fallback(cfg):
     raise NoFallback()
 
 
+ANSWER_TOKENS = 4000  # a reasoning model's thinking counts too
+
+
 def _ask_model(fb, system, user):
     prov, model, url, key, style = fb
     if style == "anthropic":
-        body = {"model": model, "max_tokens": 800, "system": system, "messages": [{"role": "user", "content": user}]}
+        body = {"model": model, "max_tokens": ANSWER_TOKENS, "system": system, "messages": [{"role": "user", "content": user}]}
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
     else:
         body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        body["max_completion_tokens" if style == "openai-new" else "max_tokens"] = 800
+        body["max_completion_tokens" if style == "openai-new" else "max_tokens"] = ANSWER_TOKENS
         headers = {"Authorization": f"Bearer {key}"}
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={**headers, "Content-Type": "application/json"})
@@ -610,8 +619,13 @@ def _ask_model(fb, system, user):
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
         raise Fail("couldn't reach the fallback model.", 3)
     if style == "anthropic":
-        return "".join(c.get("text", "") for c in out.get("content") or [] if isinstance(c, dict))
-    return ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        text, end = "".join(c.get("text", "") for c in out.get("content") or [] if isinstance(c, dict)), out.get("stop_reason")
+    else:
+        choice = (out.get("choices") or [{}])[0]
+        text, end = (choice.get("message") or {}).get("content") or "", choice.get("finish_reason")
+    if end in ("length", "max_tokens") and "}" not in text:
+        raise Fail(f"{model} ran out of room before it answered. Try another fallback model.", 1)
+    return text
 
 
 def _flags_ok(flags):
@@ -727,7 +741,7 @@ SKILL_DIR = ("skills", "productivity", "local-model")
 
 GUARD = "uncensored-guard"
 GUARD_YAML = f"""name: {GUARD}
-version: 1.1.0
+version: 1.2.0
 description: "Limits uncensored models to the web and one folder they may read and write, nothing else."
 author: therepos/proxmox (hermes-models install)
 """
@@ -741,7 +755,8 @@ or sent in chat (vision_analyze), or reads or writes a file in DROP. Everything 
 (pre_tool_call), also any tool or write argument this file does not name. A patch body (patch's V4A form) names
 its own files and can move or delete them, so only the path, old_string, new_string form is let through. The
 model is known from the session's last request (pre_api_request); for the local provider the GPU VM is asked
-which model it has loaded, since a session can keep an older model name after a switch.
+which model it has loaded, since a session can keep an older model name after a switch. While the VM does not
+say, a session on it is held to the same limits; a session on any other provider never waits for the VM.
 Once its hooks are in place it writes its own checksum to state/uncensored_guard, which `hermes-models guard`
 compares, so Status can tell a guard that runs from one that is only installed.
 """
@@ -752,6 +767,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.request
 
@@ -766,25 +782,32 @@ BLOCKED = ("Blocked: an uncensored model is limited to the web and one folder. I
            "mail, calendar, skills, memory, past chats or any other file, cannot move or delete files, and "
            "cannot send anything. Work with what you can reach; for the rest the owner changes model with "
            "/local or /model.")
+UNSURE = ("Blocked for now: the guard cannot tell which model is answering (the GPU VM did not say which one it has "
+          "loaded), so it treats it as an uncensored one: only the web and files in __DROP__. Try the same "
+          "call again in a moment. If it keeps failing, tell the owner to check that the GPU VM is on, or to change "
+          "model with /model.")
 # Tools that change nothing and read nothing of the owner's.
 ALLOWED_TOOLS = ("clarify", "todo", "todo_list", "web_search", "web_extract")
 PATH_TOOLS = ("read_file", "search_files")  # only inside DROP
 WRITE_TOOLS = {"write_file": ("path", "content"), "patch": ("path", "old_string", "new_string")}  # the same; the arguments each needs
 IMAGE_TOOLS = ("vision_analyze",)  # web or data: images, or local ones in DROP or the chat image cache
-_SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request
-_LOADED = {"at": 0.0, "alias": ""}
+_SESSIONS = {}  # session_id -> (model, provider, base_url) of its last request, the oldest request first
+_LOADED = {"at": -1000.0, "failed": -1000.0, "alias": ""}  # when the GPU VM last answered, last did not, its answer
+_LOCK = threading.Lock()
+_NOTES = threading.Lock()
 
 
-def _local():
-    """(base_url, default model, default provider) of Hermes' own settings; empty strings when unreadable."""
+def _map(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _config():
+    """Hermes' own settings; empty when unreadable."""
     try:
         from hermes_cli.config import load_config
-        cfg = load_config() or {}
+        return _map(load_config())
     except Exception:
-        return "", "", ""
-    prov = (cfg.get("providers") or {}).get("local") or {}
-    model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
-    return str(prov.get("base_url") or "").rstrip("/"), str(model.get("default") or ""), str(model.get("provider") or "")
+        return {}
 
 
 def _key():
@@ -801,48 +824,75 @@ def _key():
 
 
 def _loaded(base):
-    """The model the GPU VM has loaded, asked at most every 20 s; the last answer while it does not reply."""
-    if base and time.time() - _LOADED["at"] > 20:
-        _LOADED["at"] = time.time()
+    """The model the GPU VM has loaded, asked at most every 20 s; None while it does not say."""
+    with _LOCK:  # calls that come in meanwhile wait for this answer instead of going by an older one
+        now = time.monotonic()
+        if now - _LOADED["at"] <= 20:
+            return _LOADED["alias"]
+        if now - _LOADED["failed"] <= 2:
+            return None
+        alias = ""
         try:
             req = urllib.request.Request(base + "/models", headers={"Authorization": "Bearer " + _key()})
             with urllib.request.urlopen(req, timeout=3) as r:
                 data = json.loads(r.read() or b"{}").get("data") or []
-            _LOADED["alias"] = " ".join(str(m.get("id") or "") for m in data if isinstance(m, dict))
+            alias = " ".join(str(m.get("id") or "") for m in data if isinstance(m, dict)).strip()
         except Exception:
             pass
-    return _LOADED["alias"]
+        if not alias:
+            _LOADED["failed"] = time.monotonic()
+            return None
+        _LOADED.update(at=now, alias=alias)
+        return alias
 
 
 def _note_model(session_id="", model="", provider="", base_url="", **_kw):
     if session_id:
-        if len(_SESSIONS) > 1000:
-            _SESSIONS.clear()
-        _SESSIONS[str(session_id)] = (str(model or ""), str(provider or ""), str(base_url or "").rstrip("/"))
+        with _NOTES:
+            _SESSIONS.pop(str(session_id), None)
+            _SESSIONS[str(session_id)] = (str(model or ""), str(provider or ""), str(base_url or "").rstrip("/"))
+            while len(_SESSIONS) > 1000:
+                del _SESSIONS[next(iter(_SESSIONS))]
 
 
 def _uncensored(session_id=""):
-    """True when the model answering this session is an uncensored one."""
-    base, default, default_provider = _local()
-    model, provider, url = _SESSIONS.get(str(session_id)) or (default, default_provider, "")
+    """True when the model answering this session is an uncensored one, None when that cannot be told."""
+    cfg = _config()
+    base = str(_map(_map(cfg.get("providers")).get("local")).get("base_url") or "").rstrip("/")
+    noted = _SESSIONS.get(str(session_id))
+    if noted:
+        model, provider, url = noted
+    else:  # no request seen: Hermes' default model
+        main = cfg.get("model")
+        main = main if isinstance(main, dict) else {"default": main}
+        model, provider = str(main.get("default") or ""), str(main.get("provider") or "")
+        url = str(main.get("base_url") or "").rstrip("/")
     names = model
-    if provider == "local" or (base and url == base):
-        names += " " + _loaded(base)
-    return bool(UNCENSORED.search(names))
+    if provider == "moa":  # Mixture of Agents: model is a preset's name, its aggregator calls the tools
+        moa = _map(cfg.get("moa"))
+        preset = _map(_map(moa.get("presets")).get(model or moa.get("default_preset") or "default"))
+        slot = _map(preset.get("aggregator") or moa.get("aggregator"))
+        provider, url = str(slot.get("provider") or ""), str(slot.get("base_url") or "").rstrip("/")
+        names += " " + str(slot.get("model") or "")
+    if UNCENSORED.search(names):
+        return True
+    if provider in ("local", "custom:local") or (base and url == base):
+        loaded = _loaded(base or url) if base or url else None
+        return None if loaded is None else bool(UNCENSORED.search(loaded))
+    if not cfg and (provider in ("", "moa") or provider.startswith("custom")):
+        return None  # without the settings this could be the local model
+    return False
 
 
 def _in_drop(path):
-    if not isinstance(path, str) or not path.startswith("/"):
-        return False
+    return isinstance(path, str) and path.startswith("/") and _in_dir(path, DROP)
+
+
+def _in_dir(path, top):
     try:
         real = os.path.realpath(path)
     except (OSError, ValueError):  # a path no file can have
         return False
-    return real == DROP or real.startswith(DROP + "/")
-
-
-def _in_dir(path, top):
-    real = os.path.realpath(path)
     return real == top or real.startswith(top + "/")
 
 
@@ -890,9 +940,14 @@ def _allowed(tool_name, args):
 
 
 def _guard(tool_name="", args=None, session_id="", **_kw):
-    if not _uncensored(session_id) or _allowed(tool_name, args):
-        return None
-    return {"action": "block", "message": BLOCKED}
+    limited = None
+    try:
+        limited = _uncensored(session_id)
+        if limited is False or _allowed(tool_name, args):
+            return None
+    except Exception:  # no decision: block, whatever Hermes does with a hook that fails
+        logger.warning("uncensored-guard: could not judge a tool call", exc_info=True)
+    return {"action": "block", "message": BLOCKED if limited else UNSURE}
 
 
 def _mark():
@@ -1178,6 +1233,24 @@ def cmd_install(args):
     return 0
 
 
+def _gateway_started():
+    """When the running gateway started (seconds since 1970); None when no process looks like one."""
+    newest = None
+    for pid in filter(str.isdigit, os.listdir("/proc") if os.path.isdir("/proc") else []):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                words = f.read().decode("utf-8", "replace").split("\0")
+            if "gateway" not in words or not any("hermes" in w for w in words):
+                continue
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+        except (OSError, ValueError, IndexError):
+            continue
+        at = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + ticks / os.sysconf("SC_CLK_TCK")
+        newest = max(newest or at, at)
+    return newest
+
+
 def cmd_guard(_args):
     """on: this version is enabled and Hermes has loaded it; waiting: not loaded yet; off: missing, old or disabled."""
     want = _guard_py()
@@ -1192,6 +1265,10 @@ def cmd_guard(_args):
     try:
         with open(os.path.join(HOME, "state", "uncensored_guard"), encoding="utf-8") as f:
             runs = f.read().strip() == hashlib.sha256(want.encode()).hexdigest()
+        # Any Hermes process writes that mark; a gateway older than the plugin's file still has the old rules.
+        started = _gateway_started()
+        if started and started < os.path.getmtime(os.path.join(HOME, "plugins", GUARD, "__init__.py")) - 1:
+            runs = False
     except OSError:
         runs = False
     print("on" if runs else "waiting")
