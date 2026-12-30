@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.2"
+SCRIPT_VERSION="2026.12.30.3"
 
 set -euo pipefail
 
@@ -153,11 +153,7 @@ _step_line() {
   fi
 }
 _step_start() {
-  local bar='' left='' fill width=20
-  (( STEP_TOTAL > 0 )) || { info "$1"; return 0; }
-  fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-  printf -v bar '%*s' "$fill" ''; printf -v left '%*s' $(( width - fill )) ''
-  info "[${bar// /#}${left// /-}] ${STEP_N} of ${STEP_TOTAL}  $1"
+  if (( STEP_TOTAL > 0 )); then info "${STEP_N} of ${STEP_TOTAL}  $1"; else info "$1"; fi
 }
 step() {
   local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
@@ -719,6 +715,26 @@ first_run() {
     ok "One-time check done."
 }
 
+# Up for 5 seconds in a row. The service starts again by itself 30 seconds after
+# a failed start, so wait for that second try too.
+rc_stays_up() {
+    local up=0 _
+    for _ in $(seq 1 45); do
+        sleep 1
+        if systemctl is-active --quiet "$SERVICE_NAME"; then up=$(( up + 1 )); else up=0; fi
+        (( up < 5 )) || return 0
+    done
+    return 1
+}
+
+# Claude's own last lines (the service logs them when it quits), else systemd's.
+rc_reason() { # rc_reason <since, in epoch seconds>
+    local out
+    out="$(journalctl -t "$SERVICE_NAME" --since "@$1" -o cat --no-pager 2>/dev/null | grep '[[:alnum:]]' | tail -n 6 || true)"
+    [[ -n "$out" ]] || out="$(journalctl -u "$SERVICE_NAME" --since "@$1" -o cat --no-pager 2>/dev/null | grep '[[:alnum:]]' | tail -n 6 || true)"
+    printf '%s\n' "${out:-No reason in the system log.}" | sed 's/^[[:space:]]*/       /'
+}
+
 write_service() {
     local home tmux_bin; home="$(user_home "$CLAUDE_USER")"
     tmux_bin="$(command -v tmux)" || fail "tmux not found."
@@ -755,10 +771,9 @@ EOF
 
     systemctl daemon-reload
     systemctl enable "$SERVICE_NAME" >/dev/null 2>&1
-    systemctl restart "$SERVICE_NAME"
-    sleep 5
-    systemctl is-active --quiet "$SERVICE_NAME" \
-        || fail "Service failed to start. Run this again and choose Logs to see why."
+    local since; since="$(date +%s)"
+    systemctl restart "$SERVICE_NAME" || true
+    rc_stays_up || { rc_reason "$since"; fail "Remote Control quits at start."; }
     ok "Boot service '${SERVICE_NAME}' enabled and running."
 }
 
@@ -879,7 +894,7 @@ do_update() {
     [[ -z "$old" ]] || total=5
 
     export DEBIAN_FRONTEND=noninteractive
-    # In Webmin apt's output would bury the bar; it goes to the log, and a failed step still shows its last lines.
+    # In Webmin apt's output would bury the steps; it goes to the log, and a failed step still shows its last lines.
     _step_tty || local STEP_QUIET=1
     steps "$total" "$STEPS_FILE"
     step "Updating Claude Code" as_user "$CLAUDE_USER" "$bin" update || failed=$(( failed + 1 ))

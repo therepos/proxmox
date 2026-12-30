@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.29.1"
+SCRIPT_VERSION="2026.12.30.1"
 
 set -euo pipefail
 
@@ -100,11 +100,7 @@ _step_line() {
   fi
 }
 _step_start() {
-  local bar='' left='' fill width=20
-  (( STEP_TOTAL > 0 )) || { info "$1"; return 0; }
-  fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-  printf -v bar '%*s' "$fill" ''; printf -v left '%*s' $(( width - fill )) ''
-  info "[${bar// /#}${left// /-}] ${STEP_N} of ${STEP_TOTAL}  $1"
+  if (( STEP_TOTAL > 0 )); then info "${STEP_N} of ${STEP_TOTAL}  $1"; else info "$1"; fi
 }
 step() {
   local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
