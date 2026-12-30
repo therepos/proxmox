@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -47,33 +47,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -85,7 +137,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -293,6 +345,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -421,6 +474,62 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
 shortcut_name() { local n="${SCRIPT_URL##*/}"; printf '%s' "${n%.sh}"; }
@@ -527,7 +636,7 @@ exists_container(){ docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; }
 engine(){ # engine <action> [args]  — secrets are passed via environment, never argv
   local py rc=0; py="$(mktemp)"
   cat >"$py" <<'PY'
-import datetime, json, os, re, secrets, ssl, string, sys, time
+import datetime, json, os, re, secrets, ssl, string, sys, threading, time
 import urllib.error, urllib.request
 
 E = os.environ
@@ -544,6 +653,21 @@ info = lambda m: c(36, "[INFO]", m)
 warn = lambda m: c(33, "[WARN]", m, True)
 class Fail(Exception): pass
 def fail(m): raise Fail(m)
+
+# The live line of the admonition block while a slow request runs: with live("1 of 3  jellyfin"): ...
+class live:
+    def __init__(self, text): self.text, self.end = text[:62], threading.Event()
+    def __enter__(self):
+        if sys.stdout.isatty(): self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
+        else: self.t = None
+    def run(self):
+        t0, i = time.time(), 0
+        while not self.end.wait(0.25):
+            s = int(time.time() - t0)
+            sys.stdout.write(f"\r\033[2K\033[96m[ {'|/-' [i % 4:i % 4 + 1] or chr(92)}  ]\033[0m {self.text}  \033[90m{s // 60}:{s % 60:02d}\033[0m")
+            sys.stdout.flush(); i += 1
+    def __exit__(self, *_a):
+        if self.t: self.end.set(); self.t.join(); sys.stdout.write("\r\033[2K"); sys.stdout.flush()
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
 def http(method, url, body=None, headers=None, raw=False, data=None, timeout=600, ctx=CTX):
@@ -740,11 +864,13 @@ def a_add(names):
                 env.append({"name": name, "value": val})
         plan.append((n, env))
     failed = []
-    for n, env in plan:
+    for i, (n, env) in enumerate(plan, 1):
         body = {"name": n, "repositoryURL": repo_url(), "repositoryReferenceName": f"refs/heads/{BRANCH}",
                 "composeFile": f"{n}-compose.yml", "env": env, "tlsskipVerify": False,
                 "repositoryAuthentication": True, "repositoryUsername": REPO.split("/")[0], "repositoryPassword": E["GH_PAT"]}
-        try: api("POST", f"/stacks/create/standalone/repository?endpointId={eid}", body); ok(n)
+        try:
+            with live(f"{i} of {len(plan)}  Deploying {n}"): api("POST", f"/stacks/create/standalone/repository?endpointId={eid}", body)
+            ok(n)
         except urllib.error.HTTPError as e: failed.append(n); warn(f"{n} FAILED {e.code}: {errtext(e)}")
     if generated:
         print("Generated values (also in Portainer → stack → Environment variables):")
@@ -754,14 +880,15 @@ def a_add(names):
 def a_redeploy_all():
     eid = endpoint_id(); failed = []
     st = sorted(stacks(), key=lambda s: s["Name"])
-    for s in st:
+    for i, s in enumerate(st, 1):
         try:
-            if s.get("GitConfig"):
-                api("PUT", f"/stacks/{s['Id']}/git/redeploy?endpointId={eid}", {"RepullImageAndRedeploy": False})
-            else:
-                try: api("POST", f"/stacks/{s['Id']}/start?endpointId={eid}")
-                except urllib.error.HTTPError as e:
-                    if e.code != 400: raise          # 400 = already running
+            with live(f"{i} of {len(st)}  Starting {s['Name']}"):
+                if s.get("GitConfig"):
+                    api("PUT", f"/stacks/{s['Id']}/git/redeploy?endpointId={eid}", {"RepullImageAndRedeploy": False})
+                else:
+                    try: api("POST", f"/stacks/{s['Id']}/start?endpointId={eid}")
+                    except urllib.error.HTTPError as e:
+                        if e.code != 400: raise          # 400 = already running
             ok(s["Name"])
         except urllib.error.HTTPError as e:
             failed.append(s["Name"]); warn(f"{s['Name']} FAILED {e.code}: {errtext(e)}")
@@ -822,7 +949,7 @@ run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it 
 start_portainer(){
   run_portainer "$(data_mount)" || fail "Container failed to start"
   local ip; ip=$(hostname -I | awk '{print $1}')
-  ok "Portainer is up at https://${ip}:${PORT_HTTPS}"
+  ok "${1:-}Portainer is up at https://${ip}:${PORT_HTTPS}"
 }
 
 tree_sum(){ # tree_sum <dir> -> "<entries> <bytes>"
@@ -840,7 +967,7 @@ move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the vo
   [[ "$(findmnt -n -o TARGET -T "$parent" 2>/dev/null)" == / ]] && warn "$parent is on this VM's own disk"
   need="$(du -sb "$src" | cut -f1)"; free="$(df -B1 --output=avail "$parent" | tail -n1 | tr -d ' ')"
   (( free > need + need / 10 + 10485760 )) || fail "Not enough free space in $parent"
-  info "Moving Portainer's data to $DATA_DIR"
+  working "Moving Portainer's data to $DATA_DIR..."
   docker stop "$NAME" >/dev/null 2>&1 || true
   rm -rf "${tmp:?}"; mkdir -m 700 "$tmp"
   bad=""
@@ -1033,7 +1160,7 @@ flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup
     restore_app_data "${names[@]}"
   fi
   engine redeploy-all || true
-  ok "Done. Log in with your account from the backup."
+  ok "Completed: log in with your account from the backup"
 }
 
 flow_fresh(){
@@ -1075,9 +1202,9 @@ do_install(){
 }
 
 do_update(){
-  info "Pulling ${IMAGE}…"
-  docker pull "${IMAGE}" >/dev/null
-  if in_volume; then move_data; else start_portainer; fi
+  steps 0 /var/log/setup-portainer.log
+  step "Downloading Portainer" docker pull "${IMAGE}" || fail "Download failed. Check this VM's internet, then try again."
+  if in_volume; then move_data; else start_portainer "Completed: "; fi
 }
 
 menu_settings(){

@@ -44,7 +44,9 @@ def _blocks(lines, pattern):
             return _blocks_one_by_one(lines, pattern)
         quick.setdefault(m.group(1), []).append("\n".join(lines[i:end + 1]))
         i = end + 1
-    if quick and _parses("\n".join(b for blocks in quick.values() for b in blocks) + "\n"):
+    found = [b for blocks in quick.values() for b in blocks]
+    # Text in a heredoc can look like closing lines and functions that fit together: check those on their own
+    if found and _parses("\n".join(found) + "\n") and all(_parses(b + "\n") for b in found if "<<" in b):
         return quick
     return _blocks_one_by_one(lines, pattern)
 

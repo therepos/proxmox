@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.5"
 
 set -euo pipefail
 
@@ -41,33 +41,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -79,7 +131,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -98,35 +150,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -134,19 +176,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -351,6 +396,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -876,7 +922,7 @@ step_driver() {
         same "GPU: $g"
         return 0
     fi
-    info "Checking the NVIDIA driver..."
+    info "Checking the NVIDIA driver"
     local rc=0
     run_remote pve-gpu.sh driver -y || rc=$?
     if [[ $rc -eq 10 ]]; then
@@ -898,7 +944,7 @@ step_driver() {
 # --- Step 2: model storage ---------------------------------------------------
 step_storage() {
     if ! mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
-        info "Mounting the '${VIRTIOFS_TAG}' share at ${MOUNT_POINT}..."
+        info "Mounting the '${VIRTIOFS_TAG}' share at ${MOUNT_POINT}"
         run_remote vm-share.sh mount || true
     fi
     restore_env; load_model_choice
@@ -959,7 +1005,7 @@ fetch_prebuilt() {
     local tag="$1" label="$2" dest="$APP_DIR/releases/$1" tmp
     local base="${LLAMA_RELEASES}/download/${tag}"
     tmp="$(mktemp -d)"
-    info "Downloading llama.cpp ${tag} (CUDA ${label}, prebuilt)..."
+    working "Downloading llama.cpp ${tag} (CUDA ${label}, prebuilt)..."
     if ! curl -fsSL --retry 3 -o "$tmp/llama.tar.gz"  "${base}/llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz" \
     || ! curl -fsSL --retry 3 -o "$tmp/cudart.tar.gz" "${base}/cudart-llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz"; then
         rm -rf "$tmp"; return 1
@@ -1086,9 +1132,7 @@ step_mmproj() {
     dest="$(dirname "$MODEL_PATH")/${file##*/}"
     have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
     if [[ "$have" != "$want" ]]; then
-        info "Downloading the image-reading file (about $(( want / 1000000 )) MB)"
-        curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
-            -o "$dest" "https://huggingface.co/${HF_REPO}/resolve/main/${file}" \
+        hf_get "$file" "$dest" "$want" "Downloading the image file ($(( want / 1000000 )) MB)" \
             || fail "Vision file download failed. Run again; it resumes where it stopped."
         have=$(stat -c %s "$dest")
         [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Vision file size does not match Hugging Face; removed. Run again."; }
@@ -1096,6 +1140,34 @@ step_mmproj() {
     fi
     MMPROJ_PATH="$dest"
     same "Vision file present: ${file##*/} (the model can read images)"
+}
+
+# hf_get <file in the repo> <path> <bytes> <label>: one download, with its percentage on the live line. Without one
+# curl shows its own, which hermes-llm.sh and llama-remote.py read from the log.
+# -C - resumes a partial file; --retry survives flaky connections. No token needed (public repo).
+hf_get() {
+    local pid rc=0 fr=0 t0=$SECONDS old have err args
+    args=(-L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - -o "$2" "https://huggingface.co/${HF_REPO}/resolve/main/$1")
+    if ! live_on; then
+        info "$4"
+        curl --progress-bar "${args[@]}"; return
+    fi
+    err="$(mktemp)"
+    curl -sS "${args[@]}" 2>"$err" </dev/null &
+    pid=$!; old="$(trap -p INT)"
+    # shellcheck disable=SC2064  # pid is fixed now
+    trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+    while kill -0 "$pid" 2>/dev/null; do
+        have=$(stat -c %s "$2" 2>/dev/null || echo 0)
+        live_line "$fr" $(( SECONDS - t0 )) "$4  $(( have * 100 / (${3:-0} > 0 ? $3 : 1) ))%"
+        fr=$((fr + 1)); sleep "$_LIVE_GAP"
+    done
+    wait "$pid" || rc=$?
+    if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+    live_clear
+    if (( rc == 0 )); then _WORK_T0=$t0; ok "$4"; else tail -n 2 "$err" | sed 's/^/       /' >&2; fi
+    rm -f "$err"
+    return "$rc"
 }
 
 step_model() {
@@ -1129,16 +1201,13 @@ step_model() {
         want="$(awk -F'|' -v p="$part" '$1 == p { print $2; exit }' <<< "$tree")"
         have=$(stat -c %s "$dest" 2>/dev/null || echo 0)
         [[ -z "$want" || "$have" == "$want" ]] && continue
-        info "Downloading ${part##*/} (about $(( want / 1000000000 )) GB)"
-        # -C - resumes a partial file; --retry survives flaky connections. No token needed (public repo).
-        curl -L --fail --retry 10 --retry-all-errors --retry-delay 5 -C - --progress-bar \
-            -o "$dest" "https://huggingface.co/${HF_REPO}/resolve/main/${part}" \
+        hf_get "$part" "$dest" "$want" "Downloading ${part##*/} ($(( want / 1000000000 )) GB)" \
             || fail "Download failed. Re-run this step; it continues where it stopped."
         have=$(stat -c %s "$dest")
         [[ "$have" == "$want" ]] || { rm -f "$dest"; fail "Download size does not match Hugging Face; removed. Run again."; }
         sha="$(awk -F'|' -v p="$part" '$1 == p { print $3; exit }' <<< "$tree")"
         if [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
-            info "Checking ${part##*/} against Hugging Face's checksum"
+            working "Checking the download's checksum..."
             [[ "$(sha256sum "$dest" | cut -d' ' -f1)" == "$sha" ]] \
                 || { rm -f "$dest"; fail "Download is damaged (checksum differs); removed. Run again."; }
         fi
@@ -1262,24 +1331,24 @@ step_tune() {
     for p in "${SPLIT_SEEDS[@]}"; do [[ "${p%|*}" == "$MODEL_FILE_NAME" ]] && seed="${p##*|}"; done
     [[ -n "${seed:-}" && "${NO_SEED:-}" != 1 ]] && use_split "$seed" "pinned" && return 0
     systemctl stop "$SERVICE" 2>/dev/null || true
-    info "Finding the fastest GPU/RAM split that fits (5-15 minutes)..."
+    info "Finding the fastest GPU/RAM split that fits (5-15 minutes)"
     : > "$TUNE_LOG"
     local n m tps best_n="" best_tps=0 extra=0 no_fit=-1
     # First value that fits is usually fastest; two more tries guard against a
     # "fits but slow" result when llama.cpp quietly moved layers off the GPU.
     for n in 0 4 8 12 16 20 24 28 32 40 48; do
-        printf '  trying --n-cpu-moe %-3s ... ' "$n"
+        working "Trying --n-cpu-moe ${n}..."
         tps="$(try_split "$n")"
-        if [[ -z "$tps" ]]; then echo "does not fit"; no_fit="$n"; unknown_arch && break; continue; fi
-        echo "fits, ~${tps} tokens/sec"
+        if [[ -z "$tps" ]]; then info "--n-cpu-moe ${n} does not fit"; no_fit="$n"; unknown_arch && break; continue; fi
+        ok "--n-cpu-moe ${n} fits, ~${tps} tokens/sec"
         if (( tps > best_tps )); then best_n="$n"; best_tps="$tps"; fi
         # The first fit after a miss: step back one at a time to the lowest value that fits.
         if (( extra == 0 )); then
             for (( m = n - 1; m > no_fit; m-- )); do
-                printf '  trying --n-cpu-moe %-3s ... ' "$m"
+                working "Trying --n-cpu-moe ${m}..."
                 tps="$(try_split "$m")"
-                if [[ -z "$tps" ]]; then echo "does not fit"; break; fi
-                echo "fits, ~${tps} tokens/sec"
+                if [[ -z "$tps" ]]; then info "--n-cpu-moe ${m} does not fit"; break; fi
+                ok "--n-cpu-moe ${m} fits, ~${tps} tokens/sec"
                 if (( tps >= best_tps )); then best_n="$m"; best_tps="$tps"; fi
             done
         fi
@@ -1376,7 +1445,7 @@ step_vision() {
         return 0
     fi
     systemctl stop "$SERVICE" 2>/dev/null || true
-    info "Checking if image reading fits on the GPU too (1-3 minutes)..."
+    working "Checking if image reading fits on the GPU too (1-3 minutes)..."
     if has_cmd python3 && try_vision_gpu "$n"; then
         VISION="gpu"; ok "Image reading runs on the GPU."
     else
@@ -1437,14 +1506,13 @@ EOF
         || ! tr '\0' ' ' < "/proc/$mpid/cmdline" 2>/dev/null | grep -qF -- "$MODEL_PATH"; }; then
         systemctl restart "$SERVICE"
     fi
-    (( QUIET )) || echo -n "  Starting the server"
+    (( QUIET )) || working "Starting the server..."
     local i
     for i in $(seq 1 200); do
         curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 && break
         systemctl is-active --quiet "$SERVICE" || break
-        (( QUIET )) || echo -n "."; sleep 2
+        sleep 2
     done
-    (( QUIET )) || echo
     curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 \
         || fail "The server did not start. Recent log:
 $(journalctl -u "$SERVICE" --no-pager -n 15 | sed 's/^/    /')"
@@ -1908,6 +1976,7 @@ action_pause() {
         active|activating|reloading) ;;
         *) ok "Already paused. GPU: $(gpu_mem)"; return 0 ;;
     esac
+    working "Unloading the model..."
     systemctl stop "$SERVICE"
     ok "Paused: the model is unloaded. GPU: $(gpu_mem)"
     echo "       Hermes uses its fallback model meanwhile, if one is set. Resume or a VM reboot loads it again."
@@ -1921,7 +1990,7 @@ action_resume() {
         ok "Already running. GPU: $(gpu_mem)"; return 0
     fi
     systemctl start "$SERVICE"
-    info "Loading the model (up to 3 minutes)..."
+    working "Loading the model (up to 3 minutes)..."
     for _ in $(seq 1 90); do
         curl -fsS --max-time 3 "$health" >/dev/null 2>&1 && { ok "Model is back. GPU: $(gpu_mem)"; return 0; }
         [[ "$(svc_state)" == failed ]] && break

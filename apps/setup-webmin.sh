@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -20,33 +20,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -58,7 +110,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -267,6 +319,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -395,6 +448,62 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> steps
+STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
+_step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
+# A new log path starts the log afresh; the same path again keeps adding to it.
+steps() {
+  local log="${2:-/var/log/steps.log}"
+  STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
+  [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
+  _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
+  { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
+}
+steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
+step() {
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
+  shift
+  STEP_N=$(( STEP_N + 1 ))
+  printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  else
+    ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
+  fi
+  pid=$!
+  old="$(trap -p INT)"
+  # shellcheck disable=SC2064  # pid is fixed now
+  trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
+  done
+  wait "$pid" || rc=$?
+  if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
+  t="$(_step_mmss $(( SECONDS - t0 )))"
+  (( ! live )) || live_clear
+  if (( rc == 0 )); then
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    return 0
+  fi
+  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  if (( live || quiet )); then
+    awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
+      END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
+    info "Full log: $STEP_LOG"
+  fi
+  return "$rc"
+}
+# <<< steps
 
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-webmin.sh"
 # >>> root
@@ -441,7 +550,7 @@ BUTTON_IDS=(1790200003 1790200001 1790200002 1790200004 1790200007 1790200010 17
 # Buttons no longer offered (the old Local LLM Status and Update); refresh_buttons deletes them.
 RETIRED_IDS=(1790100003 1790100004)
 LLAMA_UNIT="/etc/systemd/system/llama.service"
-CLAUDE_UNIT="/etc/systemd/system/claude-rc.service"
+CLAUDE_UNIT="/etc/systemd/system/claude-desktop.service"
 
 is_installed() { dpkg -s webmin &>/dev/null; }
 is_running() { systemctl is-active --quiet webmin 2>/dev/null; }
@@ -455,20 +564,22 @@ tmp_on_ram() { [[ "$(findmnt -n -o FSTYPE /tmp 2>/dev/null || true)" == tmpfs ]]
 tmp_moved() { grep -qx "tempdir=${WEBMIN_TMP}" /etc/webmin/config 2>/dev/null; }
 
 # --- Install -----------------------------------------------------------------
+add_repo() {
+    local src
+    src=$(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh) && [[ -n "$src" ]] || return 1
+    bash <(printf '%s' "$src") --force
+}
+
 do_install() {
     if is_installed; then
         ok "Webmin already installed."
     else
         export DEBIAN_FRONTEND=noninteractive
-        info "Updating package index..."
-        apt-get update -qq
-        info "Adding the Webmin repository..."
-        bash <(curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh) --force \
-            >/dev/null 2>&1 || fail "Webmin repository not added. Check the internet, then Install again."
-        info "Installing Webmin..."
-        apt-get install -y -qq webmin --install-recommends >/dev/null 2>&1 \
+        steps 3 /var/log/setup-webmin.log
+        step "Updating the package lists" apt-get update -qq || fail "Check the internet, then Install again."
+        step "Adding the Webmin repository" add_repo || fail "Webmin repository not added. Check the internet, then Install again."
+        step "Installing Webmin" apt-get install -y -qq webmin --install-recommends \
             || fail "Webmin install failed. Install again, or run: apt-get install webmin"
-        ok "Webmin installed."
     fi
 
     # Webmin warns when its temp files sit on a RAM-backed /tmp (PVE 9 default)
@@ -477,7 +588,7 @@ do_install() {
     elif ! tmp_on_ram; then
         ok "/tmp is on disk; Webmin temp files left as they are."
     else
-        info "Moving Webmin temp files to disk (restarts Webmin and its terminal)..."
+        working "Moving Webmin temp files to disk (restarts Webmin and its terminal)..."
         mkdir -p "$WEBMIN_TMP" && chmod 700 "$WEBMIN_TMP"
         if grep -q '^tempdir=' /etc/webmin/config; then
             sed -i "s|^tempdir=.*|tempdir=${WEBMIN_TMP}|" /etc/webmin/config
@@ -517,7 +628,7 @@ button_fits() {
 shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || button_fits "$b"; then printf '%s\n' "$b"; fi; done; }
 
 # llama.cpp button: runs $1 where setup-llama.sh installed the model server, else says it is not here.
-llm_cmd() { printf "if [ -f %s ]; then %s; else echo 'llama.cpp is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
+llm_cmd() { printf "if [ -f %s ]; then %s; else echo '[INFO] llama.cpp is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
 
 # A report button also saves its output, like report-pve.sh: report-<what>-<machine>.txt in the shared folder, else /root.
 save_cmd() {
@@ -525,69 +636,77 @@ save_cmd() {
     printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; f="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; { %s; } 2>&1 | tee "$f"; echo; echo "[ OK ] Report complete: $f"' "$1" "$2"
 }
 
+# The same for a script that writes the file itself (REPORT_FILE), so its live line shows.
+save_own() {
+    # shellcheck disable=SC2016  # expanded when the button runs
+    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; export REPORT_FILE="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; %s' "$1" "$2"
+}
+
 # The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
 # filled in here; refresh_buttons rewrites them on every run.
 button_cmd() {
-    local ifc url args note port gpu
+    local ifc url args note gpu
     gpu="nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
     case "$1" in
         "Report GPU")
             url="${GITHUB_BASE}/webmin-gpu.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
             save_cmd gpu "$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\"); else echo %s; fi' %s" \
-                "\"Could not download webmin-gpu.sh: check the internet connection.\"" "$url")" ;;
+                "\"[FAIL] Could not download webmin-gpu.sh: check the internet connection.\"" "$url")" ;;
         "Report Network")
             ifc=$(ip route show default 2>/dev/null | awk '{ print $5; exit }' || true)
             if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
-            save_cmd network "$(printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo 'arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
+            save_cmd network "$(printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo '[WARN] arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
                 "$args" "$note")" ;;
         "Report System")
             url="${GITHUB_BASE}/report-pve.sh"; args=""; note=""
             if ! is_pve_host; then
                 args=" guest"
-                note="echo 'Reports only this machine. Click Report System on the Proxmox host to cover every guest.'; echo; "
+                note="echo '[INFO] Reports only this machine. Click Report System on the Proxmox host to cover every guest.'; echo; "
             fi
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "%sbash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
-                "$note" "$args" "\"Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
+                "$note" "$args" "\"[FAIL] Could not download report-pve.sh: check the internet connection.\"" "$url" ;;
         "Report Storage"|"Disk Cleanup")
             url="${GITHUB_BASE}/webmin-disk.sh"; args=" clean"
             [[ "$1" == "Disk Cleanup" ]] || args=" report"
             # shellcheck disable=SC2016  # expanded when the button runs
             note="$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s" \
-                "$args" "\"Could not download webmin-disk.sh: check the internet connection.\"" "$url")"
-            if [[ "$1" == "Disk Cleanup" ]]; then printf '%s' "$note"; else save_cmd storage "$note"; fi ;;
+                "$args" "\"[FAIL] Could not download webmin-disk.sh: check the internet connection.\"" "$url")"
+            if [[ "$1" == "Disk Cleanup" ]]; then printf '%s' "$note"; else save_own storage "$note"; fi ;;
         "Update Commands")
             url="${GITHUB_BASE}/setup-webmin.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
             printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s" \
-                "\"Could not download setup-webmin.sh: check the internet connection.\"" "$url" ;;
+                "\"[FAIL] Could not download setup-webmin.sh: check the internet connection.\"" "$url" ;;
         "Update Portainer")
             url="${GITHUB_BASE}/setup-portainer.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
-            printf "if docker inspect portainer >/dev/null 2>&1; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Portainer is not on this machine.'; fi" \
-                "\"Could not download setup-portainer.sh: check the internet connection.\"" "$url" ;;
+            printf "if docker inspect portainer >/dev/null 2>&1; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo '[INFO] Portainer is not on this machine.'; fi" \
+                "\"[FAIL] Could not download setup-portainer.sh: check the internet connection.\"" "$url" ;;
         "Update Hermes")
             url="${GITHUB_BASE}/setup-hermes.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
-            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Update Hermes works on the Proxmox host only.'; fi" \
-                "\"Could not download setup-hermes.sh: check the internet connection.\"" "$url" ;;
+            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo '[FAIL] Update Hermes works on the Proxmox host only.'; fi" \
+                "\"[FAIL] Could not download setup-hermes.sh: check the internet connection.\"" "$url" ;;
         "Update ClaudeUbuntu")
             url="${GITHUB_BASE}/setup-claudeubuntu.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
-            printf "if [ -f %s ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo 'Claude is not on this machine.'; fi" \
-                "$CLAUDE_UNIT" "\"Could not download setup-claudeubuntu.sh: check the internet connection.\"" "$url" ;;
+            printf "if [ -f %s ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") update; else echo %s; fi' %s; else echo '[INFO] Claude is not on this machine.'; fi" \
+                "$CLAUDE_UNIT" "\"[FAIL] Could not download setup-claudeubuntu.sh: check the internet connection.\"" "$url" ;;
         "USB Attach"|"USB Detach")
             url="${GITHUB_BASE}/webmin-usb.sh"; args=" detach \"\$1\""
             [[ "$1" == "USB Detach" ]] || args=" attach \"\$1\" \"\$2\""
             # shellcheck disable=SC2016  # expanded when the button runs; Webmin fills in $drive and $vm
-            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s \$drive%s; else echo 'USB Attach and USB Detach work on the Proxmox host only.'; fi" \
-                "$args" "\"Could not download webmin-usb.sh: check the internet connection.\"" "$url" "$([[ "$1" == "USB Detach" ]] || echo ' $vm')" ;;
+            printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s \$drive%s; else echo '[FAIL] USB Attach and USB Detach work on the Proxmox host only.'; fi" \
+                "$args" "\"[FAIL] Could not download webmin-usb.sh: check the internet connection.\"" "$url" "$([[ "$1" == "USB Detach" ]] || echo ' $vm')" ;;
         "llama.cpp Pause")
-            llm_cmd "systemctl stop llama && echo 'Paused. Resume or a VM reboot loads the model again.'; ${gpu}" ;;
+            llm_cmd "systemctl stop llama && echo '[ OK ] Paused. Resume or a VM reboot loads the model again.'; ${gpu}" ;;
         "llama.cpp Resume")
-            port=$(sed -n 's/^PORT=//p' /etc/llama/env 2>/dev/null | tr -d '"' || true)
-            llm_cmd "systemctl start llama; timeout 180 sh -c 'until curl -fs --max-time 3 http://127.0.0.1:${port:-8080}/health >/dev/null; do sleep 2; done' && echo 'Model is back.' || echo 'Not ready yet: the model is still loading.'; ${gpu}" ;;
+            url="${GITHUB_BASE}/setup-llama.sh"
+            # shellcheck disable=SC2016  # expanded when the button runs
+            llm_cmd "$(printf "bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\") resume; else echo %s; fi' %s" \
+                "\"[FAIL] Could not download setup-llama.sh: check the internet connection.\"" "$url")" ;;
     esac
 }
 
@@ -605,20 +724,68 @@ button_params() {
     esac
 }
 
+# Draws a button's output on its page as a terminal would: a line redrawn with \r (the live line of the steps and
+# admonition blocks) stays one line, and the tags have their colours. The page can only grow, so each redraw is a
+# new <s>, and CSS shows the last one only. The command's exit code comes between two NULs; text may follow it,
+# as a script that logs through tee ends before its last lines are out.
+live_filter() {
+    cat <<'PERL'
+use strict; use warnings; use Time::HiRes 'time';
+$| = 1; binmode STDIN; binmode STDOUT;
+my %color = (' OK ' => '#3fb950', INFO => '#9198a1', WARN => '#d29922', FAIL => '#f85149');
+print '<pre class="live"><style>.live s{text-decoration:none}.live s:has(+ *){display:none}</style>';
+sub html {
+    my $t = shift;
+    $t =~ s/\e\[[0-9;?]*[A-Za-z]//g; $t =~ s/\e.?[0-9;?]*$//;
+    $t =~ s/&/&amp;/g; $t =~ s/</&lt;/g; $t =~ s/>/&gt;/g;
+    $t =~ s{^\[( OK |INFO|WARN|FAIL)\]}{<b style="color:$color{$1}">[$1]</b>};
+    return $t;
+}
+my ($line, $redraw, $shown, $at, $rc, $code) = ('', 0, '', 0, '', 0);
+sub live {
+    my $h = html($line);
+    return if $h eq $shown;
+    print "<s>$h</s>"; $shown = $h; $at = time;
+}
+while (1) {
+    my $in = ''; vec($in, 0, 1) = 1;
+    if (!select($in, undef, undef, 0.5)) { live(); next; }
+    my $n = sysread(STDIN, my $buf, 65536);
+    last if !$n;
+    for my $part (split /([\r\n\0])/, $buf) {
+        if ($part eq "\0") { $code = !$code; }
+        elsif ($code) { $rc .= $part; }
+        elsif ($part eq "\n") { print '<span>', html($line), "\n</span>"; $line = $shown = ''; $redraw = 0; }
+        elsif ($part eq "\r") { $redraw = 1; }
+        elsif ($part ne '') { $line = '' if $redraw; $redraw = 0; $line .= $part; }
+    }
+    live() if time - $at >= 0.3;
+}
+live();
+print '</pre>';
+exit($rc =~ /^\d+$/ ? $rc : 1);
+PERL
+}
+
 # <id>.cmd: the command, the title, "user raw su order noshow usermin timeout clear format", then the dropdowns.
+# raw 1: the output is HTML (live_filter escapes it); noshow 1: the page leaves out the long command line.
 # Returns 0 when the file changed.
 write_button() {
-    local f new
+    local f new cmd live="$WEBMIN_CUSTOM/live.pl"
     f=$(button_file "$1")
-    new="$(printf '%s\n%s\nroot 0 0 0 0 0 0 0 -%s' "$(button_cmd "$1")" "$1" "$(button_params "$1")")"
-    [[ -f "$f" && "$(cat "$f")" == "$new" ]] && return 1
+    # shellcheck disable=SC2016  # expanded when the button runs
+    printf -v cmd '{ ( exec 9>&1; LIVE_PIPE=$(readlink /proc/self/fd/9); export LIVE_PIPE; exec 9>&-; %s ) 2>&1; printf "\\000%%s\\000" "$?"; } | perl %s' \
+        "$(button_cmd "$1")" "$live"
+    new="$(printf '%s\n%s\nroot 1 0 0 1 0 0 0 -%s' "$cmd" "$1" "$(button_params "$1")")"
     mkdir -p "$WEBMIN_CUSTOM"
+    [[ -f "$live" && "$(cat "$live")" == "$(live_filter)" ]] || { live_filter > "$live"; chmod 600 "$live"; }
+    [[ -f "$f" && "$(cat "$f")" == "$new" ]] && return 1
     printf '%s\n' "$new" > "$f"; chmod 600 "$f"
 }
 
 ensure_arpscan() {
     command -v arp-scan &>/dev/null && return 0
-    info "Installing arp-scan (Report Network uses it)..."
+    working "Installing arp-scan (Report Network uses it)..."
     export DEBIAN_FRONTEND=noninteractive
     apt-get install -y -qq arp-scan >/dev/null 2>&1 \
         || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq arp-scan >/dev/null 2>&1; } \
@@ -644,8 +811,11 @@ refresh_buttons() {
 cmd_update() {
     is_installed || fail "Webmin is not installed. Run this again and choose Install."
     refresh_buttons
-    if (( N_NEW )); then ok "Commands updated: ${N_NEW} of ${N_ON}"
-    else ok "Commands already up to date: ${N_ON}"; fi
+    local s=s same=$(( N_ON - N_NEW ))
+    (( N_NEW != 1 )) || s=""
+    if (( N_NEW == 0 )); then ok "Completed: all ${N_ON} commands already up to date"
+    elif (( same )); then ok "Completed: ${N_NEW} command${s} updated, ${same} already up to date"
+    else ok "Completed: ${N_NEW} command${s} updated"; fi
 }
 
 # The user's own buttons with the same title (made by hand before this script added them).
@@ -696,11 +866,16 @@ add_all() { # add_all [place]; place: where they show, for a caller whose screen
         if button_on "$b"; then n=$((n + 1)); else bad=1; fi
     done
     (( n != 1 )) || s=""
-    if (( n )); then ok "${n} command${s} added${1:+: $1}"
+    if (( n )); then ok "Completed: ${n} command${s} added${1:+: $1}"
     elif (( ! bad )); then ok "All commands already on"; fi
 }
 
-rm_button_files() { local f; for f in "$@"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done; }
+rm_button_files() {
+    local f b
+    for f in "$@"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done
+    for b in "${BUTTONS[@]}"; do if button_on "$b"; then return 0; fi; done
+    rm -f "$WEBMIN_CUSTOM/live.pl"
+}
 
 # This script's buttons, then (separately confirmed, as they cannot be added back) buttons made by hand in Webmin.
 remove_all() {
@@ -716,13 +891,13 @@ remove_all() {
     n=${#mine[@]}; s=s; (( n != 1 )) || s=""
     if (( n )); then
         read -rp "  Remove ${s:+all }${n} command${s}? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "${n} command${s} removed"
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "Completed: ${n} command${s} removed"
         else info "Nothing removed"; fi
     fi
     n=${#own[@]}; s=s; (( n != 1 )) || s=""
     if (( n )); then
         read -rp "  Also remove ${n} you made in Webmin? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "${n} command${s} removed"
+        if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Completed: ${n} command${s} removed"
         else info "Kept your ${n} command${s}"; fi
     fi
     return 0

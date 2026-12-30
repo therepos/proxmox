@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.23.2"
+SCRIPT_VERSION="2026.12.30.6"
 
 set -euo pipefail
 
@@ -27,33 +27,85 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
-ok()   { printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; }
-info() { printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+ok() {
+  local t="$_WORK_T0"
+  busy_done
+  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  t=$(( SECONDS - t ))
+  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+}
+info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
+warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
 fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
 need_vm() { ! is_pve_host || fail "Run this on the ${1:-Ubuntu} VM, not the Proxmox host."; }
-# A live line (spinner, label, time) while a quiet check runs: busy "Checking X..."; ...; busy_done (terminal only).
-BUSY_PID=""
+# The live line, the same everywhere: "[ /  ] Checking X  0:05", redrawn in place. It goes to the terminal, or to
+# the page of a Webmin button (LIVE_PIPE names that pipe, so output that is captured or saved never holds one).
+_LIVE=""; _LIVE_GAP=0.25; _LIVE_COLS=80
+live_on() {
+  local at=''
+  [[ -z "${_LIVE_OFF:-}" ]] || return 1   # inside a step, whose own line shows
+  if [[ -n "${LIVE_PIPE:-}" ]]; then { at="$(readlink /proc/self/fd/9)"; } 9>&1; fi
+  if [[ -n "$at" && "$at" == "$LIVE_PIPE" ]]; then _LIVE=/proc/self/fd/1; _LIVE_GAP=0.5; return 0; fi
+  _LIVE=/dev/tty
+  { [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; } || return 1
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 )); then _LIVE_COLS="$at"; fi
+}
+# live_line <frame> <seconds> <text>
+live_line() {
+  local f=$'|/-\\' text="$3"
+  printf '\r\033[2K%s[ %s  ]%s %s  %s%d:%02d%s' "$_CB" "${f:$1 % 4:1}" "$_C0" "${text:0:_LIVE_COLS-16}" \
+    "$_CD" $(( $2 / 60 )) $(( $2 % 60 )) "$_C0" >"$_LIVE"
+}
+# log_to <file>: from here on everything printed is also added to <file>, without colours and redraws. The output then
+# goes through a pipe of its own, so LIVE_PIPE moves to that one.
+log_to() {
+  local live=0
+  if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
+  if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
+  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
+}
+live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
+# The live line while a quiet check runs: busy "Checking X..."; ...; busy_done. $2: the $SECONDS it counts from.
+BUSY_PID=""; _BUSY_BY=""; _WORK_T0=""
 busy() {
   busy_done
-  [[ -t 1 || -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null || return 0
-  local msg="$1" parent=$$
-  ( f=$'|/-\\'; i=0; t0=$SECONDS
-    while kill -0 "$parent" 2>/dev/null; do
-      t=$(( SECONDS - t0 ))
-      printf '\r\033[2K  %s %s  %d:%02d' "${f:i%4:1}" "$msg" $(( t / 60 )) $(( t % 60 ))
-      i=$(( i + 1 )); sleep 0.25
-    done ) 2>/dev/null >/dev/tty &
+  live_on || return 0
+  # /proc/<pid>/exe is gone once the script has ended, even while its caller still waits for this output to close
+  local msg="${1%...}" parent=$BASHPID
+  _BUSY_BY=$BASHPID
+  ( i=0; t0="${2:-$SECONDS}"
+    while [[ -e /proc/$parent/exe ]]; do
+      live_line "$i" $(( SECONDS - t0 )) "$msg"; i=$(( i + 1 )); sleep "$_LIVE_GAP"
+    done; live_clear ) 2>/dev/null &
+  BUSY_PID=$!
+}
+# One wait that ends with a result: working "Restarting Hermes..."; <quiet commands>; ok "Hermes restarted". The next
+# ok (which adds the time), info, warn, fail or menu ends the line. Without a live line it says so every 15 s.
+working() {
+  busy "$1"; _WORK_T0=$SECONDS
+  [[ -z "$BUSY_PID" ]] || return 0
+  info "${1%...}"; _WORK_T0=$SECONDS; _LIVE=""
+  local parent=$BASHPID
+  ( t0=$SECONDS; beat=15
+    while [[ -e /proc/$parent/exe ]]; do
+      sleep 1; (( SECONDS - t0 >= beat )) || continue
+      printf '       still working  %d:%02d\n' $(( beat / 60 )) $(( beat % 60 )); beat=$(( beat + 15 ))
+    done ) 2>/dev/null &
   BUSY_PID=$!
 }
 busy_done() {
+  _WORK_T0=""
   [[ -n "$BUSY_PID" ]] || return 0
-  kill "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
-  { printf '\r\033[2K' >/dev/tty; } 2>/dev/null || true
+  # KILL: a script that ignores TERM (while it cleans up) passes that on to the line
+  kill -KILL "$BUSY_PID" 2>/dev/null || true; wait "$BUSY_PID" 2>/dev/null || true; BUSY_PID=""
+  # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
+  [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
 _RULE='================================================='
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
@@ -65,7 +117,7 @@ _banner() {
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -273,6 +325,7 @@ _menu_draw() {
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
@@ -408,35 +461,25 @@ _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
 steps() {
   local log="${2:-/var/log/steps.log}"
   STEP_TOTAL="${1:-0}"; STEP_N=0; STEP_T0=$SECONDS
+  [[ -z "${STEPS_OF:-}" ]] || { STEP_TOTAL="$STEPS_OF"; STEP_N="${STEPS_DONE:-0}"; }
   [[ "$log" == "${_STEP_PATH:-}" ]] && return 0
   _STEP_PATH="$log"; STEP_LOG="$log"
+  [[ -z "${STEPS_OF:-}" || ! -w "$log" ]] || return 0
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-_step_tty() { [[ -t 1 ]] && return 0; [[ -n "${FORCE_COLOR:-}" ]] && { true >/dev/tty; } 2>/dev/null; }
-_step_line() {
-  local f=$'|/-\\' bar='' left='' fill=0 width=30
-  if (( STEP_TOTAL > 0 )); then
-    fill=$(( (STEP_N - 1) * width / STEP_TOTAL ))
-    printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
-    printf -v left '%*s' $(( width - fill )) ''; left="${left// /░}"
-    printf '\r  %s%s%s%s%s  %s%d of %d   %s  %s%s\033[K' "$_CB" "$bar" "$_CD" "$left" "$_C0" \
-      "$_CH" "$STEP_N" "$STEP_TOTAL" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  else
-    printf '\r  %s%s  %s%s\033[K' "$_CH" "${f:$1 % 4:1}" "$(_step_mmss "$2")" "$_C0"
-  fi
-}
+# "3 of 8  Label" while a step runs, the label alone when the total is unknown
+_step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
-  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t
+  busy_done
+  local label="$1" pid rc=0 t0=$SECONDS fr=0 live=0 old t quiet="${STEP_QUIET:-0}" beat=15
   shift
   STEP_N=$(( STEP_N + 1 ))
   printf '\n=== %s (%s) ===\n' "$label" "$(date '+%F %T')" >>"$STEP_LOG"
-  _step_tty && live=1
-  if (( live )); then
-    printf '  %s%s%s\n' "$_CH" "$label" "$_C0" >/dev/tty
-    ( "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
+  if live_on; then live=1; else info "$(_step_title "$label")"; fi
+  if (( live || quiet )); then
+    ( _LIVE_OFF=1; "$@" ) >>"$STEP_LOG" 2>&1 </dev/null &
   else
-    info "$label"
     ( set -o pipefail; { "$@"; } 2>&1 </dev/null | tee -a "$STEP_LOG" ) &
   fi
   pid=$!
@@ -444,19 +487,22 @@ step() {
   # shellcheck disable=SC2064  # pid is fixed now
   trap "kill $pid 2>/dev/null; printf '\n'; exit 130" INT
   while kill -0 "$pid" 2>/dev/null; do
-    (( live )) && _step_line "$fr" $(( SECONDS - t0 )) >/dev/tty
-    fr=$(( fr + 1 )); sleep 0.25
+    if (( live )); then live_line "$fr" $(( SECONDS - t0 )) "$(_step_title "$label")"
+    elif (( SECONDS - t0 >= beat )); then
+      printf '       still working  %s\n' "$(_step_mmss "$beat")"; beat=$(( beat + 15 ))
+    fi
+    fr=$(( fr + 1 )); sleep "$_LIVE_GAP"
   done
   wait "$pid" || rc=$?
   if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
   t="$(_step_mmss $(( SECONDS - t0 )))"
-  (( live )) && printf '\r\033[K\033[1A\033[K' >/dev/tty
+  (( ! live )) || live_clear
   if (( rc == 0 )); then
-    printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
-  if (( live )); then
+  if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2
     info "Full log: $STEP_LOG"
@@ -574,10 +620,9 @@ printf 'fallback_providers:\n  - provider: %s\n    model: %s\n' '${provider}' '$
 
 smoke_test() {
     local ctid="$1" out=""
-    say info "Testing the AI connection (makes one real API call)..."
+    say working "Testing the AI connection (makes one real API call)..."
     [[ "${LLM_QUIET:-}" != 1 ]] || busy "Testing Hermes..."
     out=$(hx "$ctid" chat -q "Reply with exactly: hermes-ok" 2>&1 || true)
-    busy_done
     if grep -q "hermes-ok" <<<"$out"; then
         ok "AI provider is working."
     else
@@ -614,7 +659,7 @@ vm_agent_up() { qm guest cmd "$1" ping >/dev/null 2>&1; }
 
 llm_wait_agent() { # llm_wait_agent vmid seconds
     local id="$1" t=0
-    info "Waiting for VM $id to answer..."
+    working "Waiting for VM $id to answer..."
     until vm_agent_up "$id"; do
         sleep 5; t=$((t + 5))
         (( t >= $2 )) && return 1
@@ -697,7 +742,7 @@ echo "@@hermes $t ${p:--} ${rc:--} $(systemctl is-active hermes-llama 2>/dev/nul
 
 # Shows the install log as it grows; sets LLM_RC to setup-llama.sh's exit code.
 llm_follow() {
-    local id="$1" n=0 out line meta t p rc st last="" lastt=0 miss=0 final=0
+    local id="$1" n=0 out line meta t p rc st last="" lastt=0 miss=0 final=0 t0=$SECONDS
     LLM_RC=1
     while true; do
         if ! out=$(vm_exec "$id" bash -c "$LLM_POLL" _ "$n"); then
@@ -707,14 +752,16 @@ llm_follow() {
         fi
         miss=0; meta=""
         while IFS= read -r line; do
-            if [[ "$line" == "@@hermes "* ]]; then meta="$line"; else busy_done; printf '%s\n' "$line"; fi
+            if [[ "$line" == "@@hermes "* ]]; then meta="$line"
+            elif [[ "$line" != *"still working  "* ]] || ! live_on; then busy_done; t0=$SECONDS; printf '%s\n' "$line"; fi
         done <<<"$out"
-        [[ -n "$BUSY_PID" ]] || busy "Working in VM ${id}..."
+        [[ -n "$BUSY_PID" ]] || busy "Working in VM ${id}..." "$t0"
         [[ -z "$meta" ]] && { sleep 5; continue; }
         read -r _ t p rc st <<<"$meta"
         [[ "$t" =~ ^[0-9]+$ ]] && n="$t"
-        if [[ "$p" != "-" && -n "$p" && "$p" != "$last" ]] && { [[ -z "$last" ]] || (( SECONDS - lastt >= 30 )); }; then
-            busy_done; info "Downloading the model: $p"; last="$p"; lastt=$SECONDS
+        if [[ "$p" != "-" && -n "$p" && -n "$BUSY_PID" ]]; then busy "Downloading the model  $p" "$t0"
+        elif [[ "$p" != "-" && -n "$p" && "$p" != "$last" ]] && { [[ -z "$last" ]] || (( SECONDS - lastt >= 30 )); }; then
+            info "Downloading the model: $p"; last="$p"; lastt=$SECONDS
         fi
         if [[ -n "$rc" && "$rc" != "-" ]]; then
             (( final )) && { busy_done; LLM_RC="$rc"; return 0; }
@@ -741,7 +788,7 @@ llm_run() {
             0)  return 0 ;;
             10) boots=$((boots + 1))
                 (( boots > 2 )) && { warn "VM $id still needs a reboot after two restarts; check its NVIDIA driver"; return 1; }
-                info "Restarting VM $id to load the NVIDIA driver..."
+                working "Restarting VM $id to load the NVIDIA driver..."
                 qm reboot "$id" --timeout 300 >/dev/null 2>&1 \
                     || { warn "Could not restart VM $id. Restart it, then: Models > Local"; return 1; }
                 sleep 10
@@ -1092,7 +1139,7 @@ llm_remove() {
             llm_cache_save
         fi
         if (( n == 1 && ${#pick[@]} == 1 )); then ok "${mlabel} removed, ${total} GB freed"
-        elif (( n )); then ok "${n} models removed, ${total} GB freed"; fi
+        elif (( n )); then ok "Completed: ${n} models removed, ${total} GB freed"; fi
     done
 }
 
@@ -1332,7 +1379,7 @@ llm_server_toggle() {
 # Repair: re-runs setup-llama.sh install in the VM (finished steps are skipped), then updates Hermes.
 llm_repair() {
     local id="$1"
-    info "Repairing the local LLM in VM ${id}..."
+    info "Repairing the local LLM in VM ${id}"
     LLM_PRESET=""
     llm_run "$id" install || return 1
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
@@ -1415,7 +1462,6 @@ llm_switch_to() {
     llm_refresh "$id"
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the local LLM settings from VM $id."; return 1; }
     LLM_VM="$id"
-    info "Updating Hermes..."
     llm_point_hermes
 }
 
@@ -1451,7 +1497,7 @@ llm_point_hermes() {
         || fail "Local LLM settings incomplete. In the GPU VM: setup-llama.sh > Install"
     base="http://${ip}:${port}/v1"
 
-    say info "Checking the local model at ${base}..."
+    say working "Checking the local model at ${base}..."
     if ! curl -fsS --max-time 5 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
         fail "Local LLM: no answer at ${base}. GPU VM on? setup-llama.sh > Status"
     fi
@@ -1539,7 +1585,7 @@ llm_point_hermes() {
     smoke_test "$ctid" || return 1
     (( asmain )) && [[ "${LLM_QUIET:-}" != 1 ]] || return 0
     echo ""
-    echo "  Done. Hermes works on your own GPU for free."
+    ok "Hermes works on your own GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
     fi
@@ -1637,7 +1683,7 @@ fallback_apply() {
 # Returns 0 when key $1 gets a reply from model $2, 2 when OpenRouter is unreachable.
 openrouter_check() {
     local out code msg
-    info "Testing the key with ${2} (one tiny paid request)..."
+    working "Testing the key with ${2} (one tiny paid request)..."
     out=$(curl -s --max-time 60 -w '\n%{http_code}' https://openrouter.ai/api/v1/chat/completions \
         -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
         -d "{\"model\":\"${2}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: ok\"}],\"max_tokens\":10}" \
@@ -1708,7 +1754,7 @@ key_enter() {
     if (( rc == 2 )); then warn "Key saved, ends ${key: -4}; ${label} unreachable, not checked"
     else ok "Key accepted, ends ${key: -4}"; fi
     roles_read
-    if [[ "$R_MAIN_P" == "$p" || "$R_FB_P" == "$p" ]]; then info "Restarting Hermes..."; hermes_restart "$ctid"; fi
+    if [[ "$R_MAIN_P" == "$p" || "$R_FB_P" == "$p" ]]; then working "Restarting Hermes..."; hermes_restart "$ctid"; busy_done; fi
     return 0
 }
 
@@ -1718,7 +1764,7 @@ role_apply() {
     pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
     if [[ "$role" == fallback ]]; then
         fallback_apply "$ctid" "$p" "$m"
-        info "Restarting Hermes..."
+        working "Restarting Hermes..."
         hermes_restart "$ctid"
         ok "Fallback: ${m} via ${label} when the main model fails"
         [[ "$p" == openrouter ]] && echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
@@ -1729,7 +1775,7 @@ role_apply() {
     # The local model's context size, address and image setting do not suit a cloud model.
     cfg_model_unset "$ctid" context_length base_url key_env
     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
-    info "Restarting Hermes..."
+    working "Restarting Hermes..."
     hermes_restart "$ctid"
     smoke_test "$ctid" || true
     ok "Main: ${m} via ${label}"
