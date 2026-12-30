@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_RC_NAME, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.1"
+SCRIPT_VERSION="2026.12.30.2"
 
 set -euo pipefail
 
@@ -33,13 +33,13 @@ DESKTOP_KEY_FILE="/usr/share/keyrings/claude-desktop-archive-keyring.asc"
 DESKTOP_KEY_FPR="31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
 DESKTOP_REPO_FILE="/etc/apt/sources.list.d/claude-desktop.list"
 DESKTOP_REPO_LINE="deb [arch=amd64,arm64 signed-by=${DESKTOP_KEY_FILE}] https://downloads.claude.ai/claude-desktop/apt/stable stable main"
-# Browser for links the app opens (Mozilla apt repo; the snap cannot run in the desktop service)
-BROWSER_KEY_URL="https://packages.mozilla.org/apt/repo-signing-key.gpg"
-BROWSER_KEY_FILE="/etc/apt/keyrings/packages.mozilla.org.asc"
-BROWSER_KEY_FPR="35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
-BROWSER_REPO_FILE="/etc/apt/sources.list.d/mozilla.list"
-BROWSER_REPO_LINE="deb [signed-by=${BROWSER_KEY_FILE}] https://packages.mozilla.org/apt mozilla main"
-BROWSER_PIN_FILE="/etc/apt/preferences.d/mozilla"
+# Browser for links the app opens (Brave apt repo; a snap cannot run in the desktop service)
+BROWSER_KEY_URL="https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg"
+BROWSER_KEY_FILE="/usr/share/keyrings/brave-browser-archive-keyring.gpg"
+BROWSER_KEY_FPR="DBF1A116C220B8C7164F98230686B78420038257"
+BROWSER_REPO_FILE="/etc/apt/sources.list.d/brave-browser-release.list"
+APT_SOURCES="/etc/apt/sources.list.d"
+BROWSER_REPO_LINE="deb [arch=amd64,arm64 signed-by=${BROWSER_KEY_FILE}] https://brave-browser-apt-release.s3.brave.com stable main"
 DESKTOP_SERVICE="claude-desktop"
 DESKTOP_SERVICE_FILE="/etc/systemd/system/${DESKTOP_SERVICE}.service"
 DESKTOP_DISPLAY=":1"
@@ -639,7 +639,7 @@ EOF
 # --- Install -----------------------------------------------------------------
 # Steps of the unattended part, counted first so the bar covers all of it.
 install_steps() {
-    local n=5
+    local n=4
     [[ -x "$(claude_bin "$CLAUDE_USER")" ]] || n=$(( n + 1 ))
     [[ -n "$(pkg_ver claude-desktop)" ]]    || n=$(( n + 1 ))
     [[ -n "$(pkg_ver kasmvncserver)" ]]     || n=$(( n + 1 ))
@@ -872,14 +872,11 @@ restart_remote() {
 do_update() {
     load_conf
     [[ -n "${CLAUDE_USER:-}" ]] || fail "Not installed. Run Install first."
-    local bin total=2 failed=0 old new browser=0 done_in note=""
+    local bin total=2 failed=0 old new brave done_in note=""
     bin="$(claude_bin "$CLAUDE_USER")"
     [[ -x "$bin" ]] || fail "Claude Code not found at $bin."
     old="$(pkg_ver claude-desktop)"
-    if [[ -n "$old" ]]; then
-        total=5
-        if [[ -n "$(pkg_ver firefox)" && ! -e /snap/bin/firefox ]]; then browser=1; else total=6; fi
-    fi
+    [[ -z "$old" ]] || total=5
 
     export DEBIAN_FRONTEND=noninteractive
     # In Webmin apt's output would bury the bar; it goes to the log, and a failed step still shows its last lines.
@@ -890,16 +887,12 @@ do_update() {
     if [[ -n "$old" ]]; then
         step "Updating package lists" apt-get update -qq || failed=$(( failed + 1 ))
         step "Updating Claude Desktop" apt-get install -y -qq --only-upgrade claude-desktop || failed=$(( failed + 1 ))
-        if (( browser )); then
-            step "Updating Firefox" apt-get install -y -qq --only-upgrade firefox || failed=$(( failed + 1 ))
-        else
-            install_browser
-        fi
+        install_browser || failed=$(( failed + 1 ))
     fi
     done_in="$(steps_time)"
 
-    new="$(pkg_ver claude-desktop)"
-    ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}"
+    new="$(pkg_ver claude-desktop)"; brave="$(pkg_ver brave-browser)"
+    ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}${brave:+, Brave ${brave}}"
     [[ "$new" == "$old" ]] || note=" Restart Claude Desktop to use it."
     if (( failed )); then
         warn "Update finished in ${done_in}, failed steps: ${failed}.${note}"
@@ -1192,53 +1185,72 @@ EOF
     chown -R "$CLAUDE_USER:" "${home}/.config"
     ok "Claude Desktop starts with the desktop."
 
-    install_browser
+    install_browser || fail "Brave install failed."
     install_kasmvnc
     usermod -aG ssl-cert "$CLAUDE_USER"
 }
 
 # Claude Desktop opens its sign-in and update links in the VM's browser, and the
-# minimal desktop has none. Ubuntu's snap Firefox refuses to start inside the
-# desktop service, so use Mozilla's .deb.
-prepare_browser() {
-    if command -v snap >/dev/null && snap list firefox >/dev/null 2>&1; then
-        snap remove firefox || warn "Could not remove the snap Firefox."
-    fi
-    # Newer Firefox packages may ship their own mozilla.sources; a second entry breaks apt.
-    if [[ ! -f "$BROWSER_REPO_FILE" && ! -f /etc/apt/sources.list.d/mozilla.sources ]]; then
-        install -d -m 0755 /etc/apt/keyrings || return 1
-        curl -fsSLo "$BROWSER_KEY_FILE" "$BROWSER_KEY_URL" || fail "Key download failed. Check access to packages.mozilla.org."
+# minimal desktop has none. Snaps refuse to start inside the desktop service, so
+# only the .deb counts as installed.
+brave_installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' brave-browser 2>/dev/null || true)" == installed ]]; }
+
+# Installs Brave, or only updates it when it is there already.
+get_brave() {
+    if ! grep -rqs 'brave-browser-apt-release' "$APT_SOURCES"; then
+        curl -fsSLo "$BROWSER_KEY_FILE" "$BROWSER_KEY_URL" || fail "Key download failed. Check access to brave.com."
         gpg --show-keys --with-colons "$BROWSER_KEY_FILE" 2>/dev/null | grep -q "^fpr:::::::::${BROWSER_KEY_FPR}:" \
-            || { rm -f "$BROWSER_KEY_FILE"; fail "Mozilla key fingerprint mismatch. Not installing."; }
-        printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > "$BROWSER_PIN_FILE" || return 1
+            || { rm -f "$BROWSER_KEY_FILE"; fail "Brave key fingerprint mismatch. Not installing."; }
         echo "$BROWSER_REPO_LINE" > "$BROWSER_REPO_FILE" || return 1
+        apt-get update -qq || return 1
     fi
-    apt-get update -qq
+    if brave_installed; then
+        apt-get install -y -qq --only-upgrade brave-browser
+    else
+        apt-get install -y -qq brave-browser xdg-utils
+    fi
 }
 
-# Two steps of the caller's bar.
-install_browser() {
-    local home; home="$(user_home "$CLAUDE_USER")"
-    export DEBIAN_FRONTEND=noninteractive
-    step "Preparing Firefox" prepare_browser || fail "Could not add Mozilla's Firefox packages."
-    step "Installing Firefox" apt-get install -y -qq --allow-downgrades firefox xdg-utils || fail "Firefox install failed."
-    [[ -x /usr/bin/firefox ]] || fail "Firefox installed but /usr/bin/firefox is missing."
-
-    # Links reach the browser through www-browser, xdg-open and Xfce's helper.
-    [[ -L /usr/local/bin/www-browser ]] && rm -f /usr/local/bin/www-browser
-    local alt
+# Links reach the browser through www-browser, xdg-open and Xfce's helper. A
+# browser the user chose stays; firefox is what older versions of this script set.
+default_browser() {
+    local home rc alt cur
+    home="$(user_home "$CLAUDE_USER")"; rc="${home}/.config/xfce4/helpers.rc"
+    cur="$(sed -n 's/^WebBrowser=//p' "$rc" 2>/dev/null | tail -1 || true)"
+    [[ -z "$cur" || "$cur" == firefox ]] || return 0
     for alt in www-browser x-www-browser; do
-        update-alternatives --install "/usr/bin/${alt}" "$alt" /usr/bin/firefox 200 >/dev/null
-        update-alternatives --set "$alt" /usr/bin/firefox >/dev/null
+        update-alternatives --install "/usr/bin/${alt}" "$alt" /usr/bin/brave-browser-stable 201 >/dev/null
+        update-alternatives --set "$alt" /usr/bin/brave-browser-stable >/dev/null
     done
-    as_user "$CLAUDE_USER" xdg-mime default firefox.desktop text/html x-scheme-handler/http x-scheme-handler/https 2>/dev/null || true
-    mkdir -p "${home}/.config/xfce4"
-    touch "${home}/.config/xfce4/helpers.rc"
-    sed -i '/^WebBrowser=/d' "${home}/.config/xfce4/helpers.rc"
-    echo "WebBrowser=firefox" >> "${home}/.config/xfce4/helpers.rc"
-    rm -f "${home}/.local/share/xfce4/helpers/firefox-snap.desktop"
-    chown -R "$CLAUDE_USER:" "${home}/.config"
-    ok "Firefox $(pkg_ver firefox) is the default browser."
+    as_user "$CLAUDE_USER" xdg-mime default brave-browser.desktop text/html x-scheme-handler/http x-scheme-handler/https 2>/dev/null || true
+    # Xfce's own Brave entry looks for a command named brave, which the .deb does not have.
+    mkdir -p "${rc%/*}" "${home}/.local/share/xfce4/helpers"
+    cat > "${home}/.local/share/xfce4/helpers/brave-browser.desktop" <<'EOF'
+[Desktop Entry]
+Version=1.0
+Type=X-XFCE-Helper
+NoDisplay=true
+Name=Brave
+Icon=brave-browser
+X-XFCE-Category=WebBrowser
+X-XFCE-Binaries=brave-browser;
+X-XFCE-Commands=%B;
+X-XFCE-CommandsWithParameter=%B "%s";
+EOF
+    touch "$rc"
+    sed -i '/^WebBrowser=/d' "$rc"
+    echo "WebBrowser=brave-browser" >> "$rc"
+    chown -R "$CLAUDE_USER:" "${home}/.config" "${home}/.local/share/xfce4"
+    ok "Brave is the default browser."
+}
+
+# One step of the caller's bar.
+install_browser() {
+    local label="Installing Brave"
+    export DEBIAN_FRONTEND=noninteractive
+    brave_installed && label="Updating Brave"
+    step "$label" get_brave || return 1
+    default_browser
 }
 
 # --- Settings ----------------------------------------------------------------
@@ -1363,8 +1375,12 @@ desktop_remove() {
         # shellcheck disable=SC2086
         systemctl unmask $SLEEP_TARGETS >/dev/null 2>&1 || true
         # shellcheck disable=SC2086
-        apt-get remove -y -qq kasmvncserver $DESKTOP_PKGS lightdm lightdm-gtk-greeter firefox >/dev/null 2>&1 || true
-        rm -f "$BROWSER_REPO_FILE" "$BROWSER_PIN_FILE" "$BROWSER_KEY_FILE"
+        apt-get remove -y -qq kasmvncserver $DESKTOP_PKGS lightdm lightdm-gtk-greeter >/dev/null 2>&1 || true
+        if brave_installed && confirm "Also remove the Brave browser?" "N"; then
+            update-alternatives --remove www-browser /usr/bin/brave-browser-stable >/dev/null 2>&1 || true
+            apt-get remove -y -qq brave-browser brave-keyring >/dev/null 2>&1 || true
+            rm -f "$BROWSER_REPO_FILE" "$BROWSER_KEY_FILE"
+        fi
         apt-get autoremove -y -qq >/dev/null 2>&1 || true
         ok "KasmVNC and the desktop removed."
     fi
