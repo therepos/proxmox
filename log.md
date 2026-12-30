@@ -6,6 +6,36 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-30 · A stopped script could keep its caller waiting (#327)
+
+1. **Problem:** the turning line runs beside the script and checked with `kill -0` that the script was alive. That also answers yes for an ended script whose caller still reads its output, so a Webmin button could wait for ever. A script that ignores TERM while it cleans up never got rid of its line either.
+2. **Fix:** the line looks at `/proc/<pid>/exe`, which is gone as soon as the script ends, and is stopped with KILL.
+3. **Watch for:** nothing may rely on the line's own clean-up; `busy_done` clears it.
+
+## 2026-12-30 · Waits without a live line in a dozen scripts (#325)
+
+1. **Problem:** `info "Restarting X..."` prints once and then nothing moves, so a slow wait looks stuck. Turning such lines live in place would have drawn over questions and command output that follow them.
+2. **Fix:** `working "X..."` draws the live line until the next message, installs run as counted steps, and commands under a wait are silent. Lint refuses an `info` that ends in dots.
+3. **Watch for:** `set -e` is off inside a function run as `step ... || fail`, so its commands need `|| return 1`. Kasm's installer prints its passwords; they are hidden before the step log.
+
+## 2026-12-30 · Update Hermes still had no live count in Webmin (#324)
+
+1. **Problem:** the live line is drawn only on the button's own pipe. Four scripts send their output through a `tee` of their own for the log, so theirs is another pipe. The test called the update function alone and missed it.
+2. **Fix:** the shared `log_to` replaces every hand-made `tee` and moves the live line to the new pipe; lint rejects a `tee` of a script's own. The test now runs the whole script through a button.
+3. **Watch for:** a script that logs ends before its last lines are out, so a button's exit code can come before them; `live.pl` allows for that.
+
+## 2026-12-30 · No live count in Webmin buttons (#323)
+
+1. **Problem:** a Webmin page can only grow, so a line redrawn with `\r` came out as a new line each time. Buttons therefore had no turning `/`, only `still working  0:15` every 15 s, and each script and repo drew progress its own way.
+2. **Fix:** a button's output goes through `live.pl`, which prints each redraw as HTML and lets CSS show the last one only. The live line is now the same in a terminal, in Webmin and in therepos/windows.
+3. **Watch for:** existing buttons change after one click on Update Commands on each machine. The page needs a browser from 2024 or later (CSS `:has`).
+
+## 2026-12-30 · Remote Control failed on Claude Ubuntu updates (#322)
+
+1. **Problem:** the `claude-rc` service ran Remote Control on Claude Code's terminal sign-in, which had ended. The Claude app on the same VM has a sign-in of its own and serves Remote Control itself.
+2. **Fix:** the service is gone; the app does it alone. Update removes the service where the app is installed and points Webmin's Update ClaudeUbuntu button at the desktop service, which it now looks for.
+3. **Watch for:** remote access stops while the app is closed. It opens again with the desktop, on every boot.
+
 ## 2026-12-25 · Scheduled backups ran nothing and reported success (#292)
 
 1. **Problem:** since the rename to `setup-recovery.sh` (#236) the timer and plug-in units held `printf %s`. In a unit `%s` is systemd's name for the user's shell, so the unit ran an empty shell and ended well: no backup, no email, nothing in History.

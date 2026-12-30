@@ -28,7 +28,8 @@ def page(command, sections):
 
 
 def usage(command, args, actions):
-    """Help text for /<command>: its name, the words after it, and one line per action."""
+    """Help text for /<command>: its name, the words after it, and one line per action: the action word alone,
+    as the values it takes are in the readme (lint checks)."""
     return page(command, [("Usage", [f"/{command} {args}"]), ("List", [f"/{command} {a}" for a in actions])])
 
 

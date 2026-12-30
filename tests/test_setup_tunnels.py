@@ -57,7 +57,7 @@ class Tunnel(TempCase):
                 "PREFS": "", "STATE": "", "MINE": '"PrimaryRoutes": ["10.9.8.0/24"]'}
         color = ("CYAN", "RESET") if "tailscale" in self.script else ()
         return Script(self.script).run(
-            f'exec 9<"{self.tmp}/answers"; EXISTING_CTID={OLD}; {code}', vars=VARS + color,
+            f'exec 9<"{self.tmp}/answers"; export MAIN=$$; EXISTING_CTID={OLD}; {code}', vars=VARS + color,
             stubs={**STUBS, **(stubs or {})}, env={**base, **env},
             paths={"/etc/pve/lxc": self.tmp / "lxc", "/root/": f"{self.tmp}/root/", "</dev/tty": "<&9"})
 
@@ -99,25 +99,25 @@ class Shared:
         self.assertEqual(self.there(), [OLD, NEW], r)
 
     def test_a_stopped_or_cut_off_reinstall_keeps_the_old_one(self):
-        # The script's own shell gets the signal while the new container installs
-        pct = 'case "$*" in *"install -y"*) kill -$SIG $PPID ;; esac\n' + PCT
+        # The script itself gets the signal while the new container installs
+        pct = 'case "$*" in *"install -y"*) kill -$SIG $MAIN ;; esac\n' + PCT
         for sig in ("INT", "HUP", "TERM"):
             with self.subTest(sig):
                 self.assertUntouched(self.go("action_reinstall", stubs={"pct": pct}, SIG=sig, FAIL="*install -y*"))
             with self.subTest(sig, at="clean-up"):   # the build failed and the signal comes as the clean-up starts
                 r = self.go(f'NEW_CTID={NEW}; echo x > "$LXC/{NEW}.conf"; undo_on\n'
-                            f'local() {{ builtin local "$@"; [[ -e "$LXC/hit" ]] || {{ : > "$LXC/hit"; kill -{sig} $$; }}; }}\n'
+                            f'local() {{ unset -f local; : > "$LXC/hit"; kill -{sig} $$; }}\n'
                             'false')
                 (self.tmp / "lxc/hit").unlink()
                 self.assertUntouched(r)
 
     def test_a_session_cut_off_while_pct_creates_leaves_nothing_behind(self):
         # pct finishes the container on its own; the script must live on to know about it
-        pct = 'case "$1" in create) kill -HUP $PPID ;; esac\n' + PCT
+        pct = 'case "$1" in create) kill -HUP $MAIN ;; esac\n' + PCT
         self.assertUntouched(self.go("action_reinstall", stubs={"pct": pct}, FAIL="start*"))
 
     def test_deleting_the_old_one_survives_a_cut_off_session(self):
-        pct = f'case "$*" in "stop {OLD}") kill -HUP $PPID ;; esac\n' + PCT
+        pct = f'case "$*" in "stop {OLD}") kill -HUP $MAIN ;; esac\n' + PCT
         r = self.go("action_reinstall", stubs={"pct": pct})
         self.assertEqual((r.rc, self.there()), (0, [NEW]), r)
 
@@ -175,7 +175,7 @@ class Cloudflared(Shared, Tunnel):
         r = self.go("EXISTING_CTID=; action_install", FAIL="*service install*", CF_TOKEN=TOKEN,
                     WHY=f"Provided Tunnel token is not valid: {TOKEN}")
         self.assertNotEqual(r.rc, 0)
-        self.assertIn("token is not valid", r.err)
+        self.assertIn("token is not valid", r.text)
         self.assertIn("[FAIL]", r.err)
         self.assertNotIn(TOKEN, r.text)
 
