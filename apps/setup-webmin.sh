@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.3"
+SCRIPT_VERSION="2026.12.31.4"
 
 set -euo pipefail
 
