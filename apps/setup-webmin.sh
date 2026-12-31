@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.4"
+SCRIPT_VERSION="2026.12.31.5"
 
 set -euo pipefail
 
@@ -650,17 +650,27 @@ shown_buttons() { local b; for b in "${BUTTONS[@]}"; do if button_on "$b" || but
 # llama.cpp button: runs $1 where setup-llama.sh installed the model server, else says it is not here.
 llm_cmd() { printf "if [ -f %s ]; then %s; else echo '[INFO] llama.cpp is not on this machine.'; fi" "$LLAMA_UNIT" "$1"; }
 
-# A report button also saves its output, like report-pve.sh: report-<what>-<machine>.txt in the shared folder, else /root.
+# A report button also saves its output, like report-pve.sh: report-<what>-<machine>-<yyyymmdd-hhmm>.txt in the shared
+# folder, else /root, and the newest 5 stay. $b is the name without the date, $f the new file.
+save_name() {
+    # shellcheck disable=SC2016  # expanded when the button runs
+    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; b="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-")"; f="$b-$(date +%%Y%%m%%d-%%H%%M).txt"' "$1"
+}
+# $n is four digits as a pattern, so only this machine's own dated reports match.
+save_prune() {
+    # shellcheck disable=SC2016  # expanded when the button runs
+    printf '%s' 'n="[0-9][0-9][0-9][0-9]"; ls -1dr "$b"-$n$n-$n.txt 2>/dev/null | tail -n +6 | while IFS= read -r x; do rm -f "$x"; done'
+}
 # Guests can write to that folder, so the saved file replaces what is there and never writes through a link.
 save_cmd() {
     # shellcheck disable=SC2016  # expanded when the button runs
-    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; f="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; t=$(mktemp); { %s; } 2>&1 | tee "$t"; chmod 644 "$t"; echo; if cp --remove-destination -T "$t" "$f"; then echo "[ OK ] Report complete: $f"; else echo "[FAIL] Report not saved: $f"; fi; rm -f "$t"' "$1" "$2"
+    printf '%s; t=$(mktemp); { %s; } 2>&1 | tee "$t"; chmod 644 "$t"; echo; if cp --remove-destination -T "$t" "$f"; then echo "[ OK ] Report complete: $f"; %s; else echo "[FAIL] Report not saved: $f"; fi; rm -f "$t"' "$(save_name "$1")" "$2" "$(save_prune)"
 }
 
 # The same for a script that writes the file itself (REPORT_FILE), so its live line shows.
 save_own() {
     # shellcheck disable=SC2016  # expanded when the button runs
-    printf 'd=/mnt/sec/media/shared; [ -d "$d" ] && [ -w "$d" ] || d=/root; export REPORT_FILE="$d/report-%s-$(hostname -s | tr -cd "A-Za-z0-9._-").txt"; %s' "$1" "$2"
+    printf '%s; export REPORT_FILE="$f"; %s; %s' "$(save_name "$1")" "$2" "$(save_prune)"
 }
 
 # The one-line sh command Webmin runs for a button. Machine facts (passthrough VM, network card) are
