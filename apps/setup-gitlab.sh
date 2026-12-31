@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2026.12.31.2"
 
 set -euo pipefail
 
@@ -1065,6 +1065,7 @@ action_upgrade() {
 
     target=$(next_tag "$cur" "$latest") \
         || fail "Cannot reach Docker Hub for the version list; check the internet"
+    busy_done
     echo ""
     echo "  Installed   ${cur}"
     echo "  Newest      ${latest%-ce.0}"

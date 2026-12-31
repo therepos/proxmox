@@ -16,9 +16,11 @@ VARS = ("LOG", "PORT_WEB", "HUB_TAGS", "API_TOKEN")
 IP = "192.0.2.10"
 
 # read answers its questions from ANSWERS, menu picks from PICKS; everything else reads as usual.
+# A question while a live line still runs would be drawn over: that ends the script.
 ASK = r"""
 read() {
   [[ "$1" == -rp ]] || { builtin read "$@"; return; }
+  [[ -z "$BUSY_PID" ]] || { echo "a question during a live line"; exit 99; }
   printf -v "${!#}" '%s' "${ANSWERS[0]:-}"; ANSWERS=("${ANSWERS[@]:1}")
 }
 menu() { CHOICE="${PICKS[0]:-Back}"; PICKS=("${PICKS[@]:1}"); }
