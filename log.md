@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-31 · The Claude desktop lagged in Balanced stream mode (#335)
+
+1. **Problem:** Balanced had scroll detection off, so every scroll resent the whole chat as pictures: 14.4 Mbit/s on a page laid out like the Claude app at 2560x1300, too much for a tunnel.
+2. **Fix:** scroll detection is on in every mode. The same scroll takes 0.6 Mbit/s and a streaming reply 1.0 instead of 2.8, with the picture quality unchanged. Choose the mode again under Settings to apply it.
+3. **Watch for:** KasmVNC's H.264 video is no way out: 1.5.2 cannot open its encoder with Ubuntu 26.04's FFmpeg 8, ignores the mode a browser asks for while the panel is ignored, and sent more data than pictures on 24.04. A pointer moved by anything but the viewer's own mouse can leave copies in a scrolled area.
+
 ## 2026-12-31 · An updated GPU driver kept Immich down (#332)
 
 1. **Problem:** the NVIDIA driver was updated on disk while the kernel still held the old one, so nvidia-persistenced could not start. Docker then refused the GPU container, and compose left the rest of Immich down.
