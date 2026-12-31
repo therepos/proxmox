@@ -3,7 +3,7 @@
 # Name: Webmin GPU
 # Purpose: GPU health checks for the Webmin Report GPU button
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2026.12.31.2"
 
 set -euo pipefail
 
@@ -168,6 +168,8 @@ summary() {
     local i; for i in "${!FIX[@]}"; do echo "  $((i + 1)). ${FIX[$i]}"; done
 }
 num() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)?$ ]]; }
+# Newer drivers give decimals (45.44), which bash cannot compare; anything but a number stays as it is.
+whole() { if num "$1"; then printf '%.0f' "$1"; else printf '%s' "$1"; fi; }
 gb()  { awk -v m="$1" 'BEGIN { printf "%.1f", m / 1024 }'; }
 
 if ! command -v nvidia-smi &>/dev/null; then
@@ -201,7 +203,7 @@ fi
 # GPU use over 5 seconds, one reading a second.
 declare -A USE=()
 for _ in 1 2 3 4 5; do
-    while IFS=', ' read -r i u; do num "$u" && USE[$i]=$(( ${USE[$i]:-0} + u )); done \
+    while IFS=', ' read -r i u; do u=$(whole "$u"); num "$u" && USE[$i]=$(( ${USE[$i]:-0} + u )); done \
         < <(nvidia-smi --query-gpu=index,utilization.gpu --format=csv,noheader,nounits 2>/dev/null || true)
     sleep 1
 done
@@ -214,6 +216,7 @@ slow=$(nvidia-smi --query-gpu=index,clocks_event_reasons.hw_thermal_slowdown,clo
 while IFS=',' read -r idx name drv temp pw plim mused mtotal; do
     idx=${idx// /}; name=${name# }; drv=${drv// /}; temp=${temp// /}; pw=${pw// /}; plim=${plim// /}
     mused=${mused// /}; mtotal=${mtotal// /}
+    temp=$(whole "$temp"); mused=$(whole "$mused"); mtotal=$(whole "$mtotal")
     [[ -n "$idx" ]] || continue
     ((idx == 0)) || echo
     info "GPU $idx: ${name}, driver ${drv}"
