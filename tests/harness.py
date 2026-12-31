@@ -139,7 +139,8 @@ class Script:
 
     @staticmethod
     def _go(text, args, stubs, env, stdin, timeout):
-        with tempfile.TemporaryDirectory() as tmp:
+        # A stand-in command that outlives the script can still write its log line while the folder is removed
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             bin_, log = Path(tmp, "bin"), Path(tmp, "calls")
             bin_.mkdir()
             log.touch()
