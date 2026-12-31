@@ -1,4 +1,4 @@
-# Agent instructions
+# Agent rules
 
 Personal Proxmox homelab repo: one-click installers and host tools.
 Browser tools live in `therepos/extensions`, Windows scripts in `therepos/windows`,
@@ -8,7 +8,8 @@ Scripts are fetched raw from GitHub `main` and run on the PVE host, so `main` mu
 <!-- BEGIN shared: only edit in therepos/.github -->
 ## Shared rules
 
-These apply in every therepos repo. This repo's own rules, outside this block, win where they differ.
+Only edit in therepos/.github.
+These apply in every therepos repo. This repo's own rules, outside this section, win where they differ.
 
 ### Owner
 
@@ -17,7 +18,11 @@ These apply in every therepos repo. This repo's own rules, outside this block, w
 - Say what was verified and what was not, and name what the owner should try: most things cannot be tested from here.
 - When the owner corrects a name, wording or format, apply it everywhere in the same change and record the rule
   in AGENTS.md, so it is not corrected twice.
-- When a new term comes up, propose a one-line entry for GLOSSARY.md in therepos/.github: it is the owner's learning aid.
+- Before adding a rule to a repo, read the shared rules: if it is already there, add nothing; if it holds for
+  every repo, add it in therepos/.github.
+- When a new technical term comes up, propose a one-line entry for GLOSSARY.md in therepos/.github: it is the owner's
+  recall aid for technical words, not for everyday ones.
+- On a voice call, do not read results aloud: say they are in the chat, and keep the talk for discussing the approach.
 
 ### Documents
 
