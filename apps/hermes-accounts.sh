@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.7"
+SCRIPT_VERSION="2026.12.31.1"
 
 set -euo pipefail
 
@@ -138,6 +138,7 @@ steps() {
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-34s %snot needed%s\n' "$_CK" "$_C0" "$1" "$_CD" "$_C0"; }
 # "3 of 8  Label" while a step runs, the label alone when the total is unknown
 _step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
@@ -168,7 +169,7 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( ! live )) || live_clear
   if (( rc == 0 )); then
-    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet == 1 )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
@@ -1194,11 +1195,13 @@ google_tools_missing() {  # google_tools_missing <ctid>
 
 # Install the latest Google tools; restart Hermes when commands or skills changed, so it loads them.
 google_update_tools() {  # google_update_tools <ctid> [quiet]; quiet: no line when nothing changed
-    local id="$1" quiet="${2:-}" before after kind n
+    # In a longer job (Update) each step leaves its own line and nothing else shows.
+    local id="$1" quiet="${2:-}" before after kind n lines=1 job="${STEPS_OF:-}"
+    [[ -z "$job" ]] || lines=2
     local -a changed=()
     before="$(google_installed "$id")"
     steps 0 "$LOG_FILE.steps"
-    STEP_QUIET=1 step "Updating commands and Google skills" google_helper_ready "$id" || return 1
+    STEP_QUIET=$lines step "Updating commands and skills" google_helper_ready "$id" || return 1
     GO_FRESH=1
     after="$(google_installed "$id")"
     for kind in cmd skill; do
@@ -1207,15 +1210,16 @@ google_update_tools() {  # google_update_tools <ctid> [quiet]; quiet: no line wh
         if [[ "$kind" == cmd ]]; then changed+=("$(plural "$n" command)"); else changed+=("$(plural "$n" "Google skill")"); fi
     done
     if (( ${#changed[@]} )); then
-        ok "Updated: ${changed[0]}${changed[1]:+, ${changed[1]}}"
+        [[ -n "$job" ]] || ok "Updated: ${changed[0]}${changed[1]:+, ${changed[1]}}"
         touch "$GO_RESTART"
     elif [[ ! -f "$GO_RESTART" ]]; then
-        [[ -n "$quiet" ]] || ok "Up to date"
+        if [[ -n "$job" ]]; then step_skip "Restarting Hermes"
+        elif [[ -z "$quiet" ]]; then ok "Up to date"; fi
         return 0
     fi
-    if STEP_QUIET=1 step "Restarting Hermes" hermes_restart "$id"; then
+    if STEP_QUIET=$lines step "Restarting Hermes" hermes_restart "$id"; then
         rm -f "$GO_RESTART"
-        ok "Hermes restarted"
+        [[ -n "$job" ]] || ok "Hermes restarted"
     else
         warn "Hermes did not restart: Google > Update tools tries again"
     fi

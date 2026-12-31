@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.8"
+SCRIPT_VERSION="2026.12.31.1"
 
 set -euo pipefail
 
@@ -470,6 +470,7 @@ steps() {
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-34s %snot needed%s\n' "$_CK" "$_C0" "$1" "$_CD" "$_C0"; }
 # "3 of 8  Label" while a step runs, the label alone when the total is unknown
 _step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
@@ -500,7 +501,7 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( ! live )) || live_clear
   if (( rc == 0 )); then
-    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet == 1 )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
@@ -1348,7 +1349,8 @@ llm_tools() {
     if [[ "${1:-}" == later ]]; then  # the caller restarts Hermes, so the rules are not loaded yet
         [[ -z "$vm" ]] || step "Connecting /local to VM ${vm}" llm_tools_ready "$vm" "" || true
     else
-        [[ ! -s "$flag" ]] || step "Restarting Hermes" hermes_restart_step "$EXISTING_CTID" || true
+        if [[ -s "$flag" ]]; then step "Restarting Hermes" hermes_restart_step "$EXISTING_CTID" || true
+        else step_skip "Restarting Hermes"; fi
         [[ -n "$vm" ]] || what="Uncensored rules"
         step "${what} ready" llm_tools_ready "$vm" 1 || true
     fi

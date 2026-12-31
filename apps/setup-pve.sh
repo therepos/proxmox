@@ -6,7 +6,7 @@
 # Usage:
 #   setup-pve.sh   menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.9"
+SCRIPT_VERSION="2026.12.31.1"
 
 set -euo pipefail
 
