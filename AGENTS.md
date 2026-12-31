@@ -239,7 +239,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `set -e` is off inside a function run as `step ... || fail`: end each of its commands that can fail with `|| return 1`.
   The live line shows on a terminal and in a Webmin button. Where no line can be redrawn (a scheduled run, output
   saved to a file) each step starts with `[INFO] 3 of 8  Label`, and `still working  0:15` follows every 15 s. Never send a
-  step to `/dev/null`: that hides its start; `STEP_QUIET=1 step ...` drops only its output and closing line. A wait longer
+  step to `/dev/null`: that hides its start; `STEP_QUIET=1 step ...` drops only its output and closing line.
+  A counted job leaves one line per step, so the lines add up to the total: `STEP_QUIET=2` for a step with output of its
+  own, `step_skip "Label"` (`not needed`) for one that turned out unnecessary. A wait longer
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.

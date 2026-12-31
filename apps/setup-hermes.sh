@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.14"
+SCRIPT_VERSION="2026.12.31.2"
 
 set -euo pipefail
 
@@ -143,6 +143,7 @@ steps() {
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-34s %snot needed%s\n' "$_CK" "$_C0" "$1" "$_CD" "$_C0"; }
 # "3 of 8  Label" while a step runs, the label alone when the total is unknown
 _step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
@@ -173,7 +174,7 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( ! live )) || live_clear
   if (( rc == 0 )); then
-    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet == 1 )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
@@ -1425,7 +1426,7 @@ action_update() {
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     pct exec "$EXISTING_CTID" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
-    # Fixed counts, so the bar never goes back: Google takes 2 steps and hermes-llm.sh 3; one not needed is skipped.
+    # Fixed counts, so the bar never goes back: Google takes 2 steps and hermes-llm.sh 3; one not needed says so.
     local google=0 total=6
     if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
         google=1; total=8
@@ -1453,10 +1454,10 @@ action_update() {
         fail "Update failed. Hermes is still running and keeps its data."
     fi
     pct exec "$id" -- sh -c "docker rmi $keep; docker image prune -f" >/dev/null 2>&1 || true
-    STEP_QUIET=1 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
+    STEP_QUIET=2 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
     (( ! google )) || STEPS_OF="$total" STEPS_DONE=3 run_accounts google-update
     STEPS_OF="$total" STEPS_DONE=$(( total - 3 )) run_llm tools
-    ok "Completed: updated in $(steps_time). Memory, skills and jobs were kept"
+    ok "Completed: updated in $(steps_time)"
 }
 
 action_logs() {
