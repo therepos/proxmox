@@ -206,7 +206,7 @@ class WebminButton(TempCase):
         out = self.click(text, "update", {"pct": pct, "pveversion": "", "wget": f"cat {llm}", "sleep": 'command -p sleep "$(( ${1%.*} > 2 ? 0 : 1 ))"'})
         self.assertRegex(out, r"<s>\[ .  \] 1 of 6  Downloading the latest version  0:0\d</s>")
         self.assertRegex(out, r"<s>\[ .  \] 4 of 6  Adding rules  0:0\d</s>")
-        self.assertRegex(out, r"\[ OK \]</b> Completed: updated in \d+:\d\d\.")
+        self.assertRegex(out, r"\[ OK \]</b> Completed: updated in \d+:\d\d\n")
         self.assertNotIn("still working", out)
         self.assertNotIn("Image pulled", out)
         self.assertIn("rc=0", out)
@@ -219,19 +219,19 @@ class WebminButton(TempCase):
 
 
 class HermesUpdate(TempCase):
-    def update(self, google, pull="exit 0"):
+    def update(self, google, pull="exit 0", changed=True):
         """setup-hermes.sh's update with the parts it downloads taken from this repo's scripts, on stub commands."""
         sums = self.tmp / "installed"
         code = f"""
             EXISTING_CTID=120; DATA_DIR=/opt/hermes; HOST_DATA=/x; LOG_FILE={self.tmp}/log; CHAT_DEFAULTS_MARK=m; LINK_CARDS_MARK=m
             ghb_remove() {{ :; }}; dash_migrate() {{ :; }}; google_deps() {{ echo pip; }}
             run_accounts() {{ bash {self.part("hermes-accounts", "google_update_tools 120")}; }}
-            run_llm() {{ bash {self.part("hermes-llm", 'steps 3 "$LOG_FILE.steps"; step "Adding rules" true; step "Rules ready" true')}; }}
+            run_llm() {{ bash {self.part("hermes-llm", 'steps 3 "$LOG_FILE.steps"; step "Adding rules" true; step_skip "Restarting Hermes"; step "Rules ready" true')}; }}
             action_update"""
         pct = f"""case "$*" in
             *google_client_secret*) exit {0 if google else 1} ;;
             *"compose pull"*) echo "Image pulled"; {pull} ;;
-            *"for c in gc"*) echo x >>{sums}; echo "cmd /gc $(wc -l <{sums})" ;;
+            *"for c in gc"*) {"echo x >>" + str(sums) if changed else ":"}; echo "cmd /gc $(cat {sums} 2>/dev/null | wc -l)" ;;
             *"--format"*) echo "Up 1 second" ;;
             *"docker inspect -f"*Config.Image*) echo "sha256:1 img:latest true/false" ;;
             *"docker inspect -f"*) echo "true false 0" ;;
@@ -256,13 +256,22 @@ class HermesUpdate(TempCase):
         self.assertEqual(r.rc, 0, r)
         self.assertEqual(self.counts(r.out), [
             (1, 8, "Downloading the latest version"), (2, 8, "Starting Hermes"), (3, 8, "Checking the Google libraries"),
-            (4, 8, "Updating commands and Google skills"), (5, 8, "Restarting Hermes"),
-            (6, 8, "Adding rules"), (7, 8, "Rules ready")], r)
-        self.assertRegex(r.out.strip().splitlines()[-1], r"^\[ OK \] Completed: updated in \d+:\d\d\.")
+            (4, 8, "Updating commands and skills"), (5, 8, "Restarting Hermes"),
+            (6, 8, "Adding rules"), (8, 8, "Rules ready")], r)
+        self.assertRegex(r.out.strip().splitlines()[-1], r"^\[ OK \] Completed: updated in \d+:\d\d$")
+
+    def test_the_lines_add_up_to_the_total(self):
+        for google, changed, total in ((True, True, 8), (True, False, 8), (False, True, 6)):
+            with self.subTest(google=google, changed=changed):
+                r = self.update(google, changed=changed)
+                done = re.findall(r"^\[ OK \] (.*?)  +(?:\d+:\d\d|not needed)$", r.out, re.M)
+                self.assertEqual(len(done), total, r)
+                self.assertEqual(len(re.findall(r"^\[ OK \]", r.out, re.M)), total + 1, r)
+                self.assertNotRegex(r.out, r"(?m)^(pip|quiet)$")
 
     def test_without_google(self):
         r = self.update(google=False)
-        self.assertEqual([c[:2] for c in self.counts(r.out)], [(1, 6), (2, 6), (3, 6), (4, 6), (5, 6)], r)
+        self.assertEqual([c[:2] for c in self.counts(r.out)], [(1, 6), (2, 6), (3, 6), (4, 6), (6, 6)], r)
 
     def test_failed_download_starts_the_old_version_again(self):
         r = self.update(google=True, pull="exit 1")

@@ -530,7 +530,9 @@ BLOCK
 # A failed step prints [FAIL], the last log lines and the log path, and returns its exit code.
 # Where no line can be redrawn (a scheduled run, output saved to a file) each step starts with a line of its own
 # holding "x of y", its output passes through, and "still working  m:ss" follows every 15 s.
-# STEP_QUIET=1 step ...: no closing line and no output, for a caller that sums up itself; never send a step to
+# step_skip "Label" counts a step that turned out not needed and says so, so the lines add up to the total.
+# STEP_QUIET=1 step ...: no closing line and no output, for a caller that sums up itself; 2 keeps the closing line and
+# sends the output to the log. Never send a step to
 # /dev/null, which hides its start too. A script run as part of a longer job gets the job's count in STEPS_OF (all
 # steps) and STEPS_DONE (those before it), and adds to the job's log. A step runs in a
 # subshell: variables it sets do not reach the script, and it must not prompt. Call it as a
@@ -550,6 +552,7 @@ steps() {
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
+step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-34s %snot needed%s\n' "$_CK" "$_C0" "$1" "$_CD" "$_C0"; }
 # "3 of 8  Label" while a step runs, the label alone when the total is unknown
 _step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
@@ -580,7 +583,7 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( ! live )) || live_clear
   if (( rc == 0 )); then
-    (( quiet )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet == 1 )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
   printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
