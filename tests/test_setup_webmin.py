@@ -155,13 +155,30 @@ class Commands(WebminCase):
 class SavedReport(WebminCase):
     """save_cmd: what a report button runs, with sh, as Webmin does."""
 
-    def click(self, what="echo line one; echo line two >&2"):
-        cmd = self.run_code(f"save_cmd gpu '{what}'").out
-        self.name = "report-gpu-" + subprocess.run("hostname -s | tr -cd 'A-Za-z0-9._-'", shell=True, text=True,
-                                                    capture_output=True).stdout + ".txt"
+    def click(self, what="echo line one; echo line two >&2", now="20261231-1435", save="save_cmd"):
+        cmd = self.run_code(f"{save} gpu '{what}'").out
+        self.base = "report-gpu-" + subprocess.run("hostname -s | tr -cd 'A-Za-z0-9._-'", shell=True, text=True,
+                                                   capture_output=True).stdout
+        self.name = f"{self.base}-{now}.txt"
         (self.tmp / "t").mkdir(exist_ok=True)
+        self.write("clock/date", f'#!/bin/sh\n[ "$1" = +%Y%m%d-%H%M ] && echo {now}\n', 0o755)
         return subprocess.run(["sh", "-c", cmd], text=True, capture_output=True,
-                              env={"PATH": "/usr/bin:/bin", "TMPDIR": str(self.tmp / "t")})
+                              env={"PATH": f"{self.tmp}/clock:/usr/bin:/bin", "TMPDIR": str(self.tmp / "t")})
+
+    def test_the_newest_five_stay_and_other_files_are_left_alone(self):
+        self.click()
+        other = [f"{self.base}.txt", f"{self.base}-notes.txt", f"{self.base}-2-20250101-0000.txt",
+                 "report-network-x-20250101-0000.txt", f"{self.base}-abcdefgh-ijkl.txt"]
+        for save, what in (("save_cmd", "echo hi"), ("save_own", 'echo hi >"$REPORT_FILE"')):
+            with self.subTest(save):
+                for f in self.shared.iterdir():
+                    f.unlink()
+                for name in other:
+                    self.write(f"{self.shared.relative_to(self.tmp)}/{name}")
+                for day in range(1, 9):
+                    self.click(what, f"202701{day:02}-0900", save)
+                self.assertEqual({p.name for p in self.shared.iterdir()},
+                                 {*other, *(f"{self.base}-202701{d:02}-0900.txt" for d in range(4, 9))})
 
     def test_the_report_is_shown_and_saved(self):
         for _ in range(2):   # the second one replaces the first

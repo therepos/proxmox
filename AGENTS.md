@@ -695,7 +695,9 @@ only as a last resort) into every running Linux guest at once (`pct exec`, or `q
 guests need no internet), runs there as `report-pve.sh guest`, then writes one file: host sections, a GUEST OVERVIEW
 (issues, GPU, llama.cpp and Hermes lines per guest, and why a guest was skipped), then each guest's full report.
 `GUEST_REPORTS=0` skips the guests. The file goes to `/mnt/sec/media/shared` (`REPORT_DIR`), or the current
-directory when that folder does not exist, and is overwritten each run. Guest-side functions are prefixed `guest_`; top-level names must stay unique
+directory when that folder does not exist. Every saved report, those of the Webmin buttons too (`save_name`,
+`save_prune` in `setup-webmin.sh`), is named `report-[<what>-]<machine>-<yyyymmdd-hhmm>.txt`, and the newest 5 of each
+stay; a pattern of digits keeps other machines' and undated files out of the clean-up. Guest-side functions are prefixed `guest_`; top-level names must stay unique
 across both halves. They read llama.cpp from `setup-llama.sh`'s layout (`/etc/llama/env`, service `llama`,
 `/opt/llama`) and Hermes from `setup-hermes.sh`'s (`/opt/hermes/data`, a link to the host folder on current installs,
 so its owner is read with `stat -L`); keep the paths in step when those change.

@@ -4,8 +4,8 @@
 # Purpose: Dump a full Proxmox VE configuration/health report
 # =============================================================================
 # Usage:
-#   report-pve.sh [output-file]        # default: report-<hostname>.txt in REPORT_DIR, host and every running guest
-#   report-pve.sh guest [output-file]  # default: report-<hostname>.txt in REPORT_DIR, inside one VM/LXC: that guest only
+#   report-pve.sh [output-file]        # default: report-<hostname>-<yyyymmdd-hhmm>.txt in REPORT_DIR, host and every running guest
+#   report-pve.sh guest [output-file]  # default: report-<hostname>-<yyyymmdd-hhmm>.txt in REPORT_DIR, inside one VM/LXC: that guest only
 #
 #   find / -name 'report-*.txt' 2>/dev/null
 # Environment:
@@ -16,13 +16,13 @@
 #   REPORT_DIR=<dir>     where the report goes (default: /mnt/sec/media/shared,
 #                        or the current directory when that does not exist)
 #
-# Re-running is safe: the report file is regenerated fresh each time.
+# Each run writes a new report; the newest 5 stay.
 # Progress is shown on the terminal; the full report is written to the file.
 #
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.5"
+SCRIPT_VERSION="2026.12.31.1"
 
 set -euo pipefail
 
@@ -1859,7 +1859,15 @@ REPORT_DIR="${REPORT_DIR:-/mnt/sec/media/shared}"
 [[ -d "$REPORT_DIR" && -w "$REPORT_DIR" ]] || REPORT_DIR=.
 _HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)
 _HOST=$(printf '%s' "${_HOST:-unknown}" | tr -c 'A-Za-z0-9._-' '_')
-OUT="${1:-$REPORT_DIR/report-${_HOST}.txt}"
+OUT="${1:-$REPORT_DIR/report-${_HOST}-$(date +%Y%m%d-%H%M).txt}"
+# This machine's own dated reports, oldest first; none when the caller named the file.
+old_reports() {
+    local n='[0-9][0-9][0-9][0-9]'
+    [[ -z "$_NAMED" ]] || return 0
+    # shellcheck disable=SC2086  # $n is a pattern
+    ls -1d "$REPORT_DIR/report-${_HOST}"-$n$n-$n.txt 2>/dev/null || true
+}
+_NAMED="${1:-}"
 _WORKDIR=$(mktemp -d)
 trap 'rm -rf "$_WORKDIR"' EXIT
 
@@ -1874,15 +1882,18 @@ if [[ "$OUT" != /dev/* ]]; then   # /dev/stdout, /dev/fd/3: written as it goes
     [[ -L "$_DEST" || -f "$_DEST" || ! -e "$_DEST" ]] || fail "Not a file: $_DEST"
 fi
 save_report() {
-    local tmp mode="" owner=""
+    local tmp mode="" owner="" last="$_DEST" f
     [[ -n "$_DEST" ]] || return 0
-    [[ -L "$_DEST" || ! -f "$_DEST" ]] || read -r mode owner < <(stat -c '%a %u:%g' "$_DEST" 2>/dev/null) || true
+    [[ -e "$last" || -L "$last" ]] || last=$(old_reports | tail -n 1)
+    [[ -n "$last" || -n "$_NAMED" ]] || last="$REPORT_DIR/report-${_HOST}.txt"   # as older versions named it
+    [[ -L "$last" || ! -f "$last" ]] || read -r mode owner < <(stat -c '%a %u:%g' "$last" 2>/dev/null) || true
     tmp=$(mktemp -u "$_OUTDIR/.report.XXXXXX")
-    # noclobber creates the file or fails; it gets the mode and owner of the report it replaces
+    # noclobber creates the file or fails; it gets the mode and owner of the last report
     ( [[ -z "$mode" ]] || umask "$(printf '%03o' $(( 0777 & ~8#$mode )))"; set -C; cat "$OUT" >"$tmp" ) ||
         { rm -f "$tmp"; fail "Could not save the report in $_OUTDIR."; }
     [[ -z "$owner" ]] || chown -h "$owner" "$tmp" 2>/dev/null || true
     mv -fT "$tmp" "$_DEST" || { rm -f "$tmp"; fail "Could not save the report in $_OUTDIR."; }
+    old_reports | head -n -5 | while IFS= read -r f; do rm -f "$f" || true; done
 }
 
 # --- Generate report ---------------------------------------------------------

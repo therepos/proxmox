@@ -424,7 +424,9 @@ class WholeRun(TempCase):
     """The script from start to end, with its sections left out: they would read the real machine."""
     CUT = {"$EUID -ne 0": "0 -ne 0", '\ncollect "': '\n: "', '\n    collect "': '\n    : "'}
     ENV = {"GUEST_REPORTS": "0"}
-    HOST = {"pveversion": "exit 0", "hostname": "echo box", "sudo": "exit 9", "wget": "exit 9", "curl": "exit 9"}
+    NOW = "20261231-1435"
+    HOST = {"date": f'if [ "$*" = +%Y%m%d-%H%M ]; then echo "${{NOW:-{NOW}}}"; else exec /usr/bin/date "$@"; fi',
+            "pveversion": "exit 0", "hostname": "echo box", "sudo": "exit 9", "wget": "exit 9", "curl": "exit 9"}
 
     def go(self, *args, env=None, stubs=None):
         env = {"REPORT_DIR": str(self.tmp / "shared"), **self.ENV, **(env or {})}
@@ -432,17 +434,33 @@ class WholeRun(TempCase):
         return R.main(*args, stubs={**self.HOST, **(stubs or {})}, env=env, paths=self.CUT)
 
     def test_report_replaces_the_old_one_and_keeps_its_mode(self):
-        f = self.write("shared/report-box.txt", "old", mode=0o600)
+        f = self.write("shared/report-box-20261231-1435.txt", "old", mode=0o600)
         r = self.go()
         self.assertEqual(r.rc, 0, r)
         self.assertIn("END OF REPORT", f.read_text())
         self.assertEqual(f.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(os.listdir(self.tmp / "shared"), ["report-box.txt"])
+        self.assertEqual(os.listdir(self.tmp / "shared"), ["report-box-20261231-1435.txt"])
+
+    def test_the_newest_five_stay_with_the_mode_of_the_last(self):
+        other = ("report-box.txt", "report-box-2-20250101-0000.txt", "report-gpu-box-20250101-0000.txt")
+        for name in other:
+            self.write(f"shared/{name}", "x", mode=0o600)
+        for day in range(1, 8):
+            self.assertEqual(self.go(env={"NOW": f"202701{day:02}-0900"}).rc, 0)
+        mine = [f"report-box-202701{d:02}-0900.txt" for d in range(3, 8)]
+        self.assertEqual(sorted(os.listdir(self.tmp / "shared")), sorted([*other, *mine]))
+        self.assertEqual({(self.tmp / "shared" / f).stat().st_mode & 0o777 for f in mine}, {0o600})
+
+    def test_a_file_the_caller_named_is_kept_as_named(self):
+        for day in range(1, 8):
+            self.write(f"shared/report-box-202601{day:02}-0900.txt")
+        self.assertEqual(self.go(str(self.tmp / "shared/mine.txt")).rc, 0)
+        self.assertEqual(len(os.listdir(self.tmp / "shared")), 8)
 
     def test_a_planted_link_is_replaced_not_followed(self):
         for args in ((), ("guest",)):
             with self.subTest(args):
-                victim, out = self.write("victim", "precious"), self.write("shared/report-box.txt")
+                victim, out = self.write("victim", "precious"), self.write("shared/report-box-20261231-1435.txt")
                 out.unlink()
                 out.symlink_to(victim)
                 r = self.go(*args)
@@ -452,11 +470,11 @@ class WholeRun(TempCase):
                 self.assertIn("REPORT", out.read_text())
 
     def test_a_failed_save_keeps_the_last_report(self):
-        f = self.write("shared/report-box.txt", "old")
+        f = self.write("shared/report-box-20261231-1435.txt", "old")
         r = self.go(stubs={"mv": "exit 1"})
         self.assertNotEqual(r.rc, 0)
         self.assertEqual(f.read_text(), "old")
-        self.assertEqual(os.listdir(self.tmp / "shared"), ["report-box.txt"])
+        self.assertEqual(os.listdir(self.tmp / "shared"), ["report-box-20261231-1435.txt"])
 
     def test_output_to_the_terminal_still_works(self):
         r = self.go("/dev/stdout")
@@ -477,7 +495,7 @@ class WholeRun(TempCase):
               'status) echo "status: running";; exec) [ "$2" = 101 ] || { cat >/dev/null; exit 1; }; shift 3; exec "$@";; esac'
         r = self.go(env={"GUEST_REPORTS": "1"}, stubs={"pct": pct, "systemd-detect-virt": "echo lxc"})
         self.assertEqual(r.rc, 0, r)
-        text = (self.tmp / "shared/report-box.txt").read_text()
+        text = (self.tmp / "shared/report-box-20261231-1435.txt").read_text()
         self.assertIn("GUEST: LXC 101 ct101 ", text)
         self.assertIn("GUEST REPORT: ", text)
         self.assertIn("LXC 102 ct102: no report came back", r.err)
@@ -487,7 +505,7 @@ class WholeRun(TempCase):
         r = self.go(env={"GUEST_REPORTS": "1", "SECTION_TIMEOUT": "1"}, stubs={"pct": "exec sleep 30", "qm": "exit 0"})
         self.assertEqual(r.rc, 0, r)
         self.assertLess(time.monotonic() - t, 15)
-        self.assertIn("END OF REPORT", (self.tmp / "shared/report-box.txt").read_text())
+        self.assertIn("END OF REPORT", (self.tmp / "shared/report-box-20261231-1435.txt").read_text())
 
 
 class OtherPythons(unittest.TestCase):
