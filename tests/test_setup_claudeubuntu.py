@@ -169,7 +169,9 @@ class Settings(TempCase):
                 self.go(f"set_streaming {mode}")
                 text = self.yaml.read_text()
                 for part in (f"max_frame_rate: {fps}\n", f"min_quality: {low}\n", f"max_quality: {high}\n",
-                             f"override_kasm_server_settings: {panel}\n"):
+                             f"override_kasm_server_settings: {panel}\n",
+                             # without it a scroll resends the whole chat as pictures
+                             "detect_vertical_scrolling: true\n"):
                     self.assertIn(part, text)
                 self.assertIn(f'CLAUDE_STREAM="{mode}"', (self.tmp / "rc.conf").read_text())
 
