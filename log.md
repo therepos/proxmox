@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2026-12-31 · An updated GPU driver kept Immich down (#332)
+
+1. **Problem:** the NVIDIA driver was updated on disk while the kernel still held the old one, so nvidia-persistenced could not start. Docker then refused the GPU container, and compose left the rest of Immich down.
+2. **Fix:** Install and Update check the GPU first and start Immich on the CPU when it does not work; a service brings the GPU part back after the restart. Status and Report GPU name the cause.
+3. **Watch for:** the driver is meant to be held back from automatic updates (`hold_driver_auto_updates`); what updated it here is not known.
+
 ## 2026-12-30 · A stopped script could keep its caller waiting (#327)
 
 1. **Problem:** the turning line runs beside the script and checked with `kill -0` that the script was alive. That also answers yes for an ended script whose caller still reads its output, so a Webmin button could wait for ever. A script that ignores TERM while it cleans up never got rid of its line either.

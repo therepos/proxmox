@@ -219,6 +219,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
+- What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
+  states the fact (`GPU not available. Photo analysis will use CPU.`), never an instruction while the job still runs.
 - Status messages follow one standard here and in therepos/windows; change both together. Four tags: `[ OK ]` done or
   as it should be, `[INFO]` a neutral fact or `Cancelled`, `[WARN]` take care, or an entry to correct,
   `[FAIL]` it did not work. The text says the result without repeating the tag (no `Done`, `ERROR`, `FAILED`,
@@ -654,6 +656,11 @@ read-only library of the photo folder (`/mnt/photos` in Immich) through Immich's
 `/auth/login`, `/libraries`, `/libraries/<id>/scan`); the token and password go to curl on stdin, never in a command
 line. A password Install generated is kept in `/etc/immich/admin.pw`; one the owner typed is not stored. No photo
 folder mounts the empty `<data>/no-photos`. `model-cache` carries a `CACHEDIR.TAG`, so backups skip it.
+A GPU that does not work never keeps Immich down: `gpu_check` (Install, Update) and `up_stack` (a start that fails) leave
+`/etc/immich/gpu-wait`, and while it is there `dc` overrules the `.env` (`GPU_ENABLED=0`, no `gpu` profile), so the
+owner's setting stays. `immich-gpu.service` runs `setup-immich.sh gpu` after the restart, which starts the GPU part and
+removes both. An updated driver (`version mismatch` from nvidia-smi) works only after a restart; every screen says
+`Restart VM (GPU driver was updated).`
 The database image refuses a data folder that is not on a Linux filesystem (VirtIO-FS, NTFS, network shares), so
 `db_place` then sets `DB_DATA` to a folder on the VM's disk named after the data folder (`db_own`:
 `/var/lib/immich/postgres-mnt-sec-apps-immich`), on Install, and on Update while no database exists yet, so two data
