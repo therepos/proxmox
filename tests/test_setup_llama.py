@@ -88,6 +88,9 @@ HTTPServer(("127.0.0.1", int(a[a.index("--port") + 1])), H).serve_forever()
 '''
 
 
+# Draws the live line into the captured output, as in a Webmin button
+LIVE = '{ LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE\n'
+
 SCRIPT = Script("apps/setup-llama.sh")
 SCRIPT.var = functools.lru_cache(None)(SCRIPT.var)  # asked for in every run
 
@@ -298,6 +301,23 @@ kill -INT -- -$job; wait $job || true''')
         if alive and not alive.startswith("Z"):
             os.kill(pid, signal.SIGKILL)
             self.fail(f"trial server still runs\n{r}")
+        self.assertEqual((self.tmp / "trials").read_text(), "0\n")
+        self.assertEqual((self.tmp / "state").read_text(), "active\n", r)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_ctrl_c_still_works_after_a_download_with_its_live_line(self):
+        self.installed()
+        self.repo({"Bar-Q4_K_M.gguf": "bar" * 50})
+        self.write("hang")
+        before = self.snapshot()
+        start = time.time()
+        r = self.go(LIVE + f'''set -m
+( action_switch b/Bar-GGUF Bar-Q4_K_M.gguf ) & job=$!
+for _ in $(seq 200); do [[ -s "{self.tmp}/trial.pid" ]] && break; /bin/sleep 0.05; done; /bin/sleep 0.2
+kill -INT -- -$job; wait $job || true''')
+        self.assertLess(time.time() - start, 20)
+        self.assertRegex(r.out, r"\[ OK \] Downloading Bar-Q4_K_M.gguf \(0 MB\)")
+        self.assertIn("previous model is running again", r.text)
         self.assertEqual((self.tmp / "trials").read_text(), "0\n")
         self.assertEqual((self.tmp / "state").read_text(), "active\n", r)
         self.assertEqual(self.snapshot(), before)

@@ -149,6 +149,12 @@ class Settings(TempCase):
         self.go("load_conf; write_kasm_config", env={"CLAUDE_DESKTOP_PORT": "9555"})
         self.assertIn("websocket_port: 9555", self.yaml.read_text())
 
+    def test_the_main_menu_shows_the_port_in_use(self):
+        self.conf()
+        self.write("systemd/claude-desktop.service")
+        self.write("home/.vnc/kasmvnc.yaml", "network:\n  websocket_port: 9444\n")
+        self.assertIn("https://10.0.0.9:9444", self.go("desktop_summary").out)
+
     def test_a_first_install_uses_the_standard_port(self):
         self.conf()
         self.go("load_conf; write_kasm_config")

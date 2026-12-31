@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.11"
+SCRIPT_VERSION="2026.12.30.12"
 
 set -euo pipefail
 
@@ -1352,6 +1352,7 @@ desktop_summary() {
     if [[ ! -f "$DESKTOP_SERVICE_FILE" ]]; then
         info "Not installed yet. Choose Install."
     elif systemctl is-active --quiet "$DESKTOP_SERVICE"; then
+        load_conf   # for the port in use
         ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
         ok "Desktop running: https://${ip}:${DESKTOP_PORT}"
     else

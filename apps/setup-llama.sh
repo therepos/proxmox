@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.9"
+SCRIPT_VERSION="2026.12.30.10"
 
 set -euo pipefail
 
@@ -1814,7 +1814,8 @@ try_change() { # try_change "<what, for the message>" command [args]
     [[ -s "$UNDO_DIR/env" && -s "$UNDO_DIR/${UNIT_FILE##*/}" ]] && cp -fp "$ENV_FILE" "$ENV_FILE.new" \
         || fail "Could not keep a copy of the settings; nothing changed"
     trap : INT  # ends the command below, not this function
-    if ( ENV_FILE="$ENV_FILE.new"; "$@" ); then
+    # The default again first: trap -p in the subshell still shows the line above, which step and hf_get would put back
+    if ( trap - INT; ENV_FILE="$ENV_FILE.new"; "$@" ); then
         rm -rf "$UNDO_DIR"; if [[ -n "$int" ]]; then eval "$int"; else trap - INT; fi
         return 0
     fi

@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.13"
+SCRIPT_VERSION="2026.12.30.14"
 
 set -euo pipefail
 
@@ -754,12 +754,14 @@ tg_connect() {
             | [(.id | tostring), ((.first_name // "you") | gsub("[[:cntrl:]]"; "") | .[:20])] | @tsv' <<<"$updates" 2>/dev/null || true)"
         if [[ -n "$TG_USERID" ]]; then
             # Anyone can write to a bot, and whoever is paired controls Hermes.
+            busy_done
             read -rp "  Pair with ${who} (ID ${TG_USERID})? [Y/n]: " c </dev/tty || c="n"
             if [[ ! "$c" =~ ^[Nn] ]]; then
                 ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
                 break
             fi
             others="$(jq -c --argjson i "$TG_USERID" '. + [$i]' <<<"$others")"; TG_USERID=""
+            working "Waiting for your message (up to 3 minutes)..."
         fi
         sleep 5; waited=$((waited + 5))
     done

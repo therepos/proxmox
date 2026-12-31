@@ -153,9 +153,10 @@ class Telegram(HermesCase):
         self.updates.write_text('{"ok":true,"result":[%s]}' % ",".join(
             '{"message":{"from":{"id":%d,"first_name":"%s"}}}' % p for p in people))
 
+    PAIR = 'run_llm() { :; }; enable_telegram_platform() { :; }; hx() { :; }; ensure_host_deps() { :; }; '
+
     def connect(self, answers, code=None):
-        return self.sh(SETUP, code or 'run_llm() { :; }; enable_telegram_platform() { :; }; hx() { :; }; '
-                                      'ensure_host_deps() { :; }; action_add_telegram mybot',
+        return self.sh(SETUP, code or self.PAIR + 'action_add_telegram mybot',
                        stubs={"curl": self.CURL}, env={"UPDATES": self.updates}, stdin=answers)
 
     def values(self):
@@ -185,7 +186,10 @@ class Telegram(HermesCase):
 
     def test_a_stranger_is_not_paired_without_a_yes(self):
         self.message((7, "Ann"), (666, "Eve\\u001b[2J"))
-        r = self.connect("y\n1:NEW\nn\ny\n")
+        r = self.connect("y\n1:NEW\nn\ny\n", code=self.PAIR
+                         + 'read() { [[ "$*" != *"? ["* || -z "$BUSY_PID" ]] || echo ASKED-OVER-A-LIVE-LINE; builtin read "$@"; }; '
+                           'action_add_telegram mybot')
+        self.assertNotIn("ASKED-OVER", r.text)
         self.assertEqual((self.values()["TELEGRAM_ALLOWED_USERS"], self.values()["TELEGRAM_HOME_CHANNEL"]), ("7", "7"), r)
         self.assertNotIn("\x1b", r.text)
 
