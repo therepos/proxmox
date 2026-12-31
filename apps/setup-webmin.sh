@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2026.12.31.2"
 
 set -euo pipefail
 
@@ -996,10 +996,10 @@ buttons_menu() {
         opts=()
         while IFS= read -r b; do opts+=("$b|[$(button_state "$b")]"); done < <(shown_buttons)
         MENU_QUICK=1
-        menu "${opts[@]}" "All on" "All off" "Back"
+        menu "${opts[@]}" "All" "None" "Back"
         case "$CHOICE" in
-            "All on")  add_all; menu_stay ;;
-            "All off") remove_all; menu_stay ;;
+            "All")  add_all; menu_stay ;;
+            "None") remove_all; menu_stay ;;
             Back)         return 0 ;;
             *)            if button_on "$CHOICE"; then button_remove "$CHOICE"; else button_add "$CHOICE"; fi; menu_stay ;;
         esac

@@ -289,7 +289,7 @@ class BackMoreEsc(MenuCase):
 
 
 class Checklist(MenuCase):
-    OPTIONS = '"One|[on]" "Two|[off]" "Three|[off]" "All on" "Done"'
+    OPTIONS = '"One|[on]" "Two|[off]" "Three|[off]" "All" "Done"'
 
     def test_space_picks_the_row_and_enter_the_default(self):
         t = self.loop(self.OPTIONS, "MENU_DEFAULT=Done").ready("0-5 [5]")
@@ -301,7 +301,7 @@ class Checklist(MenuCase):
 
     def test_enter_on_a_row_that_is_no_switch_picks_that_row(self):
         t = self.loop(self.OPTIONS, "MENU_DEFAULT=Done").ready().press(DOWN, DOWN, DOWN).ready("0-5 [4]")
-        t.press(ENTER).picked("All on enter")
+        t.press(ENTER).picked("All enter")
 
     def test_the_default_lasts_one_menu(self):
         t = self.loop(self.OPTIONS, '[[ -s "$LOG" ]] || MENU_DEFAULT=Done').ready("0-5 [5]").press(SPACE).picked("One space")
@@ -314,7 +314,7 @@ class Checklist(MenuCase):
     def test_shift_arrows_mark_a_range(self):
         t = self.range_menu().ready().press(SDOWN, SDOWN).ready()
         t.until(lambda: len(t.highlighted()) == 3, "three rows")
-        t.press(SPACE).picked("__RANGE__ space", "One", "Two", "Three").ready("4   All on")
+        t.press(SPACE).picked("__RANGE__ space", "One", "Two", "Three").ready("4   All")
         self.assertEqual(len(t.highlighted()), 3)              # stays marked
         t.press(SUP).until(lambda: len(t.highlighted()) == 2, "two rows")
         t.press(UP).until(lambda: t.highlighted() == ["One [on]"], "one row")

@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2026.12.31.2"
 
 set -euo pipefail
 
@@ -1178,7 +1178,7 @@ check_list(){
       if (( ${sel[$a]:-0} )); then opts+=("$a|[on]$d"); else opts+=("$a|[off]$d"); fi
     done
     (( page + 1 < pages )) && opts+=("More")
-    opts+=("All on" "All off" "Done" "Back")
+    opts+=("All" "None" "Done" "Back")
     menu_back; banner "$title"
     if [[ -n "$note" ]]; then warn "$note"; note=""
     else
@@ -1192,14 +1192,14 @@ check_list(){
     case "$CHOICE" in
       "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
       "More") page=$((page + 1)) ;;
-      "All on")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
-      "All off") sel=() ;;
+      "All")  for o in "${rows[@]}"; do sel[${o%%|*}]=1; done ;;
+      "None") sel=() ;;
       "Done") if (( ${#on[@]} || preset )); then PICKED=("${on[@]}"); CHECK_DONE=1; return 0; fi
               note="Nothing is on. Turn one on, or choose Back"; unset '_MENU_LAST[$title]' ;;
       "__RANGE__")                            # Shift+arrows: all on, or all off when all were on
         v=0
-        for a in "${MENU_RANGE[@]}"; do case "$a" in More|"All on"|"All off"|Done|Back) ;; *) (( ${sel[$a]:-0} )) || v=1 ;; esac; done
-        for a in "${MENU_RANGE[@]}"; do case "$a" in More|"All on"|"All off"|Done|Back) ;; *) sel[$a]=$v ;; esac; done ;;
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|"All"|"None"|Done|Back) ;; *) (( ${sel[$a]:-0} )) || v=1 ;; esac; done
+        for a in "${MENU_RANGE[@]}"; do case "$a" in More|"All"|"None"|Done|Back) ;; *) sel[$a]=$v ;; esac; done ;;
       *)      if (( ${sel[$CHOICE]:-0} )); then sel[$CHOICE]=0; else sel[$CHOICE]=1; fi ;;
     esac
   done

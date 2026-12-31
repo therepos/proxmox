@@ -22,8 +22,8 @@ Webmin
 │   ├── llama.cpp Resume
 │   ├── USB Attach
 │   ├── USB Detach
-│   ├── All on
-│   └── All off
+│   ├── All
+│   └── None
 ├── Guide
 └── Shortcut
 ```
