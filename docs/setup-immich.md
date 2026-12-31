@@ -71,4 +71,4 @@ VM
 - **/mnt/sec/media/photos** - your existing photos.
 - **admin.pw** - the owner's password, when Install made it.
 - **immich-mod** - GPU sharing, status page at `http://<host-ip>:3403`.
-- **immich-ml, immich-ml-gpu** - photo analysis on the CPU and the GPU.
+- **immich-ml, immich-ml-gpu** - photo analysis on the CPU and the GPU. Without a working GPU, all of it runs on the CPU.

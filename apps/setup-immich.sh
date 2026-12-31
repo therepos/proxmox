@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2026.12.31.2"
 
 set -euo pipefail
 
@@ -572,6 +572,8 @@ PAUSE_UNIT="llama.service"
 PW_FILE="/etc/immich/admin.pw"
 DB_LOCAL="/var/lib/immich/postgres"   # the database, when the data folder is on a shared drive (db_own)
 LOG="/var/log/setup-immich.log"
+GPU_WAIT="/etc/immich/gpu-wait"        # there while Immich runs without its GPU part, until the GPU works again
+GPU_UNIT="/etc/systemd/system/immich-gpu.service"
 CONTAINERS=(immich immich-mod immich-ml immich-ml-gpu immich-redis immich-db)
 TOKEN=""; USER_ID=""
 
@@ -597,7 +599,11 @@ set_paths() {
     NO_PHOTOS="${DATA_DIR}/no-photos"   # empty folder mounted when no photo folder is chosen
 }
 installed() { [[ -f "$COMPOSE_FILE" && -f "$ENV_FILE" ]]; }
-dc() { docker compose -p immich --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"; }
+# While the GPU is out, its settings stay in the .env and are only overruled here.
+dc() {
+    local -a cmd=(docker compose -p immich --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@")
+    if [[ -e "$GPU_WAIT" ]]; then GPU_ENABLED=0 COMPOSE_PROFILES="" "${cmd[@]}"; else "${cmd[@]}"; fi
+}
 
 # Settings live in the compose .env (mode 600), one KEY='value' per line.
 env_get() { sed -n "s/^$1='\(.*\)'\$/\1/p" "$ENV_FILE" 2>/dev/null | tail -n 1 || true; }
@@ -645,8 +651,80 @@ has_model() { systemctl cat "$PAUSE_UNIT" >/dev/null 2>&1; }
 gpu_state() { if [[ "$(env_get GPU_ENABLED)" == "1" ]]; then printf on; else printf off; fi; }
 gpu_line() {
     if [[ "$(gpu_state)" == "off" ]]; then printf 'GPU batches off: everything runs on the CPU'
+    elif [[ -e "$GPU_WAIT" ]]; then printf 'GPU not available: photo analysis uses CPU'
     elif has_model; then printf 'GPU batches on, from %s photos (pauses the local model)' "$(batch)"
     else printf 'GPU batches on, from %s photos' "$(batch)"; fi
+}
+
+# --- GPU out of order --------------------------------------------------------
+# An updated driver works only after a restart: until then the kernel holds the old one.
+gpu_updated() { [[ "$(nvidia-smi 2>&1 || true)" == *"version mismatch"* ]]; }
+gpu_fix() {
+    if gpu_updated; then printf 'Restart VM (GPU driver was updated).'
+    else printf 'Restart VM. If it stays, run setup-vm.sh > NVIDIA driver.'; fi
+}
+# Without the GPU, Immich starts on the CPU; a service brings the GPU part back after the restart.
+gpu_wait_on() {
+    mkdir -p "$(dirname "$GPU_WAIT")" && : >"$GPU_WAIT" || return 1
+    docker rm -f immich-ml-gpu >/dev/null 2>&1 || true
+    printf '%s\n' "[Unit]
+Description=Immich uses the GPU again after a restart (setup-immich)
+After=docker.service network-online.target nvidia-persistenced.service nvidia-cdi-refresh.service
+Wants=network-online.target
+RequiresMountsFor=$DATA_DIR
+ConditionPathExists=$GPU_WAIT
+StartLimitIntervalSec=30min
+StartLimitBurst=10
+[Service]
+Type=oneshot
+Environment=\"IMMICH_DATA_DIR=$DATA_DIR\"
+Restart=on-failure
+RestartSec=60
+ExecStart=/bin/bash -c 'src=\$\$(wget -qLO- \"$SCRIPT_URL?\$\$(date +%%s)\") || exit 1; exec bash <(printf %%s \"\$\$src\") gpu'
+[Install]
+WantedBy=multi-user.target" >"$GPU_UNIT" || return 1
+    systemctl daemon-reload >/dev/null 2>&1 && systemctl enable "$(basename "$GPU_UNIT")" >/dev/null 2>&1 || true
+}
+gpu_wait_off() {
+    rm -f "$GPU_WAIT"
+    [[ -e "$GPU_UNIT" ]] || return 0
+    systemctl disable "$(basename "$GPU_UNIT")" >/dev/null 2>&1 || true
+    rm -f "$GPU_UNIT"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+gpu_out() { info "GPU not available. Photo analysis will use CPU."; }
+gpu_check() {  # before a start: with the GPU, or without it for now
+    if [[ "$(gpu_state)" == "off" ]]; then gpu_wait_off; return 0; fi
+    if has_gpu; then
+        # Containers ask for this service's socket, and it does not start again by itself.
+        systemctl start nvidia-persistenced >/dev/null 2>&1 || true
+        gpu_wait_off
+    else gpu_out; gpu_wait_on || fail "Could not write ${GPU_WAIT}."; fi
+}
+# Starts Immich; a GPU part that fails for a reason not seen before never keeps the rest down.
+up_stack() {
+    dc up -d --remove-orphans && return 0
+    [[ "$(gpu_state)" == "on" && ! -e "$GPU_WAIT" ]] || return 1
+    gpu_wait_on || return 1
+    dc up -d --remove-orphans && return 0
+    gpu_wait_off
+    return 1
+}
+gpu_todo() {  # what is left to do, as the last lines
+    [[ -e "$GPU_WAIT" ]] || return 0
+    echo ""
+    echo "To fix:"
+    echo "  1. $(gpu_fix)"
+}
+# Run by the service after a restart, tried again for a while.
+action_gpu() {
+    [[ -e "$GPU_WAIT" ]] || { info "Nothing to do"; return 0; }
+    installed || { gpu_wait_off; return 0; }
+    gpu_check
+    [[ ! -e "$GPU_WAIT" ]] || return 1
+    up_stack || fail "Could not start Immich. Check: docker logs immich"
+    [[ ! -e "$GPU_WAIT" ]] || return 1
+    ok "Immich uses the GPU again"
 }
 
 # --- JSON and Immich's API -----------------------------------------------------
@@ -1000,18 +1078,20 @@ action_install() {
         banner "Start Immich"
         has_db || dump=$(db_copy)
         [[ -n "$dump" ]] || rm -f "$(db_dir).loading"
+        gpu_check
         steps $(( ${dump:+1} + 2 )) "$LOG"
         [[ -z "$dump" ]] || load_copy "$dump" || fail "Could not load the database copy. Check: ${LOG}"
-        step "Start Immich" dc up -d || fail "Could not start Immich. Check: ${LOG}"
+        step "Start Immich" up_stack || fail "Could not start Immich. Check: ${LOG}"
         wait_web || return 1
         [[ -z "$dump" ]] || ok "Accounts and albums restored from the database copy"
+        gpu_todo
         return 0
     fi
 
     banner "Install Immich"
     ph=$(old_photos); [[ -n "$ph" || ! -d "$DEF_PHOTOS" ]] || ph="$DEF_PHOTOS"
     port="$DEF_PORT"; sport="$DEF_STATUS_PORT"
-    has_gpu && gpu=1
+    if has_gpu || gpu_updated; then gpu=1; fi
     cangpu=$gpu
     echo ""
     echo "  Photo folder  ${ph:-none (photos come from the phone app)}"
@@ -1137,17 +1217,19 @@ action_install() {
     if [[ -z "$dump" && -e "$(db_dir).loading" ]]; then db_aside "$(db_dir)" unfinished || fail "Could not move $(db_dir)."; fi
     [[ -z "$dump" ]] || total=$((total + 1))
 
+    gpu_check
     steps "$total" "$LOG"
     step "Download Immich stack" fetch_compose || fail "Download failed. Check this VM's internet, then Install again."
     step "Download Immich" dc pull -q || { rm -f "$COMPOSE_FILE"; fail "Download failed. Check this VM's internet, then Install again."; }
     if [[ -n "$dump" ]]; then
         load_copy "$dump" || { rm -f "$COMPOSE_FILE"; fail "Could not load the database copy. Check: ${LOG}"; }
     fi
-    step "Start Immich" dc up -d || fail "Could not start Immich. Check: ${LOG}"
+    step "Start Immich" up_stack || fail "Could not start Immich. Check: ${LOG}"
     wait_web || return 1
     [[ -z "$dump" ]] || ok "Accounts and albums restored from the database copy"
     setup_account "$email" "$pass" "$made"
-    info "$(gpu_line)"
+    [[ -e "$GPU_WAIT" ]] || info "$(gpu_line)"
+    gpu_todo
     [[ -n "${FROM_MENU:-}" ]] && menu_pause
     return 0
 }
@@ -1174,7 +1256,9 @@ action_status() {
     if [[ -n "$(jget mode <<<"$s")" ]]; then good "GPU sharing answers at $(status_url)"
     else bad "GPU sharing does not answer" "Choose Update to start it again."; fi
     if [[ "$(gpu_state)" == "on" ]]; then
-        if ctr_running immich-ml-gpu; then good "Photo analysis (GPU) is running"
+        if gpu_updated; then bad "NVIDIA driver: updated, but the old one is still loaded" "$(gpu_fix)"
+        elif ! has_gpu; then bad "NVIDIA driver: not responding" "$(gpu_fix)"
+        elif ctr_running immich-ml-gpu; then good "Photo analysis (GPU) is running"
         else bad "Photo analysis (GPU) is not running" "Choose Update to start it again."; fi
         wait=$(jget gpu_wait_seconds <<<"$s")
         if [[ "${wait:-0}" =~ ^[0-9]+$ ]] && (( ${wait:-0} > 0 )); then
@@ -1207,7 +1291,7 @@ action_status() {
 }
 
 action_update() {
-    local before after dump="" dbd
+    local before after dump="" dbd prof=()
     installed || fail "Immich is not installed. Choose Install."
     banner "Update Immich"
     before=$(versions)
@@ -1224,17 +1308,20 @@ action_update() {
     # Data put back by the backup tool's own Restore: load its database copy before the start.
     has_db || dump=$(db_copy)
     [[ -n "$dump" ]] || rm -f "$(db_dir).loading"
+    gpu_check
+    [[ "$(gpu_state)" == "off" ]] || prof=(--profile gpu)   # the newest GPU part too while it waits
     steps $(( ${dump:+1} + 4 )) "$LOG"
     step "Download Immich stack" fetch_compose || warn "Could not download the newest stack; keeping this one."
-    step "Download Immich" dc pull -q || fail "Download failed. Check this VM's internet, then Update again."
+    step "Download Immich" dc "${prof[@]}" pull -q || fail "Download failed. Check this VM's internet, then Update again."
     [[ -z "$dump" ]] || load_copy "$dump" || fail "Could not load the database copy. Check: ${LOG}"
-    step "Restart Immich" dc up -d --remove-orphans || fail "Could not start Immich. Check: ${LOG}"
+    step "Restart Immich" up_stack || fail "Could not start Immich. Check: ${LOG}"
     docker image prune -f >/dev/null 2>&1 || true
     wait_web || return 1
     [[ -z "$dump" ]] || ok "Accounts and albums restored from the database copy"
     after=$(versions)
-    if [[ "$before" == "$after" ]]; then ok "Already the newest: ${after}"
-    else ok "Updated: ${after}"; fi
+    if [[ "$before" == "$after" ]]; then ok "Completed: already the newest, ${after}"
+    else ok "Completed: updated in $(steps_time)"; fi
+    gpu_todo
 }
 
 action_guide() {
@@ -1276,6 +1363,7 @@ action_uninstall() {
     dbd=$(db_dir)
     dc --profile gpu down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
     rm -f "$COMPOSE_FILE"
+    gpu_wait_off
     ok "Immich removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every account, upload and album."
@@ -1307,11 +1395,13 @@ toggle_gpu() {
         read -rp "  Run everything on the CPU? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || return 0
         env_set GPU_ENABLED 0; env_set COMPOSE_PROFILES ""
+        gpu_wait_off
         dc up -d immich-mod >>"$LOG" 2>&1 || { warn "Could not restart GPU sharing. Check: ${LOG}"; return 0; }
         docker rm -f immich-ml-gpu >/dev/null 2>&1 || true
         ok "GPU batches off"
         return 0
     fi
+    if gpu_updated; then warn "$(gpu_fix)"; return 0; fi
     if ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi >/dev/null 2>&1; then
         warn "No NVIDIA GPU found on this VM."; return 0
     fi
@@ -1378,6 +1468,7 @@ case "${1:-}" in
     install) action_install; exit 0 ;;
     status)  ensure_docker; action_status; exit 0 ;;
     update)  ensure_docker; action_update; exit 0 ;;
+    gpu)     ensure_docker; action_gpu; exit ;;
     "")      ;;
     *)       fail "Unknown option '$1'. Use: install, status or update" ;;
 esac

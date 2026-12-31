@@ -52,7 +52,8 @@ class Case(TempCase):
 
     def go(self, code, stubs=None, answers=None, env=None, fs="virtiofs", real_step=False):
         """answers: what the owner types, one line per question or menu (None: no terminal)."""
-        pre = (f"DEF_DATA='{self.data}'; DB_LOCAL='{self.db}'; PW_FILE='{self.tmp}/pw'; LOG='{self.tmp}/log'\n"
+        pre = (f"DEF_DATA='{self.data}'; DB_LOCAL='{self.db}'; PW_FILE='{self.tmp}/pw'; LOG='{self.tmp}/log'; SCRIPT_URL=x\n"
+               f"GPU_WAIT='{self.tmp}/gpu-wait'; GPU_UNIT='{self.tmp}/immich-gpu.service'\n"
                f"DEF_PHOTOS='{self.tmp}/photos'; DATA_DIR=\"$DEF_DATA\"; set_paths\n"
                "menu() { IFS= read -r CHOICE; }\n")
         if not real_step:
@@ -509,6 +510,78 @@ class Gpu(Case):
         r = self.go("toggle_gpu; gpu_state", stubs={"nvidia-smi": "exit 0", "docker": docker.replace("pull", "nothing")})
         self.assertTrue(r.out.endswith("on"), r)
         self.assertIn("COMPOSE_PROFILES='gpu'", self.env.read_text())
+
+
+class GpuOut(Case):
+    """An updated driver works only after a restart; Immich runs on the CPU until then."""
+    OLD = "echo 'Failed to initialize NVML: Driver/library version mismatch'; exit 18"
+    # each start is noted with the GPU settings it got; BAD_GPU: the GPU part cannot start, BAD: nothing can
+    DOCKER = f'''case "$*" in info*) echo nvidia; exit 0 ;; *" up -d"*)
+      echo "up ${{GPU_ENABLED-env}} ${{COMPOSE_PROFILES-env}}" >>"$UPS"
+      [ -z "${{BAD_GPU:-}}" ] || [ "${{GPU_ENABLED-env}}" = 0 ] || exit 1; [ -z "${{BAD:-}}" ] || exit 1 ;; esac\n{DOCKER}'''
+
+    def setUp(self):
+        super().setUp()
+        self.kept("DB_PASSWORD='p'", "GPU_ENABLED='1'", "COMPOSE_PROFILES='gpu'", compose=True)
+        self.write("data/postgres/PG_VERSION", "19")
+        self.wait, self.unit = self.tmp / "gpu-wait", self.tmp / "immich-gpu.service"
+
+    def run_it(self, code, smi, **env):
+        (self.tmp / "ups").unlink(missing_ok=True)
+        r = self.go(code, stubs={"nvidia-smi": smi, "docker": self.DOCKER, "systemctl": "exit 0"}, env={"UPS": self.tmp / "ups", **env}, fs="ext4")
+        ups = self.tmp / "ups"
+        return r, ups.read_text().splitlines() if ups.exists() else []
+
+    def test_update_starts_on_the_cpu_and_says_what_to_do_last(self):
+        for code in ("action_update", "action_install"):
+            with self.subTest(code):
+                r, ups = self.run_it(code, self.OLD)
+                self.assertEqual((r.rc, ups), (0, ["up 0 "]), r)
+                lines = r.out.strip().splitlines()
+                self.assertEqual(lines[-2:], ["To fix:", "  1. Restart VM (GPU driver was updated)."], r)
+                self.assertIn("[INFO] GPU not available. Photo analysis will use CPU.", lines)
+                self.assertIn("COMPOSE_PROFILES='gpu'", self.env.read_text())
+                self.assertIn(f"IMMICH_DATA_DIR={self.data}", self.unit.read_text())
+        r, _ = self.run_it("action_update", self.OLD)
+        self.assertTrue(any("--profile gpu pull" in c for c in r.calls), r)
+
+    def test_the_gpu_part_comes_back_after_the_restart(self):
+        self.run_it("action_update", self.OLD)
+        r, ups = self.run_it("action_gpu", self.OLD)
+        self.assertEqual((r.rc, ups, self.wait.exists()), (1, [], True), r)
+        r, ups = self.run_it("action_gpu", "exit 0")
+        self.assertEqual((r.rc, ups), (0, ["up env env"]), r)
+        self.assertFalse(self.wait.exists() or self.unit.exists())
+        self.assertEqual(self.run_it("action_gpu", "exit 0")[1], [])
+
+    def test_a_working_gpu_changes_nothing(self):
+        r, ups = self.run_it("action_update", "exit 0")
+        self.assertEqual((r.rc, ups), (0, ["up env env"]), r)
+        self.assertNotIn("To fix", r.out)
+        self.assertFalse(self.wait.exists())
+
+    def test_an_unknown_gpu_fault_does_not_keep_immich_down(self):
+        r, ups = self.run_it("action_update", "exit 0", BAD_GPU="1")
+        self.assertEqual((r.rc, ups), (0, ["up env env", "up 0 "]), r)
+        self.assertIn("setup-vm.sh > NVIDIA driver", r.out)
+        self.assertTrue(self.wait.exists())
+
+    def test_another_fault_is_not_blamed_on_the_gpu(self):
+        r, ups = self.run_it("action_update", "exit 0", BAD="1")
+        self.assertEqual((r.rc, len(ups)), (1, 2), r)
+        self.assertFalse(self.wait.exists())
+
+    def test_status_names_the_cause(self):
+        r, _ = self.run_it("action_status", self.OLD)
+        self.assertIn("[FAIL] NVIDIA driver: updated, but the old one is still loaded", r.out)
+        self.assertIn("Restart VM (GPU driver was updated).", r.out)
+
+    def test_switched_off_stays_off(self):
+        self.run_it("action_update", self.OLD)
+        self.env.write_text(self.env.read_text().replace("GPU_ENABLED='1'", "GPU_ENABLED='0'"))
+        r, ups = self.run_it("action_update", self.OLD)
+        self.assertEqual((r.rc, ups, self.wait.exists()), (0, ["up env env"], False), r)
+        self.assertNotIn("GPU not available", r.out)
 
 
 class Api(Case):

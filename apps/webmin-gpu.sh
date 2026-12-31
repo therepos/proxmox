@@ -3,7 +3,7 @@
 # Name: Webmin GPU
 # Purpose: GPU health checks for the Webmin Report GPU button
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.4"
+SCRIPT_VERSION="2026.12.31.1"
 
 set -euo pipefail
 
@@ -189,6 +189,11 @@ fi
 
 if ! out=$(nvidia-smi --query-gpu=index,name,driver_version,temperature.gpu,power.draw,power.limit,memory.used,memory.total \
         --format=csv,noheader,nounits 2>&1); then
+    if [[ "$out" == *"version mismatch"* ]]; then
+        fix="Restart VM (GPU driver was updated)."; ! is_pve_host || fix="Restart the host (GPU driver was updated)."
+        broken "NVIDIA driver: updated, but the old one is still loaded" "$fix"
+        summary; exit 0
+    fi
     broken "NVIDIA driver: not responding" "Reboot this machine; if it stays, reinstall the NVIDIA driver"
     summary; exit 0
 fi
