@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2026.12.31.1"
 
 set -euo pipefail
 
@@ -511,7 +511,7 @@ nosudo_set() {
     f=$(nosudo_file "$u")
     if [[ "$2" == off ]]; then
         # Never take away the account's only way to be root. A rule that only this script gave an
-        # account without sudo of its own may always go: All on may have given it by mistake.
+        # account without sudo of its own may always go: All may have given it by mistake.
         o=$(nosudo_files "$u")
         if [[ -n "$o" ]] && { [[ "$o" != "$f" || "$u" == "${SUDO_USER:-}" ]] || nosudo_admin "$u"; }; then
             if ! nosudo_admin "$u"; then
@@ -560,10 +560,10 @@ nosudo_checklist() {
         if (( n )); then info "$n of ${#users[@]} accounts use sudo without a password."
         else info "Space or a key turns an account on or off; Enter is done."; fi
         MENU_DEFAULT=Done
-        menu "${opts[@]}" "All on" "All off" "Done" "Back"
+        menu "${opts[@]}" "All" "None" "Done" "Back"
         case "$CHOICE" in
-            "All on")  for u in "${users[@]}"; do nosudo_set "$u" on || true; done ;;
-            "All off") for u in "${users[@]}"; do nosudo_set "$u" off || true; done ;;
+            "All")  for u in "${users[@]}"; do nosudo_set "$u" on || true; done ;;
+            "None") for u in "${users[@]}"; do nosudo_set "$u" off || true; done ;;
             Done|Back) menu_back; return 0 ;;
             *)    if nosudo_is_on "$CHOICE"; then nosudo_set "$CHOICE" off || true; else nosudo_set "$CHOICE" on || true; fi ;;
         esac

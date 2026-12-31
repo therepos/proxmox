@@ -174,7 +174,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   Esc does nothing. `Back` and `More` show `<` and `>` in their key block, not a key; the other rows are keyed
   1, 2, 3 ... skipping them, so the range leaves them out (`Choose 0-2`). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
-  and Enter finishes, and Enter on another row (`All on`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
+  and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
   `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on row 1 when there is
   no last choice, so Space works at once. After a pick the helper waits 0.3 s to drop an
   Enter typed out of habit, so it never answers a prompt; `Back`, `More`, Space and the on/off rows of a checklist go on
@@ -192,7 +192,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
   states: its key, or Space on the highlighted row, turns one item on or off (`"name|[on]  size"`) and redraws the
-  list with the highlight kept on it, `All on` and `All off` change every item (the standard names, never `All`/`None` or `Add all`/`Remove all`), the status line counts what is on (with
+  list with the highlight kept on it, `All` and `None` change every item (the standard names, the same in therepos/windows; never `All on`/`All off` or `Add all`/`Remove all`), the status line counts what is on (with
   nothing on, it says Space or a key turns an item on or off and Enter is done), and `MENU_DEFAULT=Done` on the line
   before `menu` makes Enter finish. With `MENU_MULTI=1` too, Shift+Up/Down marks a range and Space turns all of it on,
   or off when all of it was on.
@@ -356,7 +356,7 @@ before gets its own settings back, and a second destination copies the other one
 Backup with nothing chosen points to Source; Browse with no copies says so.
 Source is a folder browser: the top level lists the apps and media folders, each with how many of its items are on,
 plus added folders as items of their own (Add a folder); a folder opens its items, a page at a time (`menu_per`), with More for the next
-page, Back to the previous page or up, and All on/All off for that whole folder. New app folders are backed up, new media
+page, Back to the previous page or up, and All/None for that whole folder. New app folders are backed up, new media
 folders are not until chosen; on OneDrive it warns when the choice is larger than the free space and never unticks
 anything. Browse looks inside that destination's copies like a file manager (snapshot list read once per visit, engine
 `copies` and `ls`): the apps and media folders, an item's newest copy with its folders and files (paged), Older
@@ -391,9 +391,9 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
 destination, or running restic once per item, is too slow on OneDrive. Its list is a paged checklist
-(`name  [off]  <latest copy>`, `More`, `All on`, `All off`, `Done`, `Back`; status `A key opens an item. Space marks several`,
+(`name  [off]  <latest copy>`, `More`, `All`, `None`, `Done`, `Back`; status `A key opens an item. Space marks several`,
 then `2 marked: a, b`): a key opens that one item at once (the common case, `_MENU_VIA`), Space or a Shift range marks
-items, and Enter or `Done` goes on with the marked ones (title `> N items`); after `All on`/`All off` Enter is Done again.
+items, and Enter or `Done` goes on with the marked ones (title `> N items`); after `All`/`None` Enter is Done again.
 Back from the next screens returns to the list with the marks kept. One item shows `Latest copy of <item>: <time>`,
 several `N items: a, b`; both offer `Restore latest`, `Restore historical` and `Test this backup` (reads each copy back
 in full, `restic dump` to nowhere). Historical lists one item's copies by time, or for several items the days with

@@ -327,10 +327,10 @@ for f in sys.argv[1:]:
             pat = r'(^|[\s|(])("' + re.escape(n) + r'"|' + re.escape(n) + r')\s*[|)]'
             if not re.search(pat, text, re.M):
                 print(f"{f}|line {i+1}: menu option '{n}' has no case branch")
-        # Checklists name their bulk options "All on" and "All off"
+        # Checklists name their bulk options "All" and "None"
         for n in names:
-            if n in ("All", "None", "Add all", "Remove all", "Select all", "Clear all"):
-                print(f"{f}|line {i+1}: menu option '{n}': use \"All on\" / \"All off\"")
+            if n in ("All on", "All off", "Add all", "Remove all", "Select all", "Clear all"):
+                print(f"{f}|line {i+1}: menu option '{n}': use \"All\" / \"None\"")
         # Every screen but the main menu has Back (Esc walks Back to the main menu); a list built
         # above the call counts when it adds Back
         if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
