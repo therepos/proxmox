@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -67,6 +67,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -567,7 +569,7 @@ prompt_yn() {
   local hint="[y/N]"
   [[ "${default,,}" == "y" ]] && hint="[Y/n]"
   { true </dev/tty; } 2>/dev/null || return 1  # nobody to ask: never assume yes, whatever the default
-  read -r -p "       $q $hint: " ans </dev/tty
+  read -r -p "${_ASK}$q $hint: " ans </dev/tty
   ans="${ans:-$default}"
   [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]
 }

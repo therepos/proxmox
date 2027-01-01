@@ -12,7 +12,7 @@
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -24,6 +24,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -459,9 +461,9 @@ asknum() { # asknum "prompt" min max default
     local p="$1" min="$2" max="$3" def="$4" in
     while true; do
         if [[ -r /dev/tty ]]; then
-            read -rp "       $p [$min-$max] (default: $def): " in </dev/tty || in="$def"
+            read -rp "${_ASK}$p [$min-$max] (default: $def): " in </dev/tty || in="$def"
         else
-            read -rp "       $p [$min-$max] (default: $def): " in || in="$def"
+            read -rp "${_ASK}$p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
         [[ "$in" =~ ^[0-9]+$ ]] || { warn "Enter a number."; continue; }

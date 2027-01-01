@@ -15,7 +15,7 @@
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, CHOWN_SKIP, SHUTDOWN_TIMEOUT.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -27,6 +27,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -561,7 +563,7 @@ host_setup() {
         [[ -z "$CHOWN_SKIP" ]] || info "Skipped, as app data keeps its own owners: ${CHOWN_SKIP}"
         local ans="n"
         if [[ -r /dev/tty ]]; then
-            read -rp "       Proceed with chown? [y/N]: " ans </dev/tty || ans="n"
+            read -rp "${_ASK}Proceed with chown? [y/N]: " ans </dev/tty || ans="n"
         fi
         if [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]; then
             working "Changing the owner of ${CHOWN_PATH}..."
@@ -622,7 +624,7 @@ host_remove() {
     (( ! was_running )) || warn "VM ${VMID} restarts for this; its services stop for a while."
     local ans="n"
     if [[ -r /dev/tty ]]; then
-        read -rp "       Proceed with removal? [y/N]: " ans </dev/tty || ans="n"
+        read -rp "${_ASK}Proceed with removal? [y/N]: " ans </dev/tty || ans="n"
     fi
     [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]] || { cancelled "Cancelled"; return 0; }
 

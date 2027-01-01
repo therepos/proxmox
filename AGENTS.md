@@ -144,7 +144,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `... ready` line is itself a step that checks it. Before adding a message, ask what the user would do differently
   after reading it; if nothing, drop it.
 - Colours are the 16 standard terminal colours, the same as therepos/windows: banner Cyan, `[INFO]` Gray, `[WARN]`
-  Yellow, `[FAIL]` Red, `[ OK ]` Green, rules and dimmed options DarkGray.
+  Yellow, `[FAIL]` Red, `[ OK ]` Green, `[ASK?]` Cyan, rules and dimmed options DarkGray.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
   column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
@@ -227,14 +227,15 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
-- Every question and typed value starts 7 spaces in, under the text after a tag, never at the left edge or under the
-  tag (lint checks): `read -rp "       Port [8080]: "`. A helper (`ask`, `yesno`, `askyn`) adds the spaces; its callers pass
-  none. `Choose 0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
+- Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag
+  column is never empty (lint checks): `read -rp "${_ASK}Port [8080]: "`, `_ASK` being the tag in Cyan from the
+  admonition block. A helper (`ask`, `yesno`, `askyn`) adds the tag; its callers pass neither tag nor spaces. `Choose
+  0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
 - What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
   states the fact (`GPU not available. Photo analysis will use CPU.`), never an instruction while the job still runs.
-- Status messages follow one standard here and in therepos/windows; change both together. Four tags: `[ OK ]` done or
+- Status messages follow one standard here and in therepos/windows; change both together. Five tags, each 6 wide: `[ OK ]` done or
   as it should be, `[INFO]` a neutral fact or `Cancelled`, `[WARN]` take care, or an entry to correct,
-  `[FAIL]` it did not work. The text says the result without repeating the tag (no `Done`, `ERROR`, `FAILED`,
+  `[FAIL]` it did not work, `[ASK?]` a question or a value to type. The text says the result without repeating the tag (no `Done`, `ERROR`, `FAILED`,
   `Warning:`). The last line of a job with several steps or items starts with `Completed:` and gives what changed and what did
   not (`Completed: 1 command updated, 8 already up to date`, `Completed: updated in 1:20, 1 step failed` as `[WARN]`), never
   `1 of 9`, which reads as progress (lint checks); one plain action does not (`Shortcut added`). While something runs there is one live line, `[ /  ] 3 of 8  Label  0:15`: the turning `/` sits where

@@ -19,7 +19,7 @@
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, SHUTDOWN_TIMEOUT, KASM_VERSION, KASM_PORT,
 #   NVIDIA_DRIVER_VERSION, VM_APPS.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -31,6 +31,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -466,9 +468,9 @@ asknum() { # asknum "prompt" min max default
     local p="$1" min="$2" max="$3" def="$4" in
     while true; do
         if [[ -r /dev/tty ]]; then
-            read -rp "       $p [$min-$max] (default: $def): " in </dev/tty || in="$def"
+            read -rp "${_ASK}$p [$min-$max] (default: $def): " in </dev/tty || in="$def"
         else
-            read -rp "       $p [$min-$max] (default: $def): " in || in="$def"
+            read -rp "${_ASK}$p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
         [[ "$in" =~ ^[0-9]+$ ]] || { warn "Enter a number."; continue; }
@@ -597,7 +599,7 @@ if is_pve_host; then
             echo ""
             warn "VM ${vmid} must be shut down. Anything running on it goes offline."
             local c
-            read -rp "       Continue? [y/N]: " c </dev/tty
+            read -rp "${_ASK}Continue? [y/N]: " c </dev/tty
             [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Cancelled"; return; }
 
             working "Shutting down VM ${vmid} (up to 3 minutes)..."
@@ -613,7 +615,7 @@ if is_pve_host; then
                         # attached that is exactly what wedges the device.
                         fail "No forced stop of a passthrough VM; shut it down in the guest, re-run"
                     fi
-                    read -rp "       Force stop? [y/N]: " c </dev/tty
+                    read -rp "${_ASK}Force stop? [y/N]: " c </dev/tty
                     [[ "$c" =~ ^[Yy]$ ]] || { warn "VM ${vmid} is still running; memory not changed"; return; }
                     working "Stopping VM ${vmid}..."
                     qm stop "$vmid" >/dev/null
@@ -961,7 +963,7 @@ vm_menu() {
             echo "       Steps that are already done are skipped. A new NVIDIA driver restarts"
             echo "       the VM once; setup then continues on its own."
             local c
-            read -rp "       Start? [Y/n]: " c </dev/tty || c=n
+            read -rp "${_ASK}Start? [Y/n]: " c </dev/tty || c=n
             [[ "$c" =~ ^[Nn] ]] && { cancelled "Cancelled"; return 0; }
             echo ""
             # Start a new record, dropping one left by an older failed run.

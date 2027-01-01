@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -41,6 +41,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -549,7 +551,7 @@ ask_yn() { # ask_yn "question" default(y|n)
     local q="$1" def="${2:-n}" a
     [[ "$YES" == "1" ]] && return 0
     if [[ -r /dev/tty ]]; then
-        read -rp "       ${q} [$( [[ $def == y ]] && echo Y/n || echo y/N )]: " a </dev/tty || a=""
+        read -rp "${_ASK}${q} [$( [[ $def == y ]] && echo Y/n || echo y/N )]: " a </dev/tty || a=""
     else
         a=""
     fi
@@ -1919,7 +1921,7 @@ repo_from_input() { local r="${1#https://huggingface.co/}"; r="${r%%/tree/*}"; r
 
 custom_model() {
     local repo out rc=0 vram ram name gb rec opts=() line
-    read -rp "       Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
+    read -rp "${_ASK}Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
     [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
     repo="$(repo_from_input "$repo")"
     out="$(fit_files "$repo")" || rc=$?
@@ -2043,7 +2045,7 @@ split_menu() {
     n="${n:-$(get_env N_CPU_MOE)}"
     info "${MODEL_LABEL}: --n-cpu-moe ${n:-?} ($([[ "$pin" == 1 ]] && echo pinned || echo tuned))"
     echo "       More layers on the CPU use less GPU memory but run slower."
-    read -rp "       Layers on the CPU (a number, a for auto, Enter keeps it): " c </dev/tty || c=""
+    read -rp "${_ASK}Layers on the CPU (a number, a for auto, Enter keeps it): " c </dev/tty || c=""
     case "$c" in
         "") cancelled ;;
         a|A|auto) action_split auto ;;
