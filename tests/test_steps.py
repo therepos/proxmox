@@ -288,9 +288,9 @@ class ClaudeUbuntu(TempCase):
     VARS = ("BROWSER_KEY_FILE", "BROWSER_KEY_URL", "BROWSER_KEY_FPR", "BROWSER_REPO_LINE")
     BRAVE_REPO = "deb https://brave-browser-apt-release.s3.brave.com stable main\n"
 
-    def setup_code(self, desktop="1.0", brave="1.1", kasm="1", claude=True, repo=True, default="brave-browser"):
+    def setup_code(self, desktop="1.0", brave="1.1", kasm="1", claude=True, repo=True, default="brave-browser", selkies=""):
         """Settings and package versions as files, so a stub apt-get can change them."""
-        for name, ver in (("claude-desktop", desktop), ("brave-browser", brave), ("kasmvncserver", kasm)):
+        for name, ver in (("claude-desktop", desktop), ("brave-browser", brave), ("kasmvncserver", kasm), ("selkies", selkies)):
             self.write(f"pkg/{name}", ver)
         if claude:
             self.write(".local/bin/claude", "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").chmod(0o755)
@@ -301,6 +301,7 @@ class ClaudeUbuntu(TempCase):
             CLAUDE_USER=u; CLAUDE_WORKDIR={t}; STREAM_DEFAULT=s; CONF_FILE={t}/conf; WEBMIN_CUSTOM={t}/custom
             RC_SERVICE_FILE={t}/claude-rc.service; DESKTOP_SERVICE_FILE={t}/claude-desktop.service; STEPS_FILE={t}/steps.log
             APT_SOURCES={t}/apt; BROWSER_REPO_FILE={t}/apt/new.list; BROWSER_KEY_FILE={t}/key
+            SELKIES_SERVICE=claude-selkies; SELKIES_SERVICE_FILE={t}/claude-selkies.service; SELKIES_PORT=2
             load_conf() {{ :; }}; user_home() {{ echo {t}; }}; as_user() {{ shift; "$@"; }}; chown() {{ :; }}
             brave_installed() {{ [[ -s {t}/pkg/brave-browser ]]; }}
             pkg_ver() {{ cat {t}/pkg/$1 2>/dev/null || true; }}
@@ -310,8 +311,8 @@ class ClaudeUbuntu(TempCase):
     def fpr():
         return CLAUDE.var("BROWSER_KEY_FPR").split('"')[1]
 
-    def update(self, apt="", **kw):
-        code = self.setup_code(**kw)
+    def update(self, apt="", more="", **kw):
+        code = self.setup_code(**kw) + more
         stubs = {"apt-get": f'echo "Reading database ... 5%"\n{apt}', "systemctl": "exit 0", "update-alternatives": "exit 0",
                  "xdg-mime": "exit 0", "curl": "exit 0", "gpg": f"echo 'fpr:::::::::{self.fpr()}:'"}
         return CLAUDE.run(CLOCK + code + "do_update", vars=self.VARS, stubs=stubs)
@@ -356,6 +357,19 @@ class ClaudeUbuntu(TempCase):
         self.assertFalse((self.tmp / "apt/new.list").exists())
         self.assertIn(", 1 step failed.", r.err)
 
+    def test_selkies_is_updated_and_started_again(self):
+        self.write("claude-selkies.service", "x")
+        r = self.update(selkies="2.3", more=f"add_selkies() {{ printf 2.4 >{self.tmp}/pkg/selkies; }}\n")
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(counts(r.out)[-1], (5, 5, "Updating Selkies"), r)
+        self.assertIn("systemctl restart claude-selkies", r.calls)
+        self.assertIn(", Selkies 2.4\n", r.out)
+
+    def test_selkies_unchanged_keeps_running(self):
+        self.write("claude-selkies.service", "x")
+        r = self.update(selkies="2.3", more="add_selkies() { :; }\n")
+        self.assertNotIn("systemctl restart claude-selkies", r.calls)
+
     def test_without_the_desktop(self):
         r = self.update(desktop="")
         self.assertEqual([c[:2] for c in counts(r.out)], [(1, 1)], r)
@@ -385,9 +399,9 @@ class ClaudeUbuntu(TempCase):
         self.assertTrue((self.tmp / "claude-rc.service").exists(), r)
 
     def test_install_counts_every_step(self):
-        for new, total in ((True, 7), (False, 4)):
+        for new, total in ((True, 8), (False, 4)):
             with self.subTest(new=new):
-                have = {} if not new else {"desktop": "", "brave": "", "kasm": ""}
+                have = {"selkies": "2.3"} if not new else {"desktop": "", "brave": "", "kasm": ""}
                 (self.tmp / ".local/bin/claude").unlink(missing_ok=True)
                 code = self.setup_code(claude=not new, **have) + """
                     declared=$(install_steps)

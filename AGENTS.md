@@ -696,6 +696,19 @@ entry as a toggle, so adding a tweak needs no menu code. No sudo writes `/etc/su
 with `visudo -c` before it goes live, installing sudo when missing) for the account that ran sudo, or offers a
 checklist of login accounts when run as root; turning it off also removes a hand-made file that holds only that rule, and is refused where that would end the account's own sudo (no password, or no other sudo rule).
 
+`setup-claudeubuntu.sh` runs the Claude app on the screen KasmVNC makes (`claude-desktop.service`, display `:1`, port
+8444) and shows that same screen at a second address through Selkies (`claude-selkies.service`, port 8445,
+`CLAUDE_SELKIES_PORT`): X11 capture of `:1`, video coded on the CPU (the GPU's memory is the local model's), at most
+`SELKIES_MAX_KBPS`. Selkies is the address for a tunnel and KasmVNC the fallback: KasmVNC sends a picture of every
+changed area and does not slow down, so on a slow path it falls seconds behind, while Selkies sends video steered to
+what the path carries. The app, its sign-in, Remote Control and the shared folder depend on neither. Selkies does not
+notice a screen that restarted, so its unit is bound to the desktop's (`BindsTo`, `WantedBy`) and every restart of the
+desktop restarts it. One login serves both: `set_kasm_password` sets KasmVNC's and writes
+`/etc/claude-desktop/selkies.pw`, as Selkies needs it in plain text; an install from before Selkies is asked once more.
+The package is the `.deb` of Selkies' newest GitHub release, checked against the release's `SHA256SUMS`. Stream modes
+(Settings) are KasmVNC's only; Balanced has no scroll detection, and KasmVNC's own video mode cannot work on Ubuntu
+26.04 (log.md). Judge a stream by frames shown and delay on a slow path, never by data alone.
+
 ## Reports
 
 `report-pve.sh` is the only report script. On the host it pipes its own text (the `-c` string or the file; a download
