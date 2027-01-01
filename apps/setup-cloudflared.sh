@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -604,6 +604,7 @@ action_reinstall() {
         cancelled "Cancelled"
         return 0
     fi
+    ask_token || return 0   # before action_install: with no token the old one must stay
     undo_on
     action_install
     undo_off
@@ -661,19 +662,21 @@ update_ct() {  # update_ct <ctid>
     pct exec "$1" -- systemctl is-active --quiet cloudflared
 }
 
+# Sets CF_TOKEN; returns 1 when none was given
+ask_token() {
+    [[ -z "${CF_TOKEN:-}" ]] || return 0
+    echo ""
+    echo "Get your token: Cloudflare Zero Trust → Networks → Tunnels → Add a connector → copy the 'eyJ...' string"
+    echo ""
+    read -rsp "CF_TOKEN: " CF_TOKEN </dev/tty || CF_TOKEN=""
+    echo ""
+    [[ -n "$CF_TOKEN" ]] || { cancelled "No token given"; return 1; }
+}
+
 action_install() {
-    # Get token
-    local cf_token="${CF_TOKEN:-}"
-    if [[ -z "$cf_token" ]]; then
-        echo ""
-        echo "Get your token: Cloudflare Zero Trust → Networks → Tunnels → Add a connector → copy the 'eyJ...' string"
-        echo ""
-        read -rsp "CF_TOKEN: " cf_token </dev/tty
-        echo ""
-    fi
-    if [[ -z "$cf_token" ]]; then
-        status_message "error" "No token provided."
-    fi
+    ask_token || return 0
+    local cf_token="$CF_TOKEN"
+    CF_TOKEN=""   # a later reinstall in this run asks again
     # The dashboard's copy button gives a whole command that ends with the token
     if [[ ! "$cf_token" =~ (^|[[:space:]=])(eyJ[A-Za-z0-9+/=_-]+) ]]; then
         status_message "error" "Token doesn't look valid (should start with 'eyJ')."

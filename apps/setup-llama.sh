@@ -29,7 +29,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.2"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -1920,6 +1920,7 @@ repo_from_input() { local r="${1#https://huggingface.co/}"; r="${r%%/tree/*}"; r
 custom_model() {
     local repo out rc=0 vram ram name gb rec opts=() line
     read -rp "  Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
+    [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
     repo="$(repo_from_input "$repo")"
     out="$(fit_files "$repo")" || rc=$?
     case "$rc" in
@@ -1950,23 +1951,30 @@ untested_model_warning() {
 }
 
 delete_model() {
-    local root cur d opts=() size
+    local root cur d opts size gone=0
     root="$(model_root)"; load_env || true; cur="$(dirname "${MODEL_PATH:-/nonexistent/x}")"
-    for d in "$root"/*/; do
-        d="${d%/}"; [[ -d "$d" && "$d" != "$cur" ]] || continue
-        compgen -G "$d/*.gguf*" >/dev/null || continue
-        size="$(du -sh "$d" 2>/dev/null | cut -f1)"
-        opts+=("${d##*/}|${size}")
+    while true; do  # the list stays open, so several can go in one visit
+        opts=()
+        for d in "$root"/*/; do
+            d="${d%/}"; [[ -d "$d" && "$d" != "$cur" ]] || continue
+            compgen -G "$d/*.gguf*" >/dev/null || continue
+            size="$(du -sh "$d" 2>/dev/null | cut -f1)"
+            opts+=("${d##*/}|${size}")
+        done
+        if (( ${#opts[@]} == 0 )); then
+            (( gone )) || info "No other downloaded models (the running one cannot be deleted)."
+            return 0
+        fi
+        banner "Local LLM > Model > Delete a model"
+        info "Downloaded models in ${root} (the running one is not listed):"
+        menu "${opts[@]}" "Back"
+        case "$CHOICE" in
+            Back) return 0 ;;
+            *)  ask_yn "Delete ${root}/${CHOICE}?" n || { cancelled "Nothing deleted"; continue; }
+                rm -rf "${root:?}/${CHOICE:?}"
+                gone=1; menu_stay ;;
+        esac
     done
-    (( ${#opts[@]} )) || { info "No other downloaded models (the running one cannot be deleted)."; return 0; }
-    info "Downloaded models in ${root} (the running one is not listed):"
-    menu "${opts[@]}" "Back"
-    case "$CHOICE" in
-        Back) return 0 ;;
-        *)  ask_yn "Delete ${root}/${CHOICE}?" n || { cancelled "Nothing deleted"; return 0; }
-            rm -rf "${root:?}/${CHOICE:?}"
-            ok "Deleted ${CHOICE}." ;;
-    esac
 }
 
 model_menu() {
@@ -1989,7 +1997,7 @@ model_menu() {
             *)  for p in "${PRESETS[@]}"; do
                     IFS='|' read -r name repo file label <<< "$p"
                     [[ "$label" == "$CHOICE" ]] || continue
-                    if [[ "$repo|$file" == "$cur" ]] && is_installed; then info "Already running ${label}."
+                    if [[ "$repo|$file" == "$cur" ]] && is_installed; then cancelled "Already running ${label}"
                     else switch_model "$repo" "$file" "$label" || true; fi
                 done ;;
         esac
@@ -2039,6 +2047,7 @@ split_menu() {
     case "$c" in
         "") cancelled ;;
         a|A|auto) action_split auto ;;
+        *[!0-9]*|????*) warn "Enter a number, or a for auto" ;;
         *) action_split "$c" ;;
     esac
 }
@@ -2137,21 +2146,17 @@ action_resume() {
 
 # --- Settings menu -----------------------------------------------------------
 settings_menu() {
+    local think
     load_env || fail "Not installed yet. Choose Install first."
     while true; do
         load_env
         banner "Local LLM > Settings"
-        if [[ "${THINKING:-off}" == on ]]; then
-            info "Thinking: on (smarter, slower replies)"
-            menu "Turn thinking off" "GPU/RAM split" "New API key" "Back"
-        else
-            info "Thinking: off (faster replies)"
-            menu "Turn thinking on" "GPU/RAM split" "New API key" "Back"
-        fi
+        think=on; [[ "${THINKING:-off}" == on ]] || think=off
+        if [[ "$think" == on ]]; then info "Replies: smarter, slower"; else info "Replies: faster, less careful"; fi
+        menu "Thinking|[${think}]" "GPU/RAM split" "New API key" "Back"
         case "$CHOICE" in
             "GPU/RAM split")     split_menu ;;
-            "Turn thinking on")  action_thinking on ;;
-            "Turn thinking off") action_thinking off ;;
+            Thinking)            if [[ "$think" == on ]]; then action_thinking off; else action_thinking on; fi; menu_stay ;;
             "New API key")       action_new_key ;;
             Back)                return 0 ;;
         esac
@@ -2190,8 +2195,8 @@ main_menu() {
         fi
         case "$CHOICE" in
             Status)    action_status ;;
-            Pause)     action_pause ;;
-            Resume)    action_resume ;;
+            Pause)     action_pause; menu_stay ;;  # the status line and the row show it
+            Resume)    action_resume; menu_stay ;;
             Test)      run_test ;;
             Model)     model_menu ;;
             Settings)  settings_menu ;;

@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.2"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -1393,12 +1393,12 @@ toggle_gpu() {
     local c
     if [[ "$(gpu_state)" == "on" ]]; then
         read -rp "  Run everything on the CPU? [y/N]: " c </dev/tty || c=n
-        [[ "$c" =~ ^[Yy] ]] || return 0
+        [[ "$c" =~ ^[Yy] ]] || { cancelled "GPU batches still on"; return 0; }
+        working "Turning GPU batches off..."
         env_set GPU_ENABLED 0; env_set COMPOSE_PROFILES ""
         gpu_wait_off
         dc up -d immich-mod >>"$LOG" 2>&1 || { warn "Could not restart GPU sharing. Check: ${LOG}"; return 0; }
         docker rm -f immich-ml-gpu >/dev/null 2>&1 || true
-        ok "GPU batches off"
         return 0
     fi
     if gpu_updated; then warn "$(gpu_fix)"; return 0; fi
@@ -1411,7 +1411,6 @@ toggle_gpu() {
         || { warn "Download failed. Try again later."; return 0; }
     env_set GPU_ENABLED 1; env_set COMPOSE_PROFILES gpu
     step "Start GPU photo analysis" dc up -d immich-ml-gpu immich-mod || { warn "Could not start it. Check: ${LOG}"; return 0; }
-    ok "GPU batches on, from $(batch) photos"
 }
 
 set_batch() {
@@ -1420,12 +1419,12 @@ set_batch() {
     [[ -n "$c" && "$c" != "$(batch)" ]] || { cancelled "Batch size unchanged"; return 0; }
     [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= 100000 )) || { warn "Use a number from 1 up."; return 0; }
     env_set BATCH_SIZE "$c"
+    working "Restarting GPU sharing..."
     dc up -d immich-mod >>"$LOG" 2>&1 || { warn "Could not restart GPU sharing. Check: ${LOG}"; return 0; }
-    ok "Batch size ${c}"
 }
 
 set_photos() {
-    local c ph
+    local c ph changed=0
     ph=$(photos)
     read -rp "  Photo folder [${ph:-none}]: " c </dev/tty || c=""
     c="${c%/}"
@@ -1434,14 +1433,15 @@ set_photos() {
         [[ -n "$ph" ]] || { cancelled "Photo folder unchanged"; return 0; }
     else
         check_photos "$c" || return 0
-        env_set PHOTOS_DIR "$c"
+        env_set PHOTOS_DIR "$c"; changed=1
         steps 2 "$LOG"
         step "Restart Immich" dc up -d immich || { warn "Could not restart Immich. Check: ${LOG}"; return 0; }
         wait_web || return 0
     fi
     if ! has_account; then info "Register at $(web_url), then choose Photo folder again."; return 0; fi
     owner_sign_in || { warn "Not signed in. Choose Photo folder again to add it to Immich."; return 0; }
-    add_library || true
+    # A new folder shows on the status line; the same one added again shows nowhere else, so that result stays.
+    if add_library && (( changed )); then menu_stay; fi
 }
 
 settings_menu() {
@@ -1451,10 +1451,10 @@ settings_menu() {
         ph=$(photos)
         info "Photos: ${ph:-from the phone app only}"
         shortcut_info
-        menu "GPU batches|[$(gpu_state)]" "Batch size" "Photo folder" "Shortcut|[$(shortcut_state)]" "Back"
+        menu "GPU batches|[$(gpu_state)]" "Batch size|$(batch) photos" "Photo folder" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             "GPU batches")  toggle_gpu; menu_stay ;;
-            "Batch size")   set_batch ;;
+            "Batch size")   set_batch; menu_stay ;;
             "Photo folder") set_photos ;;
             Shortcut)       shortcut_toggle; menu_stay ;;
             Back)           return 0 ;;

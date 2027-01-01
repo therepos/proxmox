@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.2"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -1220,12 +1220,13 @@ manage_stacks(){
   (( CHECK_DONE )) || return 0
   for n in "${PICKED[@]}"; do pick[$n]=1; (( ${run[$n]:-0} )) || add+=("$n"); done
   for n in "${was[@]}"; do (( ${pick[$n]:-0} )) || del+=("$n"); done
-  (( ${#add[@]} + ${#del[@]} )) || { info "No changes"; return 0; }
+  (( ${#add[@]} + ${#del[@]} )) || { cancelled "No changes"; return 0; }
   if (( ${#del[@]} )); then
     v="Turned off: ${del[*]}"; (( ${#v} <= 60 )) || v="Turned off: ${#del[@]} stacks"
     warn "$v"
     if yesno "Remove these stacks? Their app data stays" n; then engine remove "${del[@]}" || true   # it says what failed; the apps to add still follow
-    else info "No stack removed"; fi
+    elif (( ${#add[@]} )); then info "No stack removed"
+    else cancelled "No stack removed"; fi
   fi
   (( ${#add[@]} )) || return 0
   engine add "${add[@]}" || true
@@ -1301,8 +1302,9 @@ flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup
   start_portainer
   info "Log in with your Portainer account from the backup"
   PORTAINER_TOKEN=""
-  need_token || { _MENU_BACK=0; warn "The stacks and their app data are not restored yet"; return 0; }   # 0: the screen stays
-  if need_pat; then engine update-source >/dev/null || true; fi      # stacks pull with the current PAT
+  need_token || { _MENU_BACK=0; _CANCELLED=0; warn "The stacks and their app data are not restored yet"; return 0; }   # 0: the screen stays
+  if need_pat; then engine update-source >/dev/null || true      # stacks pull with the current PAT
+  else _MENU_BACK=0; _CANCELLED=0; fi                # without one the rest still runs, and its result stays
   mapfile -t names < <(engine stack-names)
   for n in "${names[@]}"; do if has_files "${HOST_BIND:-/mnt/sec/apps}/$n"; then full+=("$n"); else empty+=("$n"); fi; done
   if (( ${#empty[@]} )) && yesno "Restore the app data of ${#empty[@]} stack(s)?" y; then chosen+=("${empty[@]}"); fi
@@ -1335,11 +1337,12 @@ do_install(){
   fi
   local tok
   while true; do
+    banner "Portainer > Install"
     menu "Restore from backup" "Start fresh" "Finish in the browser" "Back"
     case "$CHOICE" in
       "Back")                  return 0 ;;
       "Restore from backup")   flow_restore && return 0 ;;
-      "Start fresh")           flow_fresh; return 0 ;;
+      "Start fresh")           flow_fresh; ! exists_container || return 0 ;;   # none: cancelled, so this menu again
       "Finish in the browser") start_portainer
                                info "Finish setup there within 5 minutes"
                                tok="$(engine setup-token)"; [[ -z "$tok" ]] || info "Setup token: $tok"
@@ -1392,7 +1395,7 @@ menu_settings(){
       "Delete old copy")
          info "Portainer runs from $DATA_DIR; the old Docker volume is unused"
          if yesno "Delete the old Docker volume $OLD_VOLUME?" n; then
-           docker volume rm "$OLD_VOLUME" >/dev/null && ok "Old copy deleted"
+           if docker volume rm "$OLD_VOLUME" >/dev/null; then ok "Old copy deleted"; menu_stay; fi
          else cancelled; fi ;;
       "Shortcut") shortcut_toggle; menu_stay ;;
       "Back") return 0 ;;
@@ -1466,7 +1469,8 @@ main_menu(){
     menu "Update" "Manage stacks" "Settings" "Uninstall"
     case "$CHOICE" in
       "Update")       do_update ;;
-      "Manage stacks") if need_token && need_pat; then manage_stacks; fi ;;
+      "Manage stacks") if need_token && need_pat; then manage_stacks; fi
+                       (( _MENU_BACK )) || menu_pause ;;   # its last title was the checklist's, so the result needs its own stop
       "Settings")     menu_settings ;;
       "Uninstall")    do_uninstall ;;
     esac
@@ -1475,7 +1479,7 @@ main_menu(){
     # Main menu
     menu "Install"
     case "$CHOICE" in
-      "Install") do_install ;;
+      "Install") do_install; (( _MENU_BACK )) || menu_pause ;;
     esac
   fi
 }

@@ -8,8 +8,7 @@ Sets up the Proxmox host: updates, power saving, sensors, drives, file sharing a
 Proxmox Host
 ├── PVE Nosub
 ├── CPU power saving
-│   ├── On
-│   ├── Off
+│   ├── Powersave
 │   └── Status
 ├── Temperature sensors
 │   ├── Install
@@ -83,7 +82,7 @@ proxmox
 - **no-nag-script** - runs it again after every update.
 - **pve-postinstall-auto.log** - the last PVE Nosub run. Safe to delete.
 - **cpupower-powersave.service** - turns on power saving at every start.
-- **default-governor** - the CPU mode that Off brings back.
+- **default-governor** - the CPU mode used again when Powersave is off.
 - **/etc/modules** - the sensor and passthrough drivers.
 - **mnt** - `/mnt/<name>` is a drive from Mount a drive.
 - **/etc/fstab** - mounts each drive at every start.

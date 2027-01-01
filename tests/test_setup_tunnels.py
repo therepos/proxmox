@@ -167,9 +167,13 @@ class Cloudflared(Shared, Tunnel):
     script, answers, up = "apps/setup-cloudflared.sh", f"y\n{TOKEN}\n", "cloudflared service install"
 
     def test_reinstall_with_a_bad_token_keeps_the_old_one(self):
-        for token in ("", "hello"):
-            with self.subTest(token):
-                self.assertUntouched(self.go("action_reinstall", answers=f"y\n{token}\n"))
+        self.assertUntouched(self.go("action_reinstall", answers="y\nhello\n"))
+
+    def test_reinstall_without_a_token_is_cancelled(self):
+        r = self.go("action_reinstall", answers="y\n\n")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("No token given", r.text)
+        self.assertEqual(self.there(), [OLD])
 
     def test_refused_token_says_why_without_showing_it(self):
         r = self.go("EXISTING_CTID=; action_install", FAIL="*service install*", CF_TOKEN=TOKEN,

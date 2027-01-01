@@ -19,7 +19,7 @@
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, SHUTDOWN_TIMEOUT, KASM_VERSION, KASM_PORT,
 #   NVIDIA_DRIVER_VERSION, VM_APPS.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -550,6 +550,7 @@ if is_pve_host; then
 
         mapfile -t ids < <(awk 'NR>1 {print $1}' <<<"$list")
         (( ${#ids[@]} )) || { warn "No VMs found."; return 1; }
+        if (( ${#ids[@]} == 1 )); then PICKED="${ids[0]}"; return 0; fi
         PICKED="$(asknum '  VMID' "${ids[0]}" "${ids[-1]}" "${ids[0]}")"
         qm status "$PICKED" &>/dev/null || { warn "VM $PICKED does not exist."; return 1; }
     }
@@ -585,7 +586,7 @@ if is_pve_host; then
             return
         fi
         if [[ "$new_mem" == "$cur_mem" ]]; then
-            info "Memory is already ${new_gb} GB. Nothing to do."
+            cancelled "Memory unchanged"
             return
         fi
 

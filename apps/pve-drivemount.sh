@@ -3,7 +3,7 @@
 # Name: PVE Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -469,124 +469,68 @@ if [[ -z "$OS_DISK" ]]; then
     [[ -n "$PARENT" ]] && OS_DISK="/dev/${PARENT}"
 fi
 
-banner "Drive Mount Manager"
-echo ""
+# Drives mounted by this tool (Proxmox storage registered under /mnt), into EXISTING_MAP
+find_managed() {
+    local MANAGED name path
+    MANAGED=$(awk '
+        /^dir:/ { name=$2 }
+        /^[[:space:]]+path/ {
+            if (name && $2 ~ /^\/mnt\//) print name "|" $2
+            name=""
+        }
+    ' /etc/pve/storage.cfg 2>/dev/null || true)
 
-# Show existing managed mounts (Proxmox storage registered under /mnt)
-MANAGED=$(awk '
-    /^dir:/ { name=$2 }
-    /^[[:space:]]+path/ {
-        if (name && $2 ~ /^\/mnt\//) print name "|" $2
-        name=""
-    }
-' /etc/pve/storage.cfg 2>/dev/null || true)
+    EXISTING_MAP=()
+    if [[ -n "$MANAGED" ]]; then
+        while IFS='|' read -r name path; do
+            [[ -z "$name" ]] && continue
+            EXISTING_MAP+=("$path|$name")
+        done <<< "$MANAGED"
+    fi
+}
 
-# Collect existing managed mounts (printed later, only if unmounting)
-EXISTING_MAP=()
-if [[ -n "$MANAGED" ]]; then
-    while IFS='|' read -r name path; do
-        [[ -z "$name" ]] && continue
-        EXISTING_MAP+=("$path|$name")
-    done <<< "$MANAGED"
-fi
+unmount_drive() {
+    local opts=() entry path name size ON confirm MNT_PATH STORAGE_NAME
+    if [[ ${#EXISTING_MAP[@]} -eq 0 ]]; then
+        status_message "info" "No managed mounts to unmount."
+        return 0
+    fi
+    info "Choose the mount to remove."
+    for entry in "${EXISTING_MAP[@]}"; do
+        IFS='|' read -r path name <<< "$entry"
+        size=$(df -h "$path" 2>/dev/null | awk 'NR==2 {print $2}')
+        opts+=("$path|$size, storage '$name'")
+    done
+    menu "${opts[@]}" "Back"
+    case "$CHOICE" in
+        Back) return 0 ;;
+        *)
+            for entry in "${EXISTING_MAP[@]}"; do
+                if [[ "${entry%%|*}" == "$CHOICE" ]]; then IFS='|' read -r MNT_PATH STORAGE_NAME <<< "$entry"; fi
+            done ;;
+    esac
 
-info "${#EXISTING_MAP[@]} drive(s) mounted by this tool."
-menu "Mount a drive" "Unmount a drive" "Back"
-case "$CHOICE" in
-    "Mount a drive")   action=1 ;;
-    "Unmount a drive") action=2 ;;
-    Back)              menu_leave ;;  # setup-pve.sh shows its menu again
-esac
-echo ""
+    # A storage can also be a folder on a drive. Nothing to unmount there: never say that drive can be pulled out.
+    ON=$(findmnt -nro TARGET -T "$MNT_PATH" 2>/dev/null || true)
+    [[ "$ON" != /mnt/* || "$ON" == "${MNT_PATH%/}" ]] \
+        || status_message "error" "$MNT_PATH is a folder on the drive at $ON."
 
-case "$action" in
-    0|q|Q) exit 0 ;;
-    2)
-        # --- UNMOUNT FLOW ---
-        if [[ ${#EXISTING_MAP[@]} -eq 0 ]]; then
-            status_message "info" "No managed mounts to unmount."
-            exit 0
-        fi
-        info "Choose the mount to remove."
-        opts=()
-        for entry in "${EXISTING_MAP[@]}"; do
-            IFS='|' read -r path name <<< "$entry"
-            size=$(df -h "$path" 2>/dev/null | awk 'NR==2 {print $2}')
-            opts+=("$path|$size, storage '$name'")
-        done
-        menu "${opts[@]}" "Back"
-        case "$CHOICE" in
-            Back) exit 0 ;;
-            *)
-                for entry in "${EXISTING_MAP[@]}"; do
-                    if [[ "${entry%%|*}" == "$CHOICE" ]]; then IFS='|' read -r MNT_PATH STORAGE_NAME <<< "$entry"; fi
-                done ;;
-        esac
-
-        # A storage can also be a folder on a drive. Nothing to unmount there: never say that drive can be pulled out.
-        ON=$(findmnt -nro TARGET -T "$MNT_PATH" 2>/dev/null || true)
-        [[ "$ON" != /mnt/* || "$ON" == "${MNT_PATH%/}" ]] \
-            || status_message "error" "$MNT_PATH is a folder on the drive at $ON."
-
-        echo ""
-        read -p "Type 'yes' to unmount and remove ${MNT_PATH}: " confirm </dev/tty
-        [[ "$confirm" != "yes" ]] && { status_message "info" "Cancelled."; exit 0; }
-        # Unmount first: a drive in use then keeps its storage and fstab line, so this can be tried again.
-        if findmnt -M "$MNT_PATH" >/dev/null 2>&1; then
-            umount "$MNT_PATH" || status_message "error" "Unmount failed (in use?)"
-        fi
-        pvesm remove "$STORAGE_NAME" 2>/dev/null || true
-        # Only lines for this mount point go (not /mnt/sec2); the new file replaces the old one in one step.
-        cp -p /etc/fstab /etc/fstab.new
-        awk -v p="${MNT_PATH%/}" '/^[[:space:]]*#/ || ($2 != p && $2 != p "/")' /etc/fstab > /etc/fstab.new
-        mv /etc/fstab.new /etc/fstab
-        systemctl daemon-reload || true
-        rmdir "$MNT_PATH" 2>/dev/null || true
-        status_message "success" "Unmounted and cleaned up"
-        exit 0
-        ;;
-    1) : ;;  # fall through to mount flow below
-    *) status_message "error" "Invalid choice." ;;
-esac
-
-# --- MOUNT FLOW --------------------------------------------------------------
-# Scan for unmounted drives, filtered for sanity. Raw output keeps an empty column in place, so a whole disk
-# without a filesystem is seen as one; the PARTTYPE is that of an EFI boot partition.
-MAP=()
-opts=()
-while IFS= read -r line; do
-    DEV=$(echo "$line" | awk '{print $1}')
-    FSTYPE=$(echo "$line" | awk '{print $2}')
-    SIZE=$(echo "$line" | awk '{print $3}')
-
-    # Filter rules
-    # Disks of VMs and containers (LVM, ZFS volumes, disk images): they look unmounted while a guest uses them
-    [[ "$DEV" =~ ^/dev/(mapper/|zd|loop|nbd|rbd) ]] && continue
-    [[ -n "$OS_DISK" && "$DEV" == "$OS_DISK"* ]] && continue
-    case "$FSTYPE" in ""|swap|crypto_LUKS|*_member) continue ;; esac
-
-    MAP+=("$DEV|$FSTYPE")
-    opts+=("$DEV|$FSTYPE   $SIZE")
-done < <(lsblk -rpno NAME,FSTYPE,SIZE,MOUNTPOINT,PARTTYPE \
-    | awk -F'[ ]' '$2 != "" && $4 == "" && tolower($5) != "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" && !seen[$1]++')
-
-if [[ ${#MAP[@]} -eq 0 ]]; then
-    status_message "info" "No unmounted drives found."
-    exit 0
-fi
-
-info "Choose the drive to mount."
-menu "${opts[@]}" "Back"
-case "$CHOICE" in
-    Back) exit 0 ;;
-    *)
-        for entry in "${MAP[@]}"; do
-            if [[ "${entry%%|*}" == "$CHOICE" ]]; then IFS='|' read -r DEV FSTYPE <<< "$entry"; fi
-        done ;;
-esac
-
-UUID=$(blkid -s UUID -o value "$DEV" || true)
-[[ -n "$UUID" ]] || status_message "error" "$DEV has no ID (UUID), so it cannot be mounted at boot."
+    echo ""
+    read -p "Type 'yes' to unmount and remove ${MNT_PATH}: " confirm </dev/tty
+    [[ "$confirm" == "yes" ]] || { cancelled "Nothing unmounted"; return 0; }
+    # Unmount first: a drive in use then keeps its storage and fstab line, so this can be tried again.
+    if findmnt -M "$MNT_PATH" >/dev/null 2>&1; then
+        umount "$MNT_PATH" || status_message "error" "Unmount failed (in use?)"
+    fi
+    pvesm remove "$STORAGE_NAME" 2>/dev/null || true
+    # Only lines for this mount point go (not /mnt/sec2); the new file replaces the old one in one step.
+    cp -p /etc/fstab /etc/fstab.new
+    awk -v p="${MNT_PATH%/}" '/^[[:space:]]*#/ || ($2 != p && $2 != p "/")' /etc/fstab > /etc/fstab.new
+    mv /etc/fstab.new /etc/fstab
+    systemctl daemon-reload || true
+    rmdir "$MNT_PATH" 2>/dev/null || true
+    status_message "success" "Unmounted and cleaned up"
+}
 
 # Prints why the drive cannot be mounted at /mnt/$1; nothing when it can. fstab splits on spaces, so a name with
 # one would leave a broken line that stops the next boot.
@@ -607,55 +551,109 @@ name_problem() {
     fi
 }
 
-echo ""
-while true; do
-    read -p "Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
-    [[ -z "$MNT_NAME" ]] && status_message "error" "Required."
-    problem=$(name_problem "$MNT_NAME")
-    [[ -n "$problem" ]] || break
-    warn "$problem"
-done
-MNT_PATH="/mnt/${MNT_NAME}"
-
 need_fs() {  # need_fs <command> <package>
     command -v "$1" &>/dev/null && return 0
     working "Installing $2..."
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$2" >/dev/null 2>&1 || fail "Could not install $2, which this drive needs."
     ok "$2 installed"
 }
-case "$FSTYPE" in
-    ntfs)  need_fs ntfs-3g ntfs-3g ;;
-    exfat) need_fs mount.exfat-fuse exfat-fuse ;;
-esac
 
-MADE=0; [[ -d "$MNT_PATH" ]] || { mkdir -p "$MNT_PATH"; MADE=1; }
-if ! mount "$DEV" "$MNT_PATH"; then
-    [[ $MADE -eq 0 ]] || rmdir "$MNT_PATH" 2>/dev/null || true
-    status_message "error" "Mount failed."
-fi
-AVAIL=$(df -h "$MNT_PATH" | awk 'NR==2 {print $4}')
-status_message "success" "Mounted $DEV → $MNT_PATH (${AVAIL} available)"
+# --- Mount flow --------------------------------------------------------------
+mount_drive() {
+    local MAP=() opts=() line entry DEV FSTYPE SIZE UUID MNT_NAME MNT_PATH problem AVAIL reg MADE=0 REGISTERED=0
+    # Scan for unmounted drives, filtered for sanity. Raw output keeps an empty column in place, so a whole disk
+    # without a filesystem is seen as one; the PARTTYPE is that of an EFI boot partition.
+    while IFS= read -r line; do
+        DEV=$(echo "$line" | awk '{print $1}')
+        FSTYPE=$(echo "$line" | awk '{print $2}')
+        SIZE=$(echo "$line" | awk '{print $3}')
 
-# A line that mounts this drive somewhere else does not count: this folder needs its own.
-if ! awk -v p="$MNT_PATH" '!/^[[:space:]]*#/ && ($2 == p || $2 == p "/") { f = 1 } END { exit !f }' /etc/fstab; then
-    [[ -z "$(tail -c1 /etc/fstab)" ]] || echo "" >> /etc/fstab
-    echo "UUID=$UUID $MNT_PATH $FSTYPE defaults,nofail,x-systemd.device-timeout=10 0 2" >> /etc/fstab
-    systemctl daemon-reload
-fi
-status_message "success" "Added to fstab (auto-mount on boot)"
+        # Filter rules
+        # Disks of VMs and containers (LVM, ZFS volumes, disk images): they look unmounted while a guest uses them
+        [[ "$DEV" =~ ^/dev/(mapper/|zd|loop|nbd|rbd) ]] && continue
+        [[ -n "$OS_DISK" && "$DEV" == "$OS_DISK"* ]] && continue
+        case "$FSTYPE" in ""|swap|crypto_LUKS|*_member) continue ;; esac
 
-echo ""
-read -p "Register as Proxmox storage? [y/N]: " reg </dev/tty
-REGISTERED=0
-if [[ "$reg" =~ ^[Yy]$ ]]; then
-    if ! grep -q "^dir: ${MNT_NAME}\b" /etc/pve/storage.cfg 2>/dev/null; then
-        pvesm add dir "$MNT_NAME" --path "$MNT_PATH" \
-            --content images,rootdir,vztmpl,iso,backup,snippets --shared 0 --is_mountpoint yes >/dev/null
-        status_message "success" "Registered as Proxmox storage '$MNT_NAME'"
-        REGISTERED=1
+        MAP+=("$DEV|$FSTYPE")
+        opts+=("$DEV|$FSTYPE   $SIZE")
+    done < <(lsblk -rpno NAME,FSTYPE,SIZE,MOUNTPOINT,PARTTYPE \
+        | awk -F'[ ]' '$2 != "" && $4 == "" && tolower($5) != "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" && !seen[$1]++')
+
+    if [[ ${#MAP[@]} -eq 0 ]]; then
+        status_message "info" "No unmounted drives found."
+        return 0
     fi
-fi
 
-banner "Done"
-echo "  Mount:    $MNT_PATH ($AVAIL)"
-if [[ $REGISTERED -eq 1 ]]; then echo "  Storage:  '$MNT_NAME'"; fi
+    info "Choose the drive to mount."
+    menu "${opts[@]}" "Back"
+    case "$CHOICE" in
+        Back) return 0 ;;
+        *)
+            for entry in "${MAP[@]}"; do
+                if [[ "${entry%%|*}" == "$CHOICE" ]]; then IFS='|' read -r DEV FSTYPE <<< "$entry"; fi
+            done ;;
+    esac
+
+    UUID=$(blkid -s UUID -o value "$DEV" || true)
+    [[ -n "$UUID" ]] || status_message "error" "$DEV has no ID (UUID), so it cannot be mounted at boot."
+
+    echo ""
+    while true; do
+        read -p "Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
+        [[ -n "$MNT_NAME" ]] || { cancelled "Nothing mounted"; return 0; }
+        problem=$(name_problem "$MNT_NAME")
+        [[ -n "$problem" ]] || break
+        warn "$problem"
+    done
+    MNT_PATH="/mnt/${MNT_NAME}"
+
+    case "$FSTYPE" in
+        ntfs)  need_fs ntfs-3g ntfs-3g ;;
+        exfat) need_fs mount.exfat-fuse exfat-fuse ;;
+    esac
+
+    [[ -d "$MNT_PATH" ]] || { mkdir -p "$MNT_PATH"; MADE=1; }
+    if ! mount "$DEV" "$MNT_PATH"; then
+        [[ $MADE -eq 0 ]] || rmdir "$MNT_PATH" 2>/dev/null || true
+        status_message "error" "Mount failed."
+    fi
+    AVAIL=$(df -h "$MNT_PATH" | awk 'NR==2 {print $4}')
+    status_message "success" "Mounted $DEV → $MNT_PATH (${AVAIL} available)"
+
+    # A line that mounts this drive somewhere else does not count: this folder needs its own.
+    if ! awk -v p="$MNT_PATH" '!/^[[:space:]]*#/ && ($2 == p || $2 == p "/") { f = 1 } END { exit !f }' /etc/fstab; then
+        [[ -z "$(tail -c1 /etc/fstab)" ]] || echo "" >> /etc/fstab
+        echo "UUID=$UUID $MNT_PATH $FSTYPE defaults,nofail,x-systemd.device-timeout=10 0 2" >> /etc/fstab
+        systemctl daemon-reload
+    fi
+    status_message "success" "Added to fstab (auto-mount on boot)"
+
+    echo ""
+    read -p "Register as Proxmox storage? [y/N]: " reg </dev/tty
+    if [[ "$reg" =~ ^[Yy]$ ]]; then
+        if ! grep -q "^dir: ${MNT_NAME}\b" /etc/pve/storage.cfg 2>/dev/null; then
+            pvesm add dir "$MNT_NAME" --path "$MNT_PATH" \
+                --content images,rootdir,vztmpl,iso,backup,snippets --shared 0 --is_mountpoint yes >/dev/null
+            status_message "success" "Registered as Proxmox storage '$MNT_NAME'"
+            REGISTERED=1
+        fi
+    fi
+
+    banner "Done"
+    echo "  Mount:    $MNT_PATH ($AVAIL)"
+    if [[ $REGISTERED -eq 1 ]]; then echo "  Storage:  '$MNT_NAME'"; fi
+}
+
+# --- Menu --------------------------------------------------------------------
+while true; do
+    banner "Drive Mount Manager"
+    find_managed
+    info "${#EXISTING_MAP[@]} drive(s) mounted by this tool."
+    menu "Mount a drive" "Unmount a drive" "Back"
+    case "$CHOICE" in
+        "Mount a drive")   mount_drive ;;
+        "Unmount a drive") unmount_drive ;;
+        Back)              menu_leave ;;  # setup-pve.sh shows its menu again
+    esac
+    (( ! _MENU_PENDING )) || menu_pause  # a result after a picker, which has a title of its own
+done

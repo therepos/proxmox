@@ -10,7 +10,7 @@
 #
 # Note: skips I2C/SMBus probe (flagged risky)
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -583,11 +583,13 @@ do_uninstall() {
 }
 
 # --- Menu --------------------------------------------------------------------
-banner "Temperature sensors"
-if command -v sensors >/dev/null 2>&1; then ok "Installed."; else info "Not installed."; fi
-menu "Install" "Uninstall" "Back"
-case "$CHOICE" in
-    Install)   do_install ;;
-    Uninstall) do_uninstall ;;
-    Back)      menu_leave ;;  # setup-pve.sh shows its menu again
-esac
+while true; do
+    banner "Temperature sensors"
+    if command -v sensors >/dev/null 2>&1; then ok "Installed."; else info "Not installed."; fi
+    menu "Install" "Uninstall" "Back"
+    case "$CHOICE" in
+        Install)   do_install ;;
+        Uninstall) do_uninstall ;;
+        Back)      menu_leave ;;  # setup-pve.sh shows its menu again
+    esac
+done
