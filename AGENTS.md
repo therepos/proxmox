@@ -711,6 +711,16 @@ desktop restarts it. One login serves both: `set_kasm_password` sets KasmVNC's a
 The package is the `.deb` of Selkies' newest GitHub release, checked against the release's `SHA256SUMS`. Stream modes
 (Settings) are KasmVNC's only; Balanced has no scroll detection, and KasmVNC's own video mode cannot work on Ubuntu
 26.04 (log.md). Judge a stream by frames shown and delay on a slow path, never by data alone.
+Settings > KasmVNC (`CLAUDE_SCREEN` in the saved settings, `settings kasmvnc-on|kasmvnc-off`) says who makes the
+screen. On (`kasmvnc`, the default and what older installs have) is the setup above. Off (`selkies`) makes
+`claude-desktop.service` Selkies itself, `selkies session --session xfce` with the same flags (`selkies_flags`): it
+brings its own screen and runs the same XFCE desktop and autostart on it, `claude-selkies.service` is removed and port
+8444 is closed. KasmVNC stays installed, so on again is one choice and no download. `write_desktop` does either: it
+stops the old screen by its own unit first, and when Selkies alone does not answer on its port it goes back to KasmVNC
+by itself and says so. The switch asks `[y/N]` both ways, as the desktop restarts. The stream modes show only while
+KasmVNC is on; picked by argument while it is off, a mode is only saved. Measured on a copy of Ubuntu 26.04: the same
+frames and delay either way, so off is for simplicity, not speed; a secret saved in the keyring under one was read
+under the other, and the Claude app opened on the Selkies-made screen.
 
 ## Reports
 

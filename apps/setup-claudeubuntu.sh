@@ -4,19 +4,19 @@
 # Purpose: Installs Claude Desktop in the browser and Claude Code in Ubuntu VM.
 # =============================================================================
 # Usage:
-#   setup-claudeubuntu.sh                                             Menu
-#   setup-claudeubuntu.sh install                                     Install Claude Code and Claude Desktop
-#   setup-claudeubuntu.sh status                                      Show services, versions and settings
-#   setup-claudeubuntu.sh update                                      Update Claude Code and Claude Desktop
-#   setup-claudeubuntu.sh settings [performance|balanced|quality|ip]  Stream mode or fixed VM IP
-#   setup-claudeubuntu.sh connectors [github|github-off]              Connect or disconnect GitHub
-#   setup-claudeubuntu.sh logs                                        Show recent log lines
-#   setup-claudeubuntu.sh uninstall                                   Remove the desktop and Claude Code
+#   setup-claudeubuntu.sh                                                                    Menu
+#   setup-claudeubuntu.sh install                                                            Install Claude Code and Claude Desktop
+#   setup-claudeubuntu.sh status                                                             Show services, versions and settings
+#   setup-claudeubuntu.sh update                                                             Update Claude Code and Claude Desktop
+#   setup-claudeubuntu.sh settings [performance|balanced|quality|kasmvnc-on|kasmvnc-off|ip]  Stream mode, who makes the screen, fixed VM IP
+#   setup-claudeubuntu.sh connectors [github|github-off]                                     Connect or disconnect GitHub
+#   setup-claudeubuntu.sh logs                                                               Show recent log lines
+#   setup-claudeubuntu.sh uninstall                                                          Remove the desktop and Claude Code
 #
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT, CLAUDE_SELKIES_PORT
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.4"
+SCRIPT_VERSION="2027.01.01.5"
 
 set -euo pipefail
 
@@ -51,6 +51,8 @@ SELKIES_SERVICE_FILE="/etc/systemd/system/${SELKIES_SERVICE}.service"
 SELKIES_PW_FILE="/etc/claude-desktop/selkies.pw"
 SELKIES_PORT="${CLAUDE_SELKIES_PORT:-8445}"
 SELKIES_MAX_KBPS=6000   # the most it sends
+# CLAUDE_SCREEN (saved settings) says who makes the screen the desktop runs on: kasmvnc (Selkies shows
+# it too, both addresses work) or selkies (Selkies alone; KasmVNC stays installed as the way back).
 CONN_LOG="connections.log"   # in ~/.vnc: browser connects and disconnects, kept across restarts
 STEPS_FILE="/var/log/setup-claudeubuntu.log"
 AUTOLOGIN_FILE="/etc/lightdm/lightdm.conf.d/50-autologin.conf"   # older versions only
@@ -623,8 +625,8 @@ load_conf() {
         port="$(awk '/^ *websocket_port:/{print $2; exit}' "$(user_home "$CLAUDE_USER")/.vnc/kasmvnc.yaml" 2>/dev/null || true)"
         [[ ! "$port" =~ ^[0-9]+$ ]] || DESKTOP_PORT="$port"
     fi
-    if [[ -z "${CLAUDE_SELKIES_PORT:-}" && -f "$SELKIES_SERVICE_FILE" ]]; then
-        port="$(sed -n 's/.*--https-port=\([0-9]*\).*/\1/p' "$SELKIES_SERVICE_FILE" | head -1 || true)"
+    if [[ -z "${CLAUDE_SELKIES_PORT:-}" ]]; then
+        port="$(sed -n 's/.*--https-port=\([0-9]*\).*/\1/p' "$SELKIES_SERVICE_FILE" "$DESKTOP_SERVICE_FILE" 2>/dev/null | head -1 || true)"
         [[ ! "$port" =~ ^[0-9]+$ ]] || SELKIES_PORT="$port"
     fi
     return 0
@@ -666,6 +668,7 @@ save_conf() {
 CLAUDE_USER="${CLAUDE_USER}"
 CLAUDE_WORKDIR="${CLAUDE_WORKDIR}"
 CLAUDE_STREAM="${CLAUDE_STREAM:-$STREAM_DEFAULT}"
+CLAUDE_SCREEN="$(screen_by)"
 EOF
     chmod 644 "$CONF_FILE"
 }
@@ -723,8 +726,7 @@ do_install() {
     install_claude
     install_desktop
     set_kasm_password
-    write_kasm_config
-    write_selkies_service
+    write_desktop || true
     remove_rc
     print_done
 }
@@ -735,13 +737,13 @@ print_done() {
     echo ""
     echo "  Claude Desktop (browser)"
     echo "  Open          https://${ip}:${SELKIES_PORT}   Selkies: smooth, the one for a tunnel"
-    echo "                https://${ip}:${DESKTOP_PORT}   KasmVNC: the fallback"
+    [[ "$(screen_by)" == selkies ]] || echo "                https://${ip}:${DESKTOP_PORT}   KasmVNC: the fallback"
     echo "                (self-signed certificate: accept the browser warning)"
     echo "  Login         ${CLAUDE_USER} + the browser password you set"
     echo "  Remote        Cloudflare tunnel -> https://<host-ip>:${SELKIES_PORT} with No TLS Verify,"
     echo "                behind Cloudflare Access"
     echo "  Keyring       if asked for a new keyring password, leave it BLANK"
-    echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under Settings"
+    [[ "$(screen_by)" == selkies ]] || echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under Settings"
     echo "  Restart       sudo systemctl restart ${DESKTOP_SERVICE}"
     echo ""
     echo "  Remote Control (your phone and other devices)"
@@ -781,7 +783,7 @@ do_status() {
     row "GitHub"         "$gh_txt"
     row "Desktop"        "$(desktop_state "$u")"
     row "Selkies"        "$(selkies_state)"
-    row "Streaming"      "$( [[ -f "$DESKTOP_SERVICE_FILE" ]] && stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}" || echo - )"
+    row "KasmVNC"        "$(kasm_state)"
     row "User"           "${u:--}"
     row "Folder"         "${CLAUDE_WORKDIR:--}"
     row "LAN IP"         "$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -818,6 +820,7 @@ do_update() {
 
     new="$(pkg_ver claude-desktop)"; brave="$(pkg_ver brave-browser)"; sk_new="$(pkg_ver selkies)"
     # A new Selkies runs only after its service starts again; the desktop and the app stay up.
+    # Alone, Selkies is the desktop: it takes the new version at the next restart of the desktop.
     [[ "$sk_new" == "$sk_old" || ! -f "$SELKIES_SERVICE_FILE" ]] || systemctl restart "$SELKIES_SERVICE" || true
     ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}${brave:+, Brave ${brave}}${sk_new:+, Selkies ${sk_new}}"
     [[ "$new" == "$old" ]] || note=" Restart Claude Desktop to use it."
@@ -945,7 +948,7 @@ desktop_state() {
     for t in $SLEEP_TARGETS; do
         [[ "$(systemctl is-enabled "$t" 2>/dev/null || true)" == "masked" ]] && masked=$((masked + 1))
     done
-    echo "app ${ver}, ${DESKTOP_SERVICE} ${svc:-inactive}, https://$(hostname -I 2>/dev/null | awk '{print $1}'):${DESKTOP_PORT}, sleep ${masked}/4 masked"
+    echo "app ${ver}, ${DESKTOP_SERVICE} ${svc:-inactive}, sleep ${masked}/4 masked"
 }
 
 # Earlier versions used LightDM auto-login on the console. KasmVNC replaces it;
@@ -1128,8 +1131,13 @@ install_selkies() {
     step "Installing Selkies" add_selkies || fail "Selkies install failed."
 }
 
-# Selkies does not notice a screen that restarted, so its service stops and starts with the desktop's.
-# It codes the video on the CPU: the GPU's memory belongs to the local model.
+# The same for both ways Selkies runs. It codes the video on the CPU: the GPU's memory belongs to the local model.
+selkies_flags() {
+    echo "--public --https-port=${SELKIES_PORT} --https-cert=/etc/ssl/certs/ssl-cert-snakeoil.pem --https-key=/etc/ssl/private/ssl-cert-snakeoil.key --basic-auth-user=${CLAUDE_USER} --basic-auth-password-file=${SELKIES_PW_FILE} --audio-enabled=false --use-cpu=true --video-bitrate=${SELKIES_MAX_KBPS},100-${SELKIES_MAX_KBPS}"
+}
+
+# Selkies shows the screen KasmVNC makes. It does not notice a screen that restarted, so its
+# service stops and starts with the desktop's.
 write_selkies_service() {
     local home; home="$(user_home "$CLAUDE_USER")"
     cat > "$SELKIES_SERVICE_FILE" <<EOF
@@ -1145,7 +1153,7 @@ Environment=HOME=${home}
 Environment=DISPLAY=${DESKTOP_DISPLAY}
 Environment=XAUTHORITY=${home}/.Xauthority
 WorkingDirectory=${home}
-ExecStart=/usr/bin/selkies --public --https-port=${SELKIES_PORT} --https-cert=/etc/ssl/certs/ssl-cert-snakeoil.pem --https-key=/etc/ssl/private/ssl-cert-snakeoil.key --basic-auth-user=${CLAUDE_USER} --basic-auth-password-file=${SELKIES_PW_FILE} --audio-enabled=false --use-cpu=true --video-bitrate=${SELKIES_MAX_KBPS},100-${SELKIES_MAX_KBPS}
+ExecStart=/usr/bin/selkies $(selkies_flags)
 Restart=always
 RestartSec=5
 
@@ -1162,13 +1170,88 @@ EOF
     ok "Boot service '${SELKIES_SERVICE}' enabled and running."
 }
 
-# One-line summary for Status.
+# Selkies alone: it makes the screen itself and runs the same XFCE desktop on it, as the desktop
+# service. Returns 1 when its address does not answer, so the caller can go back to KasmVNC.
+write_selkies_screen() {
+    local home mount_dep="" mnt i
+    home="$(user_home "$CLAUDE_USER")"
+    mnt="$(findmnt -n -o TARGET --target "$CLAUDE_WORKDIR" 2>/dev/null || true)"
+    [[ -n "$mnt" && "$mnt" != "/" ]] && mount_dep="RequiresMountsFor=${mnt}"
+    cat > "$DESKTOP_SERVICE_FILE" <<EOF
+[Unit]
+Description=Claude Desktop in the browser (Selkies)
+After=network-online.target
+Wants=network-online.target
+${mount_dep}
+
+[Service]
+User=${CLAUDE_USER}
+SupplementaryGroups=ssl-cert
+Environment=HOME=${home}
+Environment=USER=${CLAUDE_USER}
+WorkingDirectory=${home}
+ExecStart=/usr/bin/selkies session --session xfce $(selkies_flags)
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable "$DESKTOP_SERVICE" >/dev/null 2>&1
+    working "Starting the desktop on Selkies..."
+    systemctl restart "$DESKTOP_SERVICE" || return 1
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        sleep 2
+        if curl -sk -m 3 -o /dev/null "https://127.0.0.1:${SELKIES_PORT}/" && systemctl is-active --quiet "$DESKTOP_SERVICE"; then
+            ok "Boot service '${DESKTOP_SERVICE}' enabled and running."
+            return 0
+        fi
+    done
+    return 1
+}
+
+screen_by() { if [[ "${CLAUDE_SCREEN:-kasmvnc}" == selkies ]]; then echo selkies; else echo kasmvnc; fi; }
+
+# Writes and starts the desktop the way CLAUDE_SCREEN says. The old screen is stopped first, by
+# its own unit, as the new one may be of the other kind.
+write_desktop() {
+    systemctl stop "$SELKIES_SERVICE" >/dev/null 2>&1 || true
+    systemctl stop "$DESKTOP_SERVICE" >/dev/null 2>&1 || true
+    if [[ "$(screen_by)" == selkies ]]; then
+        systemctl disable "$SELKIES_SERVICE" >/dev/null 2>&1 || true
+        rm -f "$SELKIES_SERVICE_FILE"
+        write_selkies_screen && return 0
+        warn "Selkies did not start alone. Going back to KasmVNC."
+        CLAUDE_SCREEN=kasmvnc
+        save_conf
+        systemctl stop "$DESKTOP_SERVICE" >/dev/null 2>&1 || true
+        write_kasm_config
+        write_selkies_service
+        return 1
+    fi
+    write_kasm_config
+    write_selkies_service
+}
+
+# One-line summaries for Status.
 selkies_state() {
-    local ver svc
-    ver="$(pkg_ver selkies)"
-    [[ -n "$ver" && -f "$SELKIES_SERVICE_FILE" ]] || { echo "not installed (choose Install to add it)"; return; }
-    svc="$(systemctl is-active "$SELKIES_SERVICE" 2>/dev/null || true)"
-    echo "${ver}, ${SELKIES_SERVICE} ${svc:-inactive}, https://$(hostname -I 2>/dev/null | awk '{print $1}'):${SELKIES_PORT}"
+    local ver svc ip
+    ver="$(pkg_ver selkies)"; ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    if [[ -n "$ver" && "$(screen_by)" == selkies && -f "$DESKTOP_SERVICE_FILE" ]]; then
+        echo "${ver}, runs the desktop alone, https://${ip}:${SELKIES_PORT}"
+    elif [[ -n "$ver" && -f "$SELKIES_SERVICE_FILE" ]]; then
+        svc="$(systemctl is-active "$SELKIES_SERVICE" 2>/dev/null || true)"
+        echo "${ver}, ${SELKIES_SERVICE} ${svc:-inactive}, https://${ip}:${SELKIES_PORT}"
+    else
+        echo "not installed (choose Install to add it)"
+    fi
+}
+
+kasm_state() {
+    if [[ ! -f "$DESKTOP_SERVICE_FILE" ]]; then echo "-"
+    elif [[ "$(screen_by)" == selkies ]]; then echo "off (Settings turns it on again)"
+    else echo "on, $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode, https://$(hostname -I 2>/dev/null | awk '{print $1}'):${DESKTOP_PORT}"; fi
 }
 
 add_claude_desktop() {
@@ -1292,9 +1375,39 @@ set_streaming() { # set_streaming performance|balanced|quality
     [[ -n "${CLAUDE_USER:-}" && -f "$DESKTOP_SERVICE_FILE" ]] || fail "Desktop not installed. Run Install first."
     CLAUDE_STREAM="$1"
     save_conf
+    if [[ "$(screen_by)" == selkies ]]; then
+        info "Saved. It applies once KasmVNC is on again."
+        return 0
+    fi
     write_kasm_config
     ok "Streaming set to $(stream_label "$1"). Reload the desktop page in the browser."
 }
+
+# set_screen kasmvnc|selkies: who makes the screen. Both are kept installed, so either way is one choice back.
+set_screen() {
+    load_conf
+    [[ -n "${CLAUDE_USER:-}" && -f "$DESKTOP_SERVICE_FILE" ]] || fail "Desktop not installed. Run Install first."
+    [[ -n "$(pkg_ver selkies)" && -s "$SELKIES_PW_FILE" ]] || fail "Selkies is not set up yet. Run Install first."
+    CLAUDE_SCREEN="$1"
+    save_conf
+    write_desktop || fail "KasmVNC is on again. Choose Logs to see why Selkies stopped."
+    if [[ "$1" == selkies ]]; then ok "Selkies runs the desktop alone. Reload the desktop page."
+    else ok "KasmVNC is on again: both addresses work. Reload the desktop page."; fi
+}
+
+# The KasmVNC row of Settings: asks first, as either way the desktop restarts.
+flip_screen() {
+    local to=selkies word=off
+    if [[ "$(screen_by)" == selkies ]]; then to=kasmvnc; word=on; fi
+    if ! confirm "Turn KasmVNC ${word}? The desktop restarts and open apps close." "N"; then
+        cancelled "KasmVNC unchanged"
+        return 0
+    fi
+    set_screen "$to"
+}
+
+# kasm_on: "on" while KasmVNC makes the screen
+kasm_on() { if [[ -f "$DESKTOP_SERVICE_FILE" && "$(screen_by)" == kasmvnc ]]; then echo on; else echo off; fi; }
 
 # stream_on Performance|Balanced|Quality: "on" for the mode in use
 stream_on() {
@@ -1305,23 +1418,32 @@ stream_on() {
 do_settings() {
     case "${1:-}" in
         performance|balanced|quality) set_streaming "$1"; return 0 ;;
+        kasmvnc-on)                   set_screen kasmvnc; return 0 ;;
+        kasmvnc-off)                  set_screen selkies; return 0 ;;
         ip)                           do_static_ip; return 0 ;;
         "") ;;
-        *) fail "Unknown setting '$1'. Use: performance | balanced | quality | ip" ;;
+        *) fail "Unknown setting '$1'. See the header of this script for the list." ;;
     esac
     while true; do
         load_conf
         banner "Settings"
-        if [[ -f "$DESKTOP_SERVICE_FILE" ]]; then info "After a stream change, reload the desktop page in the browser."
-        else info "Streaming: desktop not installed"; fi
+        if [[ ! -f "$DESKTOP_SERVICE_FILE" ]]; then info "Streaming: desktop not installed"
+        elif [[ "$(screen_by)" == selkies ]]; then info "Selkies runs the desktop alone. KasmVNC brings both addresses back."
+        else info "After a stream change, reload the desktop page in the browser."; fi
         MENU_QUICK=1
-        menu "Improve stream performance|[$(stream_on Performance)]" "Improve stream quality|[$(stream_on Quality)]" \
-             "Balance stream|[$(stream_on Balanced)]" "Fix VM IP" "Back"
+        # The stream modes are KasmVNC's: they show only while it makes the screen
+        if [[ "$(screen_by)" == selkies ]]; then
+            menu "KasmVNC|[$(kasm_on)]" "Fix VM IP" "Back"
+        else
+            menu "Improve stream performance|[$(stream_on Performance)]" "Improve stream quality|[$(stream_on Quality)]" \
+                 "Balance stream|[$(stream_on Balanced)]" "KasmVNC|[$(kasm_on)]" "Fix VM IP" "Back"
+        fi
         # The mode in use can be picked too: that applies what a newer version of this script changed in it
         case "$CHOICE" in
             "Improve stream performance") set_streaming performance; menu_stay ;;
             "Improve stream quality")     set_streaming quality; menu_stay ;;
             "Balance stream")             set_streaming balanced; menu_stay ;;
+            KasmVNC)                      flip_screen; menu_stay ;;
             "Fix VM IP")                  do_static_ip ;;
             Back)                         return 0 ;;
         esac
@@ -1484,7 +1606,7 @@ desktop_summary() {
     elif systemctl is-active --quiet "$DESKTOP_SERVICE"; then
         load_conf   # for the port in use
         ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-        if [[ -f "$SELKIES_SERVICE_FILE" ]] && systemctl is-active --quiet "$SELKIES_SERVICE"; then
+        if [[ "$(screen_by)" == selkies ]] || { [[ -f "$SELKIES_SERVICE_FILE" ]] && systemctl is-active --quiet "$SELKIES_SERVICE"; }; then
             ok "Desktop running: https://${ip}:${SELKIES_PORT}"
         else
             ok "Desktop running: https://${ip}:${DESKTOP_PORT}"
@@ -1508,7 +1630,7 @@ case "${1:-}" in
     logs)      do_logs;       exit 0 ;;
     uninstall) do_uninstall;  exit 0 ;;
     "")        ;;
-    *)         echo "Use: install | status | update | settings [performance|balanced|quality|ip]" >&2
+    *)         echo "Use: install | status | update | settings [performance|balanced|quality|kasmvnc-on|kasmvnc-off|ip]" >&2
                echo "     connectors [github|github-off] | logs | uninstall" >&2
                fail "Unknown option '$1'" ;;
 esac

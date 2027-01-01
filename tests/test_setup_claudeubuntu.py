@@ -110,11 +110,11 @@ class Settings(TempCase):
         (self.tmp / "systemd").mkdir()
         self.yaml = self.tmp / "home/.vnc/kasmvnc.yaml"
 
-    def go(self, code, env=None):
+    def go(self, code, env=None, stubs=None):
         return Script(CLAUDE).run(
             f'user_home(){{ echo "{self.tmp}/home"; }}\nas_user(){{ return 1; }}\n' + code, vars=self.VARS, env=env,
             stubs={"systemctl": ":", "sleep": ":", "chown": ":", "getent": "exit 2", "hostname": "echo 10.0.0.9",
-                   "dpkg-query": "exit 1"},
+                   "dpkg-query": "exit 1", **(stubs or {})},
             paths={"/etc/systemd/system": self.tmp / "systemd", "/etc/claude-rc.conf": self.tmp / "rc.conf",
                    "/etc/claude-desktop": self.tmp / "claude-desktop"})
 
@@ -228,6 +228,75 @@ class Selkies(TempCase):
         self.assertEqual(f.read_text(), "a b$c\n")
         self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
         self.assertIn(f"chown bob: {f}", r.calls)
+
+    # Selkies installed, and its address answers
+    READY = {"dpkg-query": "printf 2.3.1-1", "curl": ":"}
+    ALONE = "ExecStart=/usr/bin/selkies session --session xfce --public --https-port=9445 --x\n"
+
+    def alone(self, unit=True):
+        """Saved settings of an install where Selkies runs the desktop alone."""
+        self.write("rc.conf", 'CLAUDE_USER="bob"\nCLAUDE_WORKDIR="/"\nCLAUDE_STREAM="quality"\nCLAUDE_SCREEN="selkies"\n')
+        self.write("claude-desktop/selkies.pw", "secret\n")
+        return self.write("systemd/claude-desktop.service", self.ALONE) if unit else None
+
+    def saved(self):
+        return (self.tmp / "rc.conf").read_text()
+
+    def test_alone_selkies_is_the_desktop_service(self):
+        self.alone(unit=False)
+        self.write("systemd/claude-selkies.service", "old")
+        r = self.go("load_conf; write_desktop", stubs=self.READY)
+        self.assertEqual(r.rc, 0, r)
+        desk = (self.tmp / "systemd/claude-desktop.service").read_text()
+        self.assertIn("ExecStart=/usr/bin/selkies session --session xfce --public --https-port=8445 ", desk)
+        self.assertIn(" --video-bitrate=6000,100-6000\n", desk)
+        self.assertNotIn("vncserver", desk)
+        self.assertNotIn("%", desk)
+        self.assertFalse(self.unit.exists())   # it would show a screen that is gone
+        self.assertGreater(r.calls.index("systemctl restart claude-desktop"), r.calls.index("systemctl stop claude-desktop"))
+
+    def test_turning_kasmvnc_on_again_brings_both_addresses_back(self):
+        self.alone()
+        r = self.go("set_screen kasmvnc", stubs=self.READY)
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("ExecStart=/usr/bin/vncserver :1\n", (self.tmp / "systemd/claude-desktop.service").read_text())
+        self.assertIn("ExecStart=/usr/bin/selkies --public ", self.unit.read_text())
+        self.assertIn('CLAUDE_SCREEN="kasmvnc"', self.saved())
+
+    def test_selkies_that_does_not_answer_alone_gives_kasmvnc_back(self):
+        self.write("systemd/claude-desktop.service", "ExecStart=/usr/bin/vncserver :1\n")
+        self.write("claude-desktop/selkies.pw", "secret\n")
+        r = self.go("set_screen selkies", stubs={**self.READY, "curl": "exit 7"})
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertIn("Going back to KasmVNC", r.err)
+        self.assertIn("ExecStart=/usr/bin/vncserver :1\n", (self.tmp / "systemd/claude-desktop.service").read_text())
+        self.assertTrue(self.unit.exists())
+        self.assertIn('CLAUDE_SCREEN="kasmvnc"', self.saved())
+
+    def test_the_switch_waits_for_selkies_to_be_set_up(self):
+        unit = self.write("systemd/claude-desktop.service", "ExecStart=/usr/bin/vncserver :1\n")
+        r = self.go("set_screen selkies", stubs=self.READY)   # no password saved for it yet
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertIn("Run Install first", r.err)
+        self.assertEqual(unit.read_text(), "ExecStart=/usr/bin/vncserver :1\n")
+        self.assertFalse([c for c in r.calls if c.startswith("systemctl")], r.calls)
+
+    def test_a_stream_mode_never_turns_kasmvnc_on(self):
+        unit = self.alone()
+        r = self.go("set_streaming balanced", stubs=self.READY)
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(unit.read_text(), self.ALONE)
+        self.assertIn('CLAUDE_STREAM="balanced"', self.saved())
+        self.assertIn('CLAUDE_SCREEN="selkies"', self.saved())
+
+    def test_alone_its_port_and_address_are_kept(self):
+        self.alone()
+        self.assertEqual(self.go('load_conf; echo "$SELKIES_PORT"').out, "9445\n")
+        self.assertIn("https://10.0.0.9:9445", self.go("desktop_summary").out)
+
+    def test_an_install_from_before_the_switch_keeps_kasmvnc(self):
+        self.go("load_conf; save_conf")
+        self.assertIn('CLAUDE_SCREEN="kasmvnc"', self.saved())
 
     CURL = r'''out=""; url=""
 while (($#)); do case "$1" in -o|-fsSLo) out="$2"; shift ;; -w) shift ;; -*) ;; *) url="$1" ;; esac; shift; done
