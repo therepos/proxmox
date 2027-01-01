@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -829,7 +829,9 @@ firewall_precheck() {
     echo "       incoming policy: ${pin:-ACCEPT (will be added)}"
     echo "       files with rules switched on: ${active:-none}"
     [[ "${pin^^}" == DROP ]] && warn "Incoming DROP can cut off web UI access over Tailscale or VPN."
-    no_yes "Switch the Proxmox firewall on?" || fail "Cancelled. Nothing changed."
+    no_yes "Switch the Proxmox firewall on?" && return 0
+    (( IN_MENU )) || fail "Cancelled. Nothing changed."
+    cancelled; return 1
 }
 
 # Inbound: SSH from the LAN (keys only) and the browser port from Hermes only.
@@ -1105,6 +1107,7 @@ summary() {
 
 # --- Actions -----------------------------------------------------------------
 SETTINGS_BACK=0   # 1 when Back left the settings of Install
+IN_MENU=0         # 1 when this script's own menu is open, so a cancelled Install shows it again
 choose_settings() {
     SETTINGS_BACK=0
     VMID=$VMID_DEFAULT
@@ -1145,7 +1148,7 @@ choose_settings() {
                 else warn "VM ID must be a free number from 100 up."; fi ;;
             "IP address")
                 v=$(ask "IP address" "${SB_IP:-}")
-                if [[ -n "$SB_IP" && "$v" == "$SB_IP" ]]; then menu_back
+                if [[ "$v" == "$SB_IP" ]]; then menu_back
                 elif valid_ip "$v" && in_subnet "$v" && ip_free "$v"; then SB_IP=$v; menu_back
                 else warn "Use a free address in ${NET_CIDR}."; fi ;;
             "User name")
@@ -1174,8 +1177,8 @@ action_install() {
         STORAGE="$(pick_storage)"
         banner "Repair sandbox"
         info "Sandbox at VM $VMID ($SB_IP). Each part is checked; nothing is deleted."
-        has_tty && { yes_no "Check and repair it now?" || { info "Cancelled. Nothing changed."; exit 0; }; }
-        firewall_precheck
+        has_tty && { yes_no "Check and repair it now?" || { cancelled; return 0; }; }
+        firewall_precheck || return 0
     else
         has_tty || fail "Run this in a terminal: Install asks for confirmation."
         choose_settings
@@ -1189,8 +1192,8 @@ action_install() {
         echo "       Hermes' browser moves into the sandbox; its terminal stays (Gmail and scripts keep working)."
         echo "       Takes 5-10 minutes. No more questions after this."
         echo ""
-        firewall_precheck
-        yes_no "Proceed?" || { info "Cancelled. Nothing changed."; exit 0; }
+        firewall_precheck || return 0
+        yes_no "Proceed?" || { cancelled; return 0; }
     fi
 
     pin_hermes_ip
@@ -1372,7 +1375,7 @@ case "${1:-}" in
 esac
 
 detect_hermes_soft
-fresh=1; id=""; ip=""
+IN_MENU=1; fresh=1; id=""; ip=""
 while true; do
     banner "Hermes Sandbox"
     if (( fresh )); then fresh=0; ip=""; id="$(find_vmid)"; [[ -z "$id" ]] || ip="$(sb_addr "$id")"; fi
@@ -1380,7 +1383,7 @@ while true; do
     else info "Not installed. Gives Hermes a browsing computer, cut off from your LAN"; fi
     menu "Install" "Status" "Guide" "Reset" "Disconnect" "Uninstall" "Back"
     case "$CHOICE" in
-        Install)    fresh=1; action_install; (( SETTINGS_BACK )) || exit 0 ;;  # Back from its settings shows this menu
+        Install)    fresh=1; action_install; (( SETTINGS_BACK || _CANCELLED )) || exit 0 ;;  # Back or n shows this menu
         Status)     action_status ;;
         Guide)      action_guide ;;
         Reset)      action_reset ;;

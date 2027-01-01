@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -689,7 +689,7 @@ llm_pick_vm() {
     info "Which VM runs the local LLM?"
     menu "${opts[@]}" "Back"
     case "$CHOICE" in
-        Back) return 1 ;;
+        Back) cancelled; return 1 ;;
         *)    LLM_VM="${CHOICE#VM }" ;;
     esac
 }
@@ -700,7 +700,7 @@ llm_vm_ready() {
     if ! qm config "$id" 2>/dev/null | grep -E '^agent:.*(^|[ ,:])(1|enabled=1)' >/dev/null; then
         warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
         read -rp "  Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Nn] ]] && return 1
+        [[ "$c" =~ ^[Nn] ]] && { cancelled; return 1; }
         qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
         if qm status "$id" 2>/dev/null | grep running >/dev/null; then
             qm reboot "$id" --timeout 300 >/dev/null 2>&1 || { warn "Could not restart VM $id. Restart it, then run this again."; return 1; }
@@ -708,7 +708,7 @@ llm_vm_ready() {
     fi
     if ! qm status "$id" 2>/dev/null | grep running >/dev/null; then
         read -rp "  VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
-        [[ "$c" =~ ^[Nn] ]] && return 1
+        [[ "$c" =~ ^[Nn] ]] && { cancelled "VM $id not started"; return 1; }
         qm start "$id" >/dev/null || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
     fi
     vm_agent_up "$id" && return 0
@@ -838,7 +838,7 @@ llm_from_vm() {
             info "No local LLM in VM $id ($(vm_name "$id")) yet."
             echo "       It runs on the VM's GPU: 20-40 min, about 22 GB download."
             read -rp "  Install it now? [Y/n]: " c </dev/tty || c="n"
-            [[ "$c" =~ ^[Nn] ]] && return 1
+            [[ "$c" =~ ^[Nn] ]] && { cancelled "Nothing installed"; return 1; }
             llm_choose_model || return 1
         fi
         llm_install "$id" || return 1
@@ -862,7 +862,7 @@ llm_choose_model() {
     echo "       Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
     menu "${opts[@]}" "Back"
     case "$CHOICE" in
-        Back) return 1 ;;
+        Back) cancelled "Nothing installed"; return 1 ;;
         *)    LLM_PRESET="$CHOICE" ;;
     esac
     if [[ "$LLM_PRESET" == Uncensored ]]; then
@@ -1031,14 +1031,14 @@ local_model_menu() {
         id="$LLM_VM"
         llm_vm_ready "$id" || rc=$?
         (( rc == 1 )) && return 0
-        if (( rc )) || ! llm_scan "$id"; then llm_cache_drop; action_local_llm "$id" "$rc"; return; fi
+        if (( rc )) || ! llm_scan "$id"; then llm_cache_drop; action_local_llm "$id" "$rc" || (( _CANCELLED )) || return 1; return 0; fi
         llm_cache_save
     fi
     local name mlabel state gb spare opts=()
     while true; do
         banner "Models > Local"
         # a failed read after an action leaves no model to list: the next visit checks the VM afresh
-        [[ -n "$S_VM" ]] || { llm_cache_drop; warn "VM ${id} is not answering"; menu_pause; return 0; }
+        [[ -n "$S_VM" ]] || { llm_cache_drop; warn "VM ${id} is not answering"; return 0; }  # the caller stops for it
         opts=(); spare=0
         while IFS='|' read -r name mlabel state gb; do
             [[ -n "$name" ]] || continue
@@ -1132,7 +1132,7 @@ llm_remove() {
             if [[ "$state" == running ]]; then opts+=("${mlabel}|$(printf '%4s' "$gb") GB  running"); continue; fi
             opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb)); n=$((n + 1))
         done <<<"$list"
-        if (( n == 0 )); then (( ${#gone[@]} == 0 )) || menu_pause; return 0; fi
+        (( n )) || return 0  # all gone: Models > Local lists what is left
         banner "Models > Local > Remove model"
         c="models"; (( n == 1 )) && c="model"
         info "${n} ${c} can be removed, ${total} GB"
@@ -1175,6 +1175,7 @@ llm_remove() {
         fi
         if (( n == 1 && ${#pick[@]} == 1 )); then ok "${mlabel} removed, ${total} GB freed"
         elif (( n )); then ok "Completed: ${n} models removed, ${total} GB freed"; fi
+        menu_stay  # the list and its status line show what went; a model that stayed is a warning
     done
 }
 
@@ -1264,7 +1265,7 @@ llm_thinking() {
     local id="$1" c want=on base key
     if [[ "$2" == on ]]; then
         read -rp "  Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
-        [[ "$c" =~ ^[Yy] ]] || return 0
+        [[ "$c" =~ ^[Yy] ]] || { cancelled "Thinking stays on"; return 0; }
         want=off
     fi
     steps 2 "$STEPS_LOG"
@@ -1400,13 +1401,14 @@ llm_server_toggle() {
         elif [[ "$R_MAIN_P" == local ]]; then warn "The local model is main and there is no fallback: Hermes cannot reply"; fi
         read -rp "  Stop the local model server? [y/N]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
+        _WARNED=0  # read and answered, so the row can show the result at once
         busy "Stopping llama.cpp in VM ${id}..."
-        if vm_exec "$id" systemctl stop llama; then busy_done; S_ACTIVE=0; ok "Stopped. Running starts it again"
+        if vm_exec "$id" systemctl stop llama; then busy_done; S_ACTIVE=0
         else busy_done; warn "Could not stop llama.cpp in VM ${id}"; fi
     else
         busy "Starting llama.cpp in VM ${id}..."
         vm_exec "$id" systemctl start llama || true
-        if vm_exec "$id" systemctl is-active -q llama; then busy_done; S_ACTIVE=1; ok "Started"
+        if vm_exec "$id" systemctl is-active -q llama; then busy_done; S_ACTIVE=1
         else busy_done; S_ACTIVE=0; warn "Did not start. Repair sets it up again"; fi
     fi
     llm_cache_save
@@ -1445,7 +1447,7 @@ llm_download() {
             info "Find a model on huggingface.co (search \"GGUF\") and copy its name"
             echo "       from the page title, for example: unsloth/gpt-oss-20b-GGUF"
             read -rp "  Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
-            [[ -n "$repo" ]] || return 0
+            [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
             out="$(llm_vm_cmd "$id" fits "$repo")" || rc=$?
             read -r _ vram ram <<<"$(head -n 1 <<<"$out")"
             case "$rc" in
@@ -1788,7 +1790,7 @@ key_enter() {
     echo "  Get a key: ${where}"
     read -rsp "  Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
     key="${key//[[:space:]]/}"
-    [[ -n "$key" ]] || { warn "No API key entered. Nothing changed."; return 1; }
+    [[ -n "$key" ]] || { cancelled "No API key entered"; return 1; }
     busy "Checking the key with ${label}..."
     PK_LIST=$(fb_list_models "$p" "$key") || rc=$?
     busy_done
@@ -1867,7 +1869,7 @@ provider_screen() {
             Fallback)
                 if [[ "$cp" == "$p" ]]; then
                     read -rp "  Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
-                    [[ "$c" =~ ^[Yy]$ ]] || { menu_stay; continue; }
+                    [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Fallback stays on"; continue; }
                     backup_model_clear "$EXISTING_CTID" || fail "Could not edit config.yaml."
                     hermes_restart "$EXISTING_CTID"
                     ok "Fallback off. The ${label} key stays saved"; menu_stay
@@ -1885,15 +1887,15 @@ provider_screen() {
                 ;;&
             "API key")
                 key_enter "$p" "$label" "$var" "$where" && checked=1
-                menu_pause ;;
+                menu_stay ;;  # the status line and the row show the key; a rejected one is a warning
             "Remove key")
                 read -rp "  Remove the saved ${label} key? [y/N]: " c </dev/tty || c="n"
                 if [[ "$c" =~ ^[Yy] ]]; then
                     c="/^${var}=/d"; [[ "$var" == GEMINI_API_KEY ]] && c+="; /^GOOGLE_API_KEY=/d"
                     pct exec "$EXISTING_CTID" -- sed -i "$c" "${DATA_DIR}/data/.env" 2>/dev/null || fail "Could not edit the key file."
-                    ok "${label} key removed"; checked=0; PK_LIST=""
-                else cancelled; fi
-                menu_pause ;;
+                    checked=0; PK_LIST=""
+                    menu_stay
+                else cancelled; fi ;;
             *)  # Set as main, Fallback on, or a new fallback model
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; key="${KEYS[$var]}"; checked=1; fi
                 (( PK_RC == 1 )) && { warn "${label} rejected the key. Choose API key to replace it"; menu_pause; continue; }
@@ -1922,7 +1924,9 @@ local_main_screen() {
             Back) return 0 ;;
             "Set as main")
                 if [[ "$R_MAIN_P" == local ]]; then info "The local model is already the main model"; continue; fi
-                CFG_FRESH=1; LLM_MAIN=1 action_local_llm || true; menu_pause ;;
+                CFG_FRESH=1
+                if LLM_MAIN=1 action_local_llm; then menu_pause; return 0; fi  # Main shows Local [on]
+                menu_pause ;;
         esac
     done
 }
@@ -1989,11 +1993,11 @@ case "${1:-}" in
                 [[ -z "$LLM_CACHE" ]] || echo "${st:-none}" > "$LLM_CACHE.state" 2>/dev/null || true
                 [[ -z "$st" ]] || echo "$st"
             fi ;;
-    toggle) ensure_host_deps; llm_toggle "${2:-}"; (( _WARNED )) || menu_leave ;;
+    toggle) ensure_host_deps; llm_toggle "${2:-}"; (( _WARNED && ! _CANCELLED )) || menu_leave ;;
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
     summary) ensure_host_deps; llm_summary; [[ -z "$S_VM" ]] || printf '%s\t%s\n' "$S_LABEL" "$S_N" ;;
     main)   ensure_host_deps; main_menu ;;
     fallback) ensure_host_deps; fallback_menu ;;
-    *)      local_model_menu ;;
+    *)      local_model_menu; (( ! _CANCELLED )) || menu_leave ;;  # cancelled before the menu: no stop in Models
 esac

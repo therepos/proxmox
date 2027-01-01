@@ -15,7 +15,7 @@
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, CHOWN_SKIP, SHUTDOWN_TIMEOUT.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -775,7 +775,7 @@ vm_menu() {
 if is_pve_host; then
     cmd="${1:-menu}"
     case "$cmd" in
-        menu)   host_menu ;;
+        menu)   while true; do host_menu; done ;;
         setup)  host_setup ;;
         status) host_status ;;
         remove) host_remove ;;
@@ -784,7 +784,7 @@ if is_pve_host; then
 else
     cmd="${1:-menu}"
     case "$cmd" in
-        menu)    vm_menu ;;
+        menu)    while true; do vm_menu; done ;;
         mount)   vm_mount ;;
         status)  vm_status ;;
         unmount) vm_unmount ;;

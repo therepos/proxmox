@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -737,8 +737,8 @@ drop_old() {
     done
     read -rp "  Delete permanently? Hermes keeps running on ${HOST_DATA}. [y/N]: " c </dev/tty || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Nothing deleted"; return 0; }
-    for f in $list; do pct exec "$id" -- rm -rf -- "$f"; done
-    ok "Old copy deleted."
+    for f in $list; do pct exec "$id" -- rm -rf -- "$f" || warn "Could not delete ${f}."; done
+    menu_stay  # its row is gone
 }
 
 # --- Install and Reinstall ---------------------------------------------------
@@ -824,9 +824,9 @@ backups_menu() {
         [[ -z "$old" ]] || opts+=("Delete old|${oldsz}B")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            "Move to host") fresh=1; data_move || true ;;
+            "Move to host") data_move || true; (( _CANCELLED )) || fresh=1 ;;
             Permissions)    fix_perms "$(host_uid "$id")" || true ;;
-            "Delete old")   fresh=1; drop_old || true ;;
+            "Delete old")   drop_old || true; (( _CANCELLED )) || fresh=1 ;;
             Back)           menu_leave ;;
         esac
     done

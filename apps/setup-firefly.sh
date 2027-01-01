@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -748,7 +748,7 @@ tg_send() {  # tg_send <bot token> <chat id> <text>; the token never appears in 
 }
 tg_state() { if [[ -n "$(env_get TELEGRAM_BOT_TOKEN)" ]]; then printf on; else printf off; fi; }
 
-# Asks for the bot token and chat ID and sends a test message. Sets TG_TOKEN and TG_CHAT.
+# Asks for the bot token and chat ID and sends a test message. Sets TG_TOKEN and TG_CHAT. 2 on an empty answer.
 tg_ask() {
     local tries=0
     TG_TOKEN=""; TG_CHAT=""
@@ -756,9 +756,9 @@ tg_ask() {
         tries=$((tries + 1))
         read -rsp "  Bot token: " TG_TOKEN </dev/tty || TG_TOKEN=""
         [[ -n "$TG_TOKEN" ]] && echo "********" || echo ""
-        [[ -n "$TG_TOKEN" ]] || { info "No Telegram messages."; return 1; }
+        [[ -n "$TG_TOKEN" ]] || { info "No Telegram messages."; return 2; }
         read -rp "  Chat ID: " TG_CHAT </dev/tty || TG_CHAT=""
-        [[ -n "$TG_CHAT" ]] || { info "No Telegram messages."; TG_TOKEN=""; return 1; }
+        [[ -n "$TG_CHAT" ]] || { info "No Telegram messages."; TG_TOKEN=""; return 2; }
         if [[ "$TG_TOKEN$TG_CHAT" == *"'"* ]]; then
             warn "That doesn't look like a bot token and chat ID. Try again."
             continue
@@ -1045,24 +1045,26 @@ set_statements() {
     [[ -n "$c" && "$c" != "$st" ]] || { cancelled "Statements folder unchanged"; return 0; }
     check_folder "$c" || return 0
     env_set STATEMENTS_DIR "$c"
+    working "Restarting the import..."
     dc up -d "$IMPORT_SVC" >>"$LOG" 2>&1 || { warn "Could not restart the import. Check: ${LOG}"; return 0; }
-    ok "Watching $(short_path "$c") for new statements"
 }
 
 toggle_telegram() {
-    local c
+    local c rc=0
     if [[ "$(tg_state)" == "on" ]]; then
         read -rp "  Stop Telegram messages? [y/N]: " c </dev/tty || c=n
-        [[ "$c" =~ ^[Yy] ]] || return 0
+        [[ "$c" =~ ^[Yy] ]] || { cancelled "Telegram still on"; return 0; }
         env_set TELEGRAM_BOT_TOKEN ""; env_set TELEGRAM_CHAT_ID ""
+        working "Restarting the import..."
         dc up -d "$IMPORT_SVC" >>"$LOG" 2>&1 || true
-        ok "Telegram messages off"
         return 0
     fi
-    tg_ask || return 0
+    tg_ask || rc=$?
+    if (( rc == 2 )); then cancelled "Telegram still off"; fi
+    (( rc == 0 )) || return 0
     env_set TELEGRAM_BOT_TOKEN "$TG_TOKEN"; env_set TELEGRAM_CHAT_ID "$TG_CHAT"
+    working "Restarting the import..."
     dc up -d "$IMPORT_SVC" >>"$LOG" 2>&1 || { warn "Could not restart the import. Check: ${LOG}"; return 0; }
-    ok "Telegram messages on"
 }
 
 settings_menu() {

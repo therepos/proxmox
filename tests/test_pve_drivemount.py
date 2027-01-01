@@ -12,7 +12,7 @@ from harness import Script, TempCase
 UUID = "1111-aaaa"
 FREE = "/dev/sdb1 ext4 1.8T  "          # name, type, size, no mount point, no partition type
 # The picks and typed answers both come from stdin; the options offered are printed.
-MENU = "menu() { printf 'opt:%s\\n' \"$@\"; read -r CHOICE; }\n"
+MENU = "menu() { printf 'opt:%s\\n' \"$@\"; read -r CHOICE || exit 0; }\n"
 
 
 class DriveMount(TempCase):

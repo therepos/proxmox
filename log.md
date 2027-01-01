@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2027-01-01 · Switches still opened a screen of their own in the deeper menus (#337)
+
+1. **Problem:** the rule that a switch flips in place was applied to the top menus, and lint only saw on/off rows written straight into a menu call. Deeper down, GitHub repositories (Recovery), Token watchdog (Kasm), Thinking (llama.cpp) and CPU power saving still opened a Turn on / Turn off screen, submenus closed after one action, and an empty answer could end the whole script.
+2. **Fix:** every menu of every script was followed to its end: switches are one on/off row, submenus stay open until Back, and a cancelled question shows its own menu again. therepos/windows got the same rule (`Read-Footer -Stay`).
+3. **Watch for:** lint now refuses a switch that opens a menu, rows named Turn on or Turn off, and on/off rows built in a list that stop. An action that picks from a list and then prints a result still needs `menu_pause`, which lint cannot see.
+
 ## 2027-01-01 · Scroll detection made the Claude desktop choppy (#336)
 
 1. **Problem:** #335 turned scroll detection on in Balanced after measuring data only. It showed about 4 times fewer frames of a scroll, and under a page that moves by itself (Telegram's falling snow) the stream fell to 3 frames a second with stale picture and missing typed letters.

@@ -37,8 +37,7 @@ Recovery
 │   ├── Backup password
 │   ├── Alert email
 │   ├── GitHub repositories
-│   │   ├── Change token
-│   │   └── Turn off
+│   ├── GitHub token
 │   └── Shortcut
 ├── Guide
 └── Uninstall

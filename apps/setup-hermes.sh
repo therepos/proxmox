@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.2"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -605,7 +605,7 @@ preflight() {
     if [[ -z "$EXISTING_CTID" ]] && (( free_mb < MEMORY )); then
         warn "Only ${free_mb}MB RAM free; this container requests ${MEMORY}MB."
         read -p "  Continue anyway? [y/N]: " c </dev/tty
-        [[ "$c" =~ ^[Yy]$ ]] || fail "Cancelled."
+        [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 1; }
     fi
 
     curl -fsS --max-time 10 https://api.telegram.org >/dev/null 2>&1 \
@@ -636,7 +636,7 @@ choose_provider() {
     read -rsp "  Paste your ${PROVIDER_LABEL} API key (typing is hidden): " PROVIDER_KEY </dev/tty
     echo ""
     PROVIDER_KEY="${PROVIDER_KEY//[[:space:]]/}"
-    [[ -n "$PROVIDER_KEY" ]] || fail "No API key entered."
+    [[ -n "$PROVIDER_KEY" ]] || { cancelled; return 1; }
 
     if [[ "$PROVIDER_ENVVAR" == "ANTHROPIC_API_KEY" ]]; then
         working "Checking the key with Anthropic..."
@@ -710,14 +710,17 @@ tg_resume() {
 }
 
 # Asks for the bot token, checks it, then pairs the owner's Telegram account (sets TG_TOKEN, TG_BOTNAME, TG_USERID).
-# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env).
+# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env), and no token cancels.
 tg_connect() {
     local c
     while :; do
         echo ""
         read -rp "  Paste the bot token: " TG_TOKEN </dev/tty
         TG_TOKEN="${TG_TOKEN//[[:space:]]/}"
-        if [[ -z "$TG_TOKEN" ]]; then warn "Nothing entered."; continue; fi
+        if [[ -z "$TG_TOKEN" ]]; then
+            [[ "${1:-}" != keep ]] || return 0
+            warn "Nothing entered."; continue
+        fi
 
         local resp
         resp=$(tg_api "$TG_TOKEN" getMe || echo '')
@@ -793,7 +796,7 @@ setup_dashboard() {
     ok "Dashboard will be enabled for ${DASH_USER}."
 }
 
-dash_login() {
+dash_login() {  # dash_login [cancel]: with cancel, no password returns 1
     while :; do
         read -rp "  Dashboard username [admin]: " DASH_USER </dev/tty
         DASH_USER="${DASH_USER:-admin}"
@@ -802,6 +805,7 @@ dash_login() {
     done
     while :; do
         IFS= read -rsp "  Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
+        [[ -n "$DASH_PASS" || "${1:-}" != cancel ]] || return 1
         if (( ${#DASH_PASS} < 8 )); then warn "Too short."
         elif [[ "$DASH_PASS" == *[\'\\]* ]]; then warn "Any character but ' and \\ works; choose another."
         else break; fi
@@ -836,7 +840,7 @@ confirm_plan() {
     echo ""
     local c
     read -p "  Proceed? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then fail "Cancelled."; fi
+    if [[ "$c" =~ ^[Nn]$ ]]; then cancelled; return 1; fi
 }
 
 # --- Container helpers -------------------------------------------------------
@@ -1122,6 +1126,8 @@ smoke_test() {
 KEEP_DATA=""
 action_install() {
     local keep_share="" rc=0 fresh=""
+    # Answers of an install cancelled earlier in this run
+    TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""; PROVIDER_LABEL=""; PROVIDER_MODEL=""; PROVIDER_KEY=""
     if [[ -n "$EXISTING_CTID" ]]; then
         warn "Hermes is already installed at CTID $EXISTING_CTID."
         need_removable "$EXISTING_CTID"
@@ -1134,11 +1140,11 @@ action_install() {
         echo ""
         local c
         read -p "  Type 'reinstall' to continue: " c </dev/tty
-        [[ "$c" == "reinstall" ]] || { info "Cancelled."; exit 0; }
+        [[ "$c" == "reinstall" ]] || { cancelled; return 0; }
         keep_share="$(share_path "$EXISTING_CTID")"
     fi
 
-    preflight
+    preflight || return 0
     rc=0; run_data detect || rc=$?
     case "$rc" in
         10) KEEP_DATA=1 ;;
@@ -1147,7 +1153,7 @@ action_install() {
     esac
     [[ -n "$KEEP_DATA" ]] || { choose_provider || return 0; setup_telegram; }
     setup_dashboard
-    confirm_plan
+    confirm_plan || return 0
 
     local ctid pw
     pick_template
@@ -1328,7 +1334,7 @@ telegram_menu() {
         else info "Not connected. Telegram is how you talk to Hermes from any device."; fi
         menu "Connect" "Back"
         case "$CHOICE" in
-            Connect)       fresh=1; action_add_telegram "$bot" ;;
+            Connect)       action_add_telegram "$bot"; (( _CANCELLED )) || fresh=1 ;;
             Back)          return ;;
         esac
     done
@@ -1617,7 +1623,7 @@ action_uninstall() {
     echo ""
     local c
     read -p "  Type 'yes' to confirm: " c </dev/tty
-    [[ "$c" == "yes" ]] || { info "Cancelled."; exit 0; }
+    [[ "$c" == "yes" ]] || { cancelled; return 0; }
 
     local sp; sp="$(share_path "$EXISTING_CTID")"
     [[ -z "$sp" ]] || share_acl "$EXISTING_CTID" "$sp" off || true
@@ -1829,6 +1835,12 @@ dash_apply() {
     fi
 }
 
+# Asks for a login and applies it; no password keeps everything as it is.
+dash_change() {
+    dash_login cancel || { cancelled; return 0; }
+    DASH_ENABLE="1"; dash_apply "$1"
+}
+
 # Settings > Dashboard: on asks for a login, off asks first.
 dash_toggle() {
     local id="$1" c
@@ -1837,7 +1849,7 @@ dash_toggle() {
         if [[ "$c" =~ ^[Yy]$ ]]; then DASH_ENABLE=""; dash_apply "$id"; fi
         menu_stay
     else
-        DASH_ENABLE="1"; dash_login; dash_apply "$id"  # shows the address, so the result stays on screen
+        dash_change "$id"  # shows the address, so the result stays on screen
     fi
 }
 
@@ -1870,7 +1882,7 @@ action_settings() {
             Thinking)             run_llm toggle thinking ;;
             "Shared folder")      share_toggle "$id"; menu_stay ;;
             Dashboard)            dash_toggle "$id" ;;
-            "Dashboard login")    DASH_ENABLE="1"; dash_login; dash_apply "$id" ;;
+            "Dashboard login")    dash_change "$id" ;;
             Back)                 return ;;
         esac
     done

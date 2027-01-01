@@ -19,7 +19,7 @@
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
 #   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.2"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -629,13 +629,15 @@ SMB_USER="${SMB_USER:-toor}"
 SMB_PASS="${SMB_PASS:-}"   # prompted at install time; never hardcoded
 SMB_CREDS_FILE="/etc/samba/.smbcreds"
 
+# prompt_smb_pass [cancel]: with cancel an empty answer in the menu returns 1, for an action that changed nothing yet.
 prompt_smb_pass() {
     [[ -n "$SMB_PASS" ]] && return 0
     [[ -r /dev/tty ]] || fail "No password set. Export SMB_PASS=... for headless runs."
     local p1 p2
     while true; do
-        read -rsp "Set Samba password for '${SMB_USER}': " p1 </dev/tty; echo ""
-        read -rsp "Confirm password: " p2 </dev/tty; echo ""
+        read -rsp "Set Samba password for '${SMB_USER}': " p1 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
+        [[ -n "$p1" || "${1:-}" != cancel || -z "$_MENU_FROM" ]] || return 1
+        read -rsp "Confirm password: " p2 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
         [[ -z "$p1" ]] && { warn "Password cannot be empty."; continue; }
         [[ "$p1" != "$p2" ]] && { warn "Passwords do not match."; continue; }
         SMB_PASS="$p1"
@@ -827,7 +829,7 @@ apt_add() { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -
 apt_del() { DEBIAN_FRONTEND=noninteractive apt-get remove -y "$@"; }
 
 server_install() {
-    local ENTRY
+    local ENTRY SMB_PASS="$SMB_PASS"  # asked again by the next action of the menu
     for ENTRY in "${SHARES[@]}"; do
         [[ -d "${ENTRY#*:}" ]] || fail "${ENTRY#*:} does not exist. Mount the drive first (Mount a drive)."
     done
@@ -1017,8 +1019,8 @@ server_passwd() {
     fi
 
     # Reuse prompt_smb_pass (prompts twice, honours SMB_PASS for headless runs).
-    SMB_USER="$user"; SMB_PASS="${SMB_PASS:-}"
-    prompt_smb_pass
+    local SMB_USER="$user" SMB_PASS="$SMB_PASS"
+    prompt_smb_pass cancel || { cancelled "Password unchanged"; return 0; }
     (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s "$user"
     ok "Password updated for '$user'."
 }
@@ -1033,13 +1035,15 @@ server_adduser() {
 
     local newuser="${1:-}"
     [[ -n "$newuser" ]] || newuser=$(askstr "New username: " "")
-    [[ -n "$newuser" ]] || fail "Username cannot be empty."
+    if [[ -z "$newuser" ]]; then
+        [[ -n "$_MENU_FROM" ]] || fail "Username cannot be empty."
+        cancelled "No user added"; return 0
+    fi
 
+    local SMB_USER="$newuser" SMB_PASS="$SMB_PASS"
+    prompt_smb_pass cancel || { cancelled "No user added"; return 0; }
     getent group "$SAMBA_GROUP" &>/dev/null || groupadd "$SAMBA_GROUP"
     id "$newuser" &>/dev/null || useradd -m "$newuser"
-
-    SMB_USER="$newuser"; SMB_PASS="${SMB_PASS:-}"
-    prompt_smb_pass
     (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s -a "$newuser"
     usermod -aG "$SAMBA_GROUP" "$newuser"
 
@@ -1273,6 +1277,7 @@ check_client() {
 }
 
 client_install() {
+    local SMB_PASS="$SMB_PASS"
     # Install cifs-utils if not present
     if ! pkg_installed cifs-utils; then
         steps 0 /var/log/pve-smb.log
@@ -1521,40 +1526,59 @@ case "${1:-}" in
         ;;
 esac
 
+# "n" to the set-up question: setup-pve.sh shows its menu again at once
+not_now() { cancelled "Nothing set up"; (( ! _MENU_CHILD )) || menu_leave; exit 0; }
+
 # Interactive mode: the host runs the Samba server, a VM mounts its shares
 if is_pve_host; then
     if check_server; then
-        ok "File sharing is set up (shown above)."
-        menu "Status" "Change a password" "Add a user" "Reinstall" "Repair permissions" "Auto-fix" "Uninstall" "Back"
-        case "$CHOICE" in
-            Status)               server_status ;;
-            "Change a password")  server_passwd ;;
-            "Add a user")         server_adduser ;;
-            Reinstall)            server_install ;;
-            "Repair permissions") server_repair ;;
-            Auto-fix)             server_autofix ;;
-            Uninstall)            server_uninstall ;;
-            Back)                 menu_leave ;;  # setup-pve.sh shows its menu again
-        esac
+        while true; do
+            ok "File sharing is set up (shown above)."
+            sw=off; if autofix_media_on; then sw=on; fi
+            menu "Status" "Change a password" "Add a user" "Reinstall" "Repair permissions" "Auto-fix|[$sw]" "Uninstall" "Back"
+            case "$CHOICE" in
+                Status)               server_status ;;
+                "Change a password")  server_passwd ;;
+                "Add a user")         server_adduser ;;
+                Reinstall)            server_install ;;
+                "Repair permissions") server_repair ;;
+                Auto-fix)
+                    if [[ $sw == on ]]; then server_autofix_off
+                    else working "Repairing ${SHARE_AUTOFIX_PATHS}..."; server_autofix_on later; fi
+                    menu_stay ;;
+                Uninstall)            server_uninstall; check_server >/dev/null || exit 0 ;;
+                Back)                 menu_leave ;;  # setup-pve.sh shows its menu again
+            esac
+            (( ! _MENU_PENDING )) || menu_pause  # a result after a picker, which has a title of its own
+            banner "File sharing (SMB)"
+            echo ""
+            check_server || true
+        done
     else
         info "File sharing is not set up on this host."
         read -rp "  Set it up now? [Y/n]: " choice </dev/tty || choice=n
-        [[ "$choice" =~ ^[Nn] ]] && { info "Cancelled."; exit 0; }
+        [[ "$choice" =~ ^[Nn] ]] && not_now
         server_install
     fi
 else
     if check_client; then
-        ok "SMB shares are mounted in this VM (shown above)."
-        menu "Reinstall" "Uninstall" "Back"
-        case "$CHOICE" in
-            Reinstall) client_install ;;
-            Uninstall) client_uninstall ;;
-            Back)      menu_leave ;;
-        esac
+        while true; do
+            ok "SMB shares are mounted in this VM (shown above)."
+            menu "Reinstall" "Uninstall" "Back"
+            case "$CHOICE" in
+                Reinstall) client_install ;;
+                Uninstall) client_uninstall; check_client >/dev/null || exit 0 ;;
+                Back)      menu_leave ;;
+            esac
+            (( ! _MENU_PENDING )) || menu_pause  # a result after a picker, which has a title of its own
+            banner "File sharing (SMB)"
+            echo ""
+            check_client || true
+        done
     else
         info "No SMB shares are mounted in this VM."
         read -rp "  Mount them now? [Y/n]: " choice </dev/tty || choice=n
-        [[ "$choice" =~ ^[Nn] ]] && { info "Cancelled."; exit 0; }
+        [[ "$choice" =~ ^[Nn] ]] && not_now
         client_install
     fi
 fi

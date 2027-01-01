@@ -58,5 +58,16 @@ class Powersave(TempCase):
         self.assertEqual(CPU.run(f'HWMON_SYS="{self.tmp}/hwmon"; cpu_temp').out, "62°C")
 
 
+class Switch(TempCase):
+    def test_powersave_flips_and_the_menu_shows_again(self):
+        r = CPU.run('G=performance; governor(){ echo "$G"; }; at_boot(){ [[ $G == powersave ]]; }\n'
+                    'do_on(){ G=powersave; }; do_off(){ G=performance; }; N=0\n'
+                    'precheck(){ :; }; banner(){ B=$_MENU_BACK; _MENU_BACK=0; }\n'
+                    'menu(){ echo "ROW $1 BACK=$B"; N=$((N + 1)); CHOICE=Powersave; (( N < 3 )) || CHOICE=Back; }\n'
+                    'main_menu', paths={"/root/.bashrc": self.tmp / "none"})
+        self.assertEqual([line for line in r.out.split("\n") if line.startswith("ROW")],
+                         ["ROW Powersave|[off] BACK=0", "ROW Powersave|[on] BACK=1", "ROW Powersave|[off] BACK=1"], r)
+
+
 if __name__ == "__main__":
     unittest.main()

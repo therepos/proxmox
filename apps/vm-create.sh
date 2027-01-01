@@ -14,7 +14,7 @@
 # Config (env): VMID, VM_NAME, VM_CORES, VM_MEMORY, VM_BALLOON, VM_DISK,
 #   VM_BRIDGE, VM_STORAGE, ISO_STORAGE, GPU_PCI, VM_ISO.
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.5"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -160,6 +160,9 @@ askstr() { # askstr "prompt" default
 
 need_host
 
+# Nothing was done: started from setup-vm.sh's menu, exit 20 shows that menu again at once
+give_up() { info "$1"; [[ -z "${MENU_FROM:-}" ]] || exit 20; exit 0; }
+
 # --- Config (all overridable by env) -----------------------------------------
 VMID="${VMID:-200}"
 VM_NAME="${VM_NAME:-ubuntu}"
@@ -201,6 +204,7 @@ select_gpu() {
         labels+=("$line")
     done < <(lspci -nn | grep -i 'vga\|3d\|display' || true)
 
+    if (( ${#slots[@]} == 0 )); then info "No graphics card found. Plain VM, without passthrough"; return 0; fi
     echo ""
     echo "  Detected GPUs:"
     local i
@@ -239,6 +243,7 @@ select_iso() {
 
     [[ ${#isos[@]} -gt 0 ]] || fail "No ISOs on '${ISO_STORAGE}'. Upload an Ubuntu ISO or set VM_ISO."
 
+    if (( ${#isos[@]} == 1 )); then VM_ISO="${isos[0]}"; ok "Selected ISO ${VM_ISO}"; return 0; fi
     echo ""
     echo "  Available ISOs on '${ISO_STORAGE}':"
     local i
@@ -393,7 +398,7 @@ do_create() {
     echo ""
 
     local proceed; proceed="$(asknum 'Proceed?' 0 1 1)"
-    [[ "$proceed" == "1" ]] || { info "Cancelled — nothing created."; return 0; }
+    [[ "$proceed" == "1" ]] || give_up "Cancelled"
 
     # --- Creation ------------------------------------------------------------
     # --efidisk0 MUST be in the same qm create call as --bios ovmf; adding UEFI
@@ -486,7 +491,7 @@ do_remove() {
     if [[ -r /dev/tty ]]; then
         read -rp "Type the VMID (${VMID}) to confirm removal: " ans </dev/tty || ans="n"
     fi
-    [[ "$ans" == "$VMID" ]] || { info "Cancelled."; return 0; }
+    [[ "$ans" == "$VMID" ]] || give_up "Cancelled"
 
     if [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]]; then
         working "Stopping VM ${VMID}..."

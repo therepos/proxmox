@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -562,11 +562,12 @@ nosudo_checklist() {
         MENU_DEFAULT=Done
         menu "${opts[@]}" "All" "None" "Done" "Back"
         case "$CHOICE" in
-            "All")  for u in "${users[@]}"; do nosudo_set "$u" on || true; done ;;
+            "All")  if nosudo_need_sudo; then for u in "${users[@]}"; do nosudo_set "$u" on || true; done; fi ;;
             "None") for u in "${users[@]}"; do nosudo_set "$u" off || true; done ;;
             Done|Back) menu_back; return 0 ;;
             *)    if nosudo_is_on "$CHOICE"; then nosudo_set "$CHOICE" off || true; else nosudo_set "$CHOICE" on || true; fi ;;
         esac
+        menu_stay
     done
 }
 
@@ -576,11 +577,7 @@ nosudo_toggle() {
     case ${#users[@]} in
         0) info "No login accounts besides root, and root never needs sudo." ;;
         1) u="${users[0]}"
-           if nosudo_is_on "$u"; then
-               if nosudo_set "$u" off; then ok "$u: sudo asks for the password again."; fi
-           elif nosudo_set "$u" on; then
-               ok "$u: sudo no longer asks for a password."
-           fi
+           if nosudo_is_on "$u"; then nosudo_set "$u" off || true; else nosudo_set "$u" on || true; fi
            menu_stay ;;
         *) nosudo_checklist "${users[@]}" ;;
     esac

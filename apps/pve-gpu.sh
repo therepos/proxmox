@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -571,6 +571,9 @@ prompt_yn() {
   ans="${ans:-$default}"
   [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]
 }
+
+# The owner said no to something that is needed: the menu again at once; from the command line it is a failure.
+declined() { [[ -n "$_MENU_FROM" ]] || die "$1"; cancelled "No changes made"; }
 
 has_cmd() { command -v "$1" >/dev/null 2>&1; }
 
@@ -1421,7 +1424,7 @@ mode_enable() {
   echo "  5. Rebuild initramfs"
   echo
   if ! prompt_yn "Proceed?"; then
-    say "No changes made."
+    cancelled "No changes made"
     return 0
   fi
 
@@ -1524,7 +1527,8 @@ mode_bind() {
     info "Did you choose Enable and reboot?"
     info "Try: Enable, reboot, then Bind"
     if ! prompt_yn "Continue anyway (advanced users only)?"; then
-      die "Aborted. Choose Enable first."
+      declined "Aborted. Choose Enable first."
+      return 0
     fi
   else
     say "All GPU functions bound to vfio-pci."
@@ -1614,7 +1618,8 @@ mode_bind() {
         STOPPED_VMS+=" $vmid"
       done
     else
-      die "Cannot proceed while VM(s) are running. Stop them manually and try again."
+      declined "Cannot proceed while VM(s) are running. Stop them manually and try again."
+      return 0
     fi
   fi
 
@@ -1712,7 +1717,7 @@ mode_revert() {
   echo
 
   if ! prompt_yn "Proceed with revert?"; then
-    say "No changes made."
+    cancelled "No changes made"
     return 0
   fi
 
@@ -1756,7 +1761,8 @@ mode_revert() {
           stop_vm_with_wait "$vmid" || die "Could not stop VM $vmid. Stop it manually and try again."
         done
       else
-        die "Cannot remove GPU from running VMs. Stop them manually and try again."
+        declined "Cannot remove GPU from running VMs. Stop them manually and try again."
+        return 0
       fi
     fi
     for vmid in "${REF_VMS[@]}"; do
@@ -1806,6 +1812,7 @@ interactive_menu() {
         Revert)   mode_revert ;;
         Back)     menu_leave ;;  # caller shows its menu again
       esac
+      (( ! _MENU_PENDING )) || menu_pause  # a result after a picker, which has a title of its own
     done
   else
     while true; do
@@ -1813,9 +1820,9 @@ interactive_menu() {
       info "VM"
       menu "Install" "Update" "Uninstall" "Back"
       case "$CHOICE" in
-        Install)   mode_driver_install; return ;;
-        Update)    mode_driver_update; return ;;
-        Uninstall) mode_driver_uninstall; return ;;
+        Install)   mode_driver_install ;;
+        Update)    mode_driver_update ;;
+        Uninstall) mode_driver_uninstall ;;
         Back)      menu_leave ;;
       esac
     done

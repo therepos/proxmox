@@ -9,12 +9,11 @@ Kasm Workspaces
 ├── Install
 ├── Update
 ├── Token watchdog
-│   ├── Turn on
+├── Watchdog settings
 │   ├── Check now
 │   ├── Change token
 │   ├── Change alert email
-│   ├── Test email
-│   └── Turn off
+│   └── Test email
 ├── Guide
 └── Uninstall
 ```
@@ -22,7 +21,7 @@ Kasm Workspaces
 - **Install** - opens on port 443. Shows the `admin@kasm.local` and `user@kasm.local` passwords at the end.
 - **Update** - backs up the database, then installs the newest stable Kasm. Logins stay.
 - **Token watchdog** - checks the RDP gateways every 10 minutes, renews an expired login and emails you when it can't.
-  - **Turn on** - needs the Component Registration Token from Kasm Admin > Settings > Global.
+- **Watchdog settings** - shown while the watchdog is on.
   - **Change token** - after you make a new token in Kasm.
 - **Guide** - address, logins and how to keep users' files between sessions.
 - **Uninstall** - asks separately about user data and the swap file. Docker stays.

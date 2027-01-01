@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -1057,6 +1057,7 @@ WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
     systemctl enable "$DESKTOP_SERVICE" >/dev/null 2>&1
+    working "Restarting the desktop..."
     systemctl restart "$DESKTOP_SERVICE"
     sleep 5
     systemctl is-active --quiet "$DESKTOP_SERVICE" \
@@ -1188,28 +1189,36 @@ set_streaming() { # set_streaming performance|balanced|quality
     ok "Streaming set to $(stream_label "$1"). Reload the desktop page in the browser."
 }
 
+# stream_on Performance|Balanced|Quality: "on" for the mode in use
+stream_on() {
+    if [[ -f "$DESKTOP_SERVICE_FILE" && "$(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}")" == "$1" ]]; then echo on; else echo off; fi
+}
+
 # do_settings [performance|balanced|quality|ip]; no argument shows the menu.
 do_settings() {
-    local pick="${1:-}"
-    if [[ -z "$pick" ]]; then
+    case "${1:-}" in
+        performance|balanced|quality) set_streaming "$1"; return 0 ;;
+        ip)                           do_static_ip; return 0 ;;
+        "") ;;
+        *) fail "Unknown setting '$1'. Use: performance | balanced | quality | ip" ;;
+    esac
+    while true; do
         load_conf
         banner "Settings"
-        info "Streaming: $( [[ -f "$DESKTOP_SERVICE_FILE" ]] && stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}" || echo 'desktop not installed' )"
-        menu "Improve stream performance" "Improve stream quality" \
-             "Balance stream" "Fix VM IP" "Back"
+        if [[ -f "$DESKTOP_SERVICE_FILE" ]]; then info "After a stream change, reload the desktop page in the browser."
+        else info "Streaming: desktop not installed"; fi
+        MENU_QUICK=1
+        menu "Improve stream performance|[$(stream_on Performance)]" "Improve stream quality|[$(stream_on Quality)]" \
+             "Balance stream|[$(stream_on Balanced)]" "Fix VM IP" "Back"
+        # The mode in use can be picked too: that applies what a newer version of this script changed in it
         case "$CHOICE" in
-            "Improve stream performance") pick=performance ;;
-            "Improve stream quality")     pick=quality ;;
-            "Balance stream")             pick=balanced ;;
-            "Fix VM IP")                  pick=ip ;;
+            "Improve stream performance") set_streaming performance; menu_stay ;;
+            "Improve stream quality")     set_streaming quality; menu_stay ;;
+            "Balance stream")             set_streaming balanced; menu_stay ;;
+            "Fix VM IP")                  do_static_ip ;;
             Back)                         return 0 ;;
         esac
-    fi
-    case "$pick" in
-        performance|balanced|quality) set_streaming "$pick" ;;
-        ip)                           do_static_ip ;;
-        *) fail "Unknown setting '${pick}'. Use: performance | balanced | quality | ip" ;;
-    esac
+    done
 }
 
 # --- Connectors --------------------------------------------------------------
@@ -1256,31 +1265,32 @@ connect_github() {
 
 disconnect_github() {
     local u; u="$(claude_user)"
-    command -v gh >/dev/null || { info "GitHub is not connected."; return 0; }
+    command -v gh >/dev/null || { cancelled "GitHub is not connected"; return 0; }
     confirm "Log '${u}' out of GitHub on this VM?" "N" || { cancelled "Cancelled"; return 0; }
     as_user "$u" gh auth logout --hostname github.com >/dev/null 2>&1 || true
     ok "GitHub disconnected. (The gh tool stays installed; reconnect any time.)"
 }
 
 do_connectors() {
-    local pick="${1:-}"
-    if [[ -z "$pick" ]]; then
-        local u g; u="$(claude_user)"
+    case "${1:-}" in
+        github)     connect_github; return 0 ;;
+        github-off) disconnect_github; return 0 ;;
+        "") ;;
+        *) fail "Unknown connector '$1'. Use: github | github-off" ;;
+    esac
+    local u g=""; u="$(claude_user)"
+    while true; do
         banner "Connectors"
-        busy "Checking GitHub..."; g="$(gh_state "$u")"; busy_done
+        [[ -n "$g" ]] || { busy "Checking GitHub..."; g="$(gh_state "$u")"; busy_done; }
         info "GitHub: ${g}"
         menu "Connect GitHub" "Disconnect GitHub" "Back"
+        # The status line shows the result
         case "$CHOICE" in
-            "Connect GitHub")    pick=github ;;
-            "Disconnect GitHub") pick=github-off ;;
+            "Connect GitHub")    connect_github; g=""; menu_stay ;;
+            "Disconnect GitHub") disconnect_github; (( _CANCELLED )) || g=""; menu_stay ;;
             Back)                return 0 ;;
         esac
-    fi
-    case "$pick" in
-        github)     connect_github ;;
-        github-off) disconnect_github ;;
-        *) fail "Unknown connector '${pick}'. Use: github | github-off" ;;
-    esac
+    done
 }
 
 desktop_remove() {
@@ -1314,17 +1324,20 @@ desktop_remove() {
 
 # --- Uninstall ---------------------------------------------------------------
 do_uninstall() {
+    local removed=0
     load_conf
     if [[ -n "$(pkg_ver claude-desktop)" ]] && confirm "Remove Claude Desktop and its browser desktop?" "Y"; then
-        desktop_remove
+        desktop_remove; removed=1
     fi
     if [[ -n "${CLAUDE_USER:-}" ]] && confirm "Remove Claude Code and its login for '${CLAUDE_USER}'?" "N"; then
         local home; home="$(user_home "$CLAUDE_USER")"
         remove_rc
         rm -rf "${home}/.local/bin/claude" "${home}/.local/share/claude" "${home}/.claude" "${home}/.claude.json"
+        removed=1
         ok "Claude Code removed; your files in ${CLAUDE_WORKDIR:-the folder} stay"
     fi
     [[ -f "$DESKTOP_SERVICE_FILE" || ( -n "${CLAUDE_USER:-}" && -x "$(claude_bin "$CLAUDE_USER")" ) ]] || rm -f "$CONF_FILE"
+    (( removed )) || cancelled "Nothing removed"
 }
 
 # --- Logs --------------------------------------------------------------------

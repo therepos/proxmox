@@ -16,7 +16,6 @@ GitLab
 ├── Uninstall
 └── Settings
     ├── Domain
-    │   ├── Set domain
     │   ├── Change domain
     │   ├── Remove domain
     │   └── Cloudflare settings

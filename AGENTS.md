@@ -155,7 +155,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   show (the Dashboard's address), keeps the stop. A cancelled question, an empty answer or a kept value
   ends with `cancelled` (`cancelled "Batch size unchanged"`; lint checks), never `info "Cancelled."`, and a new value the
   screen's status line shows ends with `menu_stay`: both show the menu again at once. Turning off asks `[y/N]` first only when the same key does not bring it
-  straight back (a token or folder to enter again, a restart, a service that stops); never for a Webmin button or No sudo. A list where one item is in use (models,
+  straight back (a token or folder to enter again, a restart, a service that stops); never for a Webmin button or No sudo.
+  A switch never opens a menu of its own (lint checks): what belongs to it while it is on is a row beside it (`GitHub token`).
+  The same holds at every depth: a submenu stays open until Back, and a value set, a cancelled question or an empty answer
+  shows the menu it came from again, never ends the script or falls back to a menu higher up. A list where one item is in use (models,
   providers) marks it the same way: `[on]` for that item, `[off]` for the rest, never words such as `running`.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
@@ -390,7 +393,7 @@ Sunday self-update and the weekly OK email at most once a week, and a destinatio
 <destination>: N items`); choosing one shows that line and its items. Sizes in a column align right, so `MB` lines up; the
 destination is padded and its count aligned right too (`USB drive:  32 items`, `GitHub:     14 repos`). Runs older than the file, and email problems,
 come from `journalctl -u 'setup-recovery*'`; a journal line that names its items (`USB drive: +brave -foo`) shows as
-`N items` and lists them without sizes. Settings holds Backup password, Alert email, GitHub repositories and Shortcut;
+`N items` and lists them without sizes. Settings holds Backup password, Alert email, GitHub repositories (on/off), GitHub token (while that is on) and Shortcut;
 passing the USB drive to a VM is the host's Webmin buttons USB Attach and USB Detach (`webmin-usb.sh`). An install with the old single nightly timer moves on load:
 every destination daily at its time (timer on), or the USB drive When plugged in and OneDrive Off (timer off).
 Long lists (Restore's items and copies) go through `choose_long` (status line `32 items on the USB drive. Page 1 of

@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -608,6 +608,7 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     pct exec "$id" -- sh -c "[ -f $f ] && cp -p $f $f.bak-\$(date +%Y%m%d%H%M)" >/dev/null 2>&1 || true
     pct push "$id" "$path" "${DATA_DIR}/data/.client_secret_upload.json" \
         --user "$uid" --group "$uid" --perms 600 || { warn "Could not copy the file."; return 1; }
+    G_FRESH=1
     out="$(gsetup "$id" --client-secret /opt/data/.client_secret_upload.json 2>&1 || true)"
     pct exec "$id" -- rm -f "${DATA_DIR}/data/.client_secret_upload.json"
     pct exec "$id" -- sh -c "chown $uid:$uid $f && chmod 600 $f" >/dev/null 2>&1 || true
@@ -662,26 +663,31 @@ google_connect() {
         opts+=("${name}|${label}"); names+=("$name")
         [[ "$st" == CONNECTED* ]] && good=$((good + 1))
     done <<<"$checks"
-    if (( ${#names[@]} )); then
-        choose_long "${good} of ${#names[@]} Google accounts connected" "${opts[@]}"
-    else
-        choose_long "No Google account connected yet" "${opts[@]}"
-    fi
-    case "$CHOICE" in
-        Back) return 0 ;;
-        "New account")
-            local hint="a short name (e.g. mum)"
-            [[ " ${names[*]} " == *" you "* ]] || hint="Enter for your own account, or ${hint}"
-            read -r -p "  Name: ${hint}: " name </dev/tty || name=""
-            name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-            [[ -n "$name" || " ${names[*]} " == *" you "* ]] || name="you"
-            [[ -n "$name" ]] || { cancelled; return 0; }
-            [[ "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || { warn "Use lowercase letters, digits, - or _ (e.g. mum)."; return 0; }
-            [[ " ${names[*]} " != *" ${name} "* ]] || { warn "${name} already exists; pick it from the list."; return 0; }
-            if [[ "$name" == you || "$name" == me ]]; then action_google; else action_google_other "$name"; fi ;;
-        you) action_google ;;
-        *)   action_google_other "$CHOICE" ;;
-    esac
+    local hint="a short name (e.g. mum)" status="No Google account connected yet"
+    [[ " ${names[*]} " == *" you "* ]] || hint="Enter for your own account, or ${hint}"
+    (( ! ${#names[@]} )) || status="${good} of ${#names[@]} Google accounts connected"
+    while true; do
+        choose_long "$status" "${opts[@]}"
+        case "$CHOICE" in
+            Back) return 0 ;;
+            "New account")
+                while true; do
+                    read -r -p "  Name: ${hint}: " name </dev/tty || name=""
+                    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+                    [[ -n "$name" || " ${names[*]} " == *" you "* ]] || name="you"
+                    [[ -n "$name" ]] || { cancelled; continue 2; }
+                    [[ ! "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || break
+                    warn "Use lowercase letters, digits, - or _ (e.g. mum)."
+                done
+                if [[ " ${names[*]} " == *" ${name} "* ]]; then
+                    warn "${name} already exists; pick it from the list."; menu_pause; continue
+                fi
+                if [[ "$name" == you || "$name" == me ]]; then action_google; else action_google_other "$name"; fi ;;
+            you) action_google ;;
+            *)   action_google_other "$CHOICE" ;;
+        esac
+        (( _CANCELLED )) || return 0  # a cancelled sign-in shows the list again
+    done
 }
 
 # Connect for someone else: same steps as the owner's sign-in, saved under their name.
@@ -714,6 +720,7 @@ action_google_other() {  # action_google_other <name>
     code="${code//[[:space:]]/}"
     [[ -n "$code" ]] || { cancelled; return 0; }
     out="$(printf '%s' "$code" | hgo "$id" exchange --account "$name" 2>&1 || true)"
+    G_FRESH=1
     if [[ "$out" == CONNECTED* ]]; then
         ok "Connected ${name} (${out#CONNECTED })."
         echo "       Ask Hermes on Telegram, e.g. \"show who fills ${name}'s inbox\"; it asks before changing any mail."
@@ -783,9 +790,11 @@ action_google() {
     echo ""
     read -r -p "  Paste the address here: " code </dev/tty
     code="${code//[[:space:]]/}"
+    [[ -n "$code" ]] || { cancelled; return 0; }
     [[ "$code" == *code=* || ${#code} -gt 20 ]] || fail "That does not look like the address. Run this option again."
 
     out="$(gsetup "$id" --auth-code "$code" 2>&1)" || rc=$?
+    G_FRESH=1
     # Whatever ran setup before, the token must belong to Hermes and be private.
     pct exec "$id" -- sh -c "f=${DATA_DIR}/data/google_token.json; [ -f \$f ] && chown $uid:$uid \$f && chmod 600 \$f" || true
 
@@ -833,6 +842,7 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     echo ""
     read -r -p "  Application (client) ID from the app's Overview page: " cid </dev/tty
     cid="${cid//[[:space:]]/}"
+    [[ -n "$cid" ]] || { cancelled; return 1; }
     oauth "$id" setup "$cid" >/dev/null 2>&1 \
         || fail "Hermes rejected that ID. Copy the Application (client) ID from Overview."
     ok "Microsoft app saved."
@@ -852,11 +862,12 @@ action_outlook() {  # action_outlook [account]
         read -r -p "  Short name for this person (e.g. mum): " acct </dev/tty
         acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
     fi
+    [[ -n "$acct" ]] || { cancelled; return 0; }
     [[ "$acct" =~ ^[a-z0-9_-]{1,32}$ ]] || fail "Use lowercase letters, digits, - or _ (e.g. mum)."
 
     st="$(outlook_status "$id" "$acct")"
     if [[ "$st" == NO_APP* ]]; then
-        outlook_app "$id"
+        outlook_app "$id" || return 0
         st="$(outlook_status "$id" "$acct")"
     fi
     if [[ "$st" == CONNECTED* ]]; then
@@ -919,7 +930,7 @@ action_github_connect() {
     if [[ "$st" == NO_APP* ]]; then
         read -r -p "  Your GitHub username: " owner </dev/tty
         owner="${owner//[^A-Za-z0-9-]/}"
-        [[ -n "$owner" ]] || fail "No username given."
+        [[ -n "$owner" ]] || { cancelled; return 0; }
         echo ""
         banner "1. Create the app"
         echo ""
@@ -931,7 +942,7 @@ action_github_connect() {
         echo ""
         read -r -p "  Paste the code here: " code </dev/tty
         code="${code//[^A-Za-z0-9]/}"
-        [[ -n "$code" ]] || fail "No code given. Run this option again."
+        [[ -n "$code" ]] || { cancelled; return 0; }
         out="$(hgh "$id" manifest "$code" 2>&1)" || fail "$out"
         slug="${out%% *}"
         ok "App created: ${slug}"
@@ -956,6 +967,7 @@ action_github_connect() {
     hgh "$id" install-gh >>"$LOG_FILE" 2>&1 || fail "Could not install the gh CLI in Hermes. See $LOG_FILE"
     hgh "$id" setup-git >>"$LOG_FILE" 2>&1 || fail "Could not set up git in Hermes. See $LOG_FILE"
     ok "Hermes works on GitHub as ${st#CONNECTED: }"
+    menu_stay  # the menu's status line says the same
 }
 
 action_github_disconnect() {
@@ -980,35 +992,38 @@ action_consent_pages() {
     # exposed through an existing Cloudflare Tunnel route.
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
 
-    banner "OAuth consent pages"
-    echo ""
-    echo "  Publishing your Google Cloud OAuth app stops refresh tokens from"
-    echo "  expiring every 7 days. Google requires three public pages first."
-    echo "  This serves them from Hermes on port ${PAGES_PORT}."
-    echo ""
-    menu "Install" "Remove" "Back"
-    case "$CHOICE" in
-        Back)    return 0 ;;
-        Install) ;;
-        Remove)
-            pct exec "$EXISTING_CTID" -- bash -c "
-                systemctl disable --now hermes-pages >/dev/null 2>&1 || true
-                rm -f /etc/systemd/system/hermes-pages.service
-                rm -rf ${PAGES_DIR}
-                systemctl daemon-reload >/dev/null 2>&1 || true" || true
-            ok "Consent pages removed. Delete the Cloudflare route manually if unused."
-            return ;;
-    esac
-
     local host owner email law
-    read -p "  Public hostname (e.g. hermes.example.com): " host </dev/tty
-    host="${host//[[:space:]]/}"
-    [[ -n "$host" ]] || fail "A hostname is required."
-    read -p "  Owner name shown on the pages: " owner </dev/tty
-    owner="${owner:-the owner}"
-    read -p "  Contact email: " email </dev/tty
-    email="${email//[[:space:]]/}"
-    [[ -n "$email" ]] || fail "A contact email is required."
+    while true; do
+        banner "OAuth consent pages"
+        echo ""
+        echo "  Publishing your Google Cloud OAuth app stops refresh tokens from"
+        echo "  expiring every 7 days. Google requires three public pages first."
+        echo "  This serves them from Hermes on port ${PAGES_PORT}."
+        echo ""
+        menu "Install" "Remove" "Back"
+        case "$CHOICE" in
+            Back)    return 0 ;;
+            Install) ;;
+            Remove)
+                pct exec "$EXISTING_CTID" -- bash -c "
+                    systemctl disable --now hermes-pages >/dev/null 2>&1 || true
+                    rm -f /etc/systemd/system/hermes-pages.service
+                    rm -rf ${PAGES_DIR}
+                    systemctl daemon-reload >/dev/null 2>&1 || true" || true
+                ok "Consent pages removed. Delete the Cloudflare route manually if unused."
+                menu_pause  # on to the Google screen, which would clear this line
+                return 0 ;;
+        esac
+        read -p "  Public hostname (e.g. hermes.example.com): " host </dev/tty
+        host="${host//[[:space:]]/}"
+        [[ -n "$host" ]] || { cancelled; continue; }
+        read -p "  Owner name shown on the pages: " owner </dev/tty
+        owner="${owner:-the owner}"
+        read -p "  Contact email: " email </dev/tty
+        email="${email//[[:space:]]/}"
+        [[ -n "$email" ]] || { cancelled; continue; }
+        break
+    done
     read -p "  Governing law / country [Singapore]: " law </dev/tty
     law="${law:-Singapore}"
 
@@ -1131,25 +1146,32 @@ EOSH
     echo "  Note: the container uses DHCP, so if its IP changes you must"
     echo "  update the Cloudflare route."
     echo ""
+    menu_pause
 }
 
 # --- Menus -------------------------------------------------------------------
 google_remove() {  # google_remove <names...>; "you" (the owner's own sign-in) comes last
     local c out
-    choose_long "$# accounts" "$@"
-    case "$CHOICE" in
-        Back) return 0 ;;
-        you) google_remove_own ;;
-        *)  read -rp "  Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
-            [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
-            if out="$(hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes 2>&1)"; then
-                ok "Removed ${CHOICE}. Their mail is untouched."
-                echo "       ${CHOICE} can also remove Hermes at myaccount.google.com/permissions."
-            else
-                warn "Could not remove ${CHOICE}. The sign-in may still be there."
-                out="$(tail -n 1 <<<"$out")"; [[ -z "$out" ]] || echo "       ${out#ERROR }"
-            fi ;;
-    esac
+    while true; do
+        choose_long "$# accounts" "$@"
+        case "$CHOICE" in
+            Back) return 0 ;;
+            you) google_remove_own ;;
+            *)  read -rp "  Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
+                if [[ ! "$c" =~ ^[Yy]$ ]]; then cancelled
+                elif out="$(hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes 2>&1)"; then
+                    G_FRESH=1
+                    ok "Removed ${CHOICE}. Their mail is untouched."
+                    echo "       ${CHOICE} can also remove Hermes at myaccount.google.com/permissions."
+                else
+                    G_FRESH=1
+                    warn "Could not remove ${CHOICE}. The sign-in may still be there."
+                    out="$(tail -n 1 <<<"$out")"; [[ -z "$out" ]] || echo "       ${out#ERROR }"
+                    menu_pause
+                fi ;;
+        esac
+        (( _CANCELLED )) || return 0  # a cancelled removal shows the list again
+    done
 }
 
 # The owner's own sign-in (google-workspace skill): revoked at Google when it answers, then the token deleted.
@@ -1159,6 +1181,7 @@ google_remove_own() {
     warn "Hermes loses your Gmail sorting, Calendar, Tasks and Drive"
     read -rp "  Remove your own Google sign-in? Type yes: " c </dev/tty || c=""
     [[ "${c,,}" == yes ]] || { cancelled; return 0; }
+    G_FRESH=1
     gsetup "$id" --revoke >/dev/null 2>&1 || true
     pct exec "$id" -- rm -f "${DATA_DIR}/data/google_token.json" \
         || fail "Could not delete google_token.json."
@@ -1201,7 +1224,7 @@ google_update_tools() {  # google_update_tools <ctid> [quiet]; quiet: no line wh
     local -a changed=()
     before="$(google_installed "$id")"
     steps 0 "$LOG_FILE.steps"
-    STEP_QUIET=$lines step "Updating commands and skills" google_helper_ready "$id" || return 1
+    STEP_QUIET=$lines step "Updating commands and skills" google_helper_ready "$id" || { G_FRESH=1; return 1; }
     GO_FRESH=1
     after="$(google_installed "$id")"
     for kind in cmd skill; do
@@ -1211,7 +1234,7 @@ google_update_tools() {  # google_update_tools <ctid> [quiet]; quiet: no line wh
     done
     if (( ${#changed[@]} )); then
         [[ -n "$job" ]] || ok "Updated: ${changed[0]}${changed[1]:+, ${changed[1]}}"
-        touch "$GO_RESTART"
+        touch "$GO_RESTART"; G_FRESH=1
     elif [[ ! -f "$GO_RESTART" ]]; then
         if [[ -n "$job" ]]; then step_skip "Restarting Hermes"
         elif [[ -z "$quiet" ]]; then ok "Up to date"; fi
@@ -1273,16 +1296,16 @@ hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
         && pct exec "$1" -- docker ps --filter name=hermes --format '{{.Status}}' | grep '^Up' >/dev/null
 }
 
-# The screen reads Hermes and Google once per visit; only an action that changes them reads again.
-G_ST=""
+# The screen reads Hermes and Google once per visit; only an action that changes them reads again (sets G_FRESH).
+G_ST=""; G_FRESH=1
 google_menu() {
-    local first=1 fresh=1 items="" nc=0 ns=0 st="" dead=0
+    local first=1 items="" nc=0 ns=0 st="" dead=0
     local -a who=() others=()
     while true; do
         banner "Google"
         if (( first )); then first=0; google_open "$EXISTING_CTID"; fi
-        if (( fresh )); then
-            fresh=0; who=(); others=(); dead=0
+        if (( G_FRESH )); then
+            G_FRESH=0; who=(); others=(); dead=0
             busy "Checking Google..."
             items="$(google_installed "$EXISTING_CTID")"
             nc="$(grep -c '^cmd ' <<<"$items" || true)"; ns="$(grep -c '^skill ' <<<"$items" || true)"
@@ -1308,10 +1331,10 @@ google_menu() {
         else menu "Status" "Connect" "Consent pages" "Update tools" "Back"; fi
         case "$CHOICE" in
             Status)            google_status_screen "${who[@]}" ;;
-            Connect)           fresh=1; google_connect ;;
-            "Remove account")  fresh=1; google_remove "${others[@]}" "${who[@]:0:${#who[@]}-${#others[@]}}" ;;
+            Connect)           google_connect ;;
+            "Remove account")  google_remove "${others[@]}" "${who[@]:0:${#who[@]}-${#others[@]}}" ;;
             "Consent pages")   action_consent_pages ;;
-            "Update tools")    fresh=1; google_update_tools "$EXISTING_CTID" || true ;;
+            "Update tools")    google_update_tools "$EXISTING_CTID" || true ;;
             Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
@@ -1338,7 +1361,7 @@ outlook_menu() {
         fi
         menu "Connect" "Back"
         case "$CHOICE" in
-            Connect)           fresh=1; action_outlook ;;
+            Connect)           action_outlook; (( _CANCELLED )) || fresh=1 ;;
             Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
@@ -1363,8 +1386,8 @@ github_menu() {
         esac
         menu "Connect" "Disconnect" "Back"
         case "$CHOICE" in
-            Connect)    fresh=1; action_github_connect ;;
-            Disconnect) fresh=1; action_github_disconnect ;;
+            Connect)    action_github_connect; (( _CANCELLED )) || fresh=1 ;;
+            Disconnect) action_github_disconnect; (( _CANCELLED )) || fresh=1 ;;
             Back)       menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done

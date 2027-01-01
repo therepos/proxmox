@@ -28,7 +28,7 @@
 #   REMOVE_SWAP              Remove the install swap file          (default: false)
 #   FORCE                    Skip the uninstall confirmation       (default: false)
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -720,7 +720,7 @@ setup_mail(){
 }
 mail_test(){
   if send_mail "[$(hostname)] Test alert" "Alert email from setup-kasm is working."; then ok "Test email sent to ${ALERT_TO}."
-  else warn "Test email failed. Fix it with Token watchdog > Change alert email."; fi
+  else warn "Test email failed. Fix it with Watchdog settings > Change alert email."; fi
 }
 
 # --- Token watchdog ----------------------------------------------------------
@@ -728,6 +728,7 @@ mail_test(){
 # Kasm reads registration_token.txt from the component's config folder, re-registers and deletes it.
 wd_on(){ [[ -f "$UNIT_DIR/$WD_UNIT.timer" ]] && systemctl is-enabled "$WD_UNIT.timer" >/dev/null 2>&1; }
 wd_state(){ if wd_on; then printf on; else printf off; fi; }
+wd_token(){ ( KASM_REGISTRATION_TOKEN=""; load_env "$WD_CONF"; printf '%s' "$KASM_REGISTRATION_TOKEN" ); }
 st_get(){ cat "$WD_STATE_DIR/$1" 2>/dev/null || true; }
 st_set(){ mkdir -p "$WD_STATE_DIR"; printf '%s' "$2" >"$WD_STATE_DIR/$1"; }
 st_del(){ rm -f "$WD_STATE_DIR/$1"; }
@@ -749,7 +750,7 @@ wd_check(){
   command -v docker >/dev/null 2>&1 || fail "Docker not found."
   local now c dir ctr f placed since logs fix
   now="$(date +%s)"
-  fix="Copy the Component Registration Token from Kasm Admin > Settings > Global, run setup-kasm, choose Token watchdog > Change token."
+  fix="Copy the Component Registration Token from Kasm Admin > Settings > Global, run setup-kasm, choose Watchdog settings > Change token."
   for c in "${WD_COMPONENTS[@]}"; do
     dir="$KASM_APP_DIR/${c%%:*}"; ctr="${c#*:}"; f="$dir/registration_token.txt"
     docker inspect "$ctr" >/dev/null 2>&1 || continue
@@ -786,7 +787,10 @@ wd_save_token(){ # wd_save_token [token]; asks when not given; 1 when nothing wa
     tok="$(ask_secret 'Paste the Component Registration Token')"
   fi
   tok="$(printf '%s' "$tok" | tr -d '[:space:]')"
-  [[ -n "$tok" ]] || { warn "No token entered. Nothing changed."; return 1; }
+  if [[ -z "$tok" ]]; then
+    if [[ -n "${1:-}" ]]; then warn "That token is empty. Nothing changed."; else cancelled "Token unchanged"; fi
+    return 1
+  fi
   write_env "$WD_CONF" "KASM_REGISTRATION_TOKEN=$tok"
   ok "Token saved to $WD_CONF (root only)."
 }
@@ -822,14 +826,15 @@ wd_disable(){
   ok "Watchdog off."
 }
 
-wd_turn_on(){
-  wd_save_token || return 0
-  load_env "$MAIL_CONF"
-  if mail_ready; then ok "Alerts go to ${ALERT_TO}."
-  else
-    info "The watchdog emails you only when it cannot fix something itself."
-    if askyn "Set up alert email now? (recommended)"; then setup_mail
-    else info "No email: problems are only logged (journalctl -u $WD_UNIT)."; fi
+wd_toggle(){ # the token and the email question only the first time: off keeps the token
+  if wd_on; then wd_disable; return 0; fi
+  if [[ -z "$(wd_token)" ]]; then
+    wd_save_token || return 0
+    load_env "$MAIL_CONF"
+    if ! mail_ready; then
+      info "The watchdog emails you only when it cannot fix something itself."
+      if askyn "Set up alert email now? (recommended)"; then setup_mail; fi
+    fi
   fi
   wd_enable
 }
@@ -845,7 +850,7 @@ uninstall_kasm(){
 
   if [[ "$FORCE" != "true" && -r /dev/tty ]]; then
     askyn "Uninstall Kasm? Removes all containers, images and /opt/kasm" \
-      || { warn "Aborted. Nothing was changed."; return 0; }
+      || { cancelled "Cancelled"; return 0; }
     if [[ "$remove_data" != "true" ]] && { [[ -d /data/kasm-profiles ]] || [[ -d /data/kasm-shared ]]; }; then
       askyn "Also delete user data in /data/kasm-profiles and /data/kasm-shared?" && remove_data=true
     fi
@@ -1028,11 +1033,10 @@ show_guide(){
   echo "  The watchdog (now: $(wd_state)) re-registers them with your saved"
   echo "  Component Registration Token and emails you if that does not work."
   echo ""
-  echo "  Turn on    run this again and choose Token watchdog > Turn on"
+  echo "  On or off  run this again and choose Token watchdog"
   echo "  Token      Admin > Settings > Global, under Authentication"
-  echo "  Test       Token watchdog > Check now"
+  echo "  Test       Watchdog settings > Check now"
   echo "  Log        journalctl -u ${WD_UNIT}"
-  echo "  Undo       Token watchdog > Turn off"
   echo ""
 }
 
@@ -1249,46 +1253,42 @@ do_install(){
 
 # --- Menu --------------------------------------------------------------------
 wd_menu(){
+  local tok
   while true; do
-    banner "Kasm Workspaces > Token watchdog"
+    banner "Kasm Workspaces > Watchdog settings"
     load_env "$MAIL_CONF"
-    if wd_on; then
-      ok "On: checks every 10 minutes, alerts $(mail_ready && printf 'to %s' "$ALERT_TO" || printf 'not emailed')"
-      menu "Check now" "Change token" "Change alert email" "Test email" "Turn off" "Back"
-      case "$CHOICE" in
-        "Check now")          wd_check ;;
-        "Change token")       wd_save_token || true ;;
-        "Change alert email") setup_mail ;;
-        "Test email")         if mail_ready; then mail_test; else setup_mail; fi ;;
-        "Turn off")           wd_disable ;;
-        "Back")               return 0 ;;
-      esac
-    else
-      info "Off: when on, it re-registers RDP gateways whose token expired"
-      menu "Turn on" "Back"
-      case "$CHOICE" in
-        "Turn on") wd_turn_on ;;
-        "Back")    return 0 ;;
-      esac
-    fi
+    ok "Checks every 10 minutes, alerts $(mail_ready && printf 'to %s' "$ALERT_TO" || printf 'not emailed')"
+    tok="$(wd_token)"; if (( ${#tok} > 8 )); then tok="ends ${tok: -4}"; else tok="saved"; fi
+    menu "Check now" "Change token|$tok" "Change alert email" "Test email" "Back"
+    case "$CHOICE" in
+      "Check now")          wd_check; ok "Gateways checked" ;;
+      "Change token")       if wd_save_token; then menu_stay; fi ;;
+      "Change alert email") setup_mail; menu_stay ;;
+      "Test email")         if mail_ready; then mail_test; else setup_mail; menu_stay; fi ;;
+      "Back")               return 0 ;;
+    esac
   done
 }
 
 # Never auto-installs: a fresh box asks first.
 main_menu(){
+  local opts
   while true; do
     detect_install
     banner "Kasm Workspaces"
     if [[ -d /opt/kasm/current ]]; then
       if half_done; then warn "Kasm ${EXISTING_VERSION}: the last install or update stopped halfway"
-      else ok "Kasm ${EXISTING_VERSION:-unknown} installed, token watchdog $(wd_state)"; fi
+      else ok "Kasm ${EXISTING_VERSION:-unknown} installed"; fi
+      opts=("Update" "Token watchdog|[$(wd_state)]")
+      if wd_on; then opts+=("Watchdog settings"); fi
       # Main menu
-      menu "Update" "Token watchdog" "Guide" "Uninstall"
+      menu "${opts[@]}" "Guide" "Uninstall"
       case "$CHOICE" in
-        "Update")         MODE="upgrade"; do_install ;;
-        "Token watchdog") wd_menu ;;
-        "Guide")          show_guide ;;
-        "Uninstall")      uninstall_kasm ;;
+        "Update")            MODE="upgrade"; do_install ;;
+        "Token watchdog")    wd_toggle; menu_stay ;;
+        "Watchdog settings") wd_menu ;;
+        "Guide")             show_guide ;;
+        "Uninstall")         uninstall_kasm ;;
       esac
     else
       info "Not installed"

@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.2"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -1098,23 +1098,24 @@ action_upgrade() {
 }
 
 admin_menu() {
-    local c email pw
+    local c email pw saved=""
     installed || { info "GitLab is not installed. Choose Install."; return 0; }
     [[ "$(health)" == "healthy" ]] || { warn "GitLab is not running. Choose Install to repair it first."; return 0; }
     while true; do
         banner "Admin account"
-        info "The admin user is 'root'."
+        if [[ -n "$saved" ]]; then ok "The admin user is 'root', email ${saved}"; else info "The admin user is 'root'."; fi
         menu "Change email" "Reset password" "Back"
         case "$CHOICE" in
             "Change email")
-                read -rp "  New email address: " email </dev/tty || email=""
+                read -rp "  New email address (Enter cancels): " email </dev/tty || email=""
+                [[ -n "$email" ]] || { cancelled "Email unchanged"; continue; }
                 [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || { warn "That is not an email address."; continue; }
                 working "Saving (about a minute)..."
                 if docker exec -e NEW_EMAIL="$email" gitlab gitlab-rails runner '
                         user = User.find_by_username("root")
                         user.email = ENV["NEW_EMAIL"]
                         user.skip_reconfirmation!
-                        user.save!' >/dev/null 2>&1; then ok "The admin email is now ${email}."
+                        user.save!' >/dev/null 2>&1; then saved="$email"; menu_stay
                 else warn "GitLab did not accept that email."; fi ;;
             "Reset password")
                 read -rp "  Set a new random password for 'root'? [y/N]: " c </dev/tty || c=n
@@ -1214,55 +1215,60 @@ domain_names() {
     done
 }
 
-domain_menu() {
+set_domain() {
     local d web pages c
+    echo "  For a domain managed by Cloudflare, with a Cloudflare Tunnel (cloudflared)."
+    read -rp "  Your domain, like example.com (Enter cancels): " d </dev/tty || d=""
+    d=$(tr 'A-Z' 'a-z' <<<"$d" | sed -E 's|^https?://||; s|/.*$||')
+    [[ -n "$d" ]] || { cancelled "Domain unchanged"; return 0; }
+    [[ "$d" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$d' is not a domain like example.com."; return 0; }
+    web="gitlab.${d}"; pages="pages.${d}"
+    echo ""
+    echo "  GitLab  https://${web}"
+    echo "  Pages   https://${pages}"
+    echo ""
+    read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+    if [[ "$c" =~ ^[Nn] ]]; then
+        WEB="$web"; PAGES="$pages"
+        domain_names || return 0
+        web="$WEB"; pages="$PAGES"
+    fi
+    apply_address "https://${web}" "https://${pages}"
+    ok "GitLab now uses https://${web}."
+    tunnel_hint
+    menu_pause
+}
+
+domain_menu() {
+    local c
     installed || { info "GitLab is not installed. Choose Install."; return 0; }
-    while true; do
+    # Without a domain there is one thing to do here, so no menu for it.
+    if ! has_domain; then set_domain; return 0; fi
+    while has_domain; do
         banner "Domain"
-        if has_domain; then
-            ok "GitLab uses $(web_url)."
-            menu "Change domain" "Remove domain" "Cloudflare settings" "Back"
-        else
-            info "GitLab is reachable on your home network only."
-            menu "Set domain" "Back"
-        fi
+        ok "GitLab uses $(web_url)."
+        menu "Change domain" "Remove domain" "Cloudflare settings" "Back"
         case "$CHOICE" in
-            "Set domain"|"Change domain")
-                echo "  For a domain managed by Cloudflare, with a Cloudflare Tunnel (cloudflared)."
-                read -rp "  Your domain, like example.com (Enter cancels): " d </dev/tty || d=""
-                d=$(tr 'A-Z' 'a-z' <<<"$d" | sed -E 's|^https?://||; s|/.*$||')
-                [[ -n "$d" ]] || { cancelled "Cancelled"; continue; }
-                [[ "$d" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$d' is not a domain like example.com."; continue; }
-                web="gitlab.${d}"; pages="pages.${d}"
-                echo ""
-                echo "  GitLab  https://${web}"
-                echo "  Pages   https://${pages}"
-                echo ""
-                read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
-                if [[ "$c" =~ ^[Nn] ]]; then
-                    WEB="$web"; PAGES="$pages"
-                    domain_names || continue
-                    web="$WEB"; pages="$PAGES"
-                fi
-                apply_address "https://${web}" "https://${pages}"
-                ok "GitLab now uses https://${web}."
-                tunnel_hint ;;
+            "Change domain") set_domain ;;
             "Remove domain")
                 read -rp "  Put GitLab back on your home network only? [y/N]: " c </dev/tty || c=n
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 apply_address
-                ok "GitLab is back on $(web_url)." ;;
+                menu_stay   # Settings shows it
+                (( ! _WARNED )) || menu_pause ;;
             "Cloudflare settings") tunnel_hint ;;
             Back) return 0 ;;
         esac
     done
 }
 
+domain_state() { if has_domain; then web_url | sed 's|^https://||'; else printf 'none'; fi; }
+
 settings_menu() {
     while true; do
         banner "Settings"
         shortcut_info
-        menu "Domain" "Shortcut|[$(shortcut_state)]" "Back"
+        menu "Domain|$(domain_state)" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             Domain)   domain_menu ;;
             Shortcut) shortcut_toggle; menu_stay ;;

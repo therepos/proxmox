@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -538,11 +538,11 @@ askv(){ # askv "  LABEL" [default] [e.g.] -> prompts "  LABEL (default: x) = "
 }
 ask_secret(){ local in=""; have_tty || fail "No terminal to ask: $1"
   read -rsp "$1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
-ask_new_secret(){ # asks twice
+ask_new_secret(){ # asks twice; returns 1 for an empty answer
   local a b
   while true; do
-    a="$(ask_secret "$1")"; b="$(ask_secret "Confirm password")"
-    [[ -n "$a" ]] || { echo "Password cannot be empty." >/dev/tty; continue; }
+    a="$(ask_secret "$1 (Enter cancels)")"; [[ -n "$a" ]] || return 1
+    b="$(ask_secret "Confirm password")"
     [[ "$a" == "$b" ]] || { echo "Passwords do not match." >/dev/tty; continue; }
     printf '%s' "$a"; return
   done
@@ -1128,7 +1128,7 @@ def a_run(only=""):
         hints = []
         for d, msg in failed:
             if d == "github":
-                if "token" in msg: hints.append("Run setup-recovery → Settings → GitHub repositories → Change token.")
+                if "token" in msg: hints.append("Run setup-recovery → Settings → GitHub token.")
             elif "not connected" in msg: hints.append("Plug the USB drive back in; it reconnects by itself.")
             elif d == "onedrive" and ("token" in msg.lower() or "401" in msg or "auth" in msg.lower()):
                 hints.append("Run setup-recovery → Backup → OneDrive → Reconnect.")
@@ -1605,7 +1605,7 @@ setup_usb(){ # find the drive, mount it at USB_MNT (automount, survives unpluggi
     r="$(printf '%s\n' "${rows[@]}" | sort -t'|' -k2,2n | tail -1)"
     IFS='|' read -r dev size fs uuid model mnt <<<"$r"
     warn "$model ($(human "$size")) at $dev has no filesystem."
-    yesno "Erase it and format it for backups (ext4)?" n || return 1
+    yesno "Erase it and format it for backups (ext4)?" n || { cancelled "Drive unchanged"; return 1; }
     wipefs -aq "$dev" && mkfs.ext4 -q -F -L proxmox-backup "$dev" || fail "Format failed"
     udevadm settle; r="$(usb_parts | awk -F'|' -v d="$dev" '$1==d')"
   fi
@@ -1693,7 +1693,7 @@ setup_onedrive(){
   local tok
   while true; do
     tok="$(ask 'Token (Enter to cancel)')"
-    [[ -z "$tok" ]] && return 1
+    [[ -n "$tok" ]] || { cancelled "OneDrive unchanged"; return 1; }
     tok="$(TOK="$tok" python3 -c '
 import base64, json, os, sys
 t = os.environ["TOK"].strip()
@@ -1768,7 +1768,7 @@ prepare_dest(){ # prepare_dest usb|onedrive [restore]: connect, then open its re
     until [[ -n "$pw" ]] && BACKUP_PASSWORD="$pw" engine check-repo "$1" 2>/dev/null; do
       [[ -n "$pw" ]] && warn "Wrong password for the backups on $(label "$1")"
       pw="$(ask_secret "Backup password (Enter to skip $(label "$1"))")"
-      [[ -z "$pw" ]] && { BACKUP_PASSWORD="$known"; export BACKUP_PASSWORD; return 1; }
+      [[ -n "$pw" ]] || { BACKUP_PASSWORD="$known"; export BACKUP_PASSWORD; cancelled; return 1; }
     done
     if [[ -n "${DESTS:-}" && -n "$known" && "$pw" != "$known" ]]; then
       warn "$(label "$1") skipped: its password differs from $(the_label "${DESTS%% *}")"
@@ -1779,21 +1779,22 @@ prepare_dest(){ # prepare_dest usb|onedrive [restore]: connect, then open its re
   elif [[ "${2:-}" == restore ]]; then
     warn "No backups on $(the_label "$1")"; return 1
   else
-    need_password
+    need_password || return 1
     engine init "$1" >/dev/null || fail "Could not create the backup on $(label "$1")"
     ok "Backup storage created on $(label "$1")"
   fi
   add_dest "$1"
 }
 
-need_password(){
+need_password(){ # 1 when cancelled
+  local pw
   [[ -n "${BACKUP_PASSWORD:-}" ]] && return
   info "Backups are encrypted with this password."
-  BACKUP_PASSWORD="$(ask_new_secret 'Backup password')"
-  export BACKUP_PASSWORD
+  pw="$(ask_new_secret 'Backup password')" || { cancelled; return 1; }
+  BACKUP_PASSWORD="$pw"; export BACKUP_PASSWORD
 }
 
-need_mail(){ [[ -n "${SMTP_HOST:-}" && -n "${SMTP_PASSWORD:-}" && -n "${ALERT_TO:-}" ]] || setup_mail; }
+mail_set(){ [[ -n "${SMTP_HOST:-}" && -n "${SMTP_PASSWORD:-}" && -n "${ALERT_TO:-}" ]]; }
 setup_mail(){
   local pw
   echo "Alert email (Enter = default):"
@@ -1977,15 +1978,8 @@ pick_items(){ # pick_items <dest>
 github_state(){ if [[ -n "${GITHUB_BACKUP_TOKEN:-}" ]]; then printf on; else printf off; fi; }
 github_toggle(){
   if [[ -z "${GITHUB_BACKUP_TOKEN:-}" ]]; then github_token; return 0; fi
-  menu "Change token" "Turn off" "Back"
-  case "$CHOICE" in
-    "Change token") github_token; menu_pause ;;
-    "Turn off")
-      yesno "Stop copying GitHub repositories? (copies are kept)" n || { menu_stay; return 0; }
-      GITHUB_BACKUP_TOKEN=""; export GITHUB_BACKUP_TOKEN; save_conf
-      ok "GitHub repositories are no longer copied"; menu_stay ;;
-    "Back") return 0 ;;
-  esac
+  yesno "Stop copying GitHub repositories? (copies are kept)" n || { cancelled; return 0; }
+  GITHUB_BACKUP_TOKEN=""; export GITHUB_BACKUP_TOKEN; save_conf; menu_stay
 }
 github_token(){ # ask for a token, check it, then copy everything once
   local t who
@@ -2067,16 +2061,14 @@ WantedBy=timers.target" && ch=1
   return 0
 }
 set_schedule(){ # set_schedule <dest> off|plugged|daily HH:MM|weekly HH:MM
-  local d="$1" s="$2" x first=1
+  local d="$1" s="$2" x first=1 mailed=0
   for x in ${DESTS:-}; do [[ "$(sched_of "$x")" == off ]] || first=0; done
-  if [[ "$s" != off ]] && (( first )); then need_mail; other_backups; fi
+  if [[ "$s" != off ]] && (( first )); then
+    mail_set || { setup_mail; mailed=1; }
+    other_backups
+  fi
   dset SCHEDULE "$d" "$s"; save_conf; schedule_apply "$d"
-  case "$s" in
-    off)     ok "$(label "$d"): not scheduled" ;;
-    plugged) ok "$(label "$d"): backs up when plugged in, emails when safe to unplug" ;;
-    *)       ok "$(label "$d"): $(sched_text "$s"), email on failure and a weekly OK"
-             if [[ "$d" == usb ]]; then info "If unplugged then, it backs up when next plugged in"; fi ;;
-  esac
+  (( mailed )) || menu_stay   # the status line shows it; only the result of a test email is left to read
 }
 schedule_menu(){ # schedule_menu <dest>
   local d="$1" opts=()
@@ -2095,13 +2087,12 @@ schedule_menu(){ # schedule_menu <dest>
   done
 }
 retain_of(){ local v; v="$(dval RETAIN "$1")"; [[ "$v" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$v" != "0 0 0 0" ]] || v="$RETAIN_DEFAULT"; printf '%s' "$v"; }
-retain_text(){ # retain_text <dest> [and]: "7 daily, 4 weekly, 12 monthly, 3 yearly"
+retain_text(){ # retain_text <dest>: "7 daily, 4 weekly, 12 monthly, 3 yearly"
   local r=(); read -ra r <<<"$(retain_of "$1")"
-  if [[ -n "${2:-}" ]]; then and_text "${r[0]} daily" "${r[1]} weekly" "${r[2]} monthly" "${r[3]} yearly"
-  else printf '%s daily, %s weekly, %s monthly, %s yearly' "${r[@]}"; fi
+  printf '%s daily, %s weekly, %s monthly, %s yearly' "${r[@]}"
 }
 retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more asks first
-  local d="$1" cur=() new=() dec=() i v up=0 out n oc on rc kinds=(daily weekly monthly yearly)
+  local d="$1" cur=() new=() dec=() i v out n oc on rc kinds=(daily weekly monthly yearly)
   read -ra cur <<<"$(retain_of "$d")"
   have_tty || fail "No terminal to ask"
   while true; do
@@ -2117,9 +2108,8 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     (( new[0] + new[1] + new[2] + new[3] )) && break
     warn "Keep at least one copy: set one of them above 0."
   done
-  for i in 0 1 2 3; do
-    if (( new[i] < cur[i] )); then dec+=("${kinds[i]}"); elif (( new[i] > cur[i] )); then up=1; fi
-  done
+  if [[ "${new[*]}" == "${cur[*]}" ]]; then cancelled "Retention unchanged"; return 0; fi
+  for i in 0 1 2 3; do if (( new[i] < cur[i] )); then dec+=("${kinds[i]}"); fi; done
   if (( ${#dec[@]} )); then
     working "Checking which copies that deletes..."
     rc=0; out="$(engine retention-preview "$d" "${new[@]}" 2>/dev/null)" || rc=$?
@@ -2132,13 +2122,10 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
       warn "The next backup deletes $n $v on $(the_label "$d"), for good."
       [[ -z "$oc" || "$oc" == "$on" ]] || echo "       Oldest copy you can go back to: $on (now $oc)"
       yesno "Continue?" n || { cancelled; return 0; }
-    else info "Nothing is deleted now; older copies are kept for less time"
     fi
-  elif (( up )); then
-    info "More copies build up from now on; deleted ones do not come back"
   fi
   dset RETAIN "$d" "${new[*]}"; save_conf
-  ok "Saved: $(retain_text "$d" and) copies"
+  menu_back   # the destination's screen shows it, and a warning above was answered with its question
 }
 
 view_log(){ # History: the last 20 results, newest last; choosing one shows its items
@@ -2205,6 +2192,7 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
     if prepare_dest "$d" restore; then
       first_dest "$d"; save_conf
       info "Not scheduled: setup-recovery → Backup → $(mlabel "$d") → Schedule"
+    elif (( _CANCELLED )); then banner "Restore $app"
     fi
   done
 }
@@ -2228,7 +2216,7 @@ setup_dest(){ # setup_dest <dest>: connect it (password), then its screen; nothi
   local d="$1" o how=new items=() it
   o="$(other "$d")"
   need_restic
-  if ! prepare_dest "$d"; then warn "$(label "$d") not set up"; menu_pause; return 0; fi
+  if ! prepare_dest "$d"; then (( _CANCELLED )) || warn "$(label "$d") not set up"; menu_pause; return 0; fi
   if [[ -n "$(dval SAVED "$d")" ]]; then how=last                 # its own settings from before
   elif has_dest "$o"; then how=copy                               # what the other destination backs up
     dset SKIP_APPS "$d" "$(dval SKIP_APPS "$o")"; dset FOLDERS "$d" "$(dval FOLDERS "$o")"
@@ -2289,6 +2277,7 @@ dest_menu(){ # dest_menu <dest> [new|last|copy]: its screen; new/last/copy: it w
     esac
     info "Source: $it"
     info "Schedule: $(sched_text "$(sched_of "$d")")"
+    info "Retention: $(retain_text "$d")"
     if [[ "$how" == copy ]]; then
       if [[ "$d" == onedrive ]]; then room "$d"; fi
       if [[ "$d" == onedrive && -n "$FREE" ]] && (( b > FREE + HAVE )); then
@@ -2446,8 +2435,10 @@ browse(){ # browse <dest>: look only
   done
 }
 
-restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WHEN, over the original folders (asks first) or as new folders
-  local d="$1" n=${#R_PATH[@]} dir to t i live=() moved=0 opts=()
+# restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WHEN, over the original folders (asks first) or as new
+# folders; CHOICE is Back when nothing was restored, so the caller shows its list again
+restore_to(){
+  local d="$1" n=${#R_PATH[@]} dir to t i live=() moved=0 opts=() saved=0
   for i in "${!R_PATH[@]}"; do               # an app installed elsewhere on this machine than it was backed up from
     t="$(engine live-dir "${R_PATH[i]}" 2>/dev/null || true)"
     if [[ -n "$t" && "$t" != "${R_PATH[i]}" ]]; then live[i]="$t"; moved=1; else live[i]=""; fi
@@ -2461,7 +2452,7 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
     "Where it runs now"|"Where they run now")
       if (( n == 1 )); then warn "This overwrites ${live[0]}; its apps stop while it restores"
       else warn "This overwrites $n items where they run; their apps stop meanwhile"; fi
-      yesno "Continue?" n || { cancelled "Cancelled"; return 0; }
+      yesno "Continue?" n || { cancelled "Cancelled"; CHOICE=Back; return 0; }
       for i in "${!R_PATH[@]}"; do
         RESTORE_TO="${live[i]}" engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true
       done ;;
@@ -2470,21 +2461,22 @@ restore_to(){ # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WH
       if (( n == 1 )); then t="This overwrites ${R_NAME[0]}; its apps stop while it restores"
       elif (( ${#t} > 72 )); then t="This overwrites $n items; their apps stop meanwhile"; fi
       warn "$t"
-      yesno "Continue?" n || { cancelled "Cancelled"; return 0; }
+      yesno "Continue?" n || { cancelled "Cancelled"; CHOICE=Back; return 0; }
       for i in "${!R_PATH[@]}"; do engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true; done ;;
     "Another folder")
       dir="$(ask "Folder" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}")"
       while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
-      if [[ "$dir" != /* ]]; then warn "Not a full path (it starts with /): $dir"; return 0; fi
+      if [[ "$dir" != /* ]]; then warn "Not a full path (it starts with /): $dir"; menu_pause; CHOICE=Back; return 0; fi
       for i in "${!R_PATH[@]}"; do
-        if [[ "$dir/" == "${R_PATH[i]}/"* ]]; then warn "That is inside an original folder; choose another"; return 0; fi
+        if [[ "$dir/" == "${R_PATH[i]}/"* ]]; then warn "That is inside an original folder; choose another"; menu_pause; CHOICE=Back; return 0; fi
       done
       for i in "${!R_PATH[@]}"; do
         t="${R_WHEN[i]//-/}"; t="${t/ /-}"; t="${t/:/}"     # 2026-12-09 05:43 -> 20261209-0543
         to="${dir%/}/${R_PATH[i]##*/}-$t"
         if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { info "Kept ${to##*/}"; continue; }; fi
-        engine_alone save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
-      done ;;
+        saved=1; engine_alone save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
+      done
+      (( saved )) || { cancelled "Nothing restored"; CHOICE=Back; } ;;
     "Back") return 0 ;;
   esac
 }
@@ -2528,7 +2520,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
       menu_back; banner "$title"
       t="A key opens an item. Space marks several"
       if (( ${#marked[@]} )); then
-        t="${#marked[@]} marked: $(list_text "${marked[@]##*/}")"; if (( ${#t} > 50 )); then t="${#marked[@]} of $n marked"; fi
+        t="${#marked[@]} marked: $(list_text "${marked[@]##*/}")"; if (( ${#t} > 50 )); then t="${#marked[@]} of ${#names[@]} marked"; fi
       fi
       if (( pages > 1 )); then t+=". Page $((page + 1)) of $pages"; fi
       info "$t$off"
@@ -2584,7 +2576,8 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
         done
         if (( i == 1 )); then v=", $t has none"; elif (( i )); then v=", $i have none"; else v=""; fi
         if (( ${#R_PATH[@]} == 1 )); then restore_to "$d" "${R_NAME[0]} $day$v"; else restore_to "$d" "${#R_PATH[@]} items $day$v"; fi ;;
-      "Test this backup") for x in "${sel[@]}"; do engine test "${P[$x]}" "$d" || true; done ;;
+      "Test this backup") for x in "${sel[@]}"; do engine test "${P[$x]}" "$d" || true; done
+        menu_pause; continue ;;               # the list again, to restore it or test another
       "Back") ;;
     esac
     if [[ "$CHOICE" != Back ]]; then return 0; fi   # Back from here shows the list again, marks kept
@@ -2592,16 +2585,18 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
 }
 
 menu_settings(){
+  local token
   while true; do
     banner "Recovery > Settings"
     shortcut_info
-    menu "Backup password" "Alert email" "GitHub repositories|[$(github_state)]" "Shortcut|[$(shortcut_state)]" "Back"
+    token=(); [[ -z "${GITHUB_BACKUP_TOKEN:-}" ]] || token=("GitHub token")
+    menu "Backup password" "Alert email" "GitHub repositories|[$(github_state)]" "${token[@]}" "Shortcut|[$(shortcut_state)]" "Back"
     case "$CHOICE" in
       "Backup password")
          local np d; local -A old=()
          mkdir -p "$STATE_DIR"; exec 9>"$STATE_DIR/lock"
          if ! flock -n 9; then exec 9>&-; warn "A backup is running; change the password after it"; continue; fi
-         np="$(ask_new_secret 'New backup password')"
+         np="$(ask_new_secret 'New backup password')" || { exec 9>&-; cancelled "Backup password unchanged"; continue; }
          for d in $DESTS; do old[$d]="$(engine key-id "$d")" || fail "$(label "$d") not reachable; nothing changed"; done
          for d in $DESTS; do   # both passwords work until every destination has the new one
            NEW_PASSWORD="$np" engine key-add "$d" || fail "Not added on $(label "$d"); the old password still works"
@@ -2612,6 +2607,7 @@ menu_settings(){
          ok "Changed for all backups, old ones included." ;;
       "Alert email") setup_mail ;;
       "GitHub repositories") github_toggle ;;
+      "GitHub token") github_token ;;
       "Shortcut") shortcut_toggle; menu_stay ;;
       "Back") return 0 ;;
     esac

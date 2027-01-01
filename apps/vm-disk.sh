@@ -12,7 +12,7 @@
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -771,7 +771,7 @@ vm_menu() {
 if is_pve_host; then
     cmd="${1:-menu}"
     case "$cmd" in
-        menu)   host_menu ;;
+        menu)   while true; do host_menu; done ;;
         status) host_status ;;
         expand) host_expand ;;
         *) fail "Unknown host command '${cmd}' (use: status | expand)" ;;
@@ -779,7 +779,7 @@ if is_pve_host; then
 else
     cmd="${1:-menu}"
     case "$cmd" in
-        menu)   vm_menu ;;
+        menu)   while true; do vm_menu; done ;;
         status) vm_status ;;
         expand) vm_expand ;;
         *) fail "Unknown VM command '${cmd}' (use: status | expand)" ;;

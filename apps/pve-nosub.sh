@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -261,6 +261,8 @@ echo ""
 read -p "Continue? [y/N]: " confirm </dev/tty
 if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
     status_message "info" "Cancelled."
+    # Started from setup-pve.sh: its menu shows again at once, as after Back
+    [[ -z "${MENU_FROM+x}" ]] || exit 20
     exit 0
 fi
 echo ""

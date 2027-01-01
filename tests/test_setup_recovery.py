@@ -459,5 +459,26 @@ setup_onedrive''', RCLONE_CONFIG=conf, CONF_DIR=conf.parent)
         self.assertIn("--host proxmox --keep-daily 7 --keep-weekly 4 --keep-yearly 3", forget)
 
 
+class Switches(TempCase):
+    """A switch or a setting goes straight back to its menu (_MENU_BACK), and never opens a menu of its own."""
+
+    def go(self, code, answer):
+        return Script("apps/setup-recovery.sh").run(
+            f'save_conf(){{ echo SAVED; }}; yesno(){{ echo "ASKED $1"; {answer}; }}; have_tty(){{ return 0; }}\n'
+            'menu(){ echo OWN-MENU; exit 9; }; schedule_apply(){ :; }; mail_set(){ return 0; }; other_backups(){ :; }\n'
+            f'GITHUB_BACKUP_TOKEN=t; DESTS=usb; SCHEDULE_usb="daily 03:00"\n{code}\n'
+            'echo "BACK=$_MENU_BACK TOKEN=$GITHUB_BACKUP_TOKEN SCHEDULE=$SCHEDULE_usb"')
+
+    def test_github_repositories_flips_in_place(self):
+        self.assertIn("SAVED\nBACK=1 TOKEN= ", self.go("github_toggle", "true").out)
+        r = self.go("github_toggle", "false")
+        self.assertIn("BACK=1 TOKEN=t ", r.out)
+        self.assertNotIn("SAVED", r.out)
+
+    def test_a_schedule_goes_back_to_its_menu(self):
+        self.assertIn("SCHEDULE=weekly 04:00", self.go('set_schedule usb "weekly 04:00"', "true").out)
+        self.assertIn("BACK=1", self.go("set_schedule usb off", "true").out)
+
+
 if __name__ == "__main__":
     unittest.main()

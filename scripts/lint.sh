@@ -338,11 +338,25 @@ for f in sys.argv[1:]:
             print(f"{f}|line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
         # An on/off row flips on the same screen: its branch, or a function it calls, ends with menu_stay
         flips = {n.split("|")[0] for n in shlex.split(line.strip(), comments=True)[1:] if re.search(r"\|\[(\$|on|off)", n)}
+        # the same for rows put into an array above the call: opts+=("X|[$(...)]")
+        if '[@]}"' in line:
+            for l in lines[max(0, i - 40):i]:
+                if re.search(r"=\(", l):
+                    flips |= set(re.findall(r'"([A-Za-z][^"|$]*)\|\[(?:\$|on\]|off\])', l))
+        for n in names:
+            pair = {n, {"On": "Off", "Off": "On", "Enable": "Disable", "Disable": "Enable"}.get(n, "")}
+            if re.match(r"Turn (on|off)\b|Turn .* (on|off)$", n) or pair <= set(names) and len(pair) == 2 and "" not in pair:
+                print(f"{f}|line {i+1}: menu option '{n}': use an on/off row in the menu above (\"Name|[on]\")")
         for n in flips:
             m = re.search(r'(?:^|[\s|(])"?' + re.escape(n) + r'"?\s*\)(.*?);;', text, re.S)
             if not m or n.startswith("$"):
                 continue
             code = m.group(1)
+            own = re.sub(r"# >>> (\w+)\n.*?# <<< \1", "", src, flags=re.S)
+            for fn in set(re.findall(r"\b[a-z]\w+\b", code)):
+                d = re.search(r"^" + fn + r"\(\) ?\{.*?^\}", own, re.S | re.M)
+                if d and re.search(r'^\s*menu "', d.group(0), re.M):
+                    print(f"{f}|line {i+1}: on/off option '{n}' opens a menu of its own ({fn}): flip it, and put the rest in rows beside it")
             for fn in set(re.findall(r"\b[a-z]\w+\b", code)):
                 d = re.search(r"^" + fn + r"\(\) ?\{.*?^\}", src, re.S | re.M)
                 code += d.group(0) if d else ""

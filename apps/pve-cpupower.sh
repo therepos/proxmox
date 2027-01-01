@@ -9,7 +9,7 @@
 #   pve-cpupower.sh off      back to the mode the host had before
 #   pve-cpupower.sh status   mode, driver, CPU temperature
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -567,14 +567,16 @@ main_menu() {
     [[ -f /root/.bashrc ]] && sed -i '/^setup-cpupower() /d' /root/.bashrc
     while true; do
         banner "CPU Power"
-        if [[ "$(governor)" == powersave ]]; then ok "Powersave is on (mode: powersave)."
-        else info "Powersave is off (mode: $(governor))."; fi
-        menu "On" "Off" "Status" "Back"
+        # On means on now and after a restart
+        local sw=off
+        if [[ "$(governor)" != powersave ]]; then info "Powersave is off (mode: $(governor))."
+        elif at_boot; then sw=on; ok "Powersave is on (mode: powersave)."
+        else info "Powersave is on until the next restart."; fi
+        menu "Powersave|[$sw]" "Status" "Back"
         case "$CHOICE" in
-            On)       do_on ;;
-            Off)      do_off ;;
-            Status)   do_status ;;
-            Back)     menu_leave ;;  # setup-pve.sh shows its menu again
+            Powersave) if [[ $sw == on ]]; then do_off; else do_on; fi; menu_stay ;;
+            Status)    do_status ;;
+            Back)      menu_leave ;;  # setup-pve.sh shows its menu again
         esac
     done
 }
