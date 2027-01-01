@@ -5,6 +5,7 @@
 #   python3 -m unittest discover -s tests -p test_hermes_llm.py
 # =============================================================================
 
+import json
 import unittest
 
 from harness import Script, TempCase
@@ -22,7 +23,8 @@ banner() { :; }; busy() { :; }; menu_pause() { :; }; menu_leave() { exit 20; }
 hermes_restart() { echo "restarted"; }
 '''
 # The model names cloud_aliases reads
-NAMES = ("LLM_SONNET", "LLM_OPUS", "OPENAI_MODEL", "OPENAI_STRONG", "CHEAP_MODEL")
+NAMES = ("LLM_HAIKU", "LLM_SONNET", "LLM_OPUS", "OPENAI_MODEL", "OPENAI_STRONG", "VENICE_URL", "VENICE_MODEL", "VENICE_FREE",
+         "OLD_SHORTCUT")
 
 
 class LlmCase(TempCase):
@@ -137,6 +139,34 @@ class SmokeTest(LlmCase):
             with self.subTest(reply):
                 r = self.sh(self.CODE, env={"HERMES_CLI": f'echo "Query: $3"; echo "  {reply}"'})
                 self.assertEqual(r.rc, 0, r)
+
+
+class Providers(LlmCase):
+    def test_the_daily_model_leads_for_main_and_another_for_fallback(self):
+        r = self.sh('for x in main fallback; do fallback_models anthropic "$x"; done; echo "$LLM_HAIKU $LLM_SONNET"', vars=NAMES)
+        main, fallback, want = (line.split() for line in r.out.splitlines())
+        self.assertEqual([main[0], fallback[0]], want, r)
+
+    def test_only_private_venice_models_with_tools_are_listed(self):
+        def model(name, privacy="private", tools=True, **spec):
+            return {"id": name, "created": 1, "model_spec": {"name": name.upper(), "privacy": privacy,
+                                                             "capabilities": {"supportsFunctionCalling": tools}, **spec}}
+        models = json.dumps({"data": [model("a"), model("b", "anonymized"), model("c", tools=False), model("d", offline=True)]})
+        curl = 'case "$*" in *rate_limits*) cat >/dev/null; printf "{}\\n%s" "$CODE" ;; *models*) printf "%s" "$MODELS" ;; esac'
+        for code, out, rc in (("200", "a|A\n", 0), ("401", "", 1), ("500", "", 2)):
+            with self.subTest(code):
+                r = self.sh("fb_list_models venice k", vars=NAMES, stubs={"curl": curl}, env={"CODE": code, "MODELS": models},
+                            strict=False)
+                self.assertEqual((r.out, r.rc), (out, rc), r)
+
+    def test_a_new_venice_key_adds_its_shortcuts(self):
+        r = self.sh(MENUS + 'fb_list_models() { echo "m|M"; }; key_enter venice Venice VENICE_API_KEY "x > y"', vars=NAMES,
+                    dotenv="", config="model:\n  provider: anthropic\n", answer="v123456", env={"HERMES_CLI": ":"})
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("VENICE_API_KEY=v123456", self.dotenv.read_text())
+        self.assertIn("model_aliases.uncensored.model", "\n".join(r.calls))
+        self.assertIn("restarted", r.out)
+        self.assertNotIn("v123456", r.out + "\n".join(r.calls))
 
 
 class ProviderScreen(LlmCase):
@@ -406,7 +436,7 @@ llm_point_hermes; echo finished''', config=config, dotenv="", stubs={"curl": ""}
 
 
 class Shortcuts(LlmCase):
-    KEYS = "ANTHROPIC_API_KEY=a\nOPENAI_API_KEY=\nOPENROUTER_API_KEY=r\n"
+    KEYS = "ANTHROPIC_API_KEY=a\nOPENAI_API_KEY=\nVENICE_API_KEY=v\n"
 
     def sets(self, r):
         return [c.split("config set model_aliases.", 1)[1] for c in r.calls if c.startswith("docker") and "config set model_aliases." in c]
@@ -417,14 +447,28 @@ class Shortcuts(LlmCase):
             "model:\n  default: q\nmodel_aliases:\n  sonnet:\n    provider: anthropic\n    model: old\n"
             f"  opus:\n    model: '{opus}'\n    provider: anthropic\n  local:\n    provider: local\n    model: q\nz:\n  a: 1\n"))
         self.assertEqual(r.rc, 0, r)
-        self.assertEqual([s.split()[0] for s in self.sets(r)],
-                         ["sonnet.provider", "sonnet.model", "deepseek.provider", "deepseek.model"], r)
+        self.assertEqual([s.split()[0] for s in self.sets(r)], [f"{n}.{k}" for n in ("haiku", "sonnet", "deepseek", "uncensored")
+                                                                for k in ("provider", "model")], r)
 
     def test_up_to_date_changes_nothing(self):
         have = self.sh("cloud_aliases 1", vars=NAMES, dotenv=self.KEYS).out.split("\n")[:-1]
         config = "model_aliases:\n" + "".join("  {}:\n    provider: {}\n    model: {}\n".format(*h.split()) for h in have)
         r = self.sh("cloud_shortcuts 1", vars=NAMES, dotenv=self.KEYS, env={"HERMES_CLI": ":"}, config=config)
-        self.assertEqual((len(have), r.rc, self.sets(r)), (3, 0, []), r)
+        self.assertEqual((len(have), r.rc, self.sets(r)), (5, 0, []), r)
+
+    def test_a_venice_key_adds_the_provider_once(self):
+        for config, added in (("model:\n", True), ("providers:\n  venice:\n    base_url: https://v\n", False)):
+            with self.subTest(added=added):
+                r = self.sh("cloud_shortcuts 1", vars=NAMES, dotenv=self.KEYS, env={"HERMES_CLI": ":"}, config=config)
+                self.assertEqual(any("config set providers.venice.base_url" in c for c in r.calls), added, r)
+
+    def test_the_old_shortcut_goes_without_a_venice_key_but_not_the_owners_own(self):
+        block = "model_aliases:\n  deepseek:\n    provider: openrouter\n    model: {}\nz: 1\n"
+        for model, left in (("deepseek/deepseek-v4.1-flash", "z: 1\n"), ("deepseek/other", block.format("deepseek/other"))):
+            with self.subTest(model):
+                self.sh("cloud_shortcuts 1", vars=NAMES, dotenv="OPENROUTER_API_KEY=r\n", env={"HERMES_CLI": ":"},
+                        config=block.format(model))
+                self.assertEqual(self.cfg.read_text(), left)
 
     def test_no_key_no_shortcut(self):
         r = self.sh("cloud_shortcuts 1", vars=NAMES, dotenv="TELEGRAM_BOT_TOKEN=1\n", config="model:\n")

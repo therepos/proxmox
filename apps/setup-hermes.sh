@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.5"
+SCRIPT_VERSION="2027.01.01.6"
 
 set -euo pipefail
 
@@ -1953,7 +1953,8 @@ cfg_model() {
 provider_name() {
     case "${1,,}" in
         anthropic) echo "Anthropic" ;; openrouter) echo "OpenRouter" ;; openai|openai-api) echo "OpenAI" ;;
-        nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;; *) echo "$1" ;;
+        nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;;
+        venice) echo "Venice" ;; *) echo "$1" ;;
     esac
 }
 

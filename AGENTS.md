@@ -597,9 +597,14 @@ Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while o
 provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
 reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
 last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
-`cloud_aliases` lists the `/model` shortcuts, two for an Anthropic key, two for an OpenAI key and a cheap model for an
-OpenRouter key; `cloud_shortcuts` writes those that are missing or name another model, on Update, Set as main and every
-local model change.
+`cloud_aliases` lists the `/model` shortcuts, three for an Anthropic key, two for an OpenAI key and two for a Venice key
+(a cheap model and an uncensored one); `cloud_shortcuts` writes those that are missing or name another model, on Update,
+Set as main, a new Venice key and every local model change. `fallback_models` puts the small daily model first for Main
+and the stronger one first for Fallback. Hermes has no Venice of its own: `venice_provider` adds `providers.venice`.
+Its model list keeps only private models that can use tools.
+Mail goes to Anthropic or the local model, never to another company. The Gmail action items job is the owner's, written
+by Hermes and not in the repo; on Update `hermes-models mail-job` replaces only the parts that choose and ask the model,
+and leaves a script it does not recognize alone.
 The GPU VM is checked once per run, as setup-hermes starts, and never by a screen: `llm_prefetch` runs
 `hermes-llm.sh summary` and `state` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
 into `HERMES_LLM_CACHE` (a temp file, removed on exit; its `.state` file holds the Settings line, `none` without a
