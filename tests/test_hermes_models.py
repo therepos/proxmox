@@ -5,6 +5,7 @@
 #   python3 -m unittest discover -s tests -p test_hermes_models.py
 # =============================================================================
 
+import asyncio
 import io
 import json
 import logging
@@ -16,6 +17,7 @@ import time
 import types
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime
 from unittest import mock
 
 from harness import Script, TempCase, load_py
@@ -480,6 +482,85 @@ class Picking(unittest.TestCase):
         for text in ("a", "a b/c", "a/b;c", ""):
             with self.assertRaises(self.mod.Fail):
                 self.mod._repo(text)
+
+
+class DailyChat(unittest.IsolatedAsyncioTestCase):
+    """The daily-chat plugin with a pretend gateway and a fixed clock."""
+
+    def setUp(self):
+        self.p = types.ModuleType("daily")
+        exec(compile(load_py("apps/hermes-models.py").DAILY_PY, "daily", "exec"), self.p.__dict__)
+        case = self
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return case.now
+
+        self.p.datetime = Clock
+        self.now = datetime(2027, 1, 2, 8, 0)
+        self.entry = types.SimpleNamespace(created_at=datetime(2027, 1, 1, 9, 0), updated_at=datetime(2027, 1, 1, 22, 0),
+                                           active_turn_token=None)
+        self.resets, self.allowed, self.error = [], True, None
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def _is_user_authorized_for_source(self, _source):
+        return self.allowed
+
+    def _session_key_for_source(self, source):
+        return source
+
+    def lookup_by_session_key(self, key):
+        return self.entry if key == "chat" else None
+
+    async def _handle_reset_command(self, event):
+        if self.error:
+            raise self.error
+        event.accept_interrupt()
+        self.resets.append((event.source, event.get_command_args()))
+        await asyncio.sleep(0)
+        self.entry = types.SimpleNamespace(created_at=self.now, updated_at=self.now, active_turn_token=None)
+
+    async def say(self, text="good morning", source="chat"):
+        event = types.SimpleNamespace(source=source, get_command=lambda: text[1:] if text.startswith("/") else None)
+        return await self.p._fresh(event=event, gateway=self, session_store=self, telemetry_schema_version=1)
+
+    async def test_the_first_message_of_the_day_starts_a_fresh_chat_once(self):
+        self.assertIsNone(await self.say())
+        await self.say()
+        self.assertEqual(self.resets, [("chat", "")])
+
+    async def test_two_messages_at_once_start_one(self):
+        await asyncio.gather(self.say(), self.say("and another"))
+        self.assertEqual(len(self.resets), 1)
+
+    async def test_the_same_day_goes_on(self):
+        for self.now in (datetime(2027, 1, 1, 23, 30), datetime(2027, 1, 2, 3, 59)):
+            await self.say()
+        self.assertEqual(self.resets, [])
+
+    async def test_a_talk_past_four_is_cut_after_a_pause(self):
+        self.entry.updated_at = datetime(2027, 1, 2, 4, 10)
+        self.now = datetime(2027, 1, 2, 4, 20)
+        await self.say()
+        self.assertEqual(self.resets, [])
+        self.now = datetime(2027, 1, 2, 5, 10)
+        await self.say()
+        self.assertEqual(len(self.resets), 1)
+
+    async def test_left_alone(self):
+        await self.say("/status")
+        await self.say(source="a new chat")
+        self.entry.active_turn_token = "t"
+        await self.say()
+        self.entry.active_turn_token, self.allowed = None, False
+        await self.say()
+        self.assertEqual(self.resets, [])
+
+    async def test_an_error_never_stops_the_message(self):
+        self.error = AttributeError("renamed in a newer Hermes")
+        self.assertIsNone(await self.say())
 
 
 if __name__ == "__main__":

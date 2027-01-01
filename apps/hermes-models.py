@@ -14,7 +14,8 @@
 #   hermes-models fix [yes|no] [--to TARGET]         the fix waiting for a yes; yes tries it, no drops it
 #   hermes-models install [--home DIR] [--no-enable] [--guard-only]
 #                                                    write and enable the uncensored-guard plugin, then the /local
-#                                                    plugin and local-model skill (--guard-only: the guard alone)
+#                                                    plugin and local-model skill, and the daily-chat plugin
+#                                                    (--guard-only: the guard alone)
 #   hermes-models guard                              on, waiting (Hermes has not loaded it) or off
 # Exit codes:
 #   0  done   1  failed   2  usage error   3  not reachable   4  refused (wrong key, busy, unknown model)
@@ -969,6 +970,72 @@ def register(ctx):
 '''
 
 
+DAILY = "daily-chat"
+DAILY_YAML = f"""name: {DAILY}
+version: 1.0.0
+description: "Starts a fresh chat with the first message of the day; saved memory stays."
+author: therepos/proxmox (hermes-models install)
+"""
+
+DAILY_PY = '''"""daily-chat: the first message after HOUR starts a fresh chat; saved memory stays.
+
+Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
+Hermes keeps one conversation per chat until someone types /new, and its own daily reset (session_reset) no longer
+does anything. Every reply then reads the whole history again, and summarising it holds up the next one. This does
+what /new does, before the message is answered, and says nothing. The old chat stays searchable. A conversation with
+a message in the last PAUSE, or a reply still being written, is not cut: the fresh chat starts after the next pause.
+Commands never start one, and neither does a sender Hermes would refuse. On any error the old chat just goes on.
+"""
+import asyncio
+import logging
+from datetime import datetime, timedelta
+
+logger = logging.getLogger(__name__)
+
+HOUR = 4
+PAUSE = timedelta(hours=1)
+_LOCK = asyncio.Lock()  # a second message waits for the fresh chat, so it does not land in the old one
+
+
+class _New:
+    """A bare /new from the same chat: with the message itself, its text would become the fresh chat's title."""
+
+    def __init__(self, source):
+        self.source = source
+
+    def get_command_args(self):
+        return ""
+
+    def accept_interrupt(self):
+        pass
+
+
+def _due(entry, now):
+    day = now.replace(hour=HOUR, minute=0, second=0, microsecond=0)
+    if day > now:
+        day -= timedelta(days=1)
+    return entry.created_at < day and now - entry.updated_at >= PAUSE and not entry.active_turn_token
+
+
+async def _fresh(event=None, gateway=None, session_store=None, **_kw):
+    try:
+        source = event.source
+        if event.get_command() or not gateway._is_user_authorized_for_source(source):
+            return
+        async with _LOCK:
+            entry = session_store.lookup_by_session_key(gateway._session_key_for_source(source))
+            if entry is not None and _due(entry, datetime.now(entry.created_at.tzinfo)):
+                await gateway._handle_reset_command(_New(source))
+                logger.info("daily-chat: fresh chat, the old one began %s", entry.created_at)
+    except Exception:
+        logger.warning("daily-chat: could not start a fresh chat; the old one goes on", exc_info=True)
+
+
+def register(ctx):
+    ctx.register_hook("pre_gateway_dispatch", _fresh)
+'''
+
+
 PLUGIN_YAML = """name: local
 version: 1.0.0
 description: "/local command: load another model on your own GPU, picked from the downloaded ones (no model)."
@@ -1223,6 +1290,11 @@ def cmd_install(args):
                PLUGIN_PY.replace("__TOOL__", repr(tool), 1).replace("__USAGE__", repr(_help_usage()), 1))
         _write(os.path.join(home, *SKILL_DIR, "SKILL.md"), SKILL_TEXT)
         if not _enable(cli, home, "local"):
+            return 1
+        plugin = os.path.join(home, "plugins", DAILY)
+        _write(os.path.join(plugin, "plugin.yaml"), DAILY_YAML)
+        _write(os.path.join(plugin, "__init__.py"), DAILY_PY)
+        if not _enable(cli, home, DAILY):
             return 1
     _remove(cli, home, "llm")  # /llm before it became /local, then /local
     _remove(cli, home, "load")  # the old /load llm command

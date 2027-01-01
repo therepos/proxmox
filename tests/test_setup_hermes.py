@@ -71,7 +71,7 @@ class HermesCase(TempCase):
                 "SHARE_CT": "/mnt/shared", "SHARE_SKILL": "/opt/data/skills/x", "TEMPLATE_STORAGE": "local",
                 "LOG_FILE": self.tmp / "log/hermes-install-today.log", "HERMES_LLM_CACHE": self.tmp / "llm",
                 "GHB_CONF": self.tmp / "none", "GHB_CRON": self.tmp / "none", "CHAT_DEFAULTS_MARK": self.tmp,
-                "LINK_CARDS_MARK": self.tmp, "CYAN": "", "RESET": "", "TG_TOKEN": "", "TG_USERID": "",
+                "LINK_CARDS_MARK": self.tmp, "QUICK_MARK": self.ct / ".chat-defaults-3", "CYAN": "", "RESET": "", "TG_TOKEN": "", "TG_USERID": "",
                 "TG_PAUSED": "", "KEEP_DATA": "", "DASH_ENABLE": "", "BACKUP_MODEL": "some/model"}
         swap = {"/etc/pve": self.pve, "/root/.hermes-lxc-": self.tmp / "root/.hermes-lxc-",
                 "/var/log": self.tmp / "log", "find /root": f"find {self.tmp / 'root'}", "/dev/tty": "/dev/stdin"}
@@ -351,6 +351,15 @@ esac'''
         r, run = self.update("new")
         self.assertEqual((r.rc, run), (0, "new"), r)
         self.assertTrue(self.called(r, "docker image prune"), r)
+
+    def test_quick_replies_are_set_once(self):
+        r, _ = self.update("new")
+        for setting in ("streaming.enabled true", "auxiliary.compression.reasoning_effort none"):
+            self.assertTrue(self.called(r, setting), (setting, r))
+        self.assertTrue((self.ct / ".chat-defaults-3").exists())
+        mark = self.write("mark", "")  # as on the next Update
+        r, _ = self.update("newer", CHAT_DEFAULTS_MARK=mark, LINK_CARDS_MARK=mark, QUICK_MARK=mark)
+        self.assertEqual((r.rc, self.called(r, "streaming.enabled")), (0, []), r)
 
     def test_a_failed_cleanup_is_still_an_update(self):
         self.assertEqual(self.update("new", PRUNE=1)[0].rc, 0)

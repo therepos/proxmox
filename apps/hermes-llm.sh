@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.4"
+SCRIPT_VERSION="2027.01.01.5"
 
 set -euo pipefail
 
@@ -548,13 +548,14 @@ CHAT_TOOLS="hermes-help hermes-models"  # hermes-help first: hermes-models build
 CHAT_PLUGINS="${DATA_DIR}/data/plugins"
 # Host copy of the VM's llama settings; used only when the VM's guest agent does not answer.
 LLM_ENV="${LLM_ENV:-/mnt/sec/apps/llama/env}"
-LLM_SONNET="claude-sonnet-5-5"
+LLM_SONNET="claude-sonnet-5-6"
 LLM_OPUS="claude-opus-5-5"
 GEMINI_MODEL="gemini-3.6-flash"
 OPENAI_MODEL="gpt-6.1-sol"
 OPENAI_STRONG="gpt-6-astra"
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
 BACKUP_STRONG="anthropic/claude-opus-5.5"
+CHEAP_MODEL="deepseek/deepseek-v4.1-flash"
 TG_TOKEN=""
 TG_USERID=""
 EXISTING_CTID="${HERMES_CTID:-}"
@@ -1329,7 +1330,7 @@ llm_chat_tools() {
 }
 
 chat_plugin_sum() {
-    pct exec "$EXISTING_CTID" -- sh -c "cd ${CHAT_PLUGINS} 2>/dev/null && cat llm/*.* load/*.* local/*.* uncensored-guard/*.* 2>/dev/null | md5sum" \
+    pct exec "$EXISTING_CTID" -- sh -c "cd ${CHAT_PLUGINS} 2>/dev/null && cat llm/*.* load/*.* local/*.* uncensored-guard/*.* daily-chat/*.* 2>/dev/null | md5sum" \
         2>/dev/null || true
 }
 
@@ -1364,6 +1365,10 @@ llm_tools() {
     if [[ "${1:-}" == later ]]; then n=1; [[ -z "$vm" ]] || n=2; fi
     # /model lists the local server as "Local (n)"; older installs named it after the model.
     cfg_has_provider "$EXISTING_CTID" local && { hx "$EXISTING_CTID" config set providers.local.name Local >/dev/null 2>&1 || true; }
+    if [[ "${1:-}" != later ]]; then  # the caller has set them already
+        busy "Checking the /model shortcuts..."; cloud_shortcuts "$EXISTING_CTID" || { busy_done; warn "Could not set the /model shortcuts."; }
+        busy_done
+    fi
     flag="$(mktemp)"
     steps "$n" "$STEPS_LOG"
     if ! CHAT_FLAG="$flag" step "Adding ${what/U/u}" llm_chat_tools "${only[@]}"; then
@@ -1548,6 +1553,39 @@ action_local_llm() {
 # With LLM_QUIET=1 (Repair) a line that only confirms what was already so is left out.
 say() { [[ "${LLM_QUIET:-}" == 1 ]] || "$@"; }
 
+# The /model shortcuts of the cloud providers Hermes has a key for, as "name provider model".
+cloud_aliases() {
+    local names
+    names="$(pct exec "$1" -- sed -nE 's/^([A-Z_]+)=.+/\1/p' "${DATA_DIR}/data/.env" 2>/dev/null || true)"
+    if grep -qx ANTHROPIC_API_KEY <<<"$names"; then printf '%s\n' "sonnet anthropic $LLM_SONNET" "opus anthropic $LLM_OPUS"; fi
+    if grep -qx OPENAI_API_KEY <<<"$names"; then printf '%s\n' "sol openai-api $OPENAI_MODEL" "astra openai-api $OPENAI_STRONG"; fi
+    if grep -qx OPENROUTER_API_KEY <<<"$names"; then echo "deepseek openrouter $CHEAP_MODEL"; fi
+}
+
+# The /model shortcuts in Hermes' settings, in the same form.
+saved_aliases() {
+    pct exec "$1" -- awk '
+        function put() { if (n != "") print n, p, m; n = p = m = "" }
+        /^[^[:space:]#]/ { put(); t = $1; next }
+        t == "model_aliases:" && /^  [^[:space:]#]/ { put(); n = $1; sub(/:$/, "", n); next }
+        t == "model_aliases:" && ($1 == "provider:" || $1 == "model:") {
+            gsub(/["\047]/, "", $2); if ($1 == "model:") m = $2; else p = $2 }
+        END { put() }' "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
+}
+
+# Writes the shortcuts that are missing or name another model; returns 1 when one could not be saved.
+cloud_shortcuts() {
+    local ctid="$1" have name p m rc=0
+    have="$(saved_aliases "$ctid")"
+    while read -r name p m; do
+        [[ -n "$name" ]] || continue
+        ! grep -qxF "$name $p $m" <<<"$have" || continue
+        { hx "$ctid" config set "model_aliases.${name}.provider" "$p" \
+            && hx "$ctid" config set "model_aliases.${name}.model" "$m"; } </dev/null >/dev/null 2>&1 || rc=1
+    done <<<"$(cloud_aliases "$ctid")"
+    return "$rc"
+}
+
 # Points Hermes at the local model described by LLM_DATA, then tests it.
 llm_point_hermes() {
     local key ip port model ctx base
@@ -1567,7 +1605,7 @@ llm_point_hermes() {
     fi
     say ok "Local model is online (${model})."
 
-    local ctid="$EXISTING_CTID" pid pname prev asmain=1 had=0 c oldp oldm oldb saved=1
+    local ctid="$EXISTING_CTID" pid pname prev asmain=1 had=0 c oldp oldm oldb saved=1 names
     # Provider and /model shortcut stay "local"; the model name and display name follow the loaded model.
     pid="local"; pname="$(llm_val MODEL_LABEL)"; pname="${pname:-$model}"
     prev="$(cfg_model "$ctid")"
@@ -1626,28 +1664,11 @@ llm_point_hermes() {
                  say info "This model reads text only; Hermes handles images the usual way" ;;
     esac
 
-    # Claude stays one command away.
-    if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        if { hx "$ctid" config set model_aliases.sonnet.provider anthropic \
-            && hx "$ctid" config set model_aliases.sonnet.model "$LLM_SONNET" \
-            && hx "$ctid" config set model_aliases.opus.provider anthropic \
-            && hx "$ctid" config set model_aliases.opus.model "$LLM_OPUS"; } >/dev/null 2>&1; then
-            say ok "Claude shortcuts set: /model sonnet --once (judgement),"
-            say echo "       /model opus --once (hard analysis)"
-        else warn "Could not set the Claude shortcuts."; fi
-    fi
-    if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        if { hx "$ctid" config set model_aliases.sol.provider openai-api \
-            && hx "$ctid" config set model_aliases.sol.model "$OPENAI_MODEL" \
-            && hx "$ctid" config set model_aliases.astra.provider openai-api \
-            && hx "$ctid" config set model_aliases.astra.model "$OPENAI_STRONG"; } >/dev/null 2>&1; then
-            say ok "OpenAI shortcuts set: /model sol --once (judgement),"
-            say echo "       /model astra --once (hard analysis)"
-        else warn "Could not set the OpenAI shortcuts."; fi
-    fi
-    if ! pct exec "$ctid" -- grep -qE '^(ANTHROPIC|OPENAI)_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        say info "No Anthropic or OpenAI key: no cloud shortcuts. Add: Models > Main"
-    fi
+    # Cloud models stay one command away.
+    names="$(cloud_aliases "$ctid" | awk '{ printf "%s%s", s, $1; s = ", " }')"
+    if [[ -z "$names" ]]; then say info "No cloud key, so no /model shortcuts. Add: Models > Main"
+    elif cloud_shortcuts "$ctid"; then say ok "Cloud shortcuts: /model ${names}"
+    else warn "Could not set the /model shortcuts."; fi
     (( asmain )) && local_fallback "$ctid" "$pid" "$prev"
 
     llm_tools later || true
@@ -1846,6 +1867,7 @@ role_apply() {
     # The local model's context size, address and image setting do not suit a cloud model.
     cfg_model_unset "$ctid" context_length base_url key_env
     hx "$ctid" config set agent.image_input_mode auto >/dev/null 2>&1 || true
+    cloud_shortcuts "$ctid" || warn "Could not set the /model shortcuts."
     working "Restarting Hermes..."
     hermes_restart "$ctid"
     smoke_test "$ctid" || true

@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.4"
+SCRIPT_VERSION="2027.01.01.5"
 
 set -euo pipefail
 
@@ -585,7 +585,7 @@ SHARE_CT="/mnt/shared"
 SHARE_SKILL="/opt/data/skills/productivity/shared-folder"
 
 # Default cloud models (hermes-llm.sh keeps its own copy).
-LLM_SONNET="claude-sonnet-5-5"
+LLM_SONNET="claude-sonnet-5-6"
 GEMINI_MODEL="gemini-3.6-flash"
 OPENAI_MODEL="gpt-6.1-sol"
 # Fallback model: OpenRouter takes over a reply when the main model fails.
@@ -1095,11 +1095,21 @@ set_model() {
 # Chats show replies only, and every tool is offered directly: local models mishandle the tool-search step.
 CHAT_DEFAULTS_MARK="${DATA_DIR}/.chat-defaults-1"
 LINK_CARDS_MARK="${DATA_DIR}/.chat-defaults-2"
+QUICK_MARK="${DATA_DIR}/.chat-defaults-3"
 chat_defaults() {
     hx "$1" config set display.tool_progress off >/dev/null 2>&1 || true
     hx "$1" config set tools.tool_search.enabled false >/dev/null 2>&1 || true
     pct exec "$1" -- touch "$CHAT_DEFAULTS_MARK" 2>/dev/null || true
     link_cards_off "$1"
+    quick_replies "$1"
+}
+
+# Replies show while they are written, and old chat is summarised without thinking: on the local model that
+# summary holds up the next reply for minutes.
+quick_replies() {
+    hx "$1" config set streaming.enabled true >/dev/null 2>&1 || true
+    hx "$1" config set auxiliary.compression.reasoning_effort none >/dev/null 2>&1 || true
+    pct exec "$1" -- touch "$QUICK_MARK" 2>/dev/null || true
 }
 
 # Telegram links stay clickable, without the preview card under the message.
@@ -1263,7 +1273,7 @@ YAML
     if [[ -n "$KEEP_DATA" ]]; then
         # Its settings, model and sign-ins are in the kept data; only the dashboard is new.
         write_dashboard_env "$ctid"
-        pct exec "$ctid" -- touch "$CHAT_DEFAULTS_MARK" "$LINK_CARDS_MARK" 2>/dev/null || true
+        pct exec "$ctid" -- touch "$CHAT_DEFAULTS_MARK" "$LINK_CARDS_MARK" "$QUICK_MARK" 2>/dev/null || true
         TG_BOTNAME="$(tg_bot_name "$ctid")"
         TG_USERID=$(pct exec "$ctid" -- sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "${DATA_DIR}/data/.env" 2>/dev/null | head -1 || true)
     else
@@ -1455,6 +1465,7 @@ action_update() {
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
     pct exec "$EXISTING_CTID" -- test -f "$LINK_CARDS_MARK" 2>/dev/null || link_cards_off "$EXISTING_CTID"
+    pct exec "$EXISTING_CTID" -- test -f "$QUICK_MARK" 2>/dev/null || quick_replies "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
     # Fixed counts, so the bar never goes back: Google takes 2 steps and hermes-llm.sh 3; one not needed says so.
     local google=0 total=6

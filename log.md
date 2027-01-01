@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2027-01-01 · Hermes took minutes to answer (#344)
+
+1. **Problem:** one reply took 14.5 minutes. The chat had run since 22 December, so the local model read 48,000 tokens for each question, and a summary of the old part, made with thinking on, took 12 minutes on a server that answers one request at a time. Hermes' own daily reset (`session_reset`) no longer does anything in current versions.
+2. **Fix:** a cloud model as main, chosen under Models > Main. Summaries run without thinking, replies show while they are written, and our own plugin `daily-chat` starts a fresh chat with the first message after 4:00. Hermes' plugin list has one for the last, but it is a stranger's code with access to every message, so a few lines of our own do it.
+3. **Watch for:** `daily-chat` calls a function inside Hermes (`_handle_reset_command`), checked with version 1.1.2. If an update renames it, the chat simply goes on and the log says so. That the summary held up the reply is read from the log's times, not measured.
+
 ## 2027-01-01 · Menus had no icons with KasmVNC off (#343)
 
 1. **Problem:** with Selkies making the screen alone, the XFCE menus showed no icons and the plain theme. Selkies keeps its own copy of the desktop's settings by default and, for that, puts the account's `~/.config` in front of `/etc/xdg`. XFCE then reads the account's saved file, which holds only empty entries, as the system defaults, so Ubuntu's real defaults (icon theme, pictures in menus) never arrive. The test before the switch checked speed, the keyring and the app, not the look.

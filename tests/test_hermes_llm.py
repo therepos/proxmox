@@ -21,6 +21,8 @@ choose_long() { local s="$1"; shift; menu "$@" Back; }
 banner() { :; }; busy() { :; }; menu_pause() { :; }; menu_leave() { exit 20; }
 hermes_restart() { echo "restarted"; }
 '''
+# The model names cloud_aliases reads
+NAMES = ("LLM_SONNET", "LLM_OPUS", "OPENAI_MODEL", "OPENAI_STRONG", "CHEAP_MODEL")
 
 
 class LlmCase(TempCase):
@@ -403,9 +405,48 @@ llm_point_hermes; echo finished''', config=config, dotenv="", stubs={"curl": ""}
         self.assertEqual(self.cfg.read_text(), "model:\n  provider: custom\n" + self.LOCAL)
 
 
+class Shortcuts(LlmCase):
+    KEYS = "ANTHROPIC_API_KEY=a\nOPENAI_API_KEY=\nOPENROUTER_API_KEY=r\n"
+
+    def sets(self, r):
+        return [c.split("config set model_aliases.", 1)[1] for c in r.calls if c.startswith("docker") and "config set model_aliases." in c]
+
+    def test_an_old_model_and_a_missing_one_are_set_and_the_rest_left(self):
+        opus = self.sh('echo "$LLM_OPUS"', vars=("LLM_OPUS",)).out.strip()
+        r = self.sh("cloud_shortcuts 1", vars=NAMES, dotenv=self.KEYS, env={"HERMES_CLI": ":"}, config=(
+            "model:\n  default: q\nmodel_aliases:\n  sonnet:\n    provider: anthropic\n    model: old\n"
+            f"  opus:\n    model: '{opus}'\n    provider: anthropic\n  local:\n    provider: local\n    model: q\nz:\n  a: 1\n"))
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual([s.split()[0] for s in self.sets(r)],
+                         ["sonnet.provider", "sonnet.model", "deepseek.provider", "deepseek.model"], r)
+
+    def test_up_to_date_changes_nothing(self):
+        have = self.sh("cloud_aliases 1", vars=NAMES, dotenv=self.KEYS).out.split("\n")[:-1]
+        config = "model_aliases:\n" + "".join("  {}:\n    provider: {}\n    model: {}\n".format(*h.split()) for h in have)
+        r = self.sh("cloud_shortcuts 1", vars=NAMES, dotenv=self.KEYS, env={"HERMES_CLI": ":"}, config=config)
+        self.assertEqual((len(have), r.rc, self.sets(r)), (3, 0, []), r)
+
+    def test_no_key_no_shortcut(self):
+        r = self.sh("cloud_shortcuts 1", vars=NAMES, dotenv="TELEGRAM_BOT_TOKEN=1\n", config="model:\n")
+        self.assertEqual((r.rc, self.sets(r)), (0, []), r)
+
+    def test_a_refused_setting_is_an_error(self):
+        r = self.sh("cloud_shortcuts 1 || echo failed", vars=NAMES, dotenv=self.KEYS, config="", env={"HERMES_CLI": "exit 1"})
+        self.assertEqual(r.out, "failed\n", r)
+
+    def test_a_cloud_main_model_drops_the_local_limits_and_gets_its_shortcuts(self):
+        r = self.sh(MENUS + 'smoke_test() { :; }; R_MAIN_P=local; role_apply main anthropic "$LLM_SONNET" Anthropic', vars=NAMES,
+                    dotenv=self.KEYS, env={"HERMES_CLI": ":"}, config=(
+                        "model:\n  default: q\n  provider: local\n  context_length: 65536\n"
+                        "providers:\n  local:\n    context_length: 65536\n"))
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(self.cfg.read_text(), "model:\n  default: q\n  provider: local\nproviders:\n  local:\n    context_length: 65536\n")
+        self.assertIn("sonnet.model", "\n".join(self.sets(r)))
+
+
 class ChatPlugins(LlmCase):
     def test_a_change_to_either_plugin_is_seen(self):
-        for name in ("uncensored-guard", "local"):
+        for name in ("uncensored-guard", "local", "daily-chat"):
             with self.subTest(name):
                 self.write(f"data/plugins/{name}/__init__.py", "one")
                 before = self.sh("chat_plugin_sum").out
