@@ -324,7 +324,7 @@ class ClaudeUbuntu(TempCase):
             (1, 4, "Updating Claude Code"), (2, 4, "Updating package lists"),
             (3, 4, "Updating Claude Desktop"), (4, 4, "Updating Brave")], r)
         self.assertNotIn("Reading database", r.text)
-        self.assertIn("[ OK ] Claude Code 2.1.0, Claude Desktop 2.0, Brave 1.1\n", r.out)
+        self.assertIn("[ OK ] Claude Code 2.1.0, Desktop 2.0, Brave 1.1\n", r.out)
         self.assertRegex(r.out.strip().splitlines()[-1],
                          r"^\[ OK \] Completed: updated in \d+:\d\d\. Restart Claude Desktop to use it\.$")
 
@@ -414,6 +414,38 @@ class ClaudeUbuntu(TempCase):
                     """
                 r = CLAUDE.run(code, vars=self.VARS)
                 self.assertIn(f"declared={total} ran={total}", r.out, r)
+
+
+class Screen(unittest.TestCase):
+    """Titles and messages share one width: 79, or a narrower window's."""
+    LONG = "Claude Code 2.1.358, Claude Desktop 20.12914.0, Brave 1.101.68, Selkies 2.3.2-1"
+
+    def test_a_message_of_72_characters_stays_on_one_line(self):
+        self.assertEqual(CLAUDE.run(f'info "{"x" * 72}"').out, "[INFO] " + "x" * 72 + "\n")
+
+    def test_a_longer_message_goes_on_under_its_text(self):
+        r = CLAUDE.run(f'ok "{self.LONG}"; warn "{self.LONG}"')
+        rest = "Claude Code 2.1.358, Claude Desktop 20.12914.0, Brave 1.101.68, Selkies\n       2.3.2-1\n"
+        self.assertEqual(r.out, "[ OK ] " + rest)
+        self.assertEqual(r.err, "[WARN] " + rest)
+
+    def test_a_word_wider_than_the_screen_is_cut(self):
+        self.assertEqual(CLAUDE.run(f'info "{"y" * 100}"').out, "[INFO] " + "y" * 72 + "\n       " + "y" * 28 + "\n")
+
+    def test_the_title_is_as_wide_as_a_full_message(self):
+        lines = CLAUDE.run('_banner "Title"').out.splitlines()
+        self.assertEqual([lines[1], lines[3]], ["=" * 79] * 2, lines)
+
+    def test_a_narrow_window_narrows_the_title_and_the_messages(self):
+        r = CLAUDE.run(f'_banner "Title"; info "{self.LONG}"', stubs={"stty": "echo 24 50"}, paths={"</dev/tty": "</dev/null"})
+        lines = r.out.splitlines()
+        self.assertEqual(lines[1], "=" * 49, r)
+        self.assertEqual(lines[4:], ["[INFO] Claude Code 2.1.358, Claude Desktop", "       20.12914.0, Brave 1.101.68, Selkies",
+                                     "       2.3.2-1"], r)
+
+    def test_a_window_the_size_cannot_be_read_of_counts_as_wide(self):
+        r = CLAUDE.run('_banner "Title"', stubs={"stty": "exit 1"}, paths={"</dev/tty": "</dev/null"})
+        self.assertEqual(r.out.splitlines()[1], "=" * 79, r)
 
 
 class Convention(unittest.TestCase):

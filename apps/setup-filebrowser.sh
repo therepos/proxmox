@@ -3,7 +3,7 @@
 # Name: Filebrowser
 # Purpose: Installs FileBrowser.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -32,14 +32,14 @@ _ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
-  if [[ -z "$t" ]]; then printf '%s[ OK ]%s %s\n' "$_CK" "$_C0" "$*"; return 0; fi
+  if [[ -z "$t" ]]; then _put "$_CK" ' OK ' "$*"; return 0; fi
   t=$(( SECONDS - t ))
   printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
 }
-info() { busy_done; printf '%s[INFO]%s %s\n' "$_CI" "$_C0" "$*"; }
+info() { busy_done; _put "$_CI" INFO "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
-warn() { _WARNED=1; busy_done; printf '%s[WARN]%s %s\n' "$_CW" "$_C0" "$*" >&2; }
-fail() { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; exit 1; }
+warn() { _WARNED=1; busy_done; _put "$_CW" WARN "$*" >&2; }
+fail() { busy_done; _put "$_CE" FAIL "$*" >&2; exit 1; }
 # Wrong machine: one FAIL line that says where to run it. need_host for a host-only script, need_vm "Docker" for a VM one.
 is_pve_host() { [[ -f /etc/pve/.version ]] || command -v pveversion >/dev/null 2>&1; }
 need_host() { is_pve_host || fail "Run this on the Proxmox host, not a VM or container."; }
@@ -109,13 +109,35 @@ busy_done() {
   # inside $( ) the output is captured, so the line is cleared later, by the shell that drew it
   [[ -z "$_LIVE" ]] || { [[ "$BASHPID" != "$_BUSY_BY" && "$_LIVE" != /dev/tty ]] && ! live_on; } || live_clear
 }
-_RULE='================================================='
+# A screen is 79 wide, 7 for the tag and 72 for the text, or as wide as a narrower window. _screen measures it, at
+# the start and for every title, and makes the rule of a title that wide.
+_screen() {
+  local at=''
+  at="$( { stty size </dev/tty; } 2>/dev/null || true)"; at="${at#* }"
+  _COLS=79
+  if [[ "$at" =~ ^[0-9]+$ ]] && (( at >= 40 && at < 80 )); then _COLS=$(( at - 1 )); fi
+  printf -v _RULE '%*s' "$_COLS" ''; _RULE="${_RULE// /=}"
+}
+_screen
+# _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
+_put() {
+  local text="$3" w=$(( _COLS - 7 )) cut
+  printf '%s[%s]%s ' "$1" "$2" "$_C0"
+  while (( ${#text} > w )); do
+    cut="${text:0:w+1}"
+    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
+    printf '%s\n       ' "$cut"
+    text="${text:${#cut}}"; text="${text# }"
+  done
+  printf '%s\n' "$text"
+}
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
 _banner() {
   local v=''
   [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
   [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  _screen
   printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
 # With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
