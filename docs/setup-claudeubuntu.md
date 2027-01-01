@@ -22,10 +22,10 @@ Claude Ubuntu
 ```
 
 - **Install** - `Install, browser login` sets the password for the browser desktop.
-- **Desktop** - open `https://<host-ip>:8444` and accept the certificate warning.
+- **Desktop** - one desktop at two addresses: port 8445 is Selkies, smooth over a tunnel, and port 8444 is KasmVNC, the fallback.
 - **Remote Control** - turned on in the Claude app: Settings > Code > Remote Control, then Add folder. Works while the app is open.
-- **Update** - updates Claude Code, Claude Desktop and Brave, which opens the sign-in links of Claude Desktop.
-- **Settings** - stream quality and a fixed address: `settings [performance|balanced|quality|ip]`
+- **Update** - updates Claude Code, Claude Desktop, Selkies and Brave, which opens the sign-in links of Claude Desktop.
+- **Settings** - KasmVNC's stream quality and a fixed address: `settings [performance|balanced|quality|ip]`
   - **Improve stream performance** - for tunnels and slow links (default).
   - **Improve stream quality** - for the home network.
   - **Balance stream** - for work networks where performance looks blocky.
@@ -39,6 +39,8 @@ Claude Ubuntu
 ```
 Ubuntu VM
 ├── /etc/claude-rc.conf
+├── /etc/claude-desktop
+│   └── selkies.pw
 ├── /mnt/sec/media/shared
 ├── /home/<user>
 │   ├── .local/bin/claude
@@ -52,7 +54,8 @@ Ubuntu VM
 │       ├── claude-desktop.desktop
 │       └── no-blank.desktop
 ├── /etc/systemd/system
-│   └── claude-desktop.service
+│   ├── claude-desktop.service
+│   └── claude-selkies.service
 ├── /etc/apt/sources.list.d
 │   ├── claude-desktop.list
 │   └── brave-browser-release.list
@@ -63,6 +66,7 @@ Ubuntu VM
 ```
 
 - **claude-rc.conf** - the saved answers from Install.
+- **selkies.pw** - the browser desktop password, as Selkies reads it.
 - **/mnt/sec/media/shared** - the working folder.
 - **.local/bin/claude** - Claude Code.
 - **.claude** - Claude Code settings and its sign-in for the terminal, separate from the app's.
@@ -73,6 +77,7 @@ Ubuntu VM
 - **claude-desktop.desktop** - starts Claude Desktop with the desktop.
 - **no-blank.desktop** - keeps the desktop awake.
 - **claude-desktop.service** - runs the browser desktop from boot.
+- **claude-selkies.service** - shows that desktop through Selkies, and stops and starts with it.
 - **claude-desktop.list, brave-browser-release.list** - update sources for Claude Desktop and Brave.
 - **01-static.yaml** - the fixed address from Fix VM IP.
 - **99-disable-network-config.cfg** - keeps the fixed address after a reboot.

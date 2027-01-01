@@ -5,6 +5,7 @@
 #   python3 -m unittest discover -s tests -p test_setup_claudeubuntu.py
 # =============================================================================
 
+import hashlib
 import stat
 import unittest
 
@@ -100,7 +101,8 @@ class StaticIp(TempCase):
 
 class Settings(TempCase):
     VARS = ["DESKTOP_PORT", "DESKTOP_SERVICE", "DESKTOP_SERVICE_FILE", "STREAM_DEFAULT", "CONN_LOG", "DESKTOP_DISPLAY",
-            "RC_SERVICE_FILE", "CONF_FILE", "SLEEP_TARGETS"]
+            "RC_SERVICE_FILE", "CONF_FILE", "SLEEP_TARGETS", "SELKIES_REPO", "SELKIES_SERVICE", "SELKIES_SERVICE_FILE",
+            "SELKIES_PW_FILE", "SELKIES_PORT", "SELKIES_MAX_KBPS"]
 
     def setUp(self):
         super().setUp()
@@ -113,7 +115,8 @@ class Settings(TempCase):
             f'user_home(){{ echo "{self.tmp}/home"; }}\nas_user(){{ return 1; }}\n' + code, vars=self.VARS, env=env,
             stubs={"systemctl": ":", "sleep": ":", "chown": ":", "getent": "exit 2", "hostname": "echo 10.0.0.9",
                    "dpkg-query": "exit 1"},
-            paths={"/etc/systemd/system": self.tmp / "systemd", "/etc/claude-rc.conf": self.tmp / "rc.conf"})
+            paths={"/etc/systemd/system": self.tmp / "systemd", "/etc/claude-rc.conf": self.tmp / "rc.conf",
+                   "/etc/claude-desktop": self.tmp / "claude-desktop"})
 
     def conf(self):
         self.write("rc.conf", 'CLAUDE_USER="bob"\nCLAUDE_WORKDIR="/"\nCLAUDE_STREAM="quality"\n')
@@ -175,6 +178,85 @@ class Settings(TempCase):
                              f"detect_vertical_scrolling: {scroll}\n"):
                     self.assertIn(part, text)
                 self.assertIn(f'CLAUDE_STREAM="{mode}"', (self.tmp / "rc.conf").read_text())
+
+
+class Selkies(TempCase):
+    """The same desktop at a second address."""
+    VARS, go, conf = Settings.VARS, Settings.go, Settings.conf
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "home").mkdir()
+        (self.tmp / "systemd").mkdir()
+        self.yaml = self.tmp / "home/.vnc/kasmvnc.yaml"
+        self.conf()
+        self.unit = self.tmp / "systemd/claude-selkies.service"
+
+    def test_it_shows_the_screen_of_the_desktop_service(self):
+        r = self.go("load_conf; write_selkies_service")
+        self.assertEqual(r.rc, 0, r)
+        text = self.unit.read_text()
+        for part in ("BindsTo=claude-desktop.service\n", "After=claude-desktop.service\n", "User=bob\n",
+                     "Environment=DISPLAY=:1\n", " --https-port=8445 ", f" --basic-auth-password-file={self.tmp}/claude-desktop/selkies.pw ",
+                     " --video-bitrate=6000,100-6000\n", "WantedBy=claude-desktop.service\n"):
+            self.assertIn(part, text)
+        self.assertNotIn("%", text)   # systemd reads % as its own
+        self.assertIn("systemctl enable claude-selkies", r.calls)
+        self.assertIn("systemctl restart claude-selkies", r.calls)
+
+    def test_a_custom_port_stays(self):
+        self.go("load_conf; write_selkies_service", env={"CLAUDE_SELKIES_PORT": "9445"})
+        self.assertIn(" --https-port=9445 ", self.unit.read_text())
+        self.assertEqual(self.go('load_conf; echo "$SELKIES_PORT"').out, "9445\n")
+
+    def test_a_new_screen_starts_selkies_again(self):
+        self.write("systemd/claude-desktop.service")
+        self.write("systemd/claude-selkies.service", "ExecStart=/usr/bin/selkies --https-port=8445 x\n")
+        r = self.go("set_streaming balanced")
+        self.assertEqual(r.rc, 0, r)
+        self.assertGreater(r.calls.index("systemctl restart claude-selkies"), r.calls.index("systemctl restart claude-desktop"))
+
+    def test_the_main_menu_shows_its_address_while_it_runs(self):
+        self.write("systemd/claude-desktop.service")
+        self.write("systemd/claude-selkies.service", "ExecStart=/usr/bin/selkies --public --https-port=9445 --x\n")
+        self.assertIn("https://10.0.0.9:9445", self.go("desktop_summary").out)
+
+    def test_the_password_is_kept_for_its_user_only(self):
+        r = self.go("CLAUDE_USER=bob; save_selkies_password 'a b$c'")
+        self.assertEqual(r.rc, 0, r)
+        f = self.tmp / "claude-desktop/selkies.pw"
+        self.assertEqual(f.read_text(), "a b$c\n")
+        self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
+        self.assertIn(f"chown bob: {f}", r.calls)
+
+    CURL = r'''out=""; url=""
+while (($#)); do case "$1" in -o|-fsSLo) out="$2"; shift ;; -w) shift ;; -*) ;; *) url="$1" ;; esac; shift; done
+case "$url" in
+    */releases/latest) printf 'https://github.com/selkies-project/selkies/releases/tag/9.9.9' ;;
+    */9.9.9/SHA256SUMS) printf '%s *selkies-9.9.9-amd64.deb\n0000  selkies-9.9.9-arm64.deb\n' "$SUM" > "$out" ;;
+    */9.9.9/selkies-9.9.9-amd64.deb) printf 'package' > "$out" ;;
+    *) exit 22 ;;
+esac'''
+    def get(self, sum_, installed=""):
+        stubs = {"curl": self.CURL, "apt-get": ":", "dpkg": "echo amd64",
+                 "dpkg-query": f'[[ -n "{installed}" ]] && printf %s "{installed}" || exit 1'}
+        return Script(CLAUDE).run("add_selkies", vars=self.VARS, stubs=stubs, env={"SUM": sum_})
+
+    def test_the_package_the_release_lists_is_installed(self):
+        r = self.get(hashlib.sha256(b"package").hexdigest())
+        self.assertEqual(r.rc, 0, r)
+        self.assertTrue([c for c in r.calls if c.startswith("apt-get install") and c.endswith("/selkies-9.9.9-amd64.deb")], r.calls)
+
+    def test_another_file_is_never_installed(self):
+        r = self.get("0" * 64)
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertIn("not the file the release lists", r.out)
+        self.assertFalse([c for c in r.calls if c.startswith("apt-get")], r.calls)
+
+    def test_the_newest_release_is_not_downloaded_again(self):
+        r = self.get("0" * 64, installed="9.9.9-1")
+        self.assertEqual(r.rc, 0, r)
+        self.assertFalse([c for c in r.calls if "SHA256SUMS" in c or c.startswith("apt-get")], r.calls)
 
 
 if __name__ == "__main__":

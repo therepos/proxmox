@@ -14,9 +14,9 @@
 #   setup-claudeubuntu.sh uninstall                                   Remove the desktop and Claude Code
 #
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
-# Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
+# Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT, CLAUDE_SELKIES_PORT
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -43,6 +43,14 @@ DESKTOP_SERVICE="claude-desktop"
 DESKTOP_SERVICE_FILE="/etc/systemd/system/${DESKTOP_SERVICE}.service"
 DESKTOP_DISPLAY=":1"
 DESKTOP_PORT="${CLAUDE_DESKTOP_PORT:-8444}"
+# Selkies shows that same desktop at a second address: video where KasmVNC sends pictures, so it
+# stays smooth over a tunnel. KasmVNC's address stays as the fallback.
+SELKIES_REPO="https://github.com/selkies-project/selkies"
+SELKIES_SERVICE="claude-selkies"
+SELKIES_SERVICE_FILE="/etc/systemd/system/${SELKIES_SERVICE}.service"
+SELKIES_PW_FILE="/etc/claude-desktop/selkies.pw"
+SELKIES_PORT="${CLAUDE_SELKIES_PORT:-8445}"
+SELKIES_MAX_KBPS=6000   # the most it sends
 CONN_LOG="connections.log"   # in ~/.vnc: browser connects and disconnects, kept across restarts
 STEPS_FILE="/var/log/setup-claudeubuntu.log"
 AUTOLOGIN_FILE="/etc/lightdm/lightdm.conf.d/50-autologin.conf"   # older versions only
@@ -610,10 +618,14 @@ load_conf() {
         SETTINGS_SRC="existing service (no ${CONF_FILE})"
     fi
     # The desktop keeps the port it runs on, unless CLAUDE_DESKTOP_PORT asks for another.
+    local port
     if [[ -z "${CLAUDE_DESKTOP_PORT:-}" && -n "${CLAUDE_USER:-}" ]]; then
-        local port
         port="$(awk '/^ *websocket_port:/{print $2; exit}' "$(user_home "$CLAUDE_USER")/.vnc/kasmvnc.yaml" 2>/dev/null || true)"
         [[ ! "$port" =~ ^[0-9]+$ ]] || DESKTOP_PORT="$port"
+    fi
+    if [[ -z "${CLAUDE_SELKIES_PORT:-}" && -f "$SELKIES_SERVICE_FILE" ]]; then
+        port="$(sed -n 's/.*--https-port=\([0-9]*\).*/\1/p' "$SELKIES_SERVICE_FILE" | head -1 || true)"
+        [[ ! "$port" =~ ^[0-9]+$ ]] || SELKIES_PORT="$port"
     fi
     return 0
 }
@@ -665,6 +677,7 @@ install_steps() {
     [[ -x "$(claude_bin "$CLAUDE_USER")" ]] || n=$(( n + 1 ))
     [[ -n "$(pkg_ver claude-desktop)" ]]    || n=$(( n + 1 ))
     [[ -n "$(pkg_ver kasmvncserver)" ]]     || n=$(( n + 1 ))
+    [[ -n "$(pkg_ver selkies)" ]]           || n=$(( n + 1 ))
     echo "$n"
 }
 
@@ -711,18 +724,21 @@ do_install() {
     install_desktop
     set_kasm_password
     write_kasm_config
+    write_selkies_service
     remove_rc
     print_done
 }
 
 print_done() {
+    local ip; ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
     banner "Install Complete"
     echo ""
     echo "  Claude Desktop (browser)"
-    echo "  Open          https://$(hostname -I 2>/dev/null | awk '{print $1}'):${DESKTOP_PORT}"
+    echo "  Open          https://${ip}:${SELKIES_PORT}   Selkies: smooth, the one for a tunnel"
+    echo "                https://${ip}:${DESKTOP_PORT}   KasmVNC: the fallback"
     echo "                (self-signed certificate: accept the browser warning)"
     echo "  Login         ${CLAUDE_USER} + the browser password you set"
-    echo "  Remote        Cloudflare tunnel -> https://<host-ip>:${DESKTOP_PORT} with No TLS Verify,"
+    echo "  Remote        Cloudflare tunnel -> https://<host-ip>:${SELKIES_PORT} with No TLS Verify,"
     echo "                behind Cloudflare Access"
     echo "  Keyring       if asked for a new keyring password, leave it BLANK"
     echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under Settings"
@@ -764,6 +780,7 @@ do_status() {
     row "Code sign-in"        "$login"
     row "GitHub"         "$gh_txt"
     row "Desktop"        "$(desktop_state "$u")"
+    row "Selkies"        "$(selkies_state)"
     row "Streaming"      "$( [[ -f "$DESKTOP_SERVICE_FILE" ]] && stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}" || echo - )"
     row "User"           "${u:--}"
     row "Folder"         "${CLAUDE_WORKDIR:--}"
@@ -776,11 +793,13 @@ do_status() {
 do_update() {
     load_conf
     [[ -n "${CLAUDE_USER:-}" ]] || fail "Not installed. Run Install first."
-    local bin total=1 failed=0 old new brave done_in note=""
+    local bin total=1 failed=0 old new brave sk_old sk_new done_in note=""
     bin="$(claude_bin "$CLAUDE_USER")"
     [[ -x "$bin" ]] || fail "Claude Code not found at $bin."
     old="$(pkg_ver claude-desktop)"
     [[ -z "$old" ]] || total=4
+    sk_old="$(pkg_ver selkies)"
+    [[ -z "$sk_old" ]] || total=$(( total + 1 ))
 
     export DEBIAN_FRONTEND=noninteractive
     # Where the live line cannot show, apt's output would bury the steps; a failed step still shows its last lines.
@@ -792,12 +811,15 @@ do_update() {
         step "Updating Claude Desktop" apt-get install -y -qq --only-upgrade claude-desktop || failed=$(( failed + 1 ))
         install_browser || failed=$(( failed + 1 ))
     fi
+    [[ -z "$sk_old" ]] || step "Updating Selkies" add_selkies || failed=$(( failed + 1 ))
     done_in="$(steps_time)"
     # Without the app, that service is the only remote access: it stays.
     [[ -z "$old" ]] || remove_rc
 
-    new="$(pkg_ver claude-desktop)"; brave="$(pkg_ver brave-browser)"
-    ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}${brave:+, Brave ${brave}}"
+    new="$(pkg_ver claude-desktop)"; brave="$(pkg_ver brave-browser)"; sk_new="$(pkg_ver selkies)"
+    # A new Selkies runs only after its service starts again; the desktop and the app stay up.
+    [[ "$sk_new" == "$sk_old" || ! -f "$SELKIES_SERVICE_FILE" ]] || systemctl restart "$SELKIES_SERVICE" || true
+    ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Claude Desktop ${new}}${brave:+, Brave ${brave}}${sk_new:+, Selkies ${sk_new}}"
     [[ "$new" == "$old" ]] || note=" Restart Claude Desktop to use it."
     if (( failed == 1 )); then
         warn "Completed: updated in ${done_in}, 1 step failed.${note}"
@@ -964,11 +986,14 @@ install_kasmvnc() {
     step "Installing KasmVNC" add_kasmvnc || fail "KasmVNC install failed."
 }
 
-# Browser login for KasmVNC: username = the Linux user, password asked here.
+# Browser login for both addresses: username = the Linux user, password asked here.
+# Selkies needs it in plain text, so an install from before it is asked once more.
 set_kasm_password() {
     local home pw pw2; home="$(user_home "$CLAUDE_USER")"
-    if [[ -f "${home}/.kasmpasswd" ]] && ! confirm "Browser login already set. Change the password?" "N"; then
-        return 0
+    if [[ -f "${home}/.kasmpasswd" && -s "$SELKIES_PW_FILE" ]]; then
+        confirm "Browser login already set. Change the password?" "N" || return 0
+    elif [[ -f "${home}/.kasmpasswd" ]]; then
+        info "Set the browser password again: the new address needs it too."
     fi
     while true; do
         read -rsp "  Browser login password for '${CLAUDE_USER}' (min 6 chars): " pw </dev/tty; echo ""
@@ -979,7 +1004,15 @@ set_kasm_password() {
     printf '%s\n%s\n' "$pw" "$pw" | as_user "$CLAUDE_USER" kasmvncpasswd -u "$CLAUDE_USER" -wo "${home}/.kasmpasswd" >/dev/null \
         || fail "Could not set the browser login."
     chmod 600 "${home}/.kasmpasswd"
+    save_selkies_password "$pw"
     ok "Browser login set (user '${CLAUDE_USER}')."
+}
+
+save_selkies_password() { # save_selkies_password <password>
+    mkdir -p "${SELKIES_PW_FILE%/*}"
+    (umask 077; printf '%s\n' "$1" > "$SELKIES_PW_FILE")
+    chown "$CLAUDE_USER:" "$SELKIES_PW_FILE"
+    chmod 600 "$SELKIES_PW_FILE"
 }
 
 write_kasm_config() {
@@ -1063,6 +1096,79 @@ EOF
     systemctl is-active --quiet "$DESKTOP_SERVICE" \
         || fail "KasmVNC failed to start. Run this again and choose Logs to see why."
     ok "Boot service '${DESKTOP_SERVICE}' enabled and running."
+    # Selkies shows the screen this service makes: a new screen needs Selkies started again.
+    [[ ! -f "$SELKIES_SERVICE_FILE" ]] || systemctl restart "$SELKIES_SERVICE" || true
+}
+
+# --- Selkies (the same desktop at a second address) --------------------------
+# Newest release, as its own installer finds it: the page /releases/latest redirects to.
+add_selkies() {
+    local ver arch file tmp
+    arch="$(dpkg --print-architecture)"
+    ver="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "${SELKIES_REPO}/releases/latest" | sed -n 's|.*/tag/||p' || true)"
+    [[ -n "$ver" ]] || { echo "Cannot find the newest Selkies release on GitHub."; return 1; }
+    [[ "$(pkg_ver selkies)" != "${ver}-"* ]] || return 0
+    tmp="$(mktemp -d)" || return 1
+    chmod 755 "$tmp"   # apt reads the package as a user of its own
+    curl -fsSLo "${tmp}/SHA256SUMS" "${SELKIES_REPO}/releases/download/${ver}/SHA256SUMS" || return 1
+    file="$(awk '{sub(/^\*/, "", $2); print $2}' "${tmp}/SHA256SUMS" | grep -E "^selkies-[0-9][^/]*-${arch}\.deb$" | head -1 || true)"
+    [[ -n "$file" ]] || { echo "Selkies ${ver} has no package for ${arch}."; return 1; }
+    curl -fsSLo "${tmp}/${file}" "${SELKIES_REPO}/releases/download/${ver}/${file}" || return 1
+    (cd "$tmp" && grep -E "[ *]${file}\$" SHA256SUMS | sha256sum -c - >/dev/null 2>&1) \
+        || { echo "${file} is not the file the release lists."; rm -rf "$tmp"; return 1; }
+    apt-get install -y -qq "${tmp}/${file}" || return 1
+    rm -rf "$tmp"
+}
+
+install_selkies() {
+    if [[ -n "$(pkg_ver selkies)" ]]; then
+        ok "Selkies already installed ($(pkg_ver selkies))."
+        return 0
+    fi
+    step "Installing Selkies" add_selkies || fail "Selkies install failed."
+}
+
+# Selkies does not notice a screen that restarted, so its service stops and starts with the desktop's.
+# It codes the video on the CPU: the GPU's memory belongs to the local model.
+write_selkies_service() {
+    local home; home="$(user_home "$CLAUDE_USER")"
+    cat > "$SELKIES_SERVICE_FILE" <<EOF
+[Unit]
+Description=Claude Desktop in the browser (Selkies)
+BindsTo=${DESKTOP_SERVICE}.service
+After=${DESKTOP_SERVICE}.service
+
+[Service]
+User=${CLAUDE_USER}
+SupplementaryGroups=ssl-cert
+Environment=HOME=${home}
+Environment=DISPLAY=${DESKTOP_DISPLAY}
+Environment=XAUTHORITY=${home}/.Xauthority
+WorkingDirectory=${home}
+ExecStart=/usr/bin/selkies --public --https-port=${SELKIES_PORT} --https-cert=/etc/ssl/certs/ssl-cert-snakeoil.pem --https-key=/etc/ssl/private/ssl-cert-snakeoil.key --basic-auth-user=${CLAUDE_USER} --basic-auth-password-file=${SELKIES_PW_FILE} --audio-enabled=false --use-cpu=true --video-bitrate=${SELKIES_MAX_KBPS},100-${SELKIES_MAX_KBPS}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=${DESKTOP_SERVICE}.service
+EOF
+    systemctl daemon-reload
+    systemctl enable "$SELKIES_SERVICE" >/dev/null 2>&1
+    working "Starting Selkies..."
+    systemctl restart "$SELKIES_SERVICE"
+    sleep 5
+    systemctl is-active --quiet "$SELKIES_SERVICE" \
+        || fail "Selkies failed to start. Run this again and choose Logs to see why."
+    ok "Boot service '${SELKIES_SERVICE}' enabled and running."
+}
+
+# One-line summary for Status.
+selkies_state() {
+    local ver svc
+    ver="$(pkg_ver selkies)"
+    [[ -n "$ver" && -f "$SELKIES_SERVICE_FILE" ]] || { echo "not installed (choose Install to add it)"; return; }
+    svc="$(systemctl is-active "$SELKIES_SERVICE" 2>/dev/null || true)"
+    echo "${ver}, ${SELKIES_SERVICE} ${svc:-inactive}, https://$(hostname -I 2>/dev/null | awk '{print $1}'):${SELKIES_PORT}"
 }
 
 add_claude_desktop() {
@@ -1077,7 +1183,7 @@ add_claude_desktop() {
 # and the KasmVNC config are done afterwards by do_install.
 install_desktop() {
     local home; home="$(user_home "$CLAUDE_USER")"
-    info "Desktop runs as '${CLAUDE_USER}' via KasmVNC on port ${DESKTOP_PORT}"
+    info "Desktop runs as '${CLAUDE_USER}' on port ${SELKIES_PORT}"
 
     export DEBIAN_FRONTEND=noninteractive
     # shellcheck disable=SC2086
@@ -1113,6 +1219,7 @@ EOF
 
     install_browser || fail "Brave install failed."
     install_kasmvnc
+    install_selkies
     usermod -aG ssl-cert "$CLAUDE_USER"
 }
 
@@ -1294,31 +1401,33 @@ do_connectors() {
 }
 
 desktop_remove() {
+    systemctl disable --now "$SELKIES_SERVICE" >/dev/null 2>&1 || true
     systemctl disable --now "$DESKTOP_SERVICE" >/dev/null 2>&1 || true
-    rm -f "$DESKTOP_SERVICE_FILE"
+    rm -f "$SELKIES_SERVICE_FILE" "$DESKTOP_SERVICE_FILE"
     systemctl daemon-reload
     apt-get remove -y -qq claude-desktop >/dev/null 2>&1 || true
     rm -f "$DESKTOP_REPO_FILE"
     [[ -n "${CLAUDE_USER:-}" ]] && rm -f "$(autostart_file "$CLAUDE_USER")"
     ok "Claude Desktop and its service removed."
 
-    if confirm "Also remove KasmVNC, the sleep mask and the XFCE desktop?" "N"; then
+    if confirm "Also remove KasmVNC, Selkies, the sleep mask and the XFCE desktop?" "N"; then
         remove_autologin
         if [[ -n "${CLAUDE_USER:-}" ]]; then
             local home; home="$(user_home "$CLAUDE_USER")"
             rm -rf "$(noblank_file "$CLAUDE_USER")" "${home}/.vnc" "${home}/.kasmpasswd"
         fi
+        rm -rf "${SELKIES_PW_FILE%/*}"
         # shellcheck disable=SC2086
         systemctl unmask $SLEEP_TARGETS >/dev/null 2>&1 || true
         # shellcheck disable=SC2086
-        apt-get remove -y -qq kasmvncserver $DESKTOP_PKGS lightdm lightdm-gtk-greeter >/dev/null 2>&1 || true
+        apt-get remove -y -qq kasmvncserver selkies $DESKTOP_PKGS lightdm lightdm-gtk-greeter >/dev/null 2>&1 || true
         if brave_installed && confirm "Also remove the Brave browser?" "N"; then
             update-alternatives --remove www-browser /usr/bin/brave-browser-stable >/dev/null 2>&1 || true
             apt-get remove -y -qq brave-browser brave-keyring >/dev/null 2>&1 || true
             rm -f "$BROWSER_REPO_FILE" "$BROWSER_KEY_FILE"
         fi
         apt-get autoremove -y -qq >/dev/null 2>&1 || true
-        ok "KasmVNC and the desktop removed."
+        ok "KasmVNC, Selkies and the desktop removed."
     fi
 }
 
@@ -1358,6 +1467,11 @@ do_logs() {
     info "${DESKTOP_SERVICE} (latest last)"
     journalctl -u "$DESKTOP_SERVICE" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
     echo ""
+    if [[ -f "$SELKIES_SERVICE_FILE" ]]; then
+        info "${SELKIES_SERVICE} (latest last)"
+        journalctl -u "$SELKIES_SERVICE" -n 10 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
+        echo ""
+    fi
     info "Browser desktop connections (latest last)"
     desktop_connections 25 | sed 's/^ */       /'
 }
@@ -1370,7 +1484,11 @@ desktop_summary() {
     elif systemctl is-active --quiet "$DESKTOP_SERVICE"; then
         load_conf   # for the port in use
         ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-        ok "Desktop running: https://${ip}:${DESKTOP_PORT}"
+        if [[ -f "$SELKIES_SERVICE_FILE" ]] && systemctl is-active --quiet "$SELKIES_SERVICE"; then
+            ok "Desktop running: https://${ip}:${SELKIES_PORT}"
+        else
+            ok "Desktop running: https://${ip}:${DESKTOP_PORT}"
+        fi
     else
         warn "Desktop not running. Choose Logs."
     fi

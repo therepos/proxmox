@@ -12,6 +12,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Fix:** every menu of every script was followed to its end: switches are one on/off row, submenus stay open until Back, and a cancelled question shows its own menu again. therepos/windows got the same rule (`Read-Footer -Stay`).
 3. **Watch for:** lint now refuses a switch that opens a menu, rows named Turn on or Turn off, and on/off rows built in a list that stop. An action that picks from a list and then prints a result still needs `menu_pause`, which lint cannot see.
 
+## 2027-01-01 · The Claude desktop lagged over the tunnel (#338)
+
+1. **Problem:** KasmVNC sends a picture of every changed area and does not slow down when the path cannot carry it. On a 6 Mbit/s path it showed 2 to 11 frames a second and fell 2 to 12 seconds behind; its settings only trade one fault for another (#335, #336).
+2. **Fix:** Selkies shows the same screen at a second address, port 8445: video, steered to what the path carries. Same pages and path: 38 to 53 frames a second, about 0.1 s behind. KasmVNC stays as the fallback, and the Claude app is untouched.
+3. **Watch for:** measured with a browser as the app on a copy of Ubuntu 26.04, not with the Claude app through the real tunnel. Two viewers open at once resize the shared screen to the last one's window. Update does not add Selkies to an older install, as it needs the password: Install does.
+
 ## 2027-01-01 · Scroll detection made the Claude desktop choppy (#336)
 
 1. **Problem:** #335 turned scroll detection on in Balanced after measuring data only. It showed about 4 times fewer frames of a scroll, and under a page that moves by itself (Telegram's falling snow) the stream fell to 3 frames a second with stale picture and missing typed letters.
