@@ -13,6 +13,7 @@ Claude Ubuntu
 │   ├── Improve stream performance
 │   ├── Improve stream quality
 │   ├── Balance stream
+│   ├── KasmVNC
 │   └── Fix VM IP
 ├── Connectors
 │   ├── Connect GitHub
@@ -25,10 +26,11 @@ Claude Ubuntu
 - **Desktop** - one desktop at two addresses: port 8445 is Selkies, smooth over a tunnel, and port 8444 is KasmVNC, the fallback.
 - **Remote Control** - turned on in the Claude app: Settings > Code > Remote Control, then Add folder. Works while the app is open.
 - **Update** - updates Claude Code, Claude Desktop, Selkies and Brave, which opens the sign-in links of Claude Desktop.
-- **Settings** - KasmVNC's stream quality and a fixed address: `settings [performance|balanced|quality|ip]`
+- **Settings** - stream quality, who makes the screen and a fixed address: `settings [performance|balanced|quality|kasmvnc-on|kasmvnc-off|ip]`
   - **Improve stream performance** - for tunnels and slow links (default).
   - **Improve stream quality** - for the home network.
   - **Balance stream** - for work networks where performance looks blocky.
+  - **KasmVNC** - off, Selkies runs the desktop alone on port 8445 and the three stream modes go; on brings both addresses back. It restarts the desktop.
   - **Fix VM IP** - gives the VM a fixed address. Run it from the Proxmox console, as it cuts off SSH.
 - **Connectors** - lets Claude Code read and push your repos: `connectors [github|github-off]`
 - **Logs** - the desktop and browser connections.
@@ -77,7 +79,7 @@ Ubuntu VM
 - **claude-desktop.desktop** - starts Claude Desktop with the desktop.
 - **no-blank.desktop** - keeps the desktop awake.
 - **claude-desktop.service** - runs the browser desktop from boot.
-- **claude-selkies.service** - shows that desktop through Selkies, and stops and starts with it.
+- **claude-selkies.service** - shows that desktop through Selkies while KasmVNC is on; off, the desktop service is Selkies itself.
 - **claude-desktop.list, brave-browser-release.list** - update sources for Claude Desktop and Brave.
 - **01-static.yaml** - the fixed address from Fix VM IP.
 - **99-disable-network-config.cfg** - keeps the fixed address after a reboot.
