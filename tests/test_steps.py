@@ -223,7 +223,7 @@ class HermesUpdate(TempCase):
         """setup-hermes.sh's update with the parts it downloads taken from this repo's scripts, on stub commands."""
         sums = self.tmp / "installed"
         code = f"""
-            EXISTING_CTID=120; DATA_DIR=/opt/hermes; HOST_DATA=/x; LOG_FILE={self.tmp}/log; CHAT_DEFAULTS_MARK=m; LINK_CARDS_MARK=m
+            EXISTING_CTID=120; DATA_DIR=/opt/hermes; HOST_DATA=/x; LOG_FILE={self.tmp}/log; CHAT_DEFAULTS_MARK=m; LINK_CARDS_MARK=m; QUICK_MARK=m
             ghb_remove() {{ :; }}; dash_migrate() {{ :; }}; google_deps() {{ echo pip; }}
             run_accounts() {{ bash {self.part("hermes-accounts", "google_update_tools 120")}; }}
             run_llm() {{ bash {self.part("hermes-llm", 'steps 3 "$LOG_FILE.steps"; step "Adding rules" true; step_skip "Restarting Hermes"; step "Rules ready" true')}; }}

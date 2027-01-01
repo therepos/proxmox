@@ -37,7 +37,7 @@ class Names(TempCase):
                 self.assertEqual(undefined(path.read_text(encoding="utf-8")), [])
 
     def test_every_name_the_written_plugins_use_exists(self):
-        for helper, plugin in (("hermes-tasks", "gt"), ("hermes-help", "menu")):
+        for helper, plugin in (("hermes-tasks", "gt"), ("hermes-help", "menu"), ("hermes-models", "daily-chat")):
             with self.subTest(plugin):
                 mod = load_py(f"apps/{helper}.py")
                 mod.print = lambda *a, **k: None

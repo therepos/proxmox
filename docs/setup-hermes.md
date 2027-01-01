@@ -134,7 +134,7 @@ proxmox
     - **hermes-time** - turns "Fri 3pm" into an exact time.
     - **hermes-tasks** - Google Tasks.
     - **hermes-help** - `/menu` and the help of each command.
-    - **hermes-models** - switches the local model and limits uncensored ones.
+    - **hermes-models** - switches the local model, limits uncensored ones and adds the daily fresh chat.
     - **hermes-github** - GitHub access for the bot account.
   - **google_accounts** - sign-ins and mail rules of extra accounts. Don't edit by hand.
   - **secrets** - sign-ins for Google, Outlook, GitHub and the AI provider. Don't edit by hand.
@@ -194,4 +194,5 @@ Telegram
   - **dob** - who has a birthday in that time, and the age they turn.
   - **sync, load** - copies a person from the primary to the secondary account, and back.
 - **ok, no** - answers a preview. Nothing changes until you say `ok`.
+- **Fresh chat** - your first message after 4 am starts a new chat. Memories stay. `/new` does the same any time.
 - **Uncensored models** - can only use the web, look at pictures, and read and write `@apphub/hermes` in the shared folder.

@@ -444,6 +444,10 @@ Status gives each switch that is on a check that it works; one left off is `st_n
 not tool steps) and `tools.tool_search.enabled false` (local models write the deferred-tool call as text instead of
 making it, so every tool is offered directly). `platforms.telegram.extra.disable_link_previews true` (links stay clickable,
 without a preview card) has its own marker `/opt/hermes/.chat-defaults-2`, set at Install, Update or opening Google.
+Marker `/opt/hermes/.chat-defaults-3` holds the quick replies: `streaming.enabled true` (Telegram shows a reply while it is
+written) and `auxiliary.compression.reasoning_effort none` (old chat is summarised without thinking; the local server
+answers one request at a time, so a long summary holds up the next reply). A cloud model that cannot turn thinking off
+ignores the second.
 
 `setup-hermes.sh` > Settings > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
 `hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119), not the retired `hermes dashboard` s6 service.
@@ -593,6 +597,9 @@ Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while o
 provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
 reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
 last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
+`cloud_aliases` lists the `/model` shortcuts, two for an Anthropic key, two for an OpenAI key and a cheap model for an
+OpenRouter key; `cloud_shortcuts` writes those that are missing or name another model, on Update, Set as main and every
+local model change.
 The GPU VM is checked once per run, as setup-hermes starts, and never by a screen: `llm_prefetch` runs
 `hermes-llm.sh summary` and `state` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
 into `HERMES_LLM_CACHE` (a temp file, removed on exit; its `.state` file holds the Settings line, `none` without a
@@ -611,17 +618,18 @@ With no fallback set, it offers one with a single `[Y/n]`: Claude Sonnet when an
 model that was main before, else another saved key. A provider's Model list is read live from its API with the
 key (the recommended ones first), paged, so no model ID is typed.
 Every provider choice at Install sets a model, so Hermes works without `hermes setup model`: OpenAI uses the built-in
-`openai-api` provider with its balanced model, and its key is checked like Anthropic's. With an OpenAI key, Local model
-adds two OpenAI `/model` shortcuts (balanced and strongest), as it does for Anthropic.
-`hermes-llm.sh tools` (run by Install, Update, Telegram > Connect and Models > Local; no switch in Settings) installs two plugins
+`openai-api` provider with its balanced model, and its key is checked like Anthropic's.
+`hermes-llm.sh tools` (run by Install, Update, Telegram > Connect and Models > Local; no switch in Settings) installs three plugins
 through `hermes-models install`. `uncensored-guard` always: while a model named as uncensored answers (`UNCENSORED` in
 `hermes-models.py`, the same words as `UNCENSORED_RE` in `setup-llama.sh`, which keeps them in the server name), it blocks
 every tool but `web_search`, `web_extract`, `vision_analyze` (web images and pictures sent in chat, from Hermes' image
 cache or the gateway's `cache/documents/native-inputs` copy) and, in `/mnt/shared/@apphub/hermes`, file reads and writes
 (`write_file`, and `patch` without a patch body, which could move or delete files or name others); never tie
 it to Telegram or `/local`. It writes its checksum to `/opt/data/state/uncensored_guard` once Hermes has loaded it, and
-`hermes-models guard` (on, waiting, off) compares that for Status. `local` only with Telegram: `/local` loads another
-local model (`/local <number|status|add <repo>|fix>`). Both replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
+`hermes-models guard` (on, waiting, off) compares that for Status. `daily-chat` only with Telegram: the first message after
+4:00 starts a fresh chat through the gateway's own `/new` handler (`_handle_reset_command`), since Hermes no longer acts on
+`session_reset`; any error leaves the old chat going, with a warning in the log. `local` only with Telegram: `/local` loads another
+local model (`/local <number|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
