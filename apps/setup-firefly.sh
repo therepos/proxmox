@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -25,6 +25,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -672,7 +674,7 @@ ensure_docker() {
     if ! command -v docker >/dev/null 2>&1; then
         have_tty || fail "Docker is not installed. Run setup-docker.sh first."
         local c src
-        read -rp "       Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        read -rp "${_ASK}Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Nn] ]] && fail "Firefly needs Docker."
         src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
         bash <(printf '%s' "$src") || fail "Docker install failed."
@@ -698,7 +700,7 @@ precheck_install() {  # precheck_install <port>
         warn "${share} is not mounted; Firefly's data would go on this VM's own disk"
         echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
-        read -rp "       Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        read -rp "${_ASK}Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
     fi
 }
@@ -724,7 +726,7 @@ restore_ok() {
     fi
     [[ -n "$(find "$DATA_DIR"/{db,secrets,upload,import-bankstatement}/ -type f -print -quit 2>/dev/null || true)" ]] || return 0
     warn "This deletes files in ${DATA_DIR} that the backup lacks"
-    read -rp "       Replace this folder with the backup? [y/N]: " c </dev/tty || c=n
+    read -rp "${_ASK}Replace this folder with the backup? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Not restored"; return 1; }
 }
 
@@ -754,10 +756,10 @@ tg_ask() {
     TG_TOKEN=""; TG_CHAT=""
     while (( tries < 3 )); do
         tries=$((tries + 1))
-        read -rsp "       Bot token: " TG_TOKEN </dev/tty || TG_TOKEN=""
+        read -rsp "${_ASK}Bot token: " TG_TOKEN </dev/tty || TG_TOKEN=""
         [[ -n "$TG_TOKEN" ]] && echo "********" || echo ""
         [[ -n "$TG_TOKEN" ]] || { info "No Telegram messages."; return 2; }
-        read -rp "       Chat ID: " TG_CHAT </dev/tty || TG_CHAT=""
+        read -rp "${_ASK}Chat ID: " TG_CHAT </dev/tty || TG_CHAT=""
         [[ -n "$TG_CHAT" ]] || { info "No Telegram messages."; TG_TOKEN=""; return 2; }
         if [[ "$TG_TOKEN$TG_CHAT" == *"'"* ]]; then
             warn "That doesn't look like a bot token and chat ID. Try again."
@@ -841,7 +843,7 @@ action_install() {
     echo "  Data folder        ${DATA_DIR}"
     echo "  Port               ${port}"
     if have_tty; then
-        read -rp "       Use these? [Y/n]: " c </dev/tty || c=y
+        read -rp "${_ASK}Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
             # One setting at a time; a wrong entry warns and comes back here.
             while true; do
@@ -853,18 +855,18 @@ action_install() {
                     Install) break ;;
                     Back)    return 0 ;;
                     "Statements folder")
-                        read -rp "       Statements folder [${st}]: " c </dev/tty || c=""
+                        read -rp "${_ASK}Statements folder [${st}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" == /?* && "$c" != *"'"* ]]; then st="$c"; chosen=1; menu_back
                         else warn "Use a full path, like ${DEF_STATEMENTS}."; fi ;;
                     "Data folder")
-                        read -rp "       Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        read -rp "${_ASK}Data folder [${DATA_DIR}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
                         elif check_data "$c"; then DATA_DIR="$c"; set_paths; menu_back; fi ;;
                     Port)
-                        read -rp "       Port [${port}]: " c </dev/tty || c=""
+                        read -rp "${_ASK}Port [${port}]: " c </dev/tty || c=""
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )); then port="$c"; menu_back
                         else warn "The port is a number from 1 to 65535."; fi ;;
@@ -877,7 +879,7 @@ action_install() {
 
     TG_TOKEN=""; TG_CHAT=""
     if have_tty && [[ "$(tg_state)" == "off" ]]; then
-        read -rp "       Telegram messages after each import? [y/N]: " c </dev/tty || c=n
+        read -rp "${_ASK}Telegram messages after each import? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] && { tg_ask || true; }
     fi
 
@@ -1013,14 +1015,14 @@ action_uninstall() {
     installed || { info "Firefly is not installed. Nothing to do."; return 0; }
     banner "Uninstall Firefly"
     warn "This stops Firefly and removes its containers."
-    read -rp "       Uninstall Firefly? [y/N]: " c </dev/tty || c=n
+    read -rp "${_ASK}Uninstall Firefly? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
     dc down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
     rm -f "$COMPOSE_FILE"
     ok "Firefly removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every account, transaction and setting."
-    read -rp "       To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    read -rp "${_ASK}To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
         # Only what Firefly made: the folder may hold other files too, such as the statements.
         st=$(env_get STATEMENTS_DIR)
@@ -1040,7 +1042,7 @@ action_uninstall() {
 set_statements() {
     local c st
     st=$(env_get STATEMENTS_DIR)
-    read -rp "       Statements folder [${st}]: " c </dev/tty || c=""
+    read -rp "${_ASK}Statements folder [${st}]: " c </dev/tty || c=""
     c="${c%/}"
     [[ -n "$c" && "$c" != "$st" ]] || { cancelled "Statements folder unchanged"; return 0; }
     check_folder "$c" || return 0
@@ -1052,7 +1054,7 @@ set_statements() {
 toggle_telegram() {
     local c rc=0
     if [[ "$(tg_state)" == "on" ]]; then
-        read -rp "       Stop Telegram messages? [y/N]: " c </dev/tty || c=n
+        read -rp "${_ASK}Stop Telegram messages? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || { cancelled "Telegram still on"; return 0; }
         env_set TELEGRAM_BOT_TOKEN ""; env_set TELEGRAM_CHAT_ID ""
         working "Restarting the import..."

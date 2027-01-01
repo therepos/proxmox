@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -55,6 +55,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -525,7 +527,7 @@ have_tty(){ [[ -r /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
 ask(){ # ask "prompt" [default] -> answer on stdout
   local p="$1" def="${2:-}" in=""
   have_tty || fail "No terminal to ask: $p"
-  if [[ -n "$def" ]]; then read -rp "       $p (default: $def): " in </dev/tty; else read -rp "       $p: " in </dev/tty; fi
+  if [[ -n "$def" ]]; then read -rp "${_ASK}$p (default: $def): " in </dev/tty; else read -rp "${_ASK}$p: " in </dev/tty; fi
   printf '%s' "${in:-$def}"
 }
 askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = "
@@ -533,11 +535,11 @@ askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = 
   have_tty || fail "No terminal to ask: $l"
   [[ -n "$eg" ]] && h="e.g. $eg"
   [[ -n "$def" ]] && h="${h:+$h, }default: $def"
-  read -rp "       $l${h:+ ($h)} = " in </dev/tty
+  read -rp "${_ASK}$l${h:+ ($h)} = " in </dev/tty
   printf '%s' "${in:-$def}"
 }
 ask_secret(){ local in=""; have_tty || fail "No terminal to ask: $1"
-  read -rsp "       $1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
+  read -rsp "${_ASK}$1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
 ask_new_secret(){ # asks twice; returns 1 for an empty answer
   local a b
   while true; do
@@ -550,7 +552,7 @@ ask_new_secret(){ # asks twice; returns 1 for an empty answer
 yesno(){ # yesno "prompt" default(y|n); no terminal -> default
   local in d="${2:-y}"
   have_tty || { [[ "$d" == y ]]; return; }
-  read -rp "       $1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
+  read -rp "${_ASK}$1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
   in="${in:-$d}"; [[ "${in,,}" == y* ]]
 }
 write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
@@ -1802,7 +1804,7 @@ setup_mail(){
   SMTP_PORT="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")"
   SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
   SMTP_USERNAME="$(askv 'SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
-  read -rsp "       SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
+  read -rsp "${_ASK}SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
   SMTP_PASSWORD="${pw:-${SMTP_PASSWORD:-}}"
   ALERT_TO="$(askv 'ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
   export SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USERNAME SMTP_PASSWORD ALERT_TO
@@ -2099,7 +2101,7 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     new=()
     for i in 0 1 2 3; do
       while true; do
-        read -rp "       ${kinds[i]^} copies [${cur[i]}]: " v </dev/tty; v="${v:-${cur[i]}}"
+        read -rp "${_ASK}${kinds[i]^} copies [${cur[i]}]: " v </dev/tty; v="${v:-${cur[i]}}"
         [[ "$v" =~ ^[0-9]{1,3}$ ]] && break
         warn "Use a whole number from 0 to 999." 2>/dev/tty
       done

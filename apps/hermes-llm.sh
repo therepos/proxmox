@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -27,6 +27,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -699,7 +701,7 @@ llm_vm_ready() {
     local id="$1" c
     if ! qm config "$id" 2>/dev/null | grep -E '^agent:.*(^|[ ,:])(1|enabled=1)' >/dev/null; then
         warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
-        read -rp "       Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
+        read -rp "${_ASK}Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled; return 1; }
         qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
         if qm status "$id" 2>/dev/null | grep running >/dev/null; then
@@ -707,7 +709,7 @@ llm_vm_ready() {
         fi
     fi
     if ! qm status "$id" 2>/dev/null | grep running >/dev/null; then
-        read -rp "       VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
+        read -rp "${_ASK}VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled "VM $id not started"; return 1; }
         qm start "$id" >/dev/null || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
     fi
@@ -837,7 +839,7 @@ llm_from_vm() {
         if ! vm_exec "$id" systemctl is-active -q hermes-llama; then
             info "No local LLM in VM $id ($(vm_name "$id")) yet."
             echo "       It runs on the VM's GPU: 20-40 min, about 22 GB download."
-            read -rp "       Install it now? [Y/n]: " c </dev/tty || c="n"
+            read -rp "${_ASK}Install it now? [Y/n]: " c </dev/tty || c="n"
             [[ "$c" =~ ^[Nn] ]] && { cancelled "Nothing installed"; return 1; }
             llm_choose_model || return 1
         fi
@@ -855,7 +857,7 @@ llm_choose_model() {
     list="$(MOUNT_POINT=/nonexistent bash <(printf '%s' "$src") presets 2>/dev/null || true)"
     [[ -n "$list" ]] || return 0
     IFS='|' read -r rec reclabel _ <<<"$(head -n 1 <<<"$list")"
-    read -rp "       Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
+    read -rp "${_ASK}Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
     if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
     while IFS='|' read -r name label _; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
     info "Models that run well on this setup:"
@@ -922,7 +924,7 @@ local_fallback() {
         return 0
     fi
     IFS='|' read -r p label m <<<"$route"
-    read -rp "       If the local model is down, answer with ${m} (${label})? [Y/n]: " c </dev/tty || c="y"
+    read -rp "${_ASK}If the local model is down, answer with ${m} (${label})? [Y/n]: " c </dev/tty || c="y"
     if [[ "$c" =~ ^[Nn] ]]; then
         info "No fallback set. Add one later: choose Models > Fallback."
         return 0
@@ -1142,7 +1144,7 @@ llm_remove() {
         case "$CHOICE" in
             Back) return 0 ;;
             "Remove all")
-                read -rp "       Remove all ${n} models, ${total} GB? [y/N]: " c </dev/tty || c="n"
+                read -rp "${_ASK}Remove all ${n} models, ${total} GB? [y/N]: " c </dev/tty || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 while IFS='|' read -r name mlabel state gb; do
                     [[ -n "$name" && "$state" != running && -z "${gone[$mlabel]:-}" ]] && pick+=("${name}|${mlabel}|${gb}")
@@ -1150,7 +1152,7 @@ llm_remove() {
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
                 if [[ "$state" == running ]]; then info "${mlabel} is running: switch to another model to remove it"; continue; fi
-                read -rp "       Remove ${mlabel}, ${gb} GB? [y/N]: " c </dev/tty || c="n"
+                read -rp "${_ASK}Remove ${mlabel}, ${gb} GB? [y/N]: " c </dev/tty || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 pick=("${name}|${mlabel}|${gb}") ;;
         esac
@@ -1264,7 +1266,7 @@ llm_wait_model() {
 llm_thinking() {
     local id="$1" c want=on base key
     if [[ "$2" == on ]]; then
-        read -rp "       Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
+        read -rp "${_ASK}Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy] ]] || { cancelled "Thinking stays on"; return 0; }
         want=off
     fi
@@ -1399,7 +1401,7 @@ llm_server_toggle() {
         roles_read
         if [[ "$R_MAIN_P" == local && -n "$R_FB_P" ]]; then info "Hermes answers with the fallback model while it is stopped"
         elif [[ "$R_MAIN_P" == local ]]; then warn "The local model is main and there is no fallback: Hermes cannot reply"; fi
-        read -rp "       Stop the local model server? [y/N]: " c </dev/tty || c="n"
+        read -rp "${_ASK}Stop the local model server? [y/N]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
         _WARNED=0  # read and answered, so the row can show the result at once
         busy "Stopping llama.cpp in VM ${id}..."
@@ -1446,7 +1448,7 @@ llm_download() {
         "Other model")
             info "Find a model on huggingface.co (search \"GGUF\") and copy its name"
             echo "       from the page title, for example: unsloth/gpt-oss-20b-GGUF"
-            read -rp "       Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
+            read -rp "${_ASK}Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
             [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
             out="$(llm_vm_cmd "$id" fits "$repo")" || rc=$?
             read -r _ vram ram <<<"$(head -n 1 <<<"$out")"
@@ -1489,7 +1491,7 @@ llm_switch_to() {
     fb="$(backup_model_get "$EXISTING_CTID")"
     if [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
     else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
-    read -rp "       Switch to this model? [Y/n]: " c </dev/tty || c="y"
+    read -rp "${_ASK}Switch to this model? [Y/n]: " c </dev/tty || c="y"
     [[ "$c" =~ ^[Nn] ]] && { cancelled; return 0; }
 
     info "Switching VM ${id}. This runs in the VM; you can watch it here."
@@ -1531,7 +1533,7 @@ llm_point_hermes() {
     model="$(llm_val MODEL_ALIAS)"; ctx="$(llm_val CTX)"
     if [[ -z "$ip" && -r /dev/tty ]]; then
         # Settings saved by an older setup-llama.sh have no address; ask once.
-        read -rp "       GPU VM IP address (shown by 'setup-llama.sh > Status'): " ip </dev/tty
+        read -rp "${_ASK}GPU VM IP address (shown by 'setup-llama.sh > Status'): " ip </dev/tty
     fi
     [[ -n "$key" && -n "$ip" && -n "$port" && -n "$model" ]] \
         || fail "Local LLM settings incomplete. In the GPU VM: setup-llama.sh > Install"
@@ -1553,7 +1555,7 @@ llm_point_hermes() {
     if [[ "${LLM_MAIN:-}" != 1 && -n "$oldp$oldm" && "$oldp" != "$pid" && "$oldb" != "$base" ]]; then
         asmain=0
         if (( ! had )) && [[ -r /dev/tty ]]; then
-            read -rp "       Use the local model as the main model? [Y/n]: " c </dev/tty || c="n"
+            read -rp "${_ASK}Use the local model as the main model? [Y/n]: " c </dev/tty || c="n"
             [[ "$c" =~ ^[Nn] ]] || asmain=1
         fi
     fi
@@ -1784,11 +1786,11 @@ roles_read() {
 key_enter() {
     local ctid="$EXISTING_CTID" p="$1" label="$2" var="$3" where="$4" old="${KEYS[$3]:-}" key c rc=0
     if [[ -n "$old" ]]; then
-        read -rp "       Replace the saved ${label} key? [y/N]: " c </dev/tty || c="n"
+        read -rp "${_ASK}Replace the saved ${label} key? [y/N]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 1; }
     fi
     echo "  Get a key: ${where}"
-    read -rsp "       Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
+    read -rsp "${_ASK}Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
     key="${key//[[:space:]]/}"
     [[ -n "$key" ]] || { cancelled "No API key entered"; return 1; }
     busy "Checking the key with ${label}..."
@@ -1868,7 +1870,7 @@ provider_screen() {
                 ;;&
             Fallback)
                 if [[ "$cp" == "$p" ]]; then
-                    read -rp "       Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
+                    read -rp "${_ASK}Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
                     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Fallback stays on"; continue; }
                     backup_model_clear "$EXISTING_CTID" || fail "Could not edit config.yaml."
                     hermes_restart "$EXISTING_CTID"
@@ -1889,7 +1891,7 @@ provider_screen() {
                 key_enter "$p" "$label" "$var" "$where" && checked=1
                 menu_stay ;;  # the status line and the row show the key; a rejected one is a warning
             "Remove key")
-                read -rp "       Remove the saved ${label} key? [y/N]: " c </dev/tty || c="n"
+                read -rp "${_ASK}Remove the saved ${label} key? [y/N]: " c </dev/tty || c="n"
                 if [[ "$c" =~ ^[Yy] ]]; then
                     c="/^${var}=/d"; [[ "$var" == GEMINI_API_KEY ]] && c+="; /^GOOGLE_API_KEY=/d"
                     pct exec "$EXISTING_CTID" -- sed -i "$c" "${DATA_DIR}/data/.env" 2>/dev/null || fail "Could not edit the key file."

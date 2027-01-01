@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -21,6 +21,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -543,19 +545,19 @@ VMID=""; SB_IP=""; VM_USER=""; CORES=""; MEMORY_GB=""; DISK_GB=""; STORAGE=""
 has_tty() { { true </dev/tty; } 2>/dev/null; }
 ask() { # ask "prompt" default -> answer on stdout; Enter or no tty keeps the default
     local a=""
-    has_tty && { read -rp "       $1 [$2]: " a </dev/tty || a=""; }
+    has_tty && { read -rp "${_ASK}$1 [$2]: " a </dev/tty || a=""; }
     printf '%s' "${a:-$2}"
 }
 yes_no() { # yes_no "question" -> true on Enter/y; false on n or no tty
     local a=""
     has_tty || return 1
-    read -rp "       $1 [Y/n]: " a </dev/tty || return 1
+    read -rp "${_ASK}$1 [Y/n]: " a </dev/tty || return 1
     [[ ! "$a" =~ ^[Nn] ]]
 }
 no_yes() { # no_yes "question" -> true on y only; for what cannot be undone or can cut off access
     local a=""
     has_tty || return 1
-    read -rp "       $1 [y/N]: " a </dev/tty || return 1
+    read -rp "${_ASK}$1 [y/N]: " a </dev/tty || return 1
     [[ "$a" =~ ^[Yy] ]]
 }
 
@@ -1333,7 +1335,7 @@ action_uninstall() {
         echo "       Its 'pre-sandbox' restore point is removed."
     fi
     local c=""
-    has_tty && { read -rp "       Type 'yes' to confirm: " c </dev/tty || c=""; }
+    has_tty && { read -rp "${_ASK}Type 'yes' to confirm: " c </dev/tty || c=""; }
     [[ "$c" == "yes" ]] || { cancelled "Cancelled"; return 0; }
     if [[ -z "$CTID" ]] && CTID="$(find_ctid)"; then
         # Hermes is there but stopped. Its settings must let go of the sandbox first, or it opens no page again.

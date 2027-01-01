@@ -3,7 +3,7 @@
 # Name: Filebrowser
 # Purpose: Installs FileBrowser.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -27,6 +27,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -181,7 +183,7 @@ if command -v filebrowser &> /dev/null && { systemctl cat filebrowser &> /dev/nu
     echo "FileBrowser is already installed."
     uninstall_response=""
     if { : </dev/tty; } 2>/dev/null; then
-        read -rp "       Do you want to uninstall it? [y/N]: " uninstall_response </dev/tty || true
+        read -rp "${_ASK}Do you want to uninstall it? [y/N]: " uninstall_response </dev/tty || true
     fi
     if [[ "$uninstall_response" =~ ^[Yy]$ ]]; then
         uninstall_filebrowser

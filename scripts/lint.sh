@@ -246,8 +246,8 @@ import re, sys
 pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
 ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
 names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
-# A question starts under the text after a tag: 7 spaces. The helpers add them, so their callers pass none.
-prompt = re.compile(r"""\bread\s(?:-\w+\s+)*-\w*p\s+["'](?! {7}[^ ])""")
+# A question starts with the [ASK?] tag, ${_ASK} of the admonition block. The helpers add it, so their callers pass none.
+prompt = re.compile(r"""\bread\s(?:-\w+\s+)*-\w*p\s+(?!"\$\{_ASK\}[^ ])["']""")
 passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn)\s+["'](?:\s|\\n)""")
 for f in sys.argv[1:]:
     for n, line in enumerate(open(f, encoding="utf-8"), 1):
@@ -255,15 +255,16 @@ for f in sys.argv[1:]:
             if len(m.group(2)) > 72:
                 print(f"{f}|line {n}: {m.group(1)} text is {len(m.group(2))} characters; keep it to 72, a summary")
         for m in ask.finditer(line):
-            if len(m.group(1).strip()) > 72:
-                print(f"{f}|line {n}: question is {len(m.group(1).strip())} characters; keep it to 72")
+            q = m.group(1).replace("${_ASK}", "").strip()
+            if len(q) > 72:
+                print(f"{f}|line {n}: question is {len(q)} characters; keep it to 72")
         if names.search(line):
             print(f"{f}|line {n}: question lists names; give a count")
         if not line.lstrip().startswith("#"):
             if prompt.search(line):
-                print(f"{f}|line {n}: a question starts with 7 spaces, under the text after a tag")
+                print(f"{f}|line {n}: a question starts with the [ASK?] tag: read -rp \"${{_ASK}}Port [8080]: \"")
             if passed.search(line):
-                print(f"{f}|line {n}: pass the question without leading spaces; the helper indents it")
+                print(f"{f}|line {n}: pass the question without leading spaces; the helper adds the [ASK?] tag")
 PY
 )"; read_found $? message
 

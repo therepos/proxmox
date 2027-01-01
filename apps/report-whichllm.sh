@@ -13,7 +13,7 @@
 #   report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
 #   report-whichllm.sh <other>          passed straight through to whichllm
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -24,6 +24,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -676,10 +678,10 @@ cmd_uninstall() {
 
 uninstall_menu() {
     local c=""
-    read -rp "       Remove whichllm from this machine? [y/N]: " c </dev/tty || c=""
+    read -rp "${_ASK}Remove whichllm from this machine? [y/N]: " c </dev/tty || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Nothing removed"; return 0; }
     if command -v uv &>/dev/null; then
-        read -rp "       Also remove uv (skip if you use uv for anything else)? [y/N]: " c </dev/tty || c=""
+        read -rp "${_ASK}Also remove uv (skip if you use uv for anything else)? [y/N]: " c </dev/tty || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then cmd_uninstall --all; return 0; fi
     fi
     cmd_uninstall
@@ -696,13 +698,13 @@ settings_menu() {
         menu "Models listed" "Context" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             "Models listed")
-                read -rp "       Models to list [$LIMIT]: " n </dev/tty || n=""
+                read -rp "${_ASK}Models to list [$LIMIT]: " n </dev/tty || n=""
                 if [[ -z "$n" ]]; then :
                 elif [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 200 )); then LIMIT="$n"; ok "Listing $LIMIT models."
                 else warn "Enter a number from 1 to 200."; fi
                 menu_stay ;;
             Context)
-                read -rp "       Context length, e.g. 8k, 32k, 128k [$CONTEXT]: " n </dev/tty || n=""
+                read -rp "${_ASK}Context length, e.g. 8k, 32k, 128k [$CONTEXT]: " n </dev/tty || n=""
                 if [[ -z "$n" ]]; then :
                 elif [[ "${n,,}" =~ ^[0-9]+k?$ ]]; then CONTEXT="${n,,}"; ok "Sizing for $CONTEXT context."
                 else warn "Enter a number, optionally ending in k."; fi

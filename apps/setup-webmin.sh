@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -872,7 +874,7 @@ button_add() { # button_add <name> [quiet]; quiet: the caller reports
         c=n
         if { true </dev/tty; } 2>/dev/null; then
             _menu_drain
-            read -rp "       You already have a '$1' command. Replace it with this one? [Y/n]: " c </dev/tty || c=n
+            read -rp "${_ASK}You already have a '$1' command. Replace it with this one? [Y/n]: " c </dev/tty || c=n
         fi
         if [[ ! "$c" =~ ^[Nn]$ ]]; then
             for f in "${copies[@]}"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done
@@ -921,13 +923,13 @@ remove_all() {
 
     n=${#mine[@]}; s=s; (( n != 1 )) || s=""
     if (( n )); then
-        read -rp "       Remove ${s:+all }${n} command${s}? [y/N]: " c </dev/tty || c=""
+        read -rp "${_ASK}Remove ${s:+all }${n} command${s}? [y/N]: " c </dev/tty || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${mine[@]}"; ok "Completed: ${n} command${s} removed"
         else info "Nothing removed"; fi
     fi
     n=${#own[@]}; s=s; (( n != 1 )) || s=""
     if (( n )); then
-        read -rp "       Also remove ${n} you made in Webmin? [y/N]: " c </dev/tty || c=""
+        read -rp "${_ASK}Also remove ${n} you made in Webmin? [y/N]: " c </dev/tty || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Completed: ${n} command${s} removed"
         else info "Kept your ${n} command${s}"; fi
     fi

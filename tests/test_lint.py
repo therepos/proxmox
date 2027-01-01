@@ -63,6 +63,35 @@ class LintCase(TempCase):
         return re.search(r'(?m)^SCRIPT_VERSION="(.*)"', (self.repo / path).read_text())[1]
 
 
+class Questions(LintCase):
+    """Every question and typed value starts with the [ASK?] tag."""
+
+    def ask(self, prompt):
+        self.edit(self.PART, lambda s: s + f'x() {{ read -rp {prompt} p </dev/tty; }}\n')
+        return self.lint()
+
+    def test_a_question_without_the_tag_is_a_problem(self):
+        for prompt in ('"       Port [8080]: "', '"Port [8080]: "', "'${_ASK}Port [8080]: '", '"${_ASK} Port [8080]: "'):
+            with self.subTest(prompt):
+                r = self.ask(prompt)
+                self.assertEqual(r.returncode, 1, r.text)
+                self.assertIn("a question starts with the [ASK?] tag", r.text)
+                self.git("checkout", "-q", "--", self.PART)
+
+    def test_a_question_with_the_tag_passes(self):
+        self.assertNotIn("[ASK?] tag", self.ask('"${_ASK}Port [8080]: "').text)
+
+    def test_the_tag_does_not_count_as_text_of_the_question(self):
+        r = self.ask('"${_ASK}' + "x" * 72 + '"')
+        self.assertNotIn("keep it to 72", r.text)
+        self.assertIn("question is 73 characters", self.ask('"${_ASK}' + "x" * 73 + '"').text)
+
+    def test_the_tag_is_plain_text_without_a_terminal(self):
+        block = (ROOT / self.MAIN).read_text().split("\n# >>> admonition\n", 1)[1].split("\n# <<< admonition\n", 1)[0]
+        r = subprocess.run(["bash", "-c", block + '\nprintf "%s|" "$_ASK"'], text=True, capture_output=True)
+        self.assertEqual(r.stdout, "[ASK?] |", r.stderr)
+
+
 class Versions(LintCase):
     def test_a_changed_script_gets_a_new_version_and_only_that_one(self):
         self.edit(self.MAIN, lambda s: s + "# changed\n")

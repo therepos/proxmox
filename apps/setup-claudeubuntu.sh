@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT, CLAUDE_SELKIES_PORT
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.5"
+SCRIPT_VERSION="2027.01.01.6"
 
 set -euo pipefail
 
@@ -86,6 +86,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -589,9 +591,9 @@ need_vm Ubuntu
 ask() {
     local p="$1" def="${2:-}" in
     if [[ -n "$def" ]]; then
-        read -rp "       $p [$def]: " in </dev/tty || in=""
+        read -rp "${_ASK}$p [$def]: " in </dev/tty || in=""
     else
-        read -rp "       $p: " in </dev/tty || in=""
+        read -rp "${_ASK}$p: " in </dev/tty || in=""
     fi
     echo "${in:-$def}"
 }
@@ -600,7 +602,7 @@ ask() {
 confirm() {
     local q="$1" def="${2:-N}" in hint="[y/N]"
     [[ "$def" == "Y" ]] && hint="[Y/n]"
-    read -rp "       $q $hint: " in </dev/tty || in=""
+    read -rp "${_ASK}$q $hint: " in </dev/tty || in=""
     in="${in:-$def}"
     [[ "$in" =~ ^[Yy]$ ]]
 }
@@ -999,8 +1001,8 @@ set_kasm_password() {
         info "Set the browser password again: the new address needs it too."
     fi
     while true; do
-        read -rsp "       Browser login password for '${CLAUDE_USER}' (min 6 chars): " pw </dev/tty; echo ""
-        read -rsp "       Repeat: " pw2 </dev/tty; echo ""
+        read -rsp "${_ASK}Browser login password for '${CLAUDE_USER}' (min 6 chars): " pw </dev/tty; echo ""
+        read -rsp "${_ASK}Repeat: " pw2 </dev/tty; echo ""
         [[ "$pw" == "$pw2" && ${#pw} -ge 6 ]] && break
         warn "Passwords differ or are too short. Try again."
     done

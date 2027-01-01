@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -14,6 +14,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -599,7 +601,7 @@ action_reinstall() {
     local confirm=""
     check_removable "$EXISTING_CTID"
     warn "Reinstall builds a new LXC, then deletes LXC $EXISTING_CTID."
-    read -rp "       Continue? [y/N]: " confirm </dev/tty || true
+    read -rp "${_ASK}Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0
@@ -668,7 +670,7 @@ ask_token() {
     echo ""
     echo "Get your token: Cloudflare Zero Trust → Networks → Tunnels → Add a connector → copy the 'eyJ...' string"
     echo ""
-    read -rsp "       CF_TOKEN: " CF_TOKEN </dev/tty || CF_TOKEN=""
+    read -rsp "${_ASK}CF_TOKEN: " CF_TOKEN </dev/tty || CF_TOKEN=""
     echo ""
     [[ -n "$CF_TOKEN" ]] || { cancelled "No token given"; return 1; }
 }
@@ -751,7 +753,7 @@ action_uninstall() {
     local confirm=""
     check_removable "$EXISTING_CTID"
     warn "Uninstall deletes LXC $EXISTING_CTID and unregisters the connector."
-    read -rp "       Continue? [y/N]: " confirm </dev/tty || true
+    read -rp "${_ASK}Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0

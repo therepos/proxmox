@@ -19,7 +19,7 @@
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
 #   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -31,6 +31,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -561,7 +563,7 @@ askstr() { # askstr "prompt" [default]
     local p="$1" def="${2:-}" in=""
     if [[ "${ASSUME_YES:-0}" == "1" ]]; then echo "$def"; return; fi
     if [[ -r /dev/tty ]]; then
-        read -rp "       $p" in </dev/tty || in="$def"
+        read -rp "${_ASK}$p" in </dev/tty || in="$def"
     else
         in="$def"
     fi
@@ -635,9 +637,9 @@ prompt_smb_pass() {
     [[ -r /dev/tty ]] || fail "No password set. Export SMB_PASS=... for headless runs."
     local p1 p2
     while true; do
-        read -rsp "       Set Samba password for '${SMB_USER}': " p1 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
+        read -rsp "${_ASK}Set Samba password for '${SMB_USER}': " p1 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
         [[ -n "$p1" || "${1:-}" != cancel || -z "$_MENU_FROM" ]] || return 1
-        read -rsp "       Confirm password: " p2 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
+        read -rsp "${_ASK}Confirm password: " p2 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
         [[ -z "$p1" ]] && { warn "Password cannot be empty."; continue; }
         [[ "$p1" != "$p2" ]] && { warn "Passwords do not match."; continue; }
         SMB_PASS="$p1"
@@ -1556,7 +1558,7 @@ if is_pve_host; then
         done
     else
         info "File sharing is not set up on this host."
-        read -rp "       Set it up now? [Y/n]: " choice </dev/tty || choice=n
+        read -rp "${_ASK}Set it up now? [Y/n]: " choice </dev/tty || choice=n
         [[ "$choice" =~ ^[Nn] ]] && not_now
         server_install
     fi
@@ -1577,7 +1579,7 @@ else
         done
     else
         info "No SMB shares are mounted in this VM."
-        read -rp "       Mount them now? [Y/n]: " choice </dev/tty || choice=n
+        read -rp "${_ASK}Mount them now? [Y/n]: " choice </dev/tty || choice=n
         [[ "$choice" =~ ^[Nn] ]] && not_now
         client_install
     fi

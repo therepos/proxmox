@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.01.3"
 
 set -euo pipefail
 
@@ -22,6 +22,8 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
 fi
+# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+_ASK="${_CB}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -496,7 +498,7 @@ nosudo_admin() { grep -qE '^ *\([^)]*\) (PASSWD: )?ALL$' <<<"$(LC_ALL=C sudo -l 
 nosudo_need_sudo() {
     command -v sudo >/dev/null 2>&1 && return 0
     if [[ -t 0 ]] || { true </dev/tty; } 2>/dev/null; then
-        local a=""; read -rp "       sudo is not installed. Install it? [Y/n] " a </dev/tty || a=""
+        local a=""; read -rp "${_ASK}sudo is not installed. Install it? [Y/n] " a </dev/tty || a=""
         [[ "${a,,}" == n* ]] && return 1
     fi
     working "Installing sudo..."
