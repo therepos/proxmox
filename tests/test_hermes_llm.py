@@ -49,6 +49,18 @@ class LlmCase(TempCase):
                                 paths=paths, timeout=15)
 
 
+class LocalCommand(LlmCase):
+    def test_it_stays_after_telegram_is_disconnected(self):
+        for name, dotenv, there, want in (("telegram", "TELEGRAM_BOT_TOKEN=1\n", False, 0), ("disconnected", "", True, 0),
+                                          ("never had it", "", False, 1)):
+            with self.subTest(name):
+                plugin = self.tmp / "data/plugins/local/plugin.yaml"
+                plugin.unlink(missing_ok=True)
+                if there:
+                    self.write("data/plugins/local/plugin.yaml", "name: local\n")
+                self.assertEqual(self.sh("local_wanted", dotenv=dotenv).rc, want)
+
+
 class MainModel(LlmCase):
     def fields(self, config):
         r = self.sh('IFS="|" read -r p m b <<<"$(cfg_model 1)"; echo "[$p][$m][$b]"', config=config)

@@ -41,6 +41,22 @@ NORMAL = ("qwen3.6-35b-a3b", "claude-sonnet", "gpt-oss-20b", "gemma-4-31b-it", "
           "Dolphin3.0-Llama3.1-8B", "gemini-pro", "gpt-6.1-sol", "claude-opus", "grok-4")
 
 
+class LocalCommand(unittest.TestCase):
+    """The /local plugin as install writes it: where the message goes when a switch ends."""
+
+    def test_the_hermes_app_gets_a_notification(self):
+        mod = load_py("apps/hermes-models.py")
+        plugin = types.ModuleType("local_plugin")
+        exec(compile(mod.PLUGIN_PY.replace("__TOOL__", "'/x'", 1).replace("__USAGE__", "'u'", 1), "local", "exec"),
+             plugin.__dict__)
+        telegram = types.SimpleNamespace(platform=types.SimpleNamespace(value="telegram"), chat_id="1", thread_id="2")
+        app = types.SimpleNamespace(platform=types.SimpleNamespace(value="local"), chat_id="abc", chat_type="dm")
+        for source, want in ((telegram, ["--to", "telegram:1:2"]), (app, ["--to", "push"]), (None, [])):
+            with self.subTest(want), mock.patch.object(plugin, "_run", return_value=(0, "ok")) as run:
+                self.assertEqual(plugin._local("2", source=source), "ok")
+                run.assert_called_once_with("use", "2", *want)
+
+
 class GuardCase(TempCase):
     """The guard as install writes it, with its folder, Hermes' settings and the GPU VM replaced."""
 

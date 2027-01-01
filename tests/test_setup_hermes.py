@@ -207,6 +207,123 @@ class Telegram(HermesCase):
         self.assertEqual(self.values(), {**dict(x.split("=") for x in self.ENV.split()), "ANTHROPIC_API_KEY": "new"})
 
 
+class TelegramDisconnect(HermesCase):
+    ENV = "ANTHROPIC_API_KEY=k\nTELEGRAM_BOT_TOKEN=1:SECRET\nTELEGRAM_ALLOWED_USERS=42\nTELEGRAM_HOME_CHANNEL=42\n"
+    # Hermes: `send` works unless nopush is there, `cron edit` changes jobs.json as Hermes does.
+    HX = r'''hx() { shift; echo "$*" >> "$PVE/hx"
+      case "$1 $2" in
+        "send --to") [[ ! -e "$PVE/nopush" ]] ;;
+        "cron edit") [[ "$3" != "$(cat "$PVE/stuck" 2>/dev/null)" ]] || return 1
+            local id="$3" f="$DATA_DIR/data/cron/jobs.json" d="" b="" new; shift 3
+            while (( $# )); do case "$1" in --deliver) d="$2";; --failure-deliver) b="$2";; esac; shift 2; done
+            new="$(jq --arg id "$id" --arg d "$d" --arg b "$b" '.jobs |= map(if .id == $id then
+                (if $d != "" then .deliver = $d else . end) | (if $b != "" then .failure_deliver = $b else . end) else . end)' "$f")"
+            printf "%s\\n" "$new" > "$f" ;;
+        "gateway status") echo "Gateway is running" ;;
+      esac; }; '''
+    TG = {"platform": "telegram", "chat_id": "42"}
+
+    def setUp(self):
+        super().setUp()
+        self.env = self.write("opt/data/.env", self.ENV)
+        self.env.chmod(0o600)
+        self.jobs = self.write("opt/data/cron/jobs.json", json.dumps({"jobs": [
+            {"id": "a1", "deliver": "telegram", "failure_deliver": "local", "origin": self.TG},
+            {"id": "b2", "deliver": "origin", "failure_deliver": None, "origin": self.TG},
+            {"id": "c3", "deliver": "telegram:42,local,Telegram", "failure_deliver": "telegram", "enabled": False},
+            {"id": "d4", "deliver": "origin", "origin": {"platform": "slack", "chat_id": "1"}},
+            {"id": "e5", "deliver": "local", "origin": self.TG},
+            {"id": "f6", "deliver": ["push", "telegram"]},
+            {"id": "g7", "deliver": "push"}]}))
+
+    def go(self, answers):
+        r = self.sh(SETUP, self.HX + "action_remove_telegram mybot", stdin=answers)
+        log = self.pve / "hx"
+        r.hermes = log.read_text().splitlines() if log.exists() else []
+        return r
+
+    def targets(self):
+        return {j["id"]: (j["deliver"], j.get("failure_deliver")) for j in json.loads(self.jobs.read_text())["jobs"]}
+
+    def unchanged(self, r, before):
+        self.assertEqual((self.env.read_text(), self.jobs.read_text()), (self.ENV, before), r)
+        self.assertFalse(self.called(r, "docker restart"), r)
+
+    def test_alerts_move_then_the_key_goes(self):
+        r = self.go("y\ny\n")
+        self.assertEqual(self.targets(), {"a1": ("push", "local"), "b2": ("push", None), "c3": ("push,local", "push"),
+                                          "d4": ("origin", None), "e5": ("local", None), "f6": ("push", None),
+                                          "g7": ("push", None)}, r)
+        self.assertEqual(self.env.read_text(), "ANTHROPIC_API_KEY=k\n")
+        self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
+        self.assertIn("config set platforms.telegram.enabled false", r.hermes)
+        self.assertTrue(self.called(r, "docker restart hermes"), r)
+        self.assertIn("alerts moved: 4", r.text)
+        self.assertIn("/deletebot", r.out)
+        self.assertIn("@mybot", r.out)
+        self.assertNotIn("SECRET", r.text + "".join(r.calls) + "".join(r.hermes))
+
+    def test_nothing_changes_until_a_test_alert_arrives(self):
+        before = self.jobs.read_text()
+        for name, nopush, answers in (("no phone paired", True, ""), ("it did not arrive", False, "n\n"),
+                                      ("no answer", False, ""), ("no to the last question", False, "y\nn\n")):
+            with self.subTest(name):
+                (self.pve / "nopush").unlink(missing_ok=True)
+                if nopush:
+                    (self.pve / "nopush").touch()
+                r = self.go(answers)
+                self.assertEqual(r.rc, 0, r)
+                self.unchanged(r, before)
+                self.assertEqual("Set up notifications" in r.out, name != "no to the last question", r)
+
+    def test_a_job_that_will_not_move_keeps_telegram(self):
+        self.write("pve/stuck", "b2")
+        r = self.go("y\ny\n")
+        self.assertEqual(self.env.read_text(), self.ENV, r)
+        self.assertIn("Telegram stays connected", r.text)
+        self.assertFalse(self.called(r, "docker restart"), r)
+
+    def test_jobs_that_cannot_be_read_change_nothing(self):
+        self.jobs.write_text("{broken")
+        r = self.go("y\ny\n")
+        self.assertIn("Nothing changed", r.text)
+        self.unchanged(r, "{broken")
+
+    def test_without_such_jobs_no_phone_is_needed(self):
+        (self.pve / "nopush").touch()
+        for text in (None, json.dumps({"jobs": [{"id": "g7", "deliver": "push"}]})):
+            with self.subTest(text):
+                self.env.write_text(self.ENV)
+                self.jobs.unlink() if text is None else self.jobs.write_text(text)
+                r = self.go("y\n")
+                self.assertEqual(self.env.read_text(), "ANTHROPIC_API_KEY=k\n", r)
+                self.assertFalse([c for c in r.hermes if c.startswith("send")], r)
+
+    def test_the_menu_offers_it_only_with_a_bot(self):
+        menu = ('ensure_host_deps() { :; }; menu() { echo "MENU $*"; CHOICE=Back; }; '
+                'tg_bot_name() { echo "$NAME"; }; telegram_menu')
+        for name, env, want in (("mybot", self.ENV, True), ("", self.ENV, True), ("", "", False)):
+            with self.subTest(name=name, env=env):
+                self.env.write_text(env)
+                r = self.sh(SETUP, menu, env={"NAME": name})
+                self.assertIn("MENU Connect Disconnect Back" if want else "MENU Connect Back", r.out, r)
+
+    def test_connecting_again_works(self):
+        self.go("y\ny\n")
+        r = self.sh(SETUP, "TG_TOKEN=2:NEW TG_USERID=7 PROVIDER_ENVVAR=_UNUSED_ PROVIDER_KEY=; write_env 120; "
+                           + self.HX + "enable_telegram_platform 120", env={"TG_TOKEN": "2:NEW"})
+        self.assertEqual(self.env.read_text(), "ANTHROPIC_API_KEY=k\nTELEGRAM_BOT_TOKEN=2:NEW\n"
+                                               "TELEGRAM_ALLOWED_USERS=7\nTELEGRAM_HOME_CHANNEL=7\n", r)
+        self.assertEqual((self.pve / "hx").read_text().splitlines()[-1], "config set platforms.telegram.enabled true")
+
+    def test_app_paired_reads_hermes_own_status(self):
+        for state, want in (("connected", 0), ("disconnected", 1), (None, 1)):
+            with self.subTest(state):
+                self.write("opt/data/gateway_state.json",
+                           json.dumps({"platforms": {"push": {"state": state}} if state else {}}))
+                self.assertEqual(self.sh(SETUP, "app_paired 120").rc, want)
+
+
 class Uninstall(HermesCase):
     RUN = 'sandbox_vmid() { :; }; share_path() { :; }; tg_bot_name() { :; }; action_uninstall; echo THE-END'
 

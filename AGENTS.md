@@ -449,6 +449,15 @@ written) and `auxiliary.compression.reasoning_effort none` (old chat is summaris
 answers one request at a time, so a long summary holds up the next reply). A cloud model that cannot turn thinking off
 ignores the second.
 
+`setup-hermes.sh` > Telegram > Disconnect is for an owner who moved to the Hermes phone app (plugin
+`hermes-mobile-app-connector`, platform `push`). Order matters, so no alert is ever lost: a test alert with `hermes send
+--to push`, the owner's yes that it arrived (Hermes also reports success when the phone muted it), every scheduled job
+that reports to Telegram moved with `hermes cron edit --deliver push` (never by editing `jobs.json`; a job with `origin`
+made in Telegram would fail without the bot), a second read that none is left, and only then the `TELEGRAM_` lines out of
+`.env`, `platforms.telegram.enabled false` and a restart. Anything that fails before that leaves Telegram connected.
+The script never deletes the bot, only says how. Whether a phone is paired is read from `gateway_state.json`
+(`app_paired`, for Status), never from the pairing file, which holds keys.
+
 `setup-hermes.sh` > Settings > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
 `hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119), not the retired `hermes dashboard` s6 service.
 `dashboard.env` (the compose `env_file`) holds only the `HERMES_DASHBOARD_BASIC_AUTH_*` login, which the Webapp's
@@ -633,7 +642,8 @@ cache or the gateway's `cache/documents/native-inputs` copy) and, in `/mnt/share
 it to Telegram or `/local`. It writes its checksum to `/opt/data/state/uncensored_guard` once Hermes has loaded it, and
 `hermes-models guard` (on, waiting, off) compares that for Status. `daily-chat` only with Telegram: the first message after
 4:00 starts a fresh chat through the gateway's own `/new` handler (`_handle_reset_command`), since Hermes no longer acts on
-`session_reset`; any error leaves the old chat going, with a warning in the log. `local` only with Telegram: `/local` loads another
+`session_reset`; any error leaves the old chat going, with a warning in the log. `local` with Telegram, and kept up to date once it is there
+(`local_wanted`), since the Hermes app runs it too: `/local` loads another
 local model (`/local <number|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
@@ -647,7 +657,7 @@ like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch
 (port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,
 model, context, image mode only while `local` is the main provider, and the reasoning effort the model takes, as
 `llm_effort`) through `hermes config set` with no restart (the gateway reads config.yaml each turn), then messages the
-chat with `hermes send`; that message and `/local status` end with one line on the split, speed, context, thinking, reasoning effort and
+chat with `hermes send` (a chat in the Hermes app or on its web page cannot be messaged, so there it goes to `push`); that message and `/local status` end with one line on the split, speed, context, thinking, reasoning effort and
 images (`_detail`). `hermes-models install` also writes the `local-model` skill, so Hermes answers local-model questions
 from `hermes-models status` instead of its own GPU-less container. `setup-llama.sh` remembers every non-preset model it switched to in `/etc/llama/models`
 (`model_slug|repo|file|label`), so `presets` lists it and `switch <slug>` takes it; a model folder it does not know
