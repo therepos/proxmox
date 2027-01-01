@@ -14,7 +14,7 @@
 # Config (env): VMID, VM_NAME, VM_CORES, VM_MEMORY, VM_BALLOON, VM_DISK,
 #   VM_BRIDGE, VM_STORAGE, ISO_STORAGE, GPU_PCI, VM_ISO.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -134,12 +134,12 @@ asknum() { # asknum "prompt" min max default
     local p="$1" min="$2" max="$3" def="$4" in
     while true; do
         if [[ -r /dev/tty ]]; then
-            read -rp "$p [$min-$max] (default: $def): " in </dev/tty || in="$def"
+            read -rp "       $p [$min-$max] (default: $def): " in </dev/tty || in="$def"
         else
-            read -rp "$p [$min-$max] (default: $def): " in || in="$def"
+            read -rp "       $p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number." >&2; continue; }
+        [[ "$in" =~ ^[0-9]+$ ]] || { warn "Enter a number."; continue; }
         (( in>=min && in<=max )) && { echo "$in"; return; }
     done
 }
@@ -148,9 +148,9 @@ asknum() { # asknum "prompt" min max default
 askstr() { # askstr "prompt" default
     local p="$1" def="$2" in
     if [[ -r /dev/tty ]]; then
-        read -rp "$p (default: $def): " in </dev/tty || in="$def"
+        read -rp "       $p (default: $def): " in </dev/tty || in="$def"
     else
-        read -rp "$p (default: $def): " in || in="$def"
+        read -rp "       $p (default: $def): " in || in="$def"
     fi
     echo "${in:-$def}"
 }
@@ -489,7 +489,7 @@ do_remove() {
     warn "This will STOP and DESTROY VM ${VMID} and its disks, for good."
     local ans="n"
     if [[ -r /dev/tty ]]; then
-        read -rp "Type the VMID (${VMID}) to confirm removal: " ans </dev/tty || ans="n"
+        read -rp "       Type the VMID (${VMID}) to confirm removal: " ans </dev/tty || ans="n"
     fi
     [[ "$ans" == "$VMID" ]] || give_up "Cancelled"
 
@@ -502,7 +502,7 @@ do_remove() {
                 # A new VM without the guest agent never answers, so without this it could not be removed
                 warn "It did not shut down. A forced stop may need a host restart after."
                 ans="n"
-                if [[ -r /dev/tty ]]; then read -rp "  Force stop? [y/N]: " ans </dev/tty || ans="n"; fi
+                if [[ -r /dev/tty ]]; then read -rp "       Force stop? [y/N]: " ans </dev/tty || ans="n"; fi
                 [[ "$ans" =~ ^[Yy]$ ]] || fail "VM ${VMID} did not shut down; nothing removed."
                 working "Stopping VM ${VMID}..."
                 qm stop "$VMID" >/dev/null || fail "Failed to stop VM ${VMID}."

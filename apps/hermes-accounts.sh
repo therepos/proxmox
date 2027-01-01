@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -601,7 +601,7 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     echo "    https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
     echo "    https://console.cloud.google.com/apis/library/people.googleapis.com   (contacts)"
     echo ""
-    read -r -p "  Path to the JSON on this host (Enter to cancel): " path </dev/tty || path=""
+    read -r -p "       Path to the JSON on this host (Enter to cancel): " path </dev/tty || path=""
     [[ -n "$path" ]] || { cancelled; return 1; }
     [[ -f "$path" ]] || { warn "File not found: $path"; return 1; }
     before="$(pct exec "$id" -- sh -c "md5sum < $f 2>/dev/null" || true)"
@@ -672,7 +672,7 @@ google_connect() {
             Back) return 0 ;;
             "New account")
                 while true; do
-                    read -r -p "  Name: ${hint}: " name </dev/tty || name=""
+                    read -r -p "       Name: ${hint}: " name </dev/tty || name=""
                     name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
                     [[ -n "$name" || " ${names[*]} " == *" you "* ]] || name="you"
                     [[ -n "$name" ]] || { cancelled; continue 2; }
@@ -699,10 +699,10 @@ action_google_other() {  # action_google_other <name>
         || google_app_upload "$id" first || return 0
     google_helper_ready "$id"
     if st="$(hgo "$id" status --account "$name")"; then  # exit 0 only when connected
-        read -rp "  ${name} is connected (${st#CONNECTED }). Sign in again? [y/N]: " c </dev/tty || c=""
+        read -rp "       ${name} is connected (${st#CONNECTED }). Sign in again? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
-    read -rp "  Also let Hermes manage ${name}'s contacts? [y/N]: " c </dev/tty || c=""
+    read -rp "       Also let Hermes manage ${name}'s contacts? [y/N]: " c </dev/tty || c=""
     local -a extra=(); [[ "$c" =~ ^[Yy]$ ]] && extra=(--contacts)
     url="$(hgo "$id" auth-url --account "$name" "${extra[@]}" 2>/dev/null | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
@@ -716,7 +716,7 @@ action_google_other() {  # action_google_other <name>
     echo "  4. The browser ends on a 'site can't be reached' page at http://localhost:1/..."
     echo "     That is expected. Copy the WHOLE address from the address bar."
     echo ""
-    read -r -p "  Paste the address here: " code </dev/tty
+    read -r -p "       Paste the address here: " code </dev/tty
     code="${code//[[:space:]]/}"
     [[ -n "$code" ]] || { cancelled; return 0; }
     out="$(printf '%s' "$code" | hgo "$id" exchange --account "$name" 2>&1 || true)"
@@ -767,7 +767,7 @@ action_google() {
     echo "  Google: $st"
     echo ""
     if [[ "$st" == AUTHENTICATED* ]]; then
-        read -p "  Already connected. Reconnect anyway? [y/N]: " c </dev/tty
+        read -p "       Already connected. Reconnect anyway? [y/N]: " c </dev/tty
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
 
@@ -788,7 +788,7 @@ action_google() {
     echo "  4. The browser ends on a 'site can't be reached' page at http://localhost:1/..."
     echo "     That is expected. Copy the WHOLE address from the address bar."
     echo ""
-    read -r -p "  Paste the address here: " code </dev/tty
+    read -r -p "       Paste the address here: " code </dev/tty
     code="${code//[[:space:]]/}"
     [[ -n "$code" ]] || { cancelled; return 0; }
     [[ "$code" == *code=* || ${#code} -gt 20 ]] || fail "That does not look like the address. Run this option again."
@@ -840,7 +840,7 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     echo "  If the portal says your account is not in a tenant, sign up for a free"
     echo "  Azure account with the same address first."
     echo ""
-    read -r -p "  Application (client) ID from the app's Overview page: " cid </dev/tty
+    read -r -p "       Application (client) ID from the app's Overview page: " cid </dev/tty
     cid="${cid//[[:space:]]/}"
     [[ -n "$cid" ]] || { cancelled; return 1; }
     oauth "$id" setup "$cid" >/dev/null 2>&1 \
@@ -859,7 +859,7 @@ action_outlook() {  # action_outlook [account]
     if [[ -z "$acct" ]]; then
         local known; known="$(outlook_accounts "$id" | paste -sd, - | sed 's/,/, /g' || true)"
         [[ -n "$known" ]] && echo "  Connected: ${known}. Enter one of these to reconnect it, or a new name to add someone."
-        read -r -p "  Short name for this person (e.g. mum): " acct </dev/tty
+        read -r -p "       Short name for this person (e.g. mum): " acct </dev/tty
         acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
     fi
     [[ -n "$acct" ]] || { cancelled; return 0; }
@@ -872,7 +872,7 @@ action_outlook() {  # action_outlook [account]
     fi
     if [[ "$st" == CONNECTED* ]]; then
         echo "  ${st#CONNECTED: }"
-        read -r -p "  Already connected. Reconnect anyway? [y/N]: " c </dev/tty
+        read -r -p "       Already connected. Reconnect anyway? [y/N]: " c </dev/tty
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
 
@@ -928,7 +928,7 @@ action_github_connect() {
     st="$(github_status "$id")"
 
     if [[ "$st" == NO_APP* ]]; then
-        read -r -p "  Your GitHub username: " owner </dev/tty
+        read -r -p "       Your GitHub username: " owner </dev/tty
         owner="${owner//[^A-Za-z0-9-]/}"
         [[ -n "$owner" ]] || { cancelled; return 0; }
         echo ""
@@ -940,7 +940,7 @@ action_github_connect() {
         echo "  If the name is taken, change it on GitHub first."
         echo "  The page then shows a code. Copy it."
         echo ""
-        read -r -p "  Paste the code here: " code </dev/tty
+        read -r -p "       Paste the code here: " code </dev/tty
         code="${code//[^A-Za-z0-9]/}"
         [[ -n "$code" ]] || { cancelled; return 0; }
         out="$(hgh "$id" manifest "$code" 2>&1)" || fail "$out"
@@ -958,7 +958,7 @@ action_github_connect() {
         echo ""
         echo "  Pick Only select repositories and add the ones Hermes may work on."
         echo ""
-        read -r -p "  Press Enter once it is installed: " _ </dev/tty
+        read -r -p "       Press Enter once it is installed: " _ </dev/tty
         st="$(github_status "$id")"
         [[ "$st" == CONNECTED* ]] || fail "Not installed yet ($st). Run this option again after installing."
     fi
@@ -974,7 +974,7 @@ action_github_disconnect() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     local id="$EXISTING_CTID" c out slug
     github_ready "$id"
-    read -r -p "  Remove the GitHub App from Hermes and your repos? [y/N]: " c </dev/tty
+    read -r -p "       Remove the GitHub App from Hermes and your repos? [y/N]: " c </dev/tty
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     out="$(hgh "$id" disconnect 2>>"$LOG_FILE")" || fail "Could not remove the GitHub App. See $LOG_FILE"
     slug="${out%%$'\n'*}"
@@ -1014,17 +1014,17 @@ action_consent_pages() {
                 menu_pause  # on to the Google screen, which would clear this line
                 return 0 ;;
         esac
-        read -p "  Public hostname (e.g. hermes.example.com): " host </dev/tty
+        read -p "       Public hostname (e.g. hermes.example.com): " host </dev/tty
         host="${host//[[:space:]]/}"
         [[ -n "$host" ]] || { cancelled; continue; }
-        read -p "  Owner name shown on the pages: " owner </dev/tty
+        read -p "       Owner name shown on the pages: " owner </dev/tty
         owner="${owner:-the owner}"
-        read -p "  Contact email: " email </dev/tty
+        read -p "       Contact email: " email </dev/tty
         email="${email//[[:space:]]/}"
         [[ -n "$email" ]] || { cancelled; continue; }
         break
     done
-    read -p "  Governing law / country [Singapore]: " law </dev/tty
+    read -p "       Governing law / country [Singapore]: " law </dev/tty
     law="${law:-Singapore}"
 
     local today; today="$(date +'%-d %B %Y')"
@@ -1157,7 +1157,7 @@ google_remove() {  # google_remove <names...>; "you" (the owner's own sign-in) c
         case "$CHOICE" in
             Back) return 0 ;;
             you) google_remove_own ;;
-            *)  read -rp "  Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
+            *)  read -rp "       Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
                 if [[ ! "$c" =~ ^[Yy]$ ]]; then cancelled
                 elif out="$(hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes 2>&1)"; then
                     G_FRESH=1
@@ -1179,7 +1179,7 @@ google_remove() {  # google_remove <names...>; "you" (the owner's own sign-in) c
 google_remove_own() {
     local id="$EXISTING_CTID" c
     warn "Hermes loses your Gmail sorting, Calendar, Tasks and Drive"
-    read -rp "  Remove your own Google sign-in? Type yes: " c </dev/tty || c=""
+    read -rp "       Remove your own Google sign-in? Type yes: " c </dev/tty || c=""
     [[ "${c,,}" == yes ]] || { cancelled; return 0; }
     G_FRESH=1
     gsetup "$id" --revoke >/dev/null 2>&1 || true

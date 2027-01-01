@@ -12,7 +12,7 @@
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -459,12 +459,12 @@ asknum() { # asknum "prompt" min max default
     local p="$1" min="$2" max="$3" def="$4" in
     while true; do
         if [[ -r /dev/tty ]]; then
-            read -rp "$p [$min-$max] (default: $def): " in </dev/tty || in="$def"
+            read -rp "       $p [$min-$max] (default: $def): " in </dev/tty || in="$def"
         else
-            read -rp "$p [$min-$max] (default: $def): " in || in="$def"
+            read -rp "       $p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number." >&2; continue; }
+        [[ "$in" =~ ^[0-9]+$ ]] || { warn "Enter a number."; continue; }
         (( in>=min && in<=max )) && { echo "$in"; return; }
     done
 }

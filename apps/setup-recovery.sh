@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -525,32 +525,32 @@ have_tty(){ [[ -r /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
 ask(){ # ask "prompt" [default] -> answer on stdout
   local p="$1" def="${2:-}" in=""
   have_tty || fail "No terminal to ask: $p"
-  if [[ -n "$def" ]]; then read -rp "$p (default: $def): " in </dev/tty; else read -rp "$p: " in </dev/tty; fi
+  if [[ -n "$def" ]]; then read -rp "       $p (default: $def): " in </dev/tty; else read -rp "       $p: " in </dev/tty; fi
   printf '%s' "${in:-$def}"
 }
-askv(){ # askv "  LABEL" [default] [e.g.] -> prompts "  LABEL (default: x) = "
+askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = "
   local l="$1" def="${2:-}" eg="${3:-}" in="" h=""
   have_tty || fail "No terminal to ask: $l"
   [[ -n "$eg" ]] && h="e.g. $eg"
   [[ -n "$def" ]] && h="${h:+$h, }default: $def"
-  read -rp "$l${h:+ ($h)} = " in </dev/tty
+  read -rp "       $l${h:+ ($h)} = " in </dev/tty
   printf '%s' "${in:-$def}"
 }
 ask_secret(){ local in=""; have_tty || fail "No terminal to ask: $1"
-  read -rsp "$1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
+  read -rsp "       $1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
 ask_new_secret(){ # asks twice; returns 1 for an empty answer
   local a b
   while true; do
     a="$(ask_secret "$1 (Enter cancels)")"; [[ -n "$a" ]] || return 1
     b="$(ask_secret "Confirm password")"
-    [[ "$a" == "$b" ]] || { echo "Passwords do not match." >/dev/tty; continue; }
+    [[ "$a" == "$b" ]] || { warn "Passwords do not match." 2>/dev/tty; continue; }
     printf '%s' "$a"; return
   done
 }
 yesno(){ # yesno "prompt" default(y|n); no terminal -> default
   local in d="${2:-y}"
   have_tty || { [[ "$d" == y ]]; return; }
-  read -rp "$1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
+  read -rp "       $1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
   in="${in:-$d}"; [[ "${in,,}" == y* ]]
 }
 write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
@@ -1798,13 +1798,13 @@ mail_set(){ [[ -n "${SMTP_HOST:-}" && -n "${SMTP_PASSWORD:-}" && -n "${ALERT_TO:
 setup_mail(){
   local pw
   echo "Alert email (Enter = default):"
-  SMTP_HOST="$(askv '  SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
-  SMTP_PORT="$(askv '  SMTP_PORT' "${SMTP_PORT:-587}")"
+  SMTP_HOST="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
+  SMTP_PORT="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")"
   SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
-  SMTP_USERNAME="$(askv '  SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
-  read -rsp "  SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
+  SMTP_USERNAME="$(askv 'SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
+  read -rsp "       SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
   SMTP_PASSWORD="${pw:-${SMTP_PASSWORD:-}}"
-  ALERT_TO="$(askv '  ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
+  ALERT_TO="$(askv 'ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
   export SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USERNAME SMTP_PASSWORD ALERT_TO
   write_env "$MAIL_CONF" "SMTP_HOST=$SMTP_HOST" "SMTP_PORT=$SMTP_PORT" "SMTP_SECURITY=$SMTP_SECURITY" \
     "SMTP_USERNAME=$SMTP_USERNAME" "SMTP_PASSWORD=$SMTP_PASSWORD" "ALERT_TO=$ALERT_TO"
@@ -1939,7 +1939,7 @@ pick_items(){ # pick_items <dest>
           NOTE="Nothing is chosen. Choose at least one." ;;
         "Back") return 0 ;;
         "Add a folder")
-          p="$(ask '  Folder to back up, e.g. /srv/data (Enter cancels)')"; p="${p%/}"
+          p="$(ask 'Folder to back up, e.g. /srv/data (Enter cancels)')"; p="${p%/}"
           if [[ -z "$p" ]]; then :
           elif [[ "$p" != /* || ! -d "$p" ]]; then NOTE="Not a folder: $p"
           elif [[ "$p/" == "$APPS_DIR/"* ]]; then NOTE="App folders are in the list already"
@@ -1991,7 +1991,7 @@ github_token(){ # ask for a token, check it, then copy everything once
     Repository access: All repositories
     Permissions → Contents: Read-only
 EOF
-  t="$(ask_secret '  GitHub token (Enter cancels)')"
+  t="$(ask_secret 'GitHub token (Enter cancels)')"
   [[ -n "$t" ]] || { cancelled "Cancelled"; return 0; }
   who="$(GITHUB_BACKUP_TOKEN="$t" engine github-check)" || { warn "Nothing changed. Check the token and try again."; return 0; }
   command -v git >/dev/null || { working "Installing git..."; apt-get install -y -qq git >/dev/null || fail "Could not install git"; ok "git installed"; }
@@ -2099,15 +2099,16 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     new=()
     for i in 0 1 2 3; do
       while true; do
-        read -rp "${kinds[i]^} copies [${cur[i]}]: " v </dev/tty; v="${v:-${cur[i]}}"
+        read -rp "       ${kinds[i]^} copies [${cur[i]}]: " v </dev/tty; v="${v:-${cur[i]}}"
         [[ "$v" =~ ^[0-9]{1,3}$ ]] && break
-        echo "Use a whole number from 0 to 999." >/dev/tty
+        warn "Use a whole number from 0 to 999." 2>/dev/tty
       done
       new+=("$((10#$v))")
     done
     (( new[0] + new[1] + new[2] + new[3] )) && break
     warn "Keep at least one copy: set one of them above 0."
   done
+  _WARNED=0  # a corrected entry is answered, so the menu shows again at once
   if [[ "${new[*]}" == "${cur[*]}" ]]; then cancelled "Retention unchanged"; return 0; fi
   for i in 0 1 2 3; do if (( new[i] < cur[i] )); then dec+=("${kinds[i]}"); fi; done
   if (( ${#dec[@]} )); then

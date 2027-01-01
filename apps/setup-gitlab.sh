@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -746,7 +746,7 @@ ensure_docker() {
     if ! command -v docker >/dev/null 2>&1; then
         have_tty || fail "Docker is not installed. Run setup-docker.sh first."
         local c src
-        read -rp "  Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        read -rp "       Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Nn] ]] && fail "GitLab needs Docker."
         src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
         bash <(printf '%s' "$src") || fail "Docker install failed."
@@ -762,7 +762,7 @@ precheck_install() {
     if (( mem < 4 )); then
         warn "This VM has ${mem} GB of memory; GitLab needs 4 GB (8 GB is better)"
         have_tty || fail "Not enough memory."
-        read -rp "  Install anyway? [y/N]: " c </dev/tty || c=n
+        read -rp "       Install anyway? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. More memory: on the host, setup-vm.sh > Change VM memory"
     fi
     for p in "$PORT_WEB" "$PORT_SSH" "$PORT_REGISTRY" "$PORT_PAGES"; do
@@ -774,7 +774,7 @@ precheck_install() {
         warn "${share} is not mounted; GitLab's data would go on this VM's own disk"
         echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
-        read -rp "  Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        read -rp "       Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
     fi
 }
@@ -908,7 +908,7 @@ action_install() {
     grep -qs "\"${host}:${PORT_REGISTRY}\"" /etc/docker/daemon.json \
         || echo "  Docker restarts once during the install (other apps on this VM restart with it)."
     if have_tty; then
-        read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+        read -rp "       Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
             # One setting at a time; a wrong entry warns and comes back here.
             while true; do
@@ -920,12 +920,12 @@ action_install() {
                     Install) break ;;
                     Back)    return 0 ;;
                     Address)
-                        read -rp "  Address (IP or name) [${host}]: " c </dev/tty || c=""
+                        read -rp "       Address (IP or name) [${host}]: " c </dev/tty || c=""
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" =~ ^[A-Za-z0-9.-]+$ ]]; then host="$c"; menu_back
                         else warn "Use an IP address or a host name, without http:// or a port."; fi ;;
                     "Data folder")
-                        read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        read -rp "       Data folder [${DATA_DIR}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" == /?* ]]; then
@@ -1074,7 +1074,7 @@ action_upgrade() {
         || echo "              GitLab cannot jump straight to the newest version; it goes there in steps."
     echo ""
     if have_tty; then
-        read -rp "  Upgrade to ${target%-ce.0}? Offline about 10 minutes. [Y/n]: " c </dev/tty || c=n
+        read -rp "       Upgrade to ${target%-ce.0}? Offline about 10 minutes. [Y/n]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Nn] ]] && { cancelled "Cancelled"; return 0; }
     fi
 
@@ -1107,7 +1107,7 @@ admin_menu() {
         menu "Change email" "Reset password" "Back"
         case "$CHOICE" in
             "Change email")
-                read -rp "  New email address (Enter cancels): " email </dev/tty || email=""
+                read -rp "       New email address (Enter cancels): " email </dev/tty || email=""
                 [[ -n "$email" ]] || { cancelled "Email unchanged"; continue; }
                 [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || { warn "That is not an email address."; continue; }
                 working "Saving (about a minute)..."
@@ -1118,7 +1118,7 @@ admin_menu() {
                         user.save!' >/dev/null 2>&1; then saved="$email"; menu_stay
                 else warn "GitLab did not accept that email."; fi ;;
             "Reset password")
-                read -rp "  Set a new random password for 'root'? [y/N]: " c </dev/tty || c=n
+                read -rp "       Set a new random password for 'root'? [y/N]: " c </dev/tty || c=n
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 pw="$(random_str 20)"
                 working "Saving (about a minute)..."
@@ -1143,7 +1143,7 @@ action_uninstall() {
         docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start it: systemctl start docker"
     fi
     warn "This stops GitLab and removes its containers."
-    read -rp "  Uninstall GitLab? [y/N]: " c </dev/tty || c=n
+    read -rp "       Uninstall GitLab? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
     working "Stopping GitLab..."
     if command -v docker >/dev/null 2>&1 && ! dc down >/dev/null 2>&1; then
@@ -1155,7 +1155,7 @@ action_uninstall() {
     ok "GitLab removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every repository, user and setting for good."
-    read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    read -rp "       To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
         working "Deleting the data..."
         # Only what GitLab and this script made: the folder may hold other apps too
@@ -1191,7 +1191,7 @@ apply_address() {  # apply_address [web url] [pages url]; none = home network on
 # ask_name <label> <default>: a valid host name into NAME (the default on Enter); 1 on a wrong entry.
 ask_name() {
     local v
-    read -rp "  $1 [$2]: " v </dev/tty || v=""
+    read -rp "       $1 [$2]: " v </dev/tty || v=""
     v=$(tr 'A-Z' 'a-z' <<<"${v:-$2}" | sed -E 's|^https?://||; s|/.*$||')
     [[ "$v" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$v' is not a name like gitlab.example.com."; return 1; }
     NAME="$v"
@@ -1218,7 +1218,7 @@ domain_names() {
 set_domain() {
     local d web pages c
     echo "  For a domain managed by Cloudflare, with a Cloudflare Tunnel (cloudflared)."
-    read -rp "  Your domain, like example.com (Enter cancels): " d </dev/tty || d=""
+    read -rp "       Your domain, like example.com (Enter cancels): " d </dev/tty || d=""
     d=$(tr 'A-Z' 'a-z' <<<"$d" | sed -E 's|^https?://||; s|/.*$||')
     [[ -n "$d" ]] || { cancelled "Domain unchanged"; return 0; }
     [[ "$d" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$d' is not a domain like example.com."; return 0; }
@@ -1227,7 +1227,7 @@ set_domain() {
     echo "  GitLab  https://${web}"
     echo "  Pages   https://${pages}"
     echo ""
-    read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+    read -rp "       Use these? [Y/n]: " c </dev/tty || c=y
     if [[ "$c" =~ ^[Nn] ]]; then
         WEB="$web"; PAGES="$pages"
         domain_names || return 0
@@ -1251,7 +1251,7 @@ domain_menu() {
         case "$CHOICE" in
             "Change domain") set_domain ;;
             "Remove domain")
-                read -rp "  Put GitLab back on your home network only? [y/N]: " c </dev/tty || c=n
+                read -rp "       Put GitLab back on your home network only? [y/N]: " c </dev/tty || c=n
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 apply_address
                 menu_stay   # Settings shows it

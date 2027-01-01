@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -681,7 +681,7 @@ data_move() {
     (( avail > size + size / 10 )) || { warn "Not enough space: $(mb "$size") MB to move, $(mb "$avail") MB free."; return 1; }
     if [[ "${1:-}" != noask ]]; then
         info "Moves $(mb "$size") MB to ${HOST_DATA}; Hermes stops for a few minutes."
-        read -rp "  Move now? [Y/n]: " c </dev/tty || c="n"
+        read -rp "       Move now? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled; return 2; }
     fi
 
@@ -735,7 +735,7 @@ drop_old() {
     for f in $list; do
         echo "  $(pct exec "$id" -- du -sh "$f" 2>/dev/null | awk '{print $1}')  CT ${id}: ${f}"
     done
-    read -rp "  Delete permanently? Hermes keeps running on ${HOST_DATA}. [y/N]: " c </dev/tty || c=""
+    read -rp "       Delete permanently? Hermes keeps running on ${HOST_DATA}. [y/N]: " c </dev/tty || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Nothing deleted"; return 0; }
     for f in $list; do pct exec "$id" -- rm -rf -- "$f" || warn "Could not delete ${f}."; done
     menu_stay  # its row is gone
@@ -752,7 +752,7 @@ before_reinstall() {
         return 0
     fi
     warn "Hermes data is on the container's disk: Reinstall would delete it."
-    read -rp "  Move it to ${HOST_DATA} first? [Y/n]: " c </dev/tty || c="n"
+    read -rp "       Move it to ${HOST_DATA} first? [Y/n]: " c </dev/tty || c="n"
     [[ "$c" =~ ^[Nn] ]] && return 3
     data_move noask || fail "Reinstall stopped. Nothing was deleted."
     info "The old copy goes with the container; the data is safe on the host."

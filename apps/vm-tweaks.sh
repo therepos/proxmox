@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -496,7 +496,7 @@ nosudo_admin() { grep -qE '^ *\([^)]*\) (PASSWD: )?ALL$' <<<"$(LC_ALL=C sudo -l 
 nosudo_need_sudo() {
     command -v sudo >/dev/null 2>&1 && return 0
     if [[ -t 0 ]] || { true </dev/tty; } 2>/dev/null; then
-        local a=""; read -rp "sudo is not installed. Install it? [Y/n] " a </dev/tty || a=""
+        local a=""; read -rp "       sudo is not installed. Install it? [Y/n] " a </dev/tty || a=""
         [[ "${a,,}" == n* ]] && return 1
     fi
     working "Installing sudo..."

@@ -13,7 +13,7 @@
 #   report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
 #   report-whichllm.sh <other>          passed straight through to whichllm
 # =============================================================================
-SCRIPT_VERSION="2026.12.30.6"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -676,10 +676,10 @@ cmd_uninstall() {
 
 uninstall_menu() {
     local c=""
-    read -rp "  Remove whichllm from this machine? [y/N]: " c </dev/tty || c=""
+    read -rp "       Remove whichllm from this machine? [y/N]: " c </dev/tty || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Nothing removed"; return 0; }
     if command -v uv &>/dev/null; then
-        read -rp "  Also remove uv (skip if you use uv for anything else)? [y/N]: " c </dev/tty || c=""
+        read -rp "       Also remove uv (skip if you use uv for anything else)? [y/N]: " c </dev/tty || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then cmd_uninstall --all; return 0; fi
     fi
     cmd_uninstall
@@ -696,13 +696,13 @@ settings_menu() {
         menu "Models listed" "Context" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             "Models listed")
-                read -rp "  Models to list [$LIMIT]: " n </dev/tty || n=""
+                read -rp "       Models to list [$LIMIT]: " n </dev/tty || n=""
                 if [[ -z "$n" ]]; then :
                 elif [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 200 )); then LIMIT="$n"; ok "Listing $LIMIT models."
                 else warn "Enter a number from 1 to 200."; fi
                 menu_stay ;;
             Context)
-                read -rp "  Context length, e.g. 8k, 32k, 128k [$CONTEXT]: " n </dev/tty || n=""
+                read -rp "       Context length, e.g. 8k, 32k, 128k [$CONTEXT]: " n </dev/tty || n=""
                 if [[ -z "$n" ]]; then :
                 elif [[ "${n,,}" =~ ^[0-9]+k?$ ]]; then CONTEXT="${n,,}"; ok "Sizing for $CONTEXT context."
                 else warn "Enter a number, optionally ending in k."; fi

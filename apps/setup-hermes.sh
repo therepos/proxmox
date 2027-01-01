@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -604,7 +604,7 @@ preflight() {
     # Reinstall: the old container still runs and gives back the same amount.
     if [[ -z "$EXISTING_CTID" ]] && (( free_mb < MEMORY )); then
         warn "Only ${free_mb}MB RAM free; this container requests ${MEMORY}MB."
-        read -p "  Continue anyway? [y/N]: " c </dev/tty
+        read -p "       Continue anyway? [y/N]: " c </dev/tty
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 1; }
     fi
 
@@ -633,7 +633,7 @@ choose_provider() {
     esac
 
     echo ""
-    read -rsp "  Paste your ${PROVIDER_LABEL} API key (typing is hidden): " PROVIDER_KEY </dev/tty
+    read -rsp "       Paste your ${PROVIDER_LABEL} API key (typing is hidden): " PROVIDER_KEY </dev/tty
     echo ""
     PROVIDER_KEY="${PROVIDER_KEY//[[:space:]]/}"
     [[ -n "$PROVIDER_KEY" ]] || { cancelled; return 1; }
@@ -676,7 +676,7 @@ setup_telegram() {
     echo "  This is how you will talk to your assistant, from any device."
     tg_steps
     local c
-    read -p "  Set up Telegram now? [Y/n]: " c </dev/tty
+    read -p "       Set up Telegram now? [Y/n]: " c </dev/tty
     if [[ "$c" =~ ^[Nn]$ ]]; then
         warn "Skipping. You can add it later: run this again and choose Telegram."
         return
@@ -715,7 +715,7 @@ tg_connect() {
     local c
     while :; do
         echo ""
-        read -rp "  Paste the bot token: " TG_TOKEN </dev/tty
+        read -rp "       Paste the bot token: " TG_TOKEN </dev/tty
         TG_TOKEN="${TG_TOKEN//[[:space:]]/}"
         if [[ -z "$TG_TOKEN" ]]; then
             [[ "${1:-}" != keep ]] || return 0
@@ -726,7 +726,7 @@ tg_connect() {
         resp=$(tg_api "$TG_TOKEN" getMe || echo '')
         if [[ -z "$resp" ]] || [[ "$(echo "$resp" | jq -r '.ok // false' 2>/dev/null)" != "true" ]]; then
             warn "Telegram did not accept that token."
-            read -p "  Try again? [Y/n]: " c </dev/tty
+            read -p "       Try again? [Y/n]: " c </dev/tty
             if [[ "$c" =~ ^[Nn]$ ]]; then TG_TOKEN=""; return; fi
             continue
         fi
@@ -759,7 +759,7 @@ tg_connect() {
         if [[ -n "$TG_USERID" ]]; then
             # Anyone can write to a bot, and whoever is paired controls Hermes.
             busy_done
-            read -rp "  Pair with ${who} (ID ${TG_USERID})? [Y/n]: " c </dev/tty || c="n"
+            read -rp "       Pair with ${who} (ID ${TG_USERID})? [Y/n]: " c </dev/tty || c="n"
             if [[ ! "$c" =~ ^[Nn] ]]; then
                 ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
                 break
@@ -789,7 +789,7 @@ setup_dashboard() {
     echo "  You can turn it on or off later (choose Settings > Dashboard)."
     echo ""
     local c
-    read -p "  Enable the web dashboard? [Y/n]: " c </dev/tty
+    read -p "       Enable the web dashboard? [Y/n]: " c </dev/tty
     if [[ "$c" =~ ^[Nn]$ ]]; then DASH_ENABLE=""; return; fi
     DASH_ENABLE="1"
     dash_login
@@ -798,13 +798,13 @@ setup_dashboard() {
 
 dash_login() {  # dash_login [cancel]: with cancel, no password returns 1
     while :; do
-        read -rp "  Dashboard username [admin]: " DASH_USER </dev/tty
+        read -rp "       Dashboard username [admin]: " DASH_USER </dev/tty
         DASH_USER="${DASH_USER:-admin}"
         [[ "$DASH_USER" =~ ^[A-Za-z0-9._@-]+$ ]] && break
         warn "Use only letters, digits and . _ @ - in the username."
     done
     while :; do
-        IFS= read -rsp "  Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
+        IFS= read -rsp "       Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
         [[ -n "$DASH_PASS" || "${1:-}" != cancel ]] || return 1
         if (( ${#DASH_PASS} < 8 )); then warn "Too short."
         elif [[ "$DASH_PASS" == *[\'\\]* ]]; then warn "Any character but ' and \\ works; choose another."
@@ -839,7 +839,7 @@ confirm_plan() {
     echo "  This takes 5-15 minutes, mostly downloading."
     echo ""
     local c
-    read -p "  Proceed? [Y/n]: " c </dev/tty
+    read -p "       Proceed? [Y/n]: " c </dev/tty
     if [[ "$c" =~ ^[Nn]$ ]]; then cancelled; return 1; fi
 }
 
@@ -1139,7 +1139,7 @@ action_install() {
         fi
         echo ""
         local c
-        read -p "  Type 'reinstall' to continue: " c </dev/tty
+        read -p "       Type 'reinstall' to continue: " c </dev/tty
         [[ "$c" == "reinstall" ]] || { cancelled; return 0; }
         keep_share="$(share_path "$EXISTING_CTID")"
     fi
@@ -1294,7 +1294,7 @@ YAML
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
         echo "       cut off from your home network. Takes 5-10 minutes."
         local c
-        read -rp "  Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
+        read -rp "       Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
             info "Later: run this again and choose Browser."
         else
@@ -1345,7 +1345,7 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     ensure_host_deps
     local c
     if [[ -n "${1:-}" ]]; then
-        read -rp "  Connected to @${1}. Change bot or pair again? [y/N]: " c </dev/tty || c=""
+        read -rp "       Connected to @${1}. Change bot or pair again? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
     tg_steps
@@ -1385,7 +1385,7 @@ report_offline_container() {
 recover_container_network() {
     local ctid="$1" c
     { true </dev/tty; } 2>/dev/null || return 1
-    read -p "  Reboot CTID $ctid now to renew its network lease? [Y/n]: " c </dev/tty
+    read -p "       Reboot CTID $ctid now to renew its network lease? [Y/n]: " c </dev/tty
     [[ "${c:-Y}" =~ ^[Yy]$ ]] || return 1
     working "Rebooting CTID $ctid..."
     pct reboot "$ctid" >/dev/null 2>&1 || { warn "pct reboot failed."; return 1; }
@@ -1610,7 +1610,7 @@ action_uninstall() {
     if [[ -n "$sb" ]]; then
         warn "Hermes has a sandbox VM ($sb). It is useless without Hermes."
         local c=""
-        read -rp "  Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
+        read -rp "       Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
     if data_on_host "$EXISTING_CTID"; then
@@ -1622,7 +1622,7 @@ action_uninstall() {
     fi
     echo ""
     local c
-    read -p "  Type 'yes' to confirm: " c </dev/tty
+    read -p "       Type 'yes' to confirm: " c </dev/tty
     [[ "$c" == "yes" ]] || { cancelled; return 0; }
 
     local sp; sp="$(share_path "$EXISTING_CTID")"
@@ -1639,7 +1639,7 @@ action_uninstall() {
         echo "$backups" | sed 's/^/    /'
         echo ""
         echo "  Keep them only if you plan to restore Hermes later."
-        read -p "  Delete these backups? [y/N]: " c </dev/tty
+        read -p "       Delete these backups? [y/N]: " c </dev/tty
         if [[ "$c" =~ ^[Yy]$ ]]; then
             echo "$backups" | xargs -r rm -f
             ok "Backups deleted."
@@ -1652,7 +1652,7 @@ action_uninstall() {
     logs=$(find /var/log -maxdepth 1 -name 'hermes-install-*.log*' 2>/dev/null || true)
     if [[ -n "$logs" ]]; then
         echo ""
-        read -p "  Delete installer log files too? [y/N]: " c </dev/tty
+        read -p "       Delete installer log files too? [y/N]: " c </dev/tty
         if [[ "$c" =~ ^[Yy]$ ]]; then
             # Keep today's log: this script is still writing to it.
             { grep -v -F "$LOG_FILE" <<<"$logs" || true; } | xargs -r rm -f
@@ -1794,18 +1794,18 @@ share_toggle() {
     local id="$1" path c
     path="$(share_path "$id")"
     if [[ -n "$path" ]]; then
-        read -rp "  Stop sharing ${path} with Hermes? [y/N]: " c </dev/tty || c=""
+        read -rp "       Stop sharing ${path} with Hermes? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
         share_off "$id"
         return 0
     fi
     if [[ -d "$SHARE_HOST" ]]; then
         info "Recommended folder: ${SHARE_HOST}"
-        read -rp "  Use this? [Y/n]: " c </dev/tty || c=""
+        read -rp "       Use this? [Y/n]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Nn] ]] || path="$SHARE_HOST"
     fi
     if [[ -z "$path" ]]; then
-        read -rp "  Folder on this host to share: " path </dev/tty || path=""
+        read -rp "       Folder on this host to share: " path </dev/tty || path=""
         path="${path%/}"
         [[ -n "$path" ]] || { cancelled; return 0; }
     fi
@@ -1845,7 +1845,7 @@ dash_change() {
 dash_toggle() {
     local id="$1" c
     if [[ -n "$(dash_user "$id")" ]]; then
-        read -rp "  Turn the dashboard off? [y/N]: " c </dev/tty || c=""
+        read -rp "       Turn the dashboard off? [y/N]: " c </dev/tty || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then DASH_ENABLE=""; dash_apply "$id"; fi
         menu_stay
     else
