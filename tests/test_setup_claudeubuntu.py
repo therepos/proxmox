@@ -248,7 +248,8 @@ class Selkies(TempCase):
         r = self.go("load_conf; write_desktop", stubs=self.READY)
         self.assertEqual(r.rc, 0, r)
         desk = (self.tmp / "systemd/claude-desktop.service").read_text()
-        self.assertIn("ExecStart=/usr/bin/selkies session --session xfce --public --https-port=8445 ", desk)
+        # the account's own desktop settings: Selkies' separate copy hides the icon theme and the menu icons
+        self.assertIn("ExecStart=/usr/bin/selkies session --session xfce --quarantine-xdg=off --public --https-port=8445 ", desk)
         self.assertIn(" --video-bitrate=6000,100-6000\n", desk)
         self.assertNotIn("vncserver", desk)
         self.assertNotIn("%", desk)
@@ -261,6 +262,7 @@ class Selkies(TempCase):
         self.assertEqual(r.rc, 0, r)
         self.assertIn("ExecStart=/usr/bin/vncserver :1\n", (self.tmp / "systemd/claude-desktop.service").read_text())
         self.assertIn("ExecStart=/usr/bin/selkies --public ", self.unit.read_text())
+        self.assertNotIn("quarantine", self.unit.read_text())   # there KasmVNC makes the desktop
         self.assertIn('CLAUDE_SCREEN="kasmvnc"', self.saved())
 
     def test_selkies_that_does_not_answer_alone_gives_kasmvnc_back(self):

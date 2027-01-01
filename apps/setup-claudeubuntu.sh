@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT, CLAUDE_SELKIES_PORT
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.7"
+SCRIPT_VERSION="2027.01.01.8"
 
 set -euo pipefail
 
@@ -846,8 +846,19 @@ do_update() {
     # A new Selkies runs only after its service starts again; the desktop and the app stay up.
     # Alone, Selkies is the desktop: it takes the new version at the next restart of the desktop.
     [[ "$sk_new" == "$sk_old" || ! -f "$SELKIES_SERVICE_FILE" ]] || systemctl restart "$SELKIES_SERVICE" || true
+    # Selkies alone, with a service from an older version: the new one runs once the desktop restarts.
+    if [[ "$(screen_by)" == selkies && -f "$DESKTOP_SERVICE_FILE" && "$(selkies_screen_unit)" != "$(cat "$DESKTOP_SERVICE_FILE")" ]]; then
+        if confirm "Desktop settings changed. Restart it now? Open apps close." "N"; then
+            write_selkies_screen || warn "The desktop did not start. See Status."
+            old="$(pkg_ver claude-desktop)"   # the app restarted with the desktop
+        else
+            selkies_screen_unit > "$DESKTOP_SERVICE_FILE"
+            systemctl daemon-reload
+            note=" Restart the VM for the new desktop settings."
+        fi
+    fi
     ok "Claude Code $(as_user "$CLAUDE_USER" "$bin" --version 2>/dev/null | awk '{print $1; exit}' || true)${new:+, Desktop ${new}}${brave:+, Brave ${brave}}${sk_new:+, Selkies ${sk_new}}"
-    [[ "$new" == "$old" ]] || note=" Restart Claude Desktop to use it."
+    [[ "$new" == "$old" || -n "$note" ]] || note=" Restart Claude Desktop to use it."
     if (( failed == 1 )); then
         warn "Completed: updated in ${done_in}, 1 step failed.${note}"
     elif (( failed )); then
@@ -1194,14 +1205,14 @@ EOF
     ok "Boot service '${SELKIES_SERVICE}' enabled and running."
 }
 
-# Selkies alone: it makes the screen itself and runs the same XFCE desktop on it, as the desktop
-# service. Returns 1 when its address does not answer, so the caller can go back to KasmVNC.
-write_selkies_screen() {
-    local home mount_dep="" mnt i
+# The desktop service of Selkies alone. Its desktop keeps the account's own settings (--quarantine-xdg=off):
+# with Selkies' separate copy, XFCE loses Ubuntu's defaults, so menus show no icons.
+selkies_screen_unit() {
+    local home mount_dep="" mnt
     home="$(user_home "$CLAUDE_USER")"
     mnt="$(findmnt -n -o TARGET --target "$CLAUDE_WORKDIR" 2>/dev/null || true)"
     [[ -n "$mnt" && "$mnt" != "/" ]] && mount_dep="RequiresMountsFor=${mnt}"
-    cat > "$DESKTOP_SERVICE_FILE" <<EOF
+    cat <<EOF
 [Unit]
 Description=Claude Desktop in the browser (Selkies)
 After=network-online.target
@@ -1214,13 +1225,20 @@ SupplementaryGroups=ssl-cert
 Environment=HOME=${home}
 Environment=USER=${CLAUDE_USER}
 WorkingDirectory=${home}
-ExecStart=/usr/bin/selkies session --session xfce $(selkies_flags)
+ExecStart=/usr/bin/selkies session --session xfce --quarantine-xdg=off $(selkies_flags)
 Restart=always
 RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 EOF
+}
+
+# Selkies alone: it makes the screen itself and runs the same XFCE desktop on it, as the desktop
+# service. Returns 1 when its address does not answer, so the caller can go back to KasmVNC.
+write_selkies_screen() {
+    local i
+    selkies_screen_unit > "$DESKTOP_SERVICE_FILE"
     systemctl daemon-reload
     systemctl enable "$DESKTOP_SERVICE" >/dev/null 2>&1
     working "Starting the desktop on Selkies..."

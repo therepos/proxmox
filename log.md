@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2027-01-01 · Menus had no icons with KasmVNC off (#343)
+
+1. **Problem:** with Selkies making the screen alone, the XFCE menus showed no icons and the plain theme. Selkies keeps its own copy of the desktop's settings by default and, for that, puts the account's `~/.config` in front of `/etc/xdg`. XFCE then reads the account's saved file, which holds only empty entries, as the system defaults, so Ubuntu's real defaults (icon theme, pictures in menus) never arrive. The test before the switch checked speed, the keyring and the app, not the look.
+2. **Fix:** the desktop service of Selkies alone runs with `--quarantine-xdg=off`, so its desktop reads the same settings as under KasmVNC. Update brings an older service up to date: it asks before restarting the desktop, and otherwise the new service runs from the next restart.
+3. **Watch for:** checked on a copy of Ubuntu 26.04 by the settings XFCE hands out (icon theme, theme, menu pictures), not by eye: that copy has no icon theme installed. Settings changed in the desktop are now shared by both ways of running it.
+
 ## 2027-01-01 · Switches still opened a screen of their own in the deeper menus (#337)
 
 1. **Problem:** the rule that a switch flips in place was applied to the top menus, and lint only saw on/off rows written straight into a menu call. Deeper down, GitHub repositories (Recovery), Token watchdog (Kasm), Thinking (llama.cpp) and CPU power saving still opened a Turn on / Turn off screen, submenus closed after one action, and an empty answer could end the whole script.
