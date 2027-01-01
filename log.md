@@ -6,10 +6,16 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2027-01-01 · Scroll detection made the Claude desktop choppy (#336)
+
+1. **Problem:** #335 turned scroll detection on in Balanced after measuring data only. It showed about 4 times fewer frames of a scroll, and under a page that moves by itself (Telegram's falling snow) the stream fell to 3 frames a second with stale picture and missing typed letters.
+2. **Fix:** Balanced is back without scroll detection, as before #335. Choose the mode again under Settings to apply it.
+3. **Watch for:** measure frames and picture faults, not only data, and test with a page that moves. Without scroll detection the same pages take 15 to 22 Mbit/s at 2560x1300, so the lag over a tunnel is still open.
+
 ## 2026-12-31 · The Claude desktop lagged in Balanced stream mode (#335)
 
 1. **Problem:** Balanced had scroll detection off, so every scroll resent the whole chat as pictures: 14.4 Mbit/s on a page laid out like the Claude app at 2560x1300, too much for a tunnel.
-2. **Fix:** scroll detection is on in every mode. The same scroll takes 0.6 Mbit/s and a streaming reply 1.0 instead of 2.8, with the picture quality unchanged. Choose the mode again under Settings to apply it.
+2. **Fix:** scroll detection is on in every mode. The same scroll takes 0.6 Mbit/s and a streaming reply 1.0 instead of 2.8, with the picture quality unchanged. Choose the mode again under Settings to apply it. Undone by #336.
 3. **Watch for:** KasmVNC's H.264 video is no way out: 1.5.2 cannot open its encoder with Ubuntu 26.04's FFmpeg 8, ignores the mode a browser asks for while the panel is ignored, and sent more data than pictures on 24.04. A pointer moved by anything but the viewer's own mouse can leave copies in a scrolled area.
 
 ## 2026-12-31 · An updated GPU driver kept Immich down (#332)
