@@ -370,6 +370,45 @@ class ClaudeUbuntu(TempCase):
         r = self.update(selkies="2.3", more="add_selkies() { :; }\n")
         self.assertNotIn("systemctl restart claude-selkies", r.calls)
 
+    ALONE = 'CLAUDE_SCREEN=selkies; DESKTOP_SERVICE=claude-desktop; SELKIES_MAX_KBPS=6000; SELKIES_PW_FILE=/x/selkies.pw\n'
+
+    def alone(self, answer="", old="ExecStart=/usr/bin/selkies session --session xfce --public\n", **kw):
+        """Update where Selkies runs the desktop alone, its service written by an older version."""
+        unit = self.write("claude-desktop.service", old)
+        more = self.ALONE + 'findmnt() { :; }\n' + (f'confirm() {{ echo "ASK $1"; {answer}; }}\n' if answer else "")
+        return unit, self.update(selkies="2.3", more=more + "add_selkies() { :; }\n", **kw)
+
+    def test_an_older_selkies_desktop_gets_the_new_service_at_the_next_restart(self):
+        unit, r = self.alone()   # no terminal: nothing restarts without a yes
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("ExecStart=/usr/bin/selkies session --session xfce --quarantine-xdg=off --public ", unit.read_text())
+        self.assertIn("systemctl daemon-reload", r.calls)
+        self.assertNotIn("systemctl restart claude-desktop", r.calls)
+        self.assertRegex(r.out.strip().splitlines()[-1], r"Completed: updated in \d+:\d\d\. Restart the VM for the new desktop settings\.$")
+
+    def test_a_yes_restarts_the_desktop_with_the_new_service(self):
+        unit, r = self.alone(answer="true", apt=f'case "$*" in *claude-desktop*) printf 2.0 >{self.tmp}/pkg/claude-desktop ;; esac')
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("ASK Desktop settings changed. Restart it now? Open apps close.", r.out)
+        self.assertIn(" --quarantine-xdg=off ", unit.read_text())
+        self.assertIn("systemctl restart claude-desktop", r.calls)
+        self.assertRegex(r.out.strip().splitlines()[-1], r"Completed: updated in \d+:\d\d\.$")   # the app restarted too
+
+    def test_a_current_selkies_desktop_is_left_running(self):
+        unit, r = self.alone()
+        now = unit.read_text()
+        unit2, r = self.alone(answer="false", old=now)
+        self.assertNotIn("ASK", r.out)
+        self.assertEqual(unit2.read_text(), now)
+        self.assertNotIn("systemctl daemon-reload", r.calls)
+        self.assertNotIn("Restart the VM", r.out)
+
+    def test_the_kasmvnc_desktop_is_not_touched(self):
+        unit = self.write("claude-desktop.service", "ExecStart=/usr/bin/vncserver :1\n")
+        r = self.update(selkies="2.3", more="add_selkies() { :; }\n")
+        self.assertEqual(unit.read_text(), "ExecStart=/usr/bin/vncserver :1\n")
+        self.assertNotIn("Restart the VM", r.out)
+
     def test_without_the_desktop(self):
         r = self.update(desktop="")
         self.assertEqual([c[:2] for c in counts(r.out)], [(1, 1)], r)

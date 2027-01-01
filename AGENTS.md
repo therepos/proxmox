@@ -726,6 +726,10 @@ by itself and says so. The switch asks `[y/N]` both ways, as the desktop restart
 KasmVNC is on; picked by argument while it is off, a mode is only saved. Measured on a copy of Ubuntu 26.04: the same
 frames and delay either way, so off is for simplicity, not speed; a secret saved in the keyring under one was read
 under the other, and the Claude app opened on the Selkies-made screen.
+Alone, its desktop keeps the account's own settings (`--quarantine-xdg=off` in `selkies_screen_unit`): Selkies' separate
+copy of them puts `~/.config` in front of `/etc/xdg` for XFCE's settings, which hides Ubuntu's defaults (icon theme, menu
+icons). Update compares the service with `selkies_screen_unit`: when it differs it asks `[y/N]` to restart the desktop,
+and without a yes writes it for the next restart and says so. The address of the KasmVNC screen never takes that flag.
 
 ## Reports
 
