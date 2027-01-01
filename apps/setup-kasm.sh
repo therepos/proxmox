@@ -28,7 +28,7 @@
 #   REMOVE_SWAP              Remove the install swap file          (default: false)
 #   FORCE                    Skip the uninstall confirmation       (default: false)
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -567,16 +567,16 @@ WD_COMPONENTS=(rdp_gateway:kasm_rdp_gateway rdp_https_gateway:kasm_rdp_https_gat
 
 # --- Input helpers -----------------------------------------------------------
 have_tty(){ [[ -r /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
-askv(){ # askv "  LABEL" [default] [e.g.] -> prompts "  LABEL (default: x) = "
+askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = "
   local l="$1" def="${2:-}" eg="${3:-}" in="" h=""
   have_tty || fail "No terminal to ask: $l"
   [[ -n "$eg" ]] && h="e.g. $eg"
   [[ -n "$def" ]] && h="${h:+$h, }default: $def"
-  read -rp "$l${h:+ ($h)} = " in </dev/tty
+  read -rp "       $l${h:+ ($h)} = " in </dev/tty
   printf '%s' "${in:-$def}"
 }
 ask_secret(){ local in=""; have_tty || fail "No terminal to ask: $1"
-  read -rsp "$1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
+  read -rsp "       $1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
 write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
   local f="$1" kv; shift
   mkdir -p "$(dirname "$f")"; chmod 700 "$(dirname "$f")"
@@ -590,9 +590,9 @@ load_env(){ [[ -f "$1" ]] && { set -a; . "$1"; set +a; }; return 0; }
 askyn(){ # askyn "prompt"  -> exit 0 if yes
   local p="$1" in=""
   if [[ -r /dev/tty ]]; then
-    read -rp "$p [y/N]: " in </dev/tty || in=""
+    read -rp "       $p [y/N]: " in </dev/tty || in=""
   else
-    read -rp "$p [y/N]: " in || in=""
+    read -rp "       $p [y/N]: " in || in=""
   fi
   [[ "$in" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
@@ -706,13 +706,13 @@ PY
 setup_mail(){
   local pw
   echo "Alert email (Enter = default):"
-  SMTP_HOST="$(askv '  SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
-  SMTP_PORT="$(askv '  SMTP_PORT' "${SMTP_PORT:-587}")"
+  SMTP_HOST="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
+  SMTP_PORT="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")"
   SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
-  SMTP_USERNAME="$(askv '  SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
-  read -rsp "  SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
+  SMTP_USERNAME="$(askv 'SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
+  read -rsp "       SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
   SMTP_PASSWORD="${pw:-${SMTP_PASSWORD:-}}"
-  ALERT_TO="$(askv '  ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
+  ALERT_TO="$(askv 'ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
   export SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USERNAME SMTP_PASSWORD ALERT_TO
   write_env "$MAIL_CONF" "SMTP_HOST=$SMTP_HOST" "SMTP_PORT=$SMTP_PORT" "SMTP_SECURITY=$SMTP_SECURITY" \
     "SMTP_USERNAME=$SMTP_USERNAME" "SMTP_PASSWORD=$SMTP_PASSWORD" "ALERT_TO=$ALERT_TO"

@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -258,7 +258,7 @@ echo "  - Disable HA + Corosync (single-node)"
 echo "  - Run full system upgrade"
 echo "  - Reboot when done"
 echo ""
-read -p "Continue? [y/N]: " confirm </dev/tty
+read -p "       Continue? [y/N]: " confirm </dev/tty
 if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
     status_message "info" "Cancelled."
     # Started from setup-pve.sh: its menu shows again at once, as after Back

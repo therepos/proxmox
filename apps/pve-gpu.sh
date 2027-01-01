@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -567,7 +567,7 @@ prompt_yn() {
   local hint="[y/N]"
   [[ "${default,,}" == "y" ]] && hint="[Y/n]"
   { true </dev/tty; } 2>/dev/null || return 1  # nobody to ask: never assume yes, whatever the default
-  read -r -p "$q $hint: " ans </dev/tty
+  read -r -p "       $q $hint: " ans </dev/tty
   ans="${ans:-$default}"
   [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]
 }

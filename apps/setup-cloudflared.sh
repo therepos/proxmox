@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -599,7 +599,7 @@ action_reinstall() {
     local confirm=""
     check_removable "$EXISTING_CTID"
     warn "Reinstall builds a new LXC, then deletes LXC $EXISTING_CTID."
-    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    read -rp "       Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0
@@ -668,7 +668,7 @@ ask_token() {
     echo ""
     echo "Get your token: Cloudflare Zero Trust → Networks → Tunnels → Add a connector → copy the 'eyJ...' string"
     echo ""
-    read -rsp "CF_TOKEN: " CF_TOKEN </dev/tty || CF_TOKEN=""
+    read -rsp "       CF_TOKEN: " CF_TOKEN </dev/tty || CF_TOKEN=""
     echo ""
     [[ -n "$CF_TOKEN" ]] || { cancelled "No token given"; return 1; }
 }
@@ -751,7 +751,7 @@ action_uninstall() {
     local confirm=""
     check_removable "$EXISTING_CTID"
     warn "Uninstall deletes LXC $EXISTING_CTID and unregisters the connector."
-    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    read -rp "       Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0

@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -776,7 +776,7 @@ ensure_docker() {
     if ! command -v docker >/dev/null 2>&1; then
         have_tty || fail "Docker is not installed. Run setup-docker.sh first."
         local c src
-        read -rp "  Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        read -rp "       Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Nn] ]] && fail "Immich needs Docker."
         src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
         bash <(printf '%s' "$src") || fail "Docker install failed."
@@ -805,7 +805,7 @@ precheck_install() {  # precheck_install <port> <status port>
         warn "${share} is not mounted; Immich's data would go on this VM's own disk"
         echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
-        read -rp "  Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        read -rp "       Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
     fi
 }
@@ -842,7 +842,7 @@ restore_ok() {
     fi
     [[ -n "$(find "${DATA_DIR}/library/" -type f -print -quit 2>/dev/null || true)" ]] || return 0
     warn "This deletes photos in ${DATA_DIR} that the backup lacks"
-    read -rp "  Replace this folder with the backup? [y/N]: " c </dev/tty || c=n
+    read -rp "       Replace this folder with the backup? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Not restored"; return 1; }
 }
 
@@ -1009,10 +1009,10 @@ owner_sign_in() {
     if [[ -n "$email" && -s "$PW_FILE" ]] && sign_in "$email" "$(cat "$PW_FILE")"; then return 0; fi
     have_tty || return 1
     if [[ -z "$email" ]]; then
-        read -rp "  Immich owner email: " email </dev/tty || email=""
+        read -rp "       Immich owner email: " email </dev/tty || email=""
         [[ -n "$email" ]] || return 1
     fi
-    read -rsp "  Immich password for ${email}: " pass </dev/tty || pass=""
+    read -rsp "       Immich password for ${email}: " pass </dev/tty || pass=""
     echo ""
     [[ -n "$pass" ]] || return 1
     if sign_in "$email" "$pass"; then env_set ADMIN_EMAIL "$email"; return 0; fi
@@ -1101,7 +1101,7 @@ action_install() {
     elif (( gpu )); then            echo "  GPU           from ${DEF_BATCH} photos in a row"
     else                            echo "  GPU           none found: everything runs on the CPU"; fi
     if have_tty; then
-        read -rp "  Use these? [Y/n]: " c </dev/tty || c=y
+        read -rp "       Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
             # One setting at a time; a wrong entry warns and comes back here.
             while true; do
@@ -1115,18 +1115,18 @@ action_install() {
                     Install) break ;;
                     Back)    return 0 ;;
                     "Photo folder")
-                        read -rp "  Photo folder, or none [${ph:-none}]: " c </dev/tty || c=""
+                        read -rp "       Photo folder, or none [${ph:-none}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ "$c" == "none" ]]; then ph=""; chosen=1; menu_back
                         elif [[ -z "$c" ]]; then menu_back
                         elif check_photos "$c"; then ph="$c"; chosen=1; menu_back; fi ;;
                     "Data folder")
-                        read -rp "  Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        read -rp "       Data folder [${DATA_DIR}]: " c </dev/tty || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
                         elif check_data "$c"; then DATA_DIR="$c"; set_paths; menu_back; fi ;;
                     Port)
-                        read -rp "  Port [${port}]: " c </dev/tty || c=""
+                        read -rp "       Port [${port}]: " c </dev/tty || c=""
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )); then port="$c"; menu_back
                         else warn "The port is a number from 1 to 65535."; fi ;;
@@ -1178,11 +1178,11 @@ action_install() {
         echo ""
         info "Immich signs in with an email. This makes your owner account."
         while true; do
-            read -rp "  Your email: " email </dev/tty || fail "No email given."
+            read -rp "       Your email: " email </dev/tty || fail "No email given."
             [[ "$email" == *@*.* && "$email" != *" "* ]] && break
             warn "That is not an email address."
         done
-        read -rsp "  Password (Enter makes one): " pass </dev/tty || pass=""
+        read -rsp "       Password (Enter makes one): " pass </dev/tty || pass=""
         echo ""
         if [[ -z "$pass" ]]; then
             pass="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)"
@@ -1358,7 +1358,7 @@ action_uninstall() {
     installed || { info "Immich is not installed. Nothing to do."; return 0; }
     banner "Uninstall Immich"
     warn "This stops Immich and removes its containers."
-    read -rp "  Uninstall Immich? [y/N]: " c </dev/tty || c=n
+    read -rp "       Uninstall Immich? [y/N]: " c </dev/tty || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
     dbd=$(db_dir)
     dc --profile gpu down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
@@ -1368,7 +1368,7 @@ action_uninstall() {
     echo ""
     warn "Deleting the data removes every account, upload and album."
     info "Your photo folder is never deleted."
-    read -rp "  To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    read -rp "       To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
         # Only what Immich made: the folder may hold other files too.
         rm -rf "${DATA_DIR:?}"/{library,postgres,postgres.loading,model-cache,no-photos,mod} "$DATA_DIR"/postgres.unfinished-*
@@ -1392,7 +1392,7 @@ action_uninstall() {
 toggle_gpu() {
     local c
     if [[ "$(gpu_state)" == "on" ]]; then
-        read -rp "  Run everything on the CPU? [y/N]: " c </dev/tty || c=n
+        read -rp "       Run everything on the CPU? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || { cancelled "GPU batches still on"; return 0; }
         working "Turning GPU batches off..."
         env_set GPU_ENABLED 0; env_set COMPOSE_PROFILES ""
@@ -1415,7 +1415,7 @@ toggle_gpu() {
 
 set_batch() {
     local c
-    read -rp "  Photos in a row before a batch uses the GPU [$(batch)]: " c </dev/tty || c=""
+    read -rp "       Photos in a row before a batch uses the GPU [$(batch)]: " c </dev/tty || c=""
     [[ -n "$c" && "$c" != "$(batch)" ]] || { cancelled "Batch size unchanged"; return 0; }
     [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= 100000 )) || { warn "Use a number from 1 up."; return 0; }
     env_set BATCH_SIZE "$c"
@@ -1426,7 +1426,7 @@ set_batch() {
 set_photos() {
     local c ph changed=0
     ph=$(photos)
-    read -rp "  Photo folder [${ph:-none}]: " c </dev/tty || c=""
+    read -rp "       Photo folder [${ph:-none}]: " c </dev/tty || c=""
     c="${c%/}"
     if [[ -z "$c" || "$c" == "$ph" ]]; then
         # Same folder: still add it to Immich, for an account registered in the browser.

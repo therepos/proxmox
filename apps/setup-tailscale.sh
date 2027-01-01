@@ -3,7 +3,7 @@
 # Name: Tailscale
 # Purpose: Installs Tailscale subnet router LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.1"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -652,7 +652,7 @@ action_reinstall() {
     check_removable "$EXISTING_CTID"
     warn "Reinstall builds a new LXC, then deletes LXC $EXISTING_CTID."
     warn "The new one needs a new sign-in and its route approved again."
-    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    read -rp "       Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0
@@ -664,7 +664,7 @@ action_reinstall() {
     # The old router carries the LAN until the new route is approved, maybe this very session. So look, whatever was
     # pressed: a stray Enter, or the route saved on the old device, would leave no way in.
     while true; do
-        read -rp "Press Enter once the route is saved (Ctrl+C keeps LXC $EXISTING_CTID): " answer </dev/tty \
+        read -rp "       Press Enter once the route is saved (Ctrl+C keeps LXC $EXISTING_CTID): " answer </dev/tty \
             || fail "No answer."
         if route_approved; then break; fi
         if [[ "$answer" == DELETE ]]; then break; fi
@@ -805,7 +805,7 @@ action_uninstall() {
     local confirm=""
     check_removable "$EXISTING_CTID"
     warn "Uninstall deletes LXC $EXISTING_CTID and signs it out of Tailscale."
-    read -rp "Continue? [y/N]: " confirm </dev/tty || true
+    read -rp "       Continue? [y/N]: " confirm </dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         cancelled "Cancelled"
         return 0

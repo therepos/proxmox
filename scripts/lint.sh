@@ -246,6 +246,9 @@ import re, sys
 pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
 ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
 names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
+# A question starts under the text after a tag: 7 spaces. The helpers add them, so their callers pass none.
+prompt = re.compile(r"""\bread\s(?:-\w+\s+)*-\w*p\s+["'](?! {7}[^ ])""")
+passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn)\s+["'](?:\s|\\n)""")
 for f in sys.argv[1:]:
     for n, line in enumerate(open(f, encoding="utf-8"), 1):
         for m in pat.finditer(line):
@@ -256,6 +259,11 @@ for f in sys.argv[1:]:
                 print(f"{f}|line {n}: question is {len(m.group(1).strip())} characters; keep it to 72")
         if names.search(line):
             print(f"{f}|line {n}: question lists names; give a count")
+        if not line.lstrip().startswith("#"):
+            if prompt.search(line):
+                print(f"{f}|line {n}: a question starts with 7 spaces, under the text after a tag")
+            if passed.search(line):
+                print(f"{f}|line {n}: pass the question without leading spaces; the helper indents it")
 PY
 )"; read_found $? message
 

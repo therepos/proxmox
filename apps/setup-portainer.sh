@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -576,21 +576,21 @@ have_tty(){ [[ -r /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
 ask(){ # ask "prompt" [default] -> answer on stdout
   local p="$1" def="${2:-}" in=""
   have_tty || fail "No terminal to ask: $p"
-  if [[ -n "$def" ]]; then read -rp "$p (default: $def): " in </dev/tty; else read -rp "$p: " in </dev/tty; fi
+  if [[ -n "$def" ]]; then read -rp "       $p (default: $def): " in </dev/tty; else read -rp "       $p: " in </dev/tty; fi
   printf '%s' "${in:-$def}"
 }
-askv(){ # askv "  LABEL" [default] [e.g.] -> prompts "  LABEL (default: x) = "
+askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = "
   local l="$1" def="${2:-}" eg="${3:-}" in="" h=""
   have_tty || fail "No terminal to ask: $l"
   [[ -n "$eg" ]] && h="e.g. $eg"
   [[ -n "$def" ]] && h="${h:+$h, }default: $def"
-  read -rp "$l${h:+ ($h)} = " in </dev/tty
+  read -rp "       $l${h:+ ($h)} = " in </dev/tty
   printf '%s' "${in:-$def}"
 }
 ask_secret(){ # ask_secret "prompt" -> answer on stdout (hidden)
   local in=""
   have_tty || fail "No terminal to ask: $1"
-  read -rsp "$1: " in </dev/tty; echo >/dev/tty
+  read -rsp "       $1: " in </dev/tty; echo >/dev/tty
   printf '%s' "$in"
 }
 ask_new_secret(){ # ask_new_secret "prompt" [minlen] -> asks twice; returns 1 for an empty answer
@@ -598,15 +598,15 @@ ask_new_secret(){ # ask_new_secret "prompt" [minlen] -> asks twice; returns 1 fo
   while true; do
     a="$(ask_secret "$1")"; [[ -n "$a" ]] || return 1
     b="$(ask_secret "Confirm password")"
-    [[ "$a" == "$b" ]] || { echo "Passwords do not match." >/dev/tty; continue; }
-    (( ${#a} >= min )) || { echo "Must be at least $min characters." >/dev/tty; continue; }
+    [[ "$a" == "$b" ]] || { warn "Passwords do not match." 2>/dev/tty; continue; }
+    (( ${#a} >= min )) || { warn "Must be at least $min characters." 2>/dev/tty; continue; }
     printf '%s' "$a"; return
   done
 }
 yesno(){ # yesno "prompt" default(y|n)
   local in d="${2:-y}"
   have_tty || { [[ "$d" == y ]]; return; }
-  read -rp "$1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
+  read -rp "       $1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
   in="${in:-$d}"; [[ "${in,,}" == y* ]]
 }
 
@@ -632,7 +632,7 @@ fi
 need_vm Docker
 if ! command -v docker >/dev/null; then
   have_tty || fail "Docker not found. Install it first: setup-docker.sh"
-  read -rp "Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+  read -rp "       Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
   [[ "${c:-y}" =~ ^[Yy]$ ]] || fail "Docker is required."
   src=$(wget -qLO- "https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh?$(date +%s)") && [[ -n "$src" ]] \
     || fail "Could not download setup-docker.sh."

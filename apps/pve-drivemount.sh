@@ -3,7 +3,7 @@
 # Name: PVE Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -516,7 +516,7 @@ unmount_drive() {
         || status_message "error" "$MNT_PATH is a folder on the drive at $ON."
 
     echo ""
-    read -p "Type 'yes' to unmount and remove ${MNT_PATH}: " confirm </dev/tty
+    read -p "       Type 'yes' to unmount and remove ${MNT_PATH}: " confirm </dev/tty
     [[ "$confirm" == "yes" ]] || { cancelled "Nothing unmounted"; return 0; }
     # Unmount first: a drive in use then keeps its storage and fstab line, so this can be tried again.
     if findmnt -M "$MNT_PATH" >/dev/null 2>&1; then
@@ -599,7 +599,7 @@ mount_drive() {
 
     echo ""
     while true; do
-        read -p "Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
+        read -p "       Enter mount point name (e.g. sec, media, data): " MNT_NAME </dev/tty
         [[ -n "$MNT_NAME" ]] || { cancelled "Nothing mounted"; return 0; }
         problem=$(name_problem "$MNT_NAME")
         [[ -n "$problem" ]] || break
@@ -629,7 +629,7 @@ mount_drive() {
     status_message "success" "Added to fstab (auto-mount on boot)"
 
     echo ""
-    read -p "Register as Proxmox storage? [y/N]: " reg </dev/tty
+    read -p "       Register as Proxmox storage? [y/N]: " reg </dev/tty
     if [[ "$reg" =~ ^[Yy]$ ]]; then
         if ! grep -q "^dir: ${MNT_NAME}\b" /etc/pve/storage.cfg 2>/dev/null; then
             pvesm add dir "$MNT_NAME" --path "$MNT_PATH" \

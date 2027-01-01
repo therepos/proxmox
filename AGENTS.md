@@ -227,6 +227,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
+- Every question and typed value starts 7 spaces in, under the text after a tag, never at the left edge or under the
+  tag (lint checks): `read -rp "       Port [8080]: "`. A helper (`ask`, `yesno`, `askyn`) adds the spaces; its callers pass
+  none. `Choose 0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
 - What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
   states the fact (`GPU not available. Photo analysis will use CPU.`), never an instruction while the job still runs.
 - Status messages follow one standard here and in therepos/windows; change both together. Four tags: `[ OK ]` done or

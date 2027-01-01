@@ -19,7 +19,7 @@
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, SHUTDOWN_TIMEOUT, KASM_VERSION, KASM_PORT,
 #   NVIDIA_DRIVER_VERSION, VM_APPS.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.1"
+SCRIPT_VERSION="2027.01.01.2"
 
 set -euo pipefail
 
@@ -466,12 +466,12 @@ asknum() { # asknum "prompt" min max default
     local p="$1" min="$2" max="$3" def="$4" in
     while true; do
         if [[ -r /dev/tty ]]; then
-            read -rp "$p [$min-$max] (default: $def): " in </dev/tty || in="$def"
+            read -rp "       $p [$min-$max] (default: $def): " in </dev/tty || in="$def"
         else
-            read -rp "$p [$min-$max] (default: $def): " in || in="$def"
+            read -rp "       $p [$min-$max] (default: $def): " in || in="$def"
         fi
         in="${in:-$def}"
-        [[ "$in" =~ ^[0-9]+$ ]] || { echo "Enter a number." >&2; continue; }
+        [[ "$in" =~ ^[0-9]+$ ]] || { warn "Enter a number."; continue; }
         (( in>=min && in<=max )) && { echo "$in"; return; }
     done
 }
@@ -551,7 +551,7 @@ if is_pve_host; then
         mapfile -t ids < <(awk 'NR>1 {print $1}' <<<"$list")
         (( ${#ids[@]} )) || { warn "No VMs found."; return 1; }
         if (( ${#ids[@]} == 1 )); then PICKED="${ids[0]}"; return 0; fi
-        PICKED="$(asknum '  VMID' "${ids[0]}" "${ids[-1]}" "${ids[0]}")"
+        PICKED="$(asknum 'VMID' "${ids[0]}" "${ids[-1]}" "${ids[0]}")"
         qm status "$PICKED" &>/dev/null || { warn "VM $PICKED does not exist."; return 1; }
     }
 
@@ -578,7 +578,7 @@ if is_pve_host; then
 
         local new_gb max_gb
         max_gb=$(( host_total_mb / 1024 ))
-        new_gb="$(asknum '  New memory in GB' 1 "$max_gb" $(( cur_mem / 1024 )) )"
+        new_gb="$(asknum 'New memory in GB' 1 "$max_gb" $(( cur_mem / 1024 )) )"
         local new_mem=$(( new_gb * 1024 ))
 
         if (( new_mem + 4096 > host_total_mb )); then
@@ -597,7 +597,7 @@ if is_pve_host; then
             echo ""
             warn "VM ${vmid} must be shut down. Anything running on it goes offline."
             local c
-            read -rp "  Continue? [y/N]: " c </dev/tty
+            read -rp "       Continue? [y/N]: " c </dev/tty
             [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Cancelled"; return; }
 
             working "Shutting down VM ${vmid} (up to 3 minutes)..."
@@ -613,7 +613,7 @@ if is_pve_host; then
                         # attached that is exactly what wedges the device.
                         fail "No forced stop of a passthrough VM; shut it down in the guest, re-run"
                     fi
-                    read -rp "  Force stop? [y/N]: " c </dev/tty
+                    read -rp "       Force stop? [y/N]: " c </dev/tty
                     [[ "$c" =~ ^[Yy]$ ]] || { warn "VM ${vmid} is still running; memory not changed"; return; }
                     working "Stopping VM ${vmid}..."
                     qm stop "$vmid" >/dev/null
@@ -961,7 +961,7 @@ vm_menu() {
             echo "       Steps that are already done are skipped. A new NVIDIA driver restarts"
             echo "       the VM once; setup then continues on its own."
             local c
-            read -rp "  Start? [Y/n]: " c </dev/tty || c=n
+            read -rp "       Start? [Y/n]: " c </dev/tty || c=n
             [[ "$c" =~ ^[Nn] ]] && { cancelled "Cancelled"; return 0; }
             echo ""
             # Start a new record, dropping one left by an older failed run.
