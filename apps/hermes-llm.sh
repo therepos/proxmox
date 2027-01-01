@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.5"
+SCRIPT_VERSION="2027.01.01.6"
 
 set -euo pipefail
 
@@ -548,14 +548,18 @@ CHAT_TOOLS="hermes-help hermes-models"  # hermes-help first: hermes-models build
 CHAT_PLUGINS="${DATA_DIR}/data/plugins"
 # Host copy of the VM's llama settings; used only when the VM's guest agent does not answer.
 LLM_ENV="${LLM_ENV:-/mnt/sec/apps/llama/env}"
+LLM_HAIKU="claude-haiku-5-5"
 LLM_SONNET="claude-sonnet-5-6"
-LLM_OPUS="claude-opus-5-5"
+LLM_OPUS="claude-opus-5-6"
 GEMINI_MODEL="gemini-3.6-flash"
 OPENAI_MODEL="gpt-6.1-sol"
 OPENAI_STRONG="gpt-6-astra"
 BACKUP_MODEL="anthropic/claude-sonnet-5.5"
 BACKUP_STRONG="anthropic/claude-opus-5.5"
-CHEAP_MODEL="deepseek/deepseek-v4.1-flash"
+VENICE_URL="https://api.venice.ai/api/v1"
+VENICE_MODEL="deepseek-v4-1-flash-1214"
+VENICE_FREE="deepseek-v4-1-flash-1214-unrestricted"  # hermes-models' uncensored rules go by this name
+OLD_SHORTCUT="deepseek openrouter deepseek/deepseek-v4.1-flash"  # written for a day, before Venice
 TG_TOKEN=""
 TG_USERID=""
 EXISTING_CTID="${HERMES_CTID:-}"
@@ -605,7 +609,8 @@ ensure_host_deps() {
 provider_name() {
     case "${1,,}" in
         anthropic) echo "Anthropic" ;; openrouter) echo "OpenRouter" ;; openai|openai-api) echo "OpenAI" ;;
-        nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;; *) echo "$1" ;;
+        nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;;
+        venice) echo "Venice" ;; *) echo "$1" ;;
     esac
 }
 
@@ -1385,6 +1390,10 @@ llm_tools() {
         step "${what} ready" llm_tools_ready "$vm" 1 || true
     fi
     rm -f "$flag"
+    case "$(hmodels mail-job 2>/dev/null | tail -n 1 || true)" in
+        moved)   ok "Gmail action items ask Claude now; the local model is the backup" ;;
+        unknown) info "Gmail action items: the script was changed by hand, so its model stays" ;;
+    esac
     (( ${#only[@]} == 0 )) || return 0
     case "$rc" in
         0) ;;
@@ -1557,9 +1566,11 @@ say() { [[ "${LLM_QUIET:-}" == 1 ]] || "$@"; }
 cloud_aliases() {
     local names
     names="$(pct exec "$1" -- sed -nE 's/^([A-Z_]+)=.+/\1/p' "${DATA_DIR}/data/.env" 2>/dev/null || true)"
-    if grep -qx ANTHROPIC_API_KEY <<<"$names"; then printf '%s\n' "sonnet anthropic $LLM_SONNET" "opus anthropic $LLM_OPUS"; fi
+    if grep -qx ANTHROPIC_API_KEY <<<"$names"; then
+        printf '%s\n' "haiku anthropic $LLM_HAIKU" "sonnet anthropic $LLM_SONNET" "opus anthropic $LLM_OPUS"
+    fi
     if grep -qx OPENAI_API_KEY <<<"$names"; then printf '%s\n' "sol openai-api $OPENAI_MODEL" "astra openai-api $OPENAI_STRONG"; fi
-    if grep -qx OPENROUTER_API_KEY <<<"$names"; then echo "deepseek openrouter $CHEAP_MODEL"; fi
+    if grep -qx VENICE_API_KEY <<<"$names"; then printf '%s\n' "deepseek venice $VENICE_MODEL" "uncensored venice $VENICE_FREE"; fi
 }
 
 # The /model shortcuts in Hermes' settings, in the same form.
@@ -1573,16 +1584,28 @@ saved_aliases() {
         END { put() }' "${DATA_DIR}/data/config.yaml" 2>/dev/null || true
 }
 
+# Hermes has no Venice of its own, so it is added as a named provider. Venice's own system prompt is left out.
+venice_provider() {
+    ! cfg_has_provider "$1" venice || return 0
+    { hx "$1" config set providers.venice.name Venice \
+        && hx "$1" config set providers.venice.key_env VENICE_API_KEY \
+        && hx "$1" config set providers.venice.default_model "$VENICE_MODEL" \
+        && hx "$1" config set providers.venice.extra_body.venice_parameters.include_venice_system_prompt false \
+        && hx "$1" config set providers.venice.base_url "$VENICE_URL"; } </dev/null >/dev/null 2>&1
+}
+
 # Writes the shortcuts that are missing or name another model; returns 1 when one could not be saved.
 cloud_shortcuts() {
-    local ctid="$1" have name p m rc=0
-    have="$(saved_aliases "$ctid")"
+    local ctid="$1" have want name p m rc=0
+    have="$(saved_aliases "$ctid")"; want="$(cloud_aliases "$ctid")"
+    if grep -q ' venice ' <<<"$want"; then venice_provider "$ctid" || return 1
+    elif grep -qxF "$OLD_SHORTCUT" <<<"$have"; then cfg_drop_entry "$ctid" model_aliases deepseek; fi
     while read -r name p m; do
         [[ -n "$name" ]] || continue
         ! grep -qxF "$name $p $m" <<<"$have" || continue
         { hx "$ctid" config set "model_aliases.${name}.provider" "$p" \
             && hx "$ctid" config set "model_aliases.${name}.model" "$m"; } </dev/null >/dev/null 2>&1 || rc=1
-    done <<<"$(cloud_aliases "$ctid")"
+    done <<<"$want"
     return "$rc"
 }
 
@@ -1695,15 +1718,18 @@ FB_PROVIDERS=(
     "openai-api|OpenAI|OPENAI_API_KEY|platform.openai.com > API keys > Create new secret key"
     "gemini|Google|GEMINI_API_KEY|aistudio.google.com > Get API key > Create API key"
     "openrouter|OpenRouter|OPENROUTER_API_KEY|openrouter.ai > Keys > New key (needs credits)"
+    "venice|Venice|VENICE_API_KEY|venice.ai > Settings > API > Generate new key (needs credits)"
 )
 
-# Recommended fallback models per provider, best first; they lead the list.
+# Recommended models of provider $1 for a role ($2: main or fallback), best first; they lead the list.
 fallback_models() {
     case "$1" in
-        anthropic)  echo "$LLM_SONNET $LLM_OPUS" ;;
+        anthropic)  if [[ "${2:-}" == main ]]; then echo "$LLM_HAIKU $LLM_SONNET $LLM_OPUS"
+                    else echo "$LLM_SONNET $LLM_HAIKU $LLM_OPUS"; fi ;;
         openai-api) echo "$OPENAI_MODEL $OPENAI_STRONG" ;;
         gemini)     echo "$GEMINI_MODEL" ;;
         openrouter) echo "$BACKUP_MODEL $BACKUP_STRONG" ;;
+        venice)     echo "$VENICE_MODEL $VENICE_FREE" ;;
     esac
 }
 
@@ -1723,13 +1749,16 @@ fb_list_models() {
         gemini)     url="https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
                     hdr=$(printf 'header = "x-goog-api-key: %s"' "$key") ;;
         openrouter) url="https://openrouter.ai/api/v1/key"; hdr=$(printf 'header = "Authorization: Bearer %s"' "$key") ;;
+        venice)     url="${VENICE_URL}/api_keys/rate_limits"; hdr=$(printf 'header = "Authorization: Bearer %s"' "$key") ;;
     esac
     out=$(printf '%s\n' "$hdr" | curl -s --max-time 30 -K - -w '\n%{http_code}' "$url" 2>/dev/null || true)
     code="${out##*$'\n'}"; body="${out%$'\n'*}"
     case "$code" in 200) ;; 400|401|403) return 1 ;; *) return 2 ;; esac
-    if [[ "$p" == openrouter ]]; then
-        body=$(curl -s --max-time 30 https://openrouter.ai/api/v1/models 2>/dev/null) || return 2
-    fi
+    # These two list their models without looking at the key.
+    case "$p" in
+        openrouter) body=$(curl -s --max-time 30 https://openrouter.ai/api/v1/models 2>/dev/null) || return 2 ;;
+        venice)     body=$(curl -s --max-time 30 "${VENICE_URL}/models?type=text" 2>/dev/null) || return 2 ;;
+    esac
     case "$p" in
         anthropic)  jq -r '.data[] | "\(.id)|\(.display_name // .id)"' <<<"$body" ;;
         openai-api) jq -r '.data | sort_by(-.created)[] | .id
@@ -1740,6 +1769,10 @@ fb_list_models() {
                         | select(.name | test("gemini")) | "\(.name | sub("^models/"; ""))|\(.displayName // .name)"' <<<"$body" ;;
         openrouter) jq -r '.data | sort_by(-.created)[] | select((.supported_parameters // []) | index("tools"))
                         | "\(.id)|\(.name // .id)"' <<<"$body" ;;
+        # Private models only: Venice says it stores nothing of those; the others go on to another company.
+        venice)     jq -r '.data | sort_by(-.created)[] | select(.model_spec | .privacy == "private"
+                        and .capabilities.supportsFunctionCalling == true and .offline != true)
+                        | "\(.id)|\(.model_spec.name // .id)"' <<<"$body" ;;
     esac 2>/dev/null || true
 }
 
@@ -1748,7 +1781,7 @@ pick_fallback_model() {
     local p="$1" list="$2" cur="$3" m id name opts=() n=0
     local -A seen=()
     FB_MODEL=""
-    for m in $(fallback_models "$p"); do
+    for m in $(fallback_models "$p" "${4,,}"); do
         name=$(awk -F'|' -v i="$m" '$1 == i { print $2; exit }' <<<"$list")
         if (( n == 0 )); then opts+=("${m}|${name:+${name}, }recommended"); else opts+=("${m}|${name}"); fi
         seen["$m"]=1; n=$((n + 1))
@@ -1846,7 +1879,12 @@ key_enter() {
     if (( rc == 2 )); then warn "Key saved, ends ${key: -4}; ${label} unreachable, not checked"
     else ok "Key accepted, ends ${key: -4}"; fi
     roles_read
-    if [[ "$R_MAIN_P" == "$p" || "$R_FB_P" == "$p" ]]; then working "Restarting Hermes..."; hermes_restart "$ctid"; busy_done; fi
+    if [[ "$p" == venice ]]; then  # a new provider for Hermes: it restarts to use it
+        working "Adding Venice to Hermes..."
+        if cloud_shortcuts "$ctid"; then ok "In any chat: /model deepseek or /model uncensored"
+        else warn "Could not add Venice to Hermes; choose Update to retry"; fi
+    fi
+    if [[ "$p" == venice || "$R_MAIN_P" == "$p" || "$R_FB_P" == "$p" ]]; then working "Restarting Hermes..."; hermes_restart "$ctid"; busy_done; fi
     return 0
 }
 
@@ -1854,6 +1892,7 @@ key_enter() {
 role_apply() {
     local ctid="$EXISTING_CTID" role="$1" p="$2" m="$3" label="$4"
     pct exec "$ctid" -- cp -p "${DATA_DIR}/data/config.yaml" "${DATA_DIR}/data/config.yaml.bak" 2>/dev/null || true
+    [[ "$p" != venice ]] || venice_provider "$ctid" || fail "Could not add Venice to Hermes (old config: config.yaml.bak)."
     if [[ "$role" == fallback ]]; then
         fallback_apply "$ctid" "$p" "$m"
         working "Restarting Hermes..."
@@ -1887,7 +1926,7 @@ provider_screen() {
         if [[ "$role" == main ]]; then cp="$R_MAIN_P"; cm="$R_MAIN_M"; else cp="$R_FB_P"; cm="$R_FB_M"; fi
         m="${PICK[$role:$p]:-}"
         [[ -n "$m" || "$cp" != "$p" ]] || m="$cm"
-        [[ -n "$m" ]] || m="$(fallback_models "$p" | awk '{print $1}')"
+        [[ -n "$m" ]] || m="$(fallback_models "$p" "$role" | awk '{print $1}')"
         if [[ -z "$key" ]]; then info "No key: get one at ${where%% >*}"
         else
             if (( ! checked )); then

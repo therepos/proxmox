@@ -17,9 +17,12 @@
 #                                                    plugin and local-model skill, and the daily-chat plugin
 #                                                    (--guard-only: the guard alone)
 #   hermes-models guard                              on, waiting (Hermes has not loaded it) or off
+#   hermes-models mail-job                           make the Gmail action items job ask Anthropic, then the local model:
+#                                                    none (no such job), nokey, done, moved or unknown (left alone)
 # Exit codes:
 #   0  done   1  failed   2  usage error   3  not reachable   4  refused (wrong key, busy, unknown model)
 # =============================================================================
+import ast
 import hashlib
 import json
 import os
@@ -1347,6 +1350,163 @@ def cmd_guard(_args):
     return 0 if runs else 1
 
 
+# --- the Gmail action items job ------------------------------------------------
+# Hermes wrote this script for its owner, so it is not in the repo; mail-job replaces only the parts that choose and
+# ask the model. They must look as expected, or nothing is changed.
+MAIL_JOB = os.path.join("scripts", "gmail_action_items.py")
+MAIL_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6")
+MAIL_CONST = '''CLAUDE_MODELS = __MODELS__  # asked first, in this order, with ANTHROPIC_API_KEY'''
+MAIL_CONFIGS = '''def llm_configs():
+    \"\"\"Models to ask, in order: CLAUDE_MODELS, then the local model. Mail goes to no other company, so
+    Hermes' own fallback model is not asked. Each is a dict: label, base, key, model, local.\"\"\"
+    out, key, local = [], env_key("ANTHROPIC_API_KEY"), {}
+    for model in CLAUDE_MODELS if key else ():
+        out.append({"label": model, "base": "https://api.anthropic.com/v1", "key": key, "model": model, "local": False})
+    try:
+        import yaml
+        cfg = yaml.safe_load((HOME / "config.yaml").read_text(encoding="utf-8")) or {}
+        local = (cfg.get("providers") or {}).get("local") or {}
+    except Exception as e:
+        log(f"config.yaml unreadable ({type(e).__name__}); no local model")
+    if local.get("base_url") and local.get("default_model"):
+        out.append({"label": "local", "base": local["base_url"].rstrip("/"), "model": local["default_model"],
+                    "key": env_key(local.get("key_env") or "LLAMA_API_KEY"), "local": True})
+    return out'''
+MAIL_ASK = '''def ask_model(m, msg, today):
+    \"\"\"Returns (answer, down). down=True when the model could not be reached, so the run stops asking it.\"\"\"
+    email = (f"From: {msg['from']}\\nSubject: {msg['subject']}\\nSent: {msg['date']}\\n\\n"
+             f"{msg['body'] or msg['snippet']}")
+    system = RULES + "\\n\\nAnswer with the JSON object only."
+    user = {"role": "user", "content": f"Today is {today:%A %d %B %Y}.\\n<<<EMAIL\\n{email}\\nEMAIL>>>"}
+    if m["local"]:
+        url, headers = m["base"] + "/chat/completions", {"Authorization": f"Bearer {m['key']}"}
+        body = {"model": m["model"], "temperature": 0, "max_tokens": 300,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "decision", "schema": SCHEMA}},
+                "chat_template_kwargs": {"enable_thinking": False},
+                "messages": [{"role": "system", "content": system}, user]}
+    else:
+        url, headers = m["base"] + "/messages", {"x-api-key": m["key"], "anthropic-version": "2023-06-01"}
+        # This API refuses maxLength and pattern; valid() checks both.
+        props = {k: {a: b for a, b in v.items() if a not in ("maxLength", "pattern")}
+                 for k, v in SCHEMA["properties"].items()}
+        schema = {**SCHEMA, "properties": props, "additionalProperties": False}
+        body = {"model": m["model"], "max_tokens": 4000, "system": system, "messages": [user],  # thinking counts too
+                "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": schema}}}
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **headers})
+    tries, wait = (4, 15) if m["local"] else (3, 10)
+    for attempt in range(tries):
+        last = attempt == tries - 1
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                data = json.loads(r.read())
+            if m["local"]:
+                text = data["choices"][0]["message"]["content"] or ""
+            else:  # thinking comes first; a refused or cut-off answer is no answer
+                text = "".join(b.get("text", "") for b in data["content"] if b.get("type") == "text")
+                text = text if data.get("stop_reason") == "end_turn" else ""
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504, 529) and not last:  # busy or "Loading model"
+                time.sleep(30 if m["local"] else wait)
+                continue
+            log(f"{m['label']}: HTTP {e.code} for {msg['id']}")
+            return None, True
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, IndexError) as e:
+            if not last:
+                time.sleep(wait)
+                continue
+            log(f"{m['label']}: {type(e).__name__} for {msg['id']}")
+            return None, True
+        hit = re.search(r"\\{.*\\}", text, re.S)
+        try:
+            out = valid(json.loads(hit.group(0))) if hit else None
+        except ValueError:
+            out = None
+        if out is None:
+            log(f"{m['label']}: unusable answer for {msg['id']}")
+        return out, False
+    return None, True'''
+# (statement as the script has it, statement after); spaces and line breaks do not matter
+MAIL_LINES = (
+    ('''names = "the local AI model" + (" or the fallback model" if len(models) > 1 else "")''',
+     '''names = " or ".join((["Claude"] if any(not m["local"] for m in models) else [])
+                        + (["the local AI model"] if any(m["local"] for m in models) else [])) or "any AI model"'''),
+    ('''hosted = sum(n for k, n in used.items() if k != "local")''',
+     '''by_local = used.get("local", 0) if any(not m["local"] for m in models) else 0'''),
+    ('''note = (f"The local AI model was unavailable, so the fallback model checked {hosted} email(s)."
+            if hosted else "")''',
+     '''note = f"Claude was unavailable, so the local AI model checked {by_local} email(s)." if by_local else ""'''),
+)
+MAIL_DOC = (re.compile(r"The local \w+ model is asked ONE thing per email.*?(?=Everything else is code)", re.S),
+            "A model is asked ONE thing per email, with a JSON schema its server enforces: is this actionable, a short\n"
+            "title, and the due date/time if the email states one. The models in CLAUDE_MODELS are asked first, then the\n"
+            "local model; mail goes to no other company. ")
+
+
+def _mail_job(text):
+    # The script with the new model parts, or None when it is not the one expected.
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    top = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    consts = [n for n in tree.body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "PROVIDERS"]
+    parts = [top.get(n) for n in ("llm_configs", "ask_model", "env_key", "valid", "run")]
+    if not all(parts) or len(consts) != 1:
+        return None
+    configs, ask, _, _, run = parts
+    code = {n: ast.get_source_segment(text, n) or "" for n in (configs, ask)}
+    if "fallback_providers" not in code[configs] or "/chat/completions" not in code[ask] \
+            or [a.arg for a in ask.args.args] != ["m", "msg", "today"] or configs.args.args:
+        return None
+    swaps = [(consts[0], MAIL_CONST.replace("__MODELS__", json.dumps(MAIL_MODELS).replace("[", "(").replace("]", ")"))),
+             (configs, MAIL_CONFIGS), (ask, MAIL_ASK)]
+    for old, new in MAIL_LINES:
+        want = ast.dump(ast.parse(old).body[0])
+        found = [n for n in ast.walk(run) if isinstance(n, ast.Assign) and ast.dump(n) == want]
+        if len(found) != 1:
+            return None
+        swaps.append((found[0], new))
+    lines = text.split("\n")
+    for node, new in sorted(swaps, key=lambda s: -s[0].lineno):  # from the end, so line numbers stay right
+        lines[node.lineno - 1:node.end_lineno] = [" " * node.col_offset + new]
+        if node is consts[0] and lines[node.lineno - 2].startswith("# Hermes' known hosted providers"):
+            del lines[node.lineno - 2]
+    out = MAIL_DOC[0].sub(lambda _m: MAIL_DOC[1], "\n".join(lines), count=1)
+    try:
+        compile(out, MAIL_JOB, "exec")
+    except (SyntaxError, ValueError):
+        return None
+    return out
+
+
+def cmd_mail_job(_args):
+    path = os.path.join(HOME, MAIL_JOB)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        print("none")
+        return 0
+    if "CLAUDE_MODELS" in text:
+        print("done")
+        return 0
+    if not _env("ANTHROPIC_API_KEY"):
+        print("nokey")
+        return 0
+    new = _mail_job(text)
+    if new is None:
+        print("unknown")
+        return 0
+    shutil.copy2(path, path + ".bak")  # the version before, to go back to
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new)
+    shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+    print("moved")
+    return 0
+
+
 # --- main --------------------------------------------------------------------
 def _help():
     lines, inside = [], False
@@ -1363,7 +1523,7 @@ def _help():
 
 COMMANDS = {"list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
             "fits": cmd_fits, "add": cmd_add, "fix": cmd_fix,
-            "watch": cmd_watch, "install": cmd_install, "guard": cmd_guard}
+            "watch": cmd_watch, "install": cmd_install, "guard": cmd_guard, "mail-job": cmd_mail_job}
 
 
 def main(argv):

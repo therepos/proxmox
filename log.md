@@ -6,6 +6,12 @@ Problems solved, newest first, so the reasoning can be revisited.
 2. **Scope:** a problem that took a decision to solve. Routine feature work stays in the PR history.
 3. **When:** added in the same PR as the fix.
 
+## 2027-01-01 · Mail could reach any company set as Hermes' fallback (#345)
+
+1. **Problem:** the owner's Gmail action items job asks the local model and, when that fails, whatever fallback Hermes has. That was a model on OpenRouter, so mail could go to a company nobody had picked for it. The job is a script Hermes wrote on the server, not in this repo.
+2. **Fix:** Update runs `hermes-models mail-job`, which replaces only the parts that choose and ask the model: Anthropic first, the local model as backup, nobody else. The old script stays beside it as `.bak`. Cheap and uncensored models come from Venice and are only a `/model` choice; neither steps in by itself.
+3. **Watch for:** a script that looks different is left alone and Update says so. Mail read in a chat goes to the model that chat uses. Venice's privacy and tool support are read from its own model list, not tested.
+
 ## 2027-01-01 · Hermes took minutes to answer (#344)
 
 1. **Problem:** one reply took 14.5 minutes. The chat had run since 22 December, so the local model read 48,000 tokens for each question, and a summary of the old part, made with thinking on, took 12 minutes on a server that answers one request at a time. Hermes' own daily reset (`session_reset`) no longer does anything in current versions.

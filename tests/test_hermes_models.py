@@ -16,6 +16,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
 from contextlib import redirect_stdout
 from datetime import datetime
 from unittest import mock
@@ -186,6 +187,11 @@ class WhichModel(GuardCase):
             with self.subTest(name):
                 self.note({"model": name, "provider": "openrouter"})
                 self.assertTrue(self.runs("terminal"))
+
+    def test_the_uncensored_shortcut_is_limited(self):
+        name = Script("apps/hermes-llm.sh").var("VENICE_FREE").split("=", 1)[1].split("#")[0].strip().strip('"')
+        self.note({"model": name, "provider": "custom:venice", "base_url": "https://api.venice.ai/api/v1"})
+        self.assertFalse(self.runs("terminal"))
 
     def test_the_vm_script_marks_the_same_names(self):
         vm = Script("apps/setup-llama.sh")
@@ -482,6 +488,208 @@ class Picking(unittest.TestCase):
         for text in ("a", "a b/c", "a/b;c", ""):
             with self.assertRaises(self.mod.Fail):
                 self.mod._repo(text)
+
+
+# The owner's Gmail job as Hermes wrote it, cut down to the parts mail-job looks at
+GMAIL_JOB = r'''"""Daily Gmail action items.
+
+The local Pico model is asked ONE thing per email, through its HTTP API with a JSON schema that
+the server enforces: is this actionable. If Pico can't be reached, the same question goes to Hermes'
+fallback model (config.yaml fallback_providers). Everything else is code: which mail to look at.
+"""
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from datetime import date
+from pathlib import Path
+
+HOME = Path(os.environ.get("HERMES_HOME", "/opt/data"))
+LOG = []
+
+
+def log(msg):
+    LOG.append(msg)
+
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "actionable": {"type": "boolean"},
+        "title": {"type": "string", "maxLength": 70},
+        "due_month_day": {"type": ["string", "null"], "pattern": "^[0-9]{2}-[0-9]{2}$"},
+    },
+    "required": ["actionable", "title", "due_month_day"],
+}
+
+RULES = """Sort one email."""
+
+
+# Hermes' known hosted providers: base URL and the .env name of their key.
+PROVIDERS = {"openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY")}
+PATTERNS = {k: re.compile(SCHEMA["properties"][k]["pattern"]) for k in ("due_month_day",)}
+
+
+def env_key(name):
+    for line in (HOME / ".env").read_text(encoding="utf-8").splitlines():
+        if line.startswith(name + "="):
+            return line.split("=", 1)[1]
+    return ""
+
+
+def llm_configs():
+    """Models to ask, in order: the local one, then Hermes' fallback model(s) from config.yaml."""
+    import yaml
+    cfg = yaml.safe_load((HOME / "config.yaml").read_text(encoding="utf-8")) or {}
+    local = cfg["providers"]["local"]
+    out = [{"label": "local", "base": local["base_url"], "key": env_key(local["key_env"]), "model": "q", "local": True}]
+    for fb in cfg.get("fallback_providers") or []:
+        b, k = PROVIDERS[fb["provider"]]
+        out.append({"label": fb["model"], "base": b, "key": env_key(k), "model": fb["model"], "local": False})
+    return out
+
+
+def valid(out):
+    return out if isinstance(out, dict) and isinstance(out.get("actionable"), bool) else None
+
+
+def ask_model(m, msg, today):
+    """Returns (answer, down)."""
+    body = {"model": m["model"], "messages": [{"role": "user", "content": msg["body"]}]}
+    req = urllib.request.Request(m["base"] + "/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Authorization": f"Bearer {m['key']}"})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        text = json.loads(r.read())["choices"][0]["message"]["content"] or ""
+    return valid(json.loads(text)), False
+
+
+def run(msgs):
+    models, down, used = llm_configs(), set(), {}
+    checked, failed = len(msgs), 0
+    for msg in msgs:
+        d = None
+        for m in models:
+            if m["label"] in down:
+                continue
+            d, is_down = ask_model(m, msg, date(2027, 1, 1))
+            if is_down:
+                down.add(m["label"])
+            if d is not None:
+                used[m["label"]] = used.get(m["label"], 0) + 1
+                break
+        if d is None:
+            failed += 1
+
+    names = "the local AI model" + (" or the fallback model" if len(models) > 1 else "")
+    if failed and not checked - failed:
+        return f"No answers from {names} ({failed} email(s) waiting)."
+    hosted = sum(n for k, n in used.items() if k != "local")
+    note = (f"The local AI model was unavailable, so the fallback model checked {hosted} email(s)."
+            if hosted else "")
+    return f"No new action items today. {note}" if note else ""
+
+'''
+
+
+class MailJob(TempCase):
+    KEY = "ANTHROPIC_API_KEY=k1\nOPENROUTER_API_KEY=k2\nLLAMA_API_KEY=k3\n"
+
+    def setUp(self):
+        super().setUp()
+        self.mod = load_py("apps/hermes-models.py")
+        self.mod.HOME = str(self.tmp)
+        (self.tmp / "scripts").mkdir()
+        self.job = self.tmp / "scripts" / "gmail_action_items.py"
+        (self.tmp / "config.yaml").write_text(json.dumps({
+            "providers": {"local": {"base_url": BASE, "default_model": "q", "key_env": "LLAMA_API_KEY"}},
+            "fallback_providers": [{"provider": "openrouter", "model": "deep"}]}))
+        for patch in (mock.patch.dict(os.environ, {"HERMES_HOME": str(self.tmp)}),
+                      mock.patch.dict(sys.modules, {"yaml": types.SimpleNamespace(safe_load=json.loads)})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+
+    def move(self, text=GMAIL_JOB, env=KEY):
+        self.job.write_text(text)
+        self.job.chmod(0o750)
+        (self.tmp / ".env").write_text(env)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(self.mod.main(["mail-job"]), 0)
+        return out.getvalue().strip()
+
+    def run_job(self, *replies):
+        """Runs the moved job on one mail; replies: a dict to answer with or an HTTP status, one per request."""
+        job, sent, replies = types.ModuleType("job"), [], list(replies)
+        exec(compile(self.job.read_text(), "job", "exec"), job.__dict__)
+
+        def urlopen(req, timeout=None):
+            sent.append((req.full_url, dict(req.header_items()), json.loads(req.data)))
+            reply = replies.pop(0)
+            if isinstance(reply, int):
+                raise urllib.error.HTTPError(req.full_url, reply, "x", {}, None)
+            return io.BytesIO(json.dumps(reply).encode())
+
+        msg = {"id": "1", "from": "a", "subject": "b", "date": "c", "body": "pay me", "snippet": ""}
+        with mock.patch.object(job.urllib.request, "urlopen", urlopen), mock.patch.object(job.time, "sleep"):
+            return job.run([msg]), sent
+
+    ANSWER = json.dumps({"actionable": False, "title": "", "due_month_day": None})
+    CLOUD_SAYS = {"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": ANSWER}]}
+    LOCAL_SAYS = {"choices": [{"message": {"content": ANSWER}}]}
+
+    def test_the_job_asks_the_cloud_model_and_keeps_the_rest(self):
+        self.assertEqual(self.move(), "moved")
+        text = self.job.read_text()
+        self.assertEqual(self.job.stat().st_mode & 0o777, 0o750)
+        self.assertEqual((self.tmp / "scripts" / "gmail_action_items.py.bak").read_text(), GMAIL_JOB)
+        for gone in ("fallback_providers", "openrouter", "Pico"):
+            self.assertNotIn(gone, text)
+        out, sent = self.run_job(self.CLOUD_SAYS)
+        (url, headers, body), = sent
+        self.assertEqual((out, url, headers["X-api-key"]), ("", "https://api.anthropic.com/v1/messages", "k1"))
+        self.assertEqual(body["model"], self.mod.MAIL_MODELS[0])
+        self.assertNotIn("temperature", body)
+        self.assertNotRegex(json.dumps(body["output_config"]), "maxLength|pattern")
+        self.assertIn("pay me", body["messages"][0]["content"])
+
+    def test_mail_goes_to_the_next_cloud_model_then_the_local_one_and_nowhere_else(self):
+        self.move()
+        refused = {"stop_reason": "refusal", "content": []}
+        out, sent = self.run_job(refused, 401, self.LOCAL_SAYS)
+        self.assertEqual([s[2]["model"] for s in sent], [*self.mod.MAIL_MODELS, "q"])
+        self.assertEqual(sent[2][0], BASE + "/chat/completions")
+        self.assertIn("the local AI model checked 1 email", out)
+        out, sent = self.run_job(401, 401, 401)
+        self.assertIn("No answers from Claude or the local AI model (1 email", out)
+
+    def test_a_busy_server_is_asked_again(self):
+        self.move()
+        out, sent = self.run_job(529, self.CLOUD_SAYS)
+        self.assertEqual(([s[2]["model"] for s in sent], out), ([self.mod.MAIL_MODELS[0]] * 2, ""))
+
+    def test_a_second_run_changes_nothing(self):
+        self.move()
+        text = self.job.read_text()
+        self.assertEqual((self.move(text), self.job.read_text()), ("done", text))
+
+    def test_no_job_no_key_or_another_script_is_left_alone(self):
+        self.assertEqual(self.move(env="OPENROUTER_API_KEY=k\n"), "nokey")
+        for text in (GMAIL_JOB.replace("def ask_model(m, msg, today)", "def ask_model(m, msg)"),
+                     GMAIL_JOB.replace("checked {hosted}", "read {hosted}"), "print(1)\n", "def x(:\n"):
+            self.assertEqual(self.move(text), "unknown")
+            self.assertEqual(self.job.read_text(), text)
+        self.job.unlink()
+        with redirect_stdout(io.StringIO()) as out:
+            self.mod.main(["mail-job"])
+        self.assertEqual(out.getvalue(), "none\n")
+
+    def test_it_asks_the_models_of_the_menu(self):
+        llm = Script("apps/hermes-llm.sh")
+        menu = tuple(llm.var(n).split("=", 1)[1].split("#")[0].strip().strip('"') for n in ("LLM_HAIKU", "LLM_SONNET"))
+        self.assertEqual(self.mod.MAIL_MODELS, menu)
 
 
 class DailyChat(unittest.IsolatedAsyncioTestCase):
