@@ -7,7 +7,7 @@
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
 #   hermes-llm.sh state [fresh]  "<vm> <thinking> <chat>", "<vm> unreachable" or nothing (fresh: not cached)
 #   hermes-llm.sh toggle <name>  flips thinking
-#   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /local when Telegram is connected;
+#   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /local when Telegram is or was connected;
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
 #   hermes-llm.sh summary        "<running model>\t<models downloaded>", or nothing
@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.6"
+SCRIPT_VERSION="2027.01.01.7"
 
 set -euo pipefail
 
@@ -1341,6 +1341,9 @@ chat_plugin_sum() {
 
 tg_connected() { pct exec "$EXISTING_CTID" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; }
 
+# /local is for Telegram, and stays once it is there: the Hermes app runs it too after Telegram > Disconnect.
+local_wanted() { tg_connected || pct exec "$EXISTING_CTID" -- test -f "${CHAT_PLUGINS}/local/plugin.yaml" 2>/dev/null; }
+
 # The last step of llm_tools: llama-remote runs in VM $1 (empty: no VM to connect) and Hermes reaches it; with
 # $2 set, Hermes has also loaded the uncensored rules. Says what is wrong in the step's log.
 llm_tools_ready() {
@@ -1363,7 +1366,7 @@ llm_tools_ready() {
 # hermes-llm.sh tools: run by Install, Update, Telegram > Connect and after a local model is installed or repaired.
 llm_tools() {
     local flag rc=0 only=() what="Uncensored rules and /local" vm="" n=3
-    if ! tg_connected; then only=(--guard-only); what="Uncensored rules"; fi
+    if ! local_wanted; then only=(--guard-only); what="Uncensored rules"; fi
     if [[ -n "${LLM_VM:-}" && -n "${LLM_DATA:-}" ]]; then :  # the caller has read the VM already
     else busy "Checking the GPU VM..."; llm_state || rc=$?; busy_done; fi
     if (( rc == 0 && ${#only[@]} == 0 )); then vm="$LLM_VM"; fi

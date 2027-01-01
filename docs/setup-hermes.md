@@ -1,6 +1,6 @@
 ## Usage
 
-Sets up Hermes, your own AI agent on Telegram, in a container on the Proxmox host.
+Sets up Hermes, your own AI agent on Telegram or in the Hermes app, in a container on the Proxmox host.
 
 ## Structure
 
@@ -34,7 +34,8 @@ Hermes Agent
 │       │   └── Remove key
 │       └── Remove
 ├── Telegram
-│   └── Connect
+│   ├── Connect
+│   └── Disconnect
 ├── Google
 │   ├── Status
 │   ├── Connect
@@ -70,6 +71,7 @@ Hermes Agent
     - **Server llama.cpp** - build, port and speed, and stops or starts the server.
   - **Fallback** - the model that answers when the main one fails.
 - **Telegram** - connects the bot you chat with.
+  - **Disconnect** - for the Hermes app instead: alerts move to your phone, then the bot's key is removed.
 - **Google** - Gmail, Calendar, Tasks and Contacts, for you and family members.
 - **Outlook** - signs in to Outlook mail.
 - **GitHub** - Hermes works under its own bot account, not yours.
@@ -84,7 +86,7 @@ Hermes Agent
 
 ## Parts
 
-- **Commands** - you type them in Telegram, no AI, e.g. `/gcal`.
+- **Commands** - you type them in the chat, no AI, e.g. `/gcal`.
 - **Skills** - notes that tell the AI how to do something.
 - **Tools** - programs that do the work, run by the AI or a command.
 - **Jobs** - run on a timer by themselves.

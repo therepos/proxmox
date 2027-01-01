@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.6"
+SCRIPT_VERSION="2027.01.01.7"
 
 set -euo pipefail
 
@@ -1345,9 +1345,9 @@ tg_bot_name() {
     tg_api "$tok" getMe 10 | jq -r '.result.username // empty' 2>/dev/null || true
 }
 
-# Telegram is asked once per visit, and again after Connect.
+# Telegram is asked once per visit, and again after Connect or Disconnect.
 telegram_menu() {
-    local fresh=1 bot="" user="" tok=0
+    local fresh=1 bot="" user="" tok=0 opts
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
     ensure_host_deps
     while true; do
@@ -1365,10 +1365,12 @@ telegram_menu() {
         elif [[ -n "$bot" ]]; then warn "Connected: @${bot}, not paired: nobody can use it. Connect pairs it."
         elif (( tok )); then
             warn "Telegram rejects the saved bot token. Connect replaces it."
-        else info "Not connected. Telegram is how you talk to Hermes from any device."; fi
-        menu "Connect" "Back"
+        else info "Not connected. Telegram is one way to talk to Hermes from any device."; fi
+        opts=(Connect); [[ -z "$bot" ]] && (( ! tok )) || opts+=(Disconnect)
+        menu "${opts[@]}" "Back"
         case "$CHOICE" in
             Connect)       action_add_telegram "$bot"; (( _CANCELLED )) || fresh=1 ;;
+            Disconnect)    action_remove_telegram "$bot"; (( _CANCELLED )) || fresh=1 ;;
             Back)          return ;;
         esac
     done
@@ -1396,6 +1398,92 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     else
         warn "Saved, but the test message failed. Run this again and choose Logs."
     fi
+}
+
+# True when a phone with the Hermes app is paired for alerts, read from Hermes' own status, never from the pairing.
+app_paired() {
+    pct exec "$1" -- cat "${DATA_DIR}/data/gateway_state.json" 2>/dev/null \
+        | jq -e '.platforms.push.state == "connected"' >/dev/null 2>&1
+}
+
+# Scheduled jobs that report to Telegram, paused ones too, as "id<TAB>new target<TAB>new target for failures" with the
+# Hermes app (push) in Telegram's place and - for a target that stays. A job's "origin" is the chat it was made in.
+# Fails when the jobs cannot be read.
+tg_jobs() {
+    local text
+    text="$(pct exec "$1" -- sh -c "[ ! -e ${DATA_DIR}/data/cron/jobs.json ] || cat ${DATA_DIR}/data/cron/jobs.json")" || return 1
+    jq -r '
+        def parts: if type == "array" then . elif type == "string" then split(",") else [] end
+            | map(tostring | gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
+        def tg($j): test("^telegram(:|$)"; "i") or (ascii_downcase == "origin" and $j.origin.platform? == "telegram");
+        def moved($j): parts | if any(.[]; tg($j))
+            then reduce (.[] | if tg($j) then "push" else . end) as $t ([]; if index([$t]) then . else . + [$t] end) | join(",")
+            else "-" end;
+        .jobs[]? | . as $j | [.id, (.deliver | moved($j)), (.failure_deliver | moved($j))]
+        | select(.[1] != "-" or .[2] != "-") | @tsv' <<<"$text" 2>/dev/null
+}
+
+# Alerts go to the phone first, and only once the owner has seen a test one arrive; then the bot's key goes.
+action_remove_telegram() {  # action_remove_telegram [bot name]
+    local id="$EXISTING_CTID" rows left job to bad args c i up="" n=0
+    rows="$(tg_jobs "$id")" || { warn "Could not read the scheduled jobs. Nothing changed."; return 0; }
+    if [[ -n "$rows" ]]; then
+        n="$(wc -l <<<"$rows")"
+        info "Alerts to move from Telegram to the Hermes app: ${n}"
+        working "Sending a test alert to your phone..."
+        c=""
+        if hx "$id" send --to push "Test alert: your scheduled jobs will report here." </dev/null >/dev/null 2>&1; then
+            ok "Test alert sent"
+            read -rp "${_ASK}Did it arrive in the Hermes app on your phone? [y/N]: " c </dev/tty || c=""
+        fi
+        if [[ ! "$c" =~ ^[Yy] ]]; then
+            warn "Nothing changed: alerts do not reach the Hermes app yet"
+            echo ""
+            echo "  To fix:"
+            echo "    1. In the app: Settings > Notifications, tap your server, then"
+            echo "       Set up notifications. Allow them if the phone asks."
+            echo "    2. Tap Send Test. When it arrives, choose Disconnect again."
+            return 0
+        fi
+    else
+        info "No scheduled job reports to Telegram"
+    fi
+    read -rp "${_ASK}Disconnect Telegram from Hermes? [y/N]: " c </dev/tty || c=""
+    [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
+
+    if (( n )); then
+        working "Moving the alerts to the Hermes app..."
+        while IFS=$'\t' read -r job to bad <&3; do
+            args=(); [[ "$to" == - ]] || args+=(--deliver "$to"); [[ "$bad" == - ]] || args+=(--failure-deliver "$bad")
+            hx "$id" cron edit "$job" "${args[@]}" </dev/null >/dev/null 2>&1 || true
+        done 3<<<"$rows"
+        if ! left="$(tg_jobs "$id")" || [[ -n "$left" ]]; then
+            warn "Not every alert could be moved. Telegram stays connected."
+            return 0
+        fi
+        ok "Alerts moved"
+    fi
+    pct exec "$id" -- sed -i '/^TELEGRAM_/d' "${DATA_DIR}/data/.env" \
+        || { warn "Could not remove the bot's token. Telegram stays connected."; return 0; }
+    # Switched on without a token, Hermes would report a broken platform at every start.
+    hx "$id" config set platforms.telegram.enabled false </dev/null >/dev/null 2>&1 || true
+    hx "$id" config unset platforms.telegram.home_channel </dev/null >/dev/null 2>&1 || true
+    working "Restarting Hermes..."
+    if pct exec "$id" -- docker restart hermes >/dev/null 2>&1; then
+        for (( i = 0; i < 45; i++ )); do
+            sleep 2
+            [[ "$(hx "$id" gateway status 2>&1 </dev/null || true)" == *"ateway is running"* ]] && { up=1; break; }
+        done
+    fi
+    if [[ -n "$up" ]]; then ok "Completed: Telegram disconnected, alerts moved: ${n}"
+    else warn "Completed: Telegram disconnected, but Hermes did not start again"; fi
+    echo ""
+    echo "  To fix:"
+    i=1
+    if [[ -z "$up" ]]; then echo "    1. Choose Update to start Hermes again."; i=2; fi
+    echo "    ${i}. In Telegram, message @BotFather, send /deletebot and choose"
+    echo "       ${1:+@}${1:-the bot you made for Hermes}. This cannot be undone. Until then its token works."
+    echo "    $((i + 1)). Delete the chat with the bot."
 }
 
 # True when the container can resolve and reach Docker Hub.
@@ -1993,7 +2081,8 @@ action_status() {
         done < <(grep -P '^API Connectivity\t' <<<"$doc" | grep -v 'IPv6' || true)
 
         if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."
+            if app_paired "$id"; then st_ok "Hermes app connected, Telegram off"
+            else st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."; fi
         elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
             st_warn "Telegram not paired" "Telegram: choose Telegram to finish pairing."
         elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then

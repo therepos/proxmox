@@ -1107,11 +1107,14 @@ def _private(source) -> bool:
 
 
 def _target(source, platform) -> str:
-    """platform:chat_id[:thread_id] of the chat that asked, for the message when the switch ends."""
+    """platform:chat_id[:thread_id] of the chat that asked, for the message when the switch ends. A chat in the
+    Hermes app or on its web page cannot be messaged, so there it is a notification on the paired phone."""
     if source is None:
         return ""  # CLI / desktop: no chat to message
     plat = platform or _get(source, "platform", "")
     plat = str(getattr(plat, "value", plat) or "").lower()
+    if plat == "local":
+        return "push"
     chat, thread = str(_get(source, "chat_id", "") or ""), str(_get(source, "thread_id", "") or "")
     return f"{plat}:{chat}{':' + thread if thread else ''}" if plat and chat else ""
 
