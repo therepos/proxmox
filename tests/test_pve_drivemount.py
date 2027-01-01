@@ -191,7 +191,8 @@ class Unmount(DriveMount):
         before = self.fstab.read_text()
         r = self.unmount("sec/vm")
         self.assertNotEqual(r.rc, 0, r)
-        self.assertIn(f"{self.mnt}/sec/vm is a folder on the drive at {self.mnt}/sec.", r.err)
+        # a long message goes on under its text
+        self.assertIn(f"{self.mnt}/sec/vm is a folder on the drive at {self.mnt}/sec.", r.err.replace("\n       ", " "))
         self.assertFalse([c for c in r.calls if c.startswith(("pvesm", "umount"))], r)
         self.assertEqual(self.fstab.read_text(), before)
 

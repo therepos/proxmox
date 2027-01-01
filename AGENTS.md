@@ -138,6 +138,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
+- A screen is 79 wide: the 7 of the tag and the 72 of a message. The rules of a title and of a menu are that wide, so
+  no written message runs past them. In a window narrower than 80 columns all of it narrows to the window (`_screen`,
+  read for every title). A message that grows past the width with its values (a path, a list of versions) goes on
+  under its own text, cut at a space; `_put` in the admonition block does that, never a script by hand.
 - Say each thing once. An action on several items ends with one line and a count (`Completed: 9 commands added`), not a line per
   item, unless items can fail one by one; then only those that failed get their own line. Leave out what the title or
   status line already says (where the commands show). No closing lines that repeat the steps above them: a last
