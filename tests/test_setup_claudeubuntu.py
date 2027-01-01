@@ -163,15 +163,16 @@ class Settings(TempCase):
     def test_stream_modes(self):
         self.conf()
         self.write("systemd/claude-desktop.service")
-        want = {"performance": (30, 3, 6, "false"), "balanced": (30, 5, 7, "false"), "quality": (60, 5, 6, "true")}
-        for mode, (fps, low, high, panel) in want.items():
+        # Balanced is the one mode without scroll detection, which makes moving pages choppy
+        want = {"performance": (30, 3, 6, "false", "true"), "balanced": (30, 5, 7, "false", "false"),
+                "quality": (60, 5, 6, "true", "true")}
+        for mode, (fps, low, high, panel, scroll) in want.items():
             with self.subTest(mode):
                 self.go(f"set_streaming {mode}")
                 text = self.yaml.read_text()
                 for part in (f"max_frame_rate: {fps}\n", f"min_quality: {low}\n", f"max_quality: {high}\n",
                              f"override_kasm_server_settings: {panel}\n",
-                             # without it a scroll resends the whole chat as pictures
-                             "detect_vertical_scrolling: true\n"):
+                             f"detect_vertical_scrolling: {scroll}\n"):
                     self.assertIn(part, text)
                 self.assertIn(f'CLAUDE_STREAM="{mode}"', (self.tmp / "rc.conf").read_text())
 

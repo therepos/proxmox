@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT
 # =============================================================================
-SCRIPT_VERSION="2026.12.31.3"
+SCRIPT_VERSION="2027.01.01.1"
 
 set -euo pipefail
 
@@ -55,9 +55,10 @@ DESKTOP_PKGS="xfce4 xfce4-terminal dbus-x11 gnome-keyring ssl-cert"
 #   quality      for LAN or a fast link: KasmVNC's own values (60 fps,
 #                quality 5-6, panel allowed).
 #   balanced     for a workplace browser where Performance looks blocky: 30 fps,
-#                quality 5-7, panel ignored.
-# Scroll detection is on in every mode: a scrolled chat is moved in the browser
-# and only the new lines are sent, about 24 times less data than without it.
+#                quality 5-7, panel ignored, scroll detection off.
+# Scroll detection sends about 24 times less data for a scroll, but shows about
+# 4 times fewer frames of it, and a page that moves by itself (an animation)
+# is left with stale picture. Balanced is the mode without it.
 STREAM_DEFAULT="performance"
 stream_label() {
     case "${1:-}" in
@@ -982,12 +983,12 @@ set_kasm_password() {
 }
 
 write_kasm_config() {
-    local home preset fps qmin qmax override
+    local home preset fps qmin qmax override scroll=true
     home="$(user_home "$CLAUDE_USER")"
     preset="${CLAUDE_STREAM:-$STREAM_DEFAULT}"
     case "$preset" in
         quality)  fps=60; qmin=5; qmax=6; override=true ;;
-        balanced) fps=30; qmin=5; qmax=7; override=false ;;
+        balanced) fps=30; qmin=5; qmax=7; override=false; scroll=false ;;
         *)        fps=30; qmin=3; qmax=6; override=false; preset="performance" ;;
     esac
     mkdir -p "${home}/.vnc"
@@ -1016,7 +1017,7 @@ encoding:
     enter_video_encoding_mode:
       area_threshold: 100%
   scrolling:
-    detect_vertical_scrolling: true
+    detect_vertical_scrolling: ${scroll}
 EOF
     cat > "${home}/.vnc/xstartup" <<'EOF'
 #!/bin/sh
