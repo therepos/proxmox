@@ -345,14 +345,14 @@ def cmd_use(args):
     rest = list(args)
     target = _target_of(rest)
     if not rest:
-        raise Fail('Say which model, e.g. "/local 2". Send "/local" to see them.', 2)
+        raise Fail('Say which model, e.g. "/local 2". Send "/local list" to see them.', 2)
     cfg = _config()
     models, busy = _models(cfg)
     if busy:
         raise Fail(BUSY, 4)
     m = _pick(_downloaded(models), " ".join(rest))
     if not m:
-        raise Fail(f'No downloaded model called "{" ".join(rest)}". Send "/local" to see them.', 4)
+        raise Fail(f'No downloaded model called "{" ".join(rest)}". Send "/local list" to see them.', 4)
     code, out = _api(cfg, "POST", "/switch", {"model": m["name"]})
     if code == 200 and out.get("running"):
         print(_on_text({**out, "label": m["label"]}) if out.get("changed") else f'{m["label"]} is already running.')
@@ -632,7 +632,7 @@ def cmd_watch(args):
                     return 1
                 detail = _detail(st["model"], _effort_name(_config(), st["model"].get("model_alias") or ""))
                 _send(target, f"{label} is ready." + (f"\n{detail}" if detail else "")
-                              + (f"\nNote: {note}." if note else "") + "\nChange it any time: /local")
+                              + (f"\nNote: {note}." if note else "") + "\nChange it any time: /local list")
                 return 0
             why = st.get("last") or "see setup-llama.sh > Status in the VM"
             _send(target, f"Couldn't switch: {why} Now running {label}.")
@@ -1117,7 +1117,7 @@ def register(ctx):
 
 
 PLUGIN_YAML = """name: local
-version: 1.1.0
+version: 1.2.0
 description: "/local command: load another local model, or turn it off to free the GPU (no model)."
 author: therepos/proxmox (hermes-models install)
 """
@@ -1125,7 +1125,8 @@ author: therepos/proxmox (hermes-models install)
 PLUGIN_PY = '''"""local: the /local command, loading another model on the owner's own GPU, answered by hermes-models.
 
 Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); local edits are overwritten.
-    /local                 -> the loaded model and buttons with the other downloaded ones (a numbered list where
+    /local                 -> the usage reply, as every command here (nothing changes, no model is asked)
+    /local list            -> the loaded model and buttons with the other downloaded ones (a numbered list where
                               the chat has no buttons)
     /local <number>        -> hermes-models use <number> --to <this chat>: switches, then messages the chat
     /local on | off        -> hermes-models on | off: starts or stops the model server; while it answers, off asks
@@ -1134,7 +1135,7 @@ Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); 
     /local fix             -> the fix the fallback model suggested after a failed switch, with Try it / Not now buttons
     /local add <repo>      -> buttons with the files that fit (the list where the chat has no buttons), then
                               hermes-models add <repo> <file> --to <this chat>: downloads, tunes, switches
-    /local help            -> the usage reply (nothing changes)
+    /local help            -> the usage reply too
 The switch itself runs in the GPU VM (llama-remote, setup-llama.sh); private chats only.
 """
 from __future__ import annotations
@@ -1222,7 +1223,7 @@ def _llm(rest, to):
     """/local ...: to is ["--to", <this chat>] or []."""
     action, _, item = rest.partition(" ")
     action, item = action.lower(), item.strip()
-    if action in ("", "list", "use") and not item:
+    if action in ("list", "use") and not item:
         got = _json("choices") or {}
         rows = got.get("choices") or []
         pick = _ask((got.get("head") or "") + "\\n\\nPick one to load:",
@@ -1262,7 +1263,7 @@ def _local(raw_args: str = "", source=None, platform: str = "", **_kw):
     if not _private(source):
         return GROUP_REPLY
     rest = (raw_args or "").strip().rstrip(_TRAIL)
-    if rest.lower() in ("help", "?"):
+    if rest.lower() in ("", "help", "?"):
         return USAGE
     target = _target(source, platform)
     return _llm(rest, ["--to", target] if target else [])
@@ -1272,7 +1273,7 @@ def register(ctx):
     global CTX
     CTX = ctx
     ctx.register_command("local", _local, description="Load another local model, or turn it on or off",
-                         args_hint="[number | on | off | status | add <repo> | fix]")
+                         args_hint="[list | number | on | off | status | add <repo> | fix]")
 '''
 
 
@@ -1302,7 +1303,7 @@ def _help_usage():
             loader = importlib.machinery.SourceFileLoader("hermes_help", path)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
-            return mod.usage("local", "<action> <item>", ["<number>", "on", "off", "status", "add", "fix"])
+            return mod.usage("local", "<action> <item>", ["list", "<number>", "on", "off", "status", "add", "fix"])
     raise Fail("hermes-help is missing; run setup-hermes.sh > Update.", 2)
 
 
