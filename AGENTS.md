@@ -274,7 +274,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.
-- Text on screen never says `you` or `your`: `point the Cloudflare tunnel at that address`. The Google
+- Text on screen never says `you` or `your` (lint checks): `point the Cloudflare tunnel at that address`. The Google
   account name `you` stays: it is a word that is typed and matched.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
