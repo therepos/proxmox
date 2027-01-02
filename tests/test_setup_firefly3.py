@@ -95,10 +95,13 @@ class Install(Case):
               '_MENU_PENDING=1; _MENU_FROM="Firefly III"; _MENU_ROW=5\n')
 
     def test_install_is_one_screen_and_the_next_title_is_install(self):
-        r = self.go(self.SCREEN + "action_install", answers=["Install", "Start fresh"])
+        code = ('_TOP="Firefly III"; menu() { echo "MENU $_MENU_TITLE|$*"; IFS= read -r CHOICE; }\n'
+                '_menu_tty() { :; }; _menu_clear() { :; }; _menu_row() { _ROW=1; }\naction_install')
+        r = self.go(code, answers=["Install", "Start fresh"])
         self.assertEqual(r.rc, 0, r)
-        titles = [line.strip() for line in r.out.splitlines() if line.startswith("  ") and "Install" in line]
-        self.assertEqual(titles[:2], ["Install Firefly III", "Install"], r)
+        menus = [line[5:] for line in r.out.splitlines() if line.startswith("MENU ")]
+        self.assertTrue(menus[0].startswith("Firefly III > Install|Install Statements folder|"), menus)
+        self.assertTrue(menus[1].startswith("Firefly III > Install|Start fresh"), menus)
         self.assertNotIn("Use these", r.out + r.err)
 
     def test_install_asks_nothing_about_telegram(self):

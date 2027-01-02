@@ -152,11 +152,12 @@ class Install(Case):
         self.assertIn("STATUS_PORT='3404'", self.env.read_text())
 
     def test_install_is_one_screen_and_the_next_title_is_install(self):
-        screen = ('_menu_tty() { :; }; _menu_clear() { echo CLEAR; }; R=0; _menu_row() { R=$((R + 5)); _ROW=$R; }\n'
-                  '_MENU_PENDING=1; _MENU_FROM="Immich"; _MENU_ROW=5\n')
-        r = self.go(screen + "action_install", answers=["Install", "Back"])
-        titles = [line.strip() for line in r.out.splitlines() if line.startswith("  ") and "Install" in line]
-        self.assertEqual(titles[:2], ["Install Immich", "Install"], r)
+        code = ('_TOP="Immich"; menu() { echo "MENU $_MENU_TITLE|$*"; IFS= read -r CHOICE; }\n'
+                '_menu_tty() { :; }; _menu_clear() { :; }; _menu_row() { _ROW=1; }\naction_install')
+        r = self.go(code, answers=["Install", "Back"])
+        menus = [line[5:] for line in r.out.splitlines() if line.startswith("MENU ")]
+        self.assertTrue(menus[0].startswith("Immich > Install|Install Photo folder|"), menus)
+        self.assertTrue(menus[1].startswith("Immich > Install|Start fresh"), menus)
         self.assertNotIn("Use these", r.out + r.err)
 
     def test_busy_port_stops_the_install(self):

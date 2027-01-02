@@ -12,7 +12,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.11"
+SCRIPT_VERSION="2027.01.02.12"
 
 set -euo pipefail
 
@@ -68,7 +68,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -146,17 +148,41 @@ cont() {
   if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
   printf '       '; _wrap "$*"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
-_banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
-  _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
+_banner() {
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  _screen
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+}
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -168,6 +194,7 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+: "${_TOP:=Hermes > Connector}"
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -229,18 +256,17 @@ step() {
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 _MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
-# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
-_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
-# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
-# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
-if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
-[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
+_MENU_CHILD=0
+# A script run right after a menu choice continues that screen: the caller passes MENU_ROW="$_MENU_ROW" and
+# MENU_FROM="$_MENU_TITLE", so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; _MENU_FROM="${_MENU_FROM% > *}"; fi
+if [[ -n "${MENU_FROM+x}" ]]; then _MENU_CHILD=1; _MENU_TITLE="$MENU_FROM"; fi
 unset MENU_ROW MENU_FROM
 # 0: leave the script, and the caller too when it started this one from a menu
 _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
-# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
-menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
-# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+# A supporting script's Back from its own first menu
+menu_leave() { exit 20; }
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no stop first.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
@@ -248,13 +274,13 @@ menu_stay() { (( _WARNED )) || menu_back; }
 _CANCELLED=0
 # shellcheck disable=SC2120  # the text is optional
 cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
-# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
-# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 22 the 0 key and 130 Ctrl+C (exit here
+# too); returns 1 for any other code, which the caller handles.
 menu_sub() {
   case "$1" in
     20) menu_back ;;
-    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
     22) _menu_quit ;;
+    130) exit 130 ;;          # Ctrl+C there ends this script too
     *)  return 1 ;;
   esac
 }
@@ -268,7 +294,7 @@ menu_value() {
   "$1" "$2" "$MENU_VALUE" || return 1
   menu_back
 }
-# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+# After an action's output, when the next screen has another title: Back/Exit first, then a clean screen.
 menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
@@ -310,16 +336,19 @@ _menu_echo_on() {
 # Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
 _menu_read() {
   local -n _k="$1"; local _r _s
-  local _rc
+  local _rc _bad=0
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
-  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap.
+  # A read that fails is tried again, for 2 seconds; then the terminal is gone.
   while true; do
     _k=""                     # the last key stays in it when the terminal is gone and nothing is read
-    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    { IFS= read -rsn1 -t 0.2 _k </dev/tty; } 2>/dev/null && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
     [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
-    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+    if (( _rc > 128 )); then _bad=0; continue; fi
+    _bad=$((_bad + 1)); (( _bad < 20 )) || { _menu_echo_on; exit 0; }
+    sleep 0.1
   done
   [[ "$_k" == $'\033' ]] || return 0
   _k=ESC
@@ -331,10 +360,10 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
+# Key shown for row <i> (set by menu in _MENU_GL): Esc for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
 # _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
-_MENU_GL=(); _MENU_HASBACK=0; _MENU_HD=0; _MENU_HT=""; _MENU_AT=(); _MENU_RN=(); MENU_EDITED=0; MENU_VALUE=""
+_MENU_GL=(); _MENU_HD=0; _MENU_HT=""; _MENU_AT=(); _MENU_RN=(); MENU_EDITED=0; MENU_VALUE=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -344,47 +373,45 @@ _menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t;
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
-  (( ! _MENU_HOME )) || return 0
   _menu_echo_off
   _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  # The same rows as every result: Back (picked by Enter), Main menu, Exit
+  # The same rows as every result: Back (picked by Enter), Exit
   if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
-  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
-  printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key Esc)" "$_CD" "$_C0"
   printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
+  printf '  %sChoose 0 [Esc]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
-      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
+      1|""|ESC|LEFT|"<") echo Esc; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
     esac
   done
 }
-# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# Banner of a menu screen: after a choice's output, wait for Back/Exit before the clean screen.
 # An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
 # came after it, so a screen never shows two titles; later banners in an action are headings.
 _menu_banner() {
-  local printed=1 first="$_MENU_FIRST"
+  local printed=1 first="$_MENU_FIRST" old="$_MENU_TITLE"
   _MENU_FIRST=0
   if (( _MENU_PENDING )); then
     _menu_row
     [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
     if [[ "$1" == "$_MENU_FROM" ]]; then
       (( printed )) && _menu_footer
-      _MENU_PENDING=0; _menu_clear
+      _MENU_PENDING=0; old=""; _menu_clear
     elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
-      printed=0; _menu_clear
+      printed=0; old=""; _menu_clear
     fi
   elif (( _MENU_BACK )); then
-    _MENU_BACK=0; _menu_clear
+    _MENU_BACK=0; old=""; _menu_clear
   fi
-  _banner "$1"
+  # The same title again with lines under it that stay (a check before it): one is enough
+  [[ -n "$old" && "$1" == "$old" ]] || _banner "$1"
   _MENU_TITLE="$1"
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
@@ -413,11 +440,12 @@ _menu_draw() {
     if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
       printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
       _MENU_LINES=$((_MENU_LINES + 3))
-    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a space, so they are not part of that list
-      printf '%s\n' "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
+    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a line, so they are not part of that list
+      printf '%s%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
     fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
     _MENU_AT[i]=$_MENU_LINES
+    [[ "$name" != Back || -n "$_MK" ]] || lead=''   # [Esc] is as wide as the others with their indent
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
@@ -429,9 +457,6 @@ _menu_draw() {
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
     _MENU_RN[i]=$(( _MENU_LINES - _MENU_AT[i] ))
   done
-  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
-    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
-  fi
   printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
@@ -483,15 +508,7 @@ menu() {
     --) _MENU_HT="${o#*|}"; _MENU_HD=$((${#_mr[@]} + 1)) ;; *) _mr+=("$o") ;; esac; done
   (( _MENU_HD <= ${#_mr[@]} )) || _MENU_HD=0   # a heading with nothing under it
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
-  n=$#; _MENU_HASBACK=${#_mb[@]}
-  (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
-  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
-  if (( _MENU_HOME )); then
-    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
-    fi
-    _MENU_HOME=0; _MENU_HOPS=0
-  fi
+  n=$#
   _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
@@ -501,7 +518,7 @@ menu() {
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
     (( i != _MENU_HD )) || m=9   # letters from here
-    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
+    case "$o" in Back) _MENU_GL[i]=Esc ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
@@ -511,7 +528,7 @@ menu() {
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
   # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
   (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
-  # The range leaves out Back and More (shown as < and >)
+  # The range leaves out Back and More (shown as Esc and >)
   if (( _MENU_HD )); then
     range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
     range+=" or a"; (( m == 10 )) || range+="-${keys:m-1:1}"
@@ -534,10 +551,9 @@ menu() {
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; _menu_quit ;;
-      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+      LEFT|"<"|ESC|RIGHT|">")               # Esc, Left and < pick Back, Right and > More
         o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
-        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
-        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
       KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -599,7 +615,7 @@ menu() {
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
 # banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
-# the list counts as 4 options, a list of letters without one as 1 (the spaces and the line).
+# the list counts as 4 options, a list of letters without one as 1 (the space and the lines).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
   if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
@@ -622,28 +638,20 @@ choose_long(){
     menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
-      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
       *)      return 0 ;;
     esac
   done
 }
 # <<< menu
 # >>> question
-_BACK=0; : "${_MENU_HOME:=0}"
-if [[ -n "$_C0" ]]; then
-  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
-else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
-# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
-_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
-# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
-# itself is told.
-question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
-trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
 # Does Enter alone answer this question
 _q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
 # Width of a text on the screen into _QW: letters such as Chinese ones take two columns
 _q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
-# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
 _q_draw() {
   local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out lead="${_ASK}${_qt}"
   [[ "$_qo" != *e* ]] || { base=$_QLW; lead="$_QLEAD"; }
@@ -668,25 +676,30 @@ _q_draw() {
     (( all % cols == 0 )) || out+=$'\r\n'
     printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
   fi
-  down=$(( all / cols - pos / cols ))
-  case "$_qrows" in
-    0) [[ "$_qo" == *e* ]] || out+=$'\033[J' ;;   # a row being edited keeps the rows under it
-    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
-    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
-  esac
+  if [[ "$_qo" == *e* ]]; then down=$(( all / cols - pos / cols ))   # a row being edited: nothing drawn under it
+  else
+    down=$(( all / cols - pos / cols + 2 ))
+    out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J'
+  fi
   (( ! down )) || out+=$'\033['"${down}A"
   out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
   printf '%s\033[?25h' "$out" >/dev/tty
   _qp=$pos
 }
-# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
 _q_key() {
-  local rc=0
-  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
-  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
 }
 _q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
-# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+# Esc alone goes back; the rest of an arrow or another key follows at once
 _q_escape() {
   local seq
   _q_key 0.1 || { _qe=esc; return 0; }
@@ -704,15 +717,13 @@ _q_escape() {
   esac
 }
 question() {
-  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
   while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
   _qv="$1"; _qt="$2"; _BACK=0
   printf -v "$_qv" '%s' ''
   busy_done
-  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
   { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
-  if [[ "$_qo" == *e* ]]; then _qrows=0; _qb="${_QINIT:-}"; _qc=${#_qb}
-  elif [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  if [[ "$_qo" == *e* ]]; then _qb="${_QINIT:-}"; _qc=${#_qb}; fi
   _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
   [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
   # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
@@ -720,14 +731,11 @@ question() {
   stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
   _q_draw
   while [[ -z "$_qe" ]]; do
-    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
-    else
-      # Drawn once every key at hand is in: pasted text comes as many
-      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
-      _qrc=0; _q_key 0.2 || _qrc=$?
-      if (( _qstop )); then _qe=stop; continue; fi
-      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
-    fi
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
     _qn=1
     case "$_qk" in
       "")      _qe=enter ;;
@@ -740,10 +748,6 @@ question() {
       $'\001') _qc=0 ;;
       $'\005') _qc=${#_qb} ;;
       $'\t')   _q_add " " ;;
-      "<")     # a key of its own, or the start of pasted text
-               if [[ -n "$_qb" || "$_qo" == *e* ]]; then _q_add "<"
-               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
-               else _qe=back; fi ;;
       [[:cntrl:]]) ;;
       *)       _q_add "$_qk" ;;
     esac
@@ -758,8 +762,7 @@ question() {
   if [[ "$_qe" == enter && -z "$_qb" && "$_qo" != *e* ]] && ! _q_enter "$_qt"; then _qe=back; fi
   if [[ "$_qe" != enter ]]; then
     _BACK=1
-    if [[ "$_qe" == esc && "$_qo" != *e* ]] && _q_home; then question_home; fi
-    # An Enter typed after < out of habit is not for the menu that shows next
+    # An Enter typed after Esc out of habit is not for the menu that shows next
     if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
     return 1
   fi
@@ -767,9 +770,8 @@ question() {
 }
 # The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
 question_code() {
-  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
-  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
-  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
   echo 'busy_done() { :; }'
 }
 # <<< question
@@ -901,9 +903,8 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
 # Every sign-in and its state, one per line: "<name> CONNECTED|EXPIRED|APP_DEAD|NOT_CONNECTED|ERROR ...".
 google_app_check() { hgo "$1" app-check 2>/dev/null || true; }
 
-# Connect: New account first, then every account (yours is "you"), each with its state.
 # Each account's state for this visit, from one read: CONNECTED, EXPIRED, APP_DEAD, NOT_CONNECTED, ERROR ...
-# The owner's own sign-in is stored as "you" and shown as "owner", which is always in the list.
+# The owner's own sign-in is stored as "you" and shown as "owner".
 OWN="you"
 G_NAMES=(); declare -A G_STATE=()
 google_label() { case "$1" in "$OWN") echo owner ;; owner) echo "owner (other)" ;; *) echo "$1" ;; esac; }
@@ -926,22 +927,6 @@ google_read() {  # google_read <ctid>; the owner's state from the skill, which C
     elif [[ "${G_STATE[$OWN]}" == CONNECTED* ]]; then G_STATE[$OWN]=EXPIRED; fi
 }
 
-# The list's rows into G_ROWS: the name, and beside it only what needs the user
-google_rows() {
-    local name note
-    G_ROWS=()
-    for name in "${G_NAMES[@]}"; do
-        case "${G_STATE[$name]}" in
-            CONNECTED*)     note="" ;;
-            EXPIRED*)       note="sign-in expired" ;;
-            APP_DEAD*)      note="sign-in needed" ;;
-            NOT_CONNECTED*) note="not connected" ;;
-            *)              note="not checked" ;;
-        esac
-        G_ROWS+=("$(google_label "$name")${note:+|$note}")
-    done
-}
-
 # Before a sign-in: the latest tools, and a Google app that works. 1 when there is none.
 google_prepare() {
     local id="$EXISTING_CTID"
@@ -958,32 +943,39 @@ google_prepare() {
 
 google_sign_in() { if [[ "$1" == "$OWN" ]]; then action_google; else action_google_other "$1"; fi; }  # google_sign_in <name>
 
-google_connect() {  # adds an account
-    local name label
-    google_prepare || return 0
-    while true; do
-        question name "Account name (e.g. personal): " || name=""
-        name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-        [[ -n "$name" ]] || { cancelled; return 0; }
-        case "$name" in owner|"$OWN"|me) name="$OWN" ;; esac
-        label="$(google_label "$name")"
-        if [[ ! "$name" =~ ^[a-z0-9_-]{1,32}$ ]]; then warn "Use lowercase letters, digits, - or _ (e.g. personal)."
-        elif [[ "${G_STATE[$name]:-}" == CONNECTED* ]]; then warn "${label} is already connected"
-        else break; fi
+# The account a sign-in is offered for: one that expired, else the owner's while it has none; nothing when all work.
+google_next() {
+    local name
+    for name in "${G_NAMES[@]}"; do
+        case "${G_STATE[$name]}" in CONNECTED*|NOT_CONNECTED*) ;; *) echo "$name"; return 0 ;; esac
     done
-    google_sign_in "$name"
+    [[ "${G_STATE[$OWN]}" == CONNECTED* ]] || echo "$OWN"
 }
 
-google_again() {  # google_again <name>: signs in an account of the list
-    local name="$1" label was="${G_STATE[$1]}" c
+google_connect() {  # adds an account, or signs one in again
+    local name label next c dead=0
+    [[ "${G_STATE[*]}" != *APP_DEAD* ]] || dead=1
+    google_prepare || return 0
+    next="$(google_next)"
+    if (( dead )) && [[ -z "$next" || "${G_STATE[$next]}" == NOT_CONNECTED* ]]; then  # a new app file was enough
+        ok "Every account is signed in again"; return 0
+    fi
+    next="${next:+$(google_label "$next")}"
+    while true; do
+        if [[ -n "$next" ]]; then question name "Account name [${next}]: " || { cancelled; return 0; }; name="${name:-$next}"
+        else question name "Account name (e.g. personal): " || name=""; fi
+        name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [[ -n "$name" ]] || { cancelled; return 0; }
+        case "$name" in me|"$OWN") name="$OWN" ;; *) name="$(google_name "$name")" ;; esac
+        [[ ! "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || break
+        warn "Use lowercase letters, digits, - or _ (e.g. personal)."
+    done
     label="$(google_label "$name")"
-    if [[ "$was" == CONNECTED* ]]; then
+    if [[ "${G_STATE[$name]:-}" == CONNECTED* ]]; then
         question c "${label} is connected. Sign in again? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
-    google_prepare || return 0
-    if [[ "$was" != CONNECTED* && "${G_STATE[$name]:-}" == CONNECTED* ]]; then ok "Connected ${label}"  # a new app file was enough
-    else google_sign_in "$name"; fi
+    google_sign_in "$name"
 }
 
 # Connect for someone else: same steps as the owner's sign-in, saved under their name.
@@ -1190,7 +1182,7 @@ outlook_login() {  # outlook_login <ctid> <account>; the script's exit code
     return "$rc"
 }
 
-outlook_sign_in() {  # outlook_sign_in <account>: a new one, or one in the list again
+outlook_sign_in() {  # outlook_sign_in <account>: a new one, or one signed in before
     local id="$EXISTING_CTID" acct="$1" c st
     busy "Checking ${acct}..."
     st="$(outlook_status "$id" "$acct")"
@@ -1207,25 +1199,25 @@ outlook_sign_in() {  # outlook_sign_in <account>: a new one, or one in the list 
         return 0
     fi
     st="$(outlook_status "$id" "$acct")"
-    if [[ "$st" == CONNECTED* ]]; then ok "Connected ${acct}"; menu_back  # the list shows it
+    if [[ "$st" == CONNECTED* ]]; then ok "Connected ${acct}"
     else warn "Outlook did not connect ${acct}: ${st:-no answer}"; fi
 }
 
-outlook_connect() {  # outlook_connect <account in the list>...: adds one
-    local id="$EXISTING_CTID" acct st
-    if (( ! $# )); then  # the Microsoft app comes before the first account
+outlook_connect() {  # outlook_connect <account that needs it, or nothing> <accounts in all>: adds one, or signs one in again
+    local id="$EXISTING_CTID" acct next="$1" st
+    if (( ! $2 )); then  # the Microsoft app comes before the first account
         busy "Checking Outlook..."
         st="$(outlook_status "$id" personal)"
         busy_done
         [[ "$st" != NO_APP* ]] || outlook_app "$id" || return 0
     fi
     while true; do
-        question acct "Account name (e.g. personal): " || acct=""
+        if [[ -n "$next" ]]; then question acct "Account name [${next}]: " || { cancelled; return 0; }; acct="${acct:-$next}"
+        else question acct "Account name (e.g. personal): " || acct=""; fi
         acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
         [[ -n "$acct" ]] || { cancelled; return 0; }
-        if [[ ! "$acct" =~ ^[a-z0-9_-]{1,32}$ ]]; then warn "Use lowercase letters, digits, - or _ (e.g. personal)."
-        elif [[ " $* " == *" ${acct} "* ]]; then warn "${acct} is already connected"
-        else break; fi
+        [[ ! "$acct" =~ ^[a-z0-9_-]{1,32}$ ]] || break
+        warn "Use lowercase letters, digits, - or _ (e.g. personal)."
     done
     outlook_sign_in "$acct"
 }
@@ -1292,7 +1284,7 @@ outlook_disconnect() {  # outlook_disconnect <account>...
     local acct c out
     (( $# )) || { info "No account to disconnect"; return 0; }
     while true; do
-        _MENU_TITLE="Outlook > Disconnect"
+        _MENU_TITLE="$_TOP > Disconnect"
         choose_long "$(plural $# account)" "$@"
         [[ "$CHOICE" != Back ]] || return 0
         acct="$CHOICE"
@@ -1304,8 +1296,9 @@ outlook_disconnect() {  # outlook_disconnect <account>...
     busy "Disconnecting ${acct}..."
     out="$(outlook_remove "$EXISTING_CTID" "$acct" 2>>"$LOG_FILE" || true)"
     busy_done
-    if [[ "$out" == REMOVED ]]; then ok "Disconnected ${acct}"; menu_back  # the list shows it
-    else warn "Still connected: ${acct}. Ask Hermes to remove this Outlook account"; menu_pause; fi
+    if [[ "$out" == REMOVED ]]; then ok "Disconnected ${acct}"
+    else warn "Still connected: ${acct}. Ask Hermes to remove this Outlook account"; fi
+    menu_pause
 }
 
 # --- GitHub (Hermes as a GitHub App) -----------------------------------------
@@ -1375,7 +1368,7 @@ action_github_connect() {  # always another account; one left half done is offer
         [[ -n "$owner" ]] || { cancelled; return 0; }
         name="$(hgh "$id" new-name "$owner" 2>>"$LOG_FILE")" || name="${owner}-hermes"
         echo ""
-        banner "1. Create the app"
+        banner "$_TOP > Connect > Step 1 of 2: Create the app"
         echo ""
         cont --whole "${GH_APP_PAGE}?owner=${owner}&name=${name}"
         echo ""
@@ -1396,7 +1389,7 @@ action_github_connect() {  # always another account; one left half done is offer
 
     if [[ "$st" == NOT_INSTALLED* ]]; then
         echo ""
-        banner "2. Choose its repositories"
+        banner "$_TOP > Connect > Step 2 of 2: Choose its repositories"
         echo ""
         cont --whole "https://github.com/apps/${slug}/installations/new"
         echo ""
@@ -1444,7 +1437,7 @@ action_github_disconnect() {
     while [[ -z "$slug" ]]; do
         if (( ${#rows[@]} == 1 )); then slug="${GH_APPS[0]}"
         else
-            banner "GitHub > Disconnect"
+            banner "$_TOP > Disconnect"
             choose_long "Choose the account to remove" "${rows[@]}"
             [[ "$CHOICE" != Back ]] || return 0
             slug="${CHOICE%"[bot]"}"
@@ -1484,7 +1477,7 @@ action_consent_pages() {
 
     local host owner email law
     while true; do
-        banner "OAuth consent pages"
+        banner "$_TOP > Consent pages"
         echo ""
         echo "  Publishing the Google Cloud OAuth app stops refresh tokens from"
         echo "  expiring every 7 days. Google requires three public pages first."
@@ -1618,7 +1611,7 @@ EOSH
     fi
 
     echo ""
-    banner "Next steps (done in a browser)"
+    banner "$_TOP > Consent pages > Next steps"
     echo ""
     echo "  1. Cloudflare Tunnel route  ->  http://${ip:-<container-ip>}:${PAGES_PORT}"
     echo "     published as:            https://${host}"
@@ -1631,7 +1624,7 @@ EOSH
     echo "       Terms           https://${host}/terms.html"
     echo "       Authorised domain: the root domain of ${host}"
     echo ""
-    echo "  4. Audience -> Publish app, then sign in again (Connector > Google > the account)."
+    echo "  4. Audience -> Publish app, then sign in again (Connector > Google > Connect)."
     echo ""
     echo "  Note: the container uses DHCP, so if its IP changes,"
     echo "  update the Cloudflare route."
@@ -1646,7 +1639,7 @@ google_disconnect() {
     for name in "${G_NAMES[@]}"; do [[ "${G_STATE[$name]}" == NOT_CONNECTED* ]] || in+=("$(google_label "$name")"); done
     (( ${#in[@]} )) || { info "No account to disconnect"; return 0; }
     while true; do
-        _MENU_TITLE="Google > Disconnect"
+        _MENU_TITLE="$_TOP > Disconnect"
         choose_long "$(plural "${#in[@]}" account)" "${in[@]}"
         [[ "$CHOICE" != Back ]] || return 0
         label="$CHOICE"; name="$(google_name "$label")"
@@ -1755,10 +1748,10 @@ google_open() {  # google_open <ctid>
     [[ "$G_ST" == *AUTHENTICATED* ]] || { google_deps "$id" >/dev/null 2>&1 || true; G_ST=""; }
 }
 
-# Status: a check for the commands, the skills and the accounts, each with its items under it.
+# Status: a check for the commands, the skills and the accounts, each with its items beside and under its heading.
 google_status_screen() {  # google_status_screen <name>...
-    local id="$EXISTING_CTID" items name line kind title want bad w=0 i=1 pass=0 failed=0
-    local -a rows=() fix=()
+    local id="$EXISTING_CTID" items name line kind title want how w=0 i=1 pass=0 failed=0
+    local -a rows=() list=() fix=()
     busy "Checking Google..."
     items="$(google_installed "$id")"
     for name in "$@"; do
@@ -1772,31 +1765,31 @@ google_status_screen() {  # google_status_screen <name>...
     if [[ -z "$items" ]] && (( ! $# )); then info "Google is not set up. Connect does that"; return 0; fi
     for kind in cmd skill; do
         if [[ "$kind" == cmd ]]; then title="Commands"; want="$(printf '/%s ' $GO_CMDS)"; else title="Skills"; want="$GO_SKILLS"; fi
-        bad=0
-        for name in $want; do grep -q "^$kind $name " <<<"$items" || bad=1; done
-        if (( bad )); then google_check FAIL "${title}:"; failed=$((failed + 1)); fix+=("${title}: choose Update on the main menu.")
-        else google_check OK "${title}:"; pass=$((pass + 1)); fi
+        how=ok; list=()
         for name in $want; do
-            if grep -q "^$kind $name " <<<"$items"; then cont "  ${name}"; else cont "  $(printf '%-16s  missing' "$name")"; fi
+            if grep -q "^$kind $name " <<<"$items"; then list+=("$name"); else how=fail; list+=("$(printf '%-16s  missing' "$name")"); fi
         done
+        if [[ "$how" == ok ]]; then pass=$((pass + 1))
+        else failed=$((failed + 1)); fix+=("${title}: some are missing. Choose Update on the main menu."); fi
+        listed "$how" "${title}:" 9 "${list[@]}"
     done
     if (( ! $# )); then info "Accounts: none connected"
     else
-        bad=0
-        for line in "${rows[@]}"; do [[ "${line#*|}" == CONNECTED* ]] || bad=1; done
-        if (( bad )); then google_check FAIL "Accounts:"; failed=$((failed + 1))
-        else google_check OK "Accounts:"; pass=$((pass + 1)); fi
+        how=ok; list=()
         for line in "${rows[@]}"; do
             name="${line%%|*}"; line="${line#*|}"
+            [[ "$line" == CONNECTED* ]] || how=fail
             case "$line" in
                 CONNECTED*) line="${line#CONNECTED}"; line="${line# }" ;;
-                *"could not reach Google"*) line="could not reach Google"; fix+=("${name}: try Status again later.") ;;
-                EXPIRED*) line="sign-in expired"; fix+=("${name}: choose it on the Google screen to sign in again.") ;;
-                APP_DEAD*) line="sign-in needed"; fix+=("${name}: choose it on the Google screen; the Google app changed.") ;;
-                *) line="${line#ERROR }"; line="${line:-no answer}"; fix+=("${name}: choose it on the Google screen to sign in again.") ;;
+                *"could not reach Google"*) line="could not reach Google"; fix+=("${name}: could not reach Google. Try Status again later.") ;;
+                EXPIRED*) line="sign-in expired"; fix+=("${name}: sign-in expired. Choose Connect to sign in again.") ;;
+                APP_DEAD*) line="sign-in needed"; fix+=("${name}: the Google app changed. Choose Connect to sign in again.") ;;
+                *) line="${line#ERROR }"; line="${line:-no answer}"; fix+=("${name}: not working. Choose Connect to sign in again.") ;;
             esac
-            cont "  $(printf '%-*s  %s' "$w" "$name" "$line")"
+            list+=("$(printf '%-*s  %s' "$w" "$name" "$line")")
         done
+        if [[ "$how" == ok ]]; then pass=$((pass + 1)); else failed=$((failed + 1)); fi
+        listed "$how" "Accounts:" 9 "${list[@]}"
     fi
     line=""; (( ! pass )) || line="${pass} passed"
     (( ! failed )) || line+="${line:+, }${failed} failed"
@@ -1805,99 +1798,91 @@ google_status_screen() {  # google_status_screen <name>...
     echo ""; cont "To fix:"
     for line in "${fix[@]}"; do cont "  $i. $line"; i=$((i + 1)); done
 }
-# A check's line, on the same side of the output as its items (warn and fail go to the other one)
-google_check() { if [[ "$1" == OK ]]; then ok "$2"; else _put "$_CE" FAIL "$2"; fi; }
 
 hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
     pct exec "$1" -- docker restart hermes >/dev/null && sleep 15 \
         && pct exec "$1" -- docker ps --filter name=hermes --format '{{.Status}}' | grep '^Up' >/dev/null
 }
 
+# The accounts line of the Google and Outlook screens: how many, and as [WARN] the ones whose sign-in needs attention.
+accounts_line() {  # accounts_line <accounts> <expired: a, b> <not checked: a, b>
+    if [[ "$2" == *", "* ]]; then warn "Accounts: $1, sign-ins expired: $2"
+    elif [[ -n "$2" ]]; then warn "Accounts: $1, $2 sign-in expired"
+    elif [[ -n "$3" ]]; then warn "Accounts: $1, not checked: $3"
+    else ok "Accounts: $1"; fi
+}
+
 # The screen reads Hermes and Google once per visit; only an action that changes them reads again (sets G_FRESH).
 G_ST=""; G_FRESH=1
 google_menu() {
-    local first=1 items="" nc=0 ns=0 name n=0
+    local first=1 items="" nc=0 ns=0 name old="" silent=""
     local -a saved=()
-    A_PAGE=0
     while true; do
-        banner "Google"
+        banner "$_TOP"
         if (( first )); then first=0; google_open "$EXISTING_CTID"; fi
         if (( G_FRESH )); then
-            G_FRESH=0; saved=(); n=0
+            G_FRESH=0; saved=(); old=""; silent=""
             busy "Checking Google..."
             items="$(google_installed "$EXISTING_CTID")"
             nc="$(grep -c '^cmd ' <<<"$items" || true)"; ns="$(grep -c '^skill ' <<<"$items" || true)"
             google_read "$EXISTING_CTID"
             for name in "${G_NAMES[@]}"; do
-                [[ "${G_STATE[$name]}" == NOT_CONNECTED* ]] || saved+=("$name")
-                [[ "${G_STATE[$name]}" != CONNECTED* ]] || n=$((n + 1))
+                [[ "${G_STATE[$name]}" != NOT_CONNECTED* ]] || continue
+                saved+=("$name")
+                case "${G_STATE[$name]}" in
+                    CONNECTED*) ;;
+                    EXPIRED*) old+="${old:+, }$(google_label "$name")" ;;
+                    *)        silent+="${silent:+, }$(google_label "$name")" ;;
+                esac
             done
             busy_done
         fi
         if (( nc + ns )); then ok "Commands: ${nc}"; ok "Google skills: ${ns}"; fi
         if [[ "${G_STATE[*]}" == *APP_DEAD* ]]; then
-            warn "Google app was deleted or its secret changed: choose an account"
-        elif (( n )); then ok "Connected: $(plural "$n" account)"
-        elif (( ${#saved[@]} )); then warn "No account is signed in"
+            warn "Accounts: ${#saved[@]}, Google app deleted or changed. Connect fixes it"
+        elif (( ${#saved[@]} )); then accounts_line "${#saved[@]}" "$old" "$silent"
         else info "Not connected. For the owner's Gmail and Calendar, and others' Gmail"; fi
-        google_rows
-        account_rows 6 "${G_ROWS[@]}"  # 4 options, and 2 lines more above them than other screens
-        menu "Connect" "Disconnect" "Status" "Consent pages" "--|${A_HEAD}" "${A_ROWS[@]}" "Back"
+        menu "Status" "Connect" "Disconnect" "Consent pages" "Back"
         case "$CHOICE" in
+            Status)          google_status_screen "${saved[@]}" ;;
             Connect)         google_connect ;;
             Disconnect)      google_disconnect ;;
-            Status)          google_status_screen "${saved[@]}" ;;
             "Consent pages") action_consent_pages ;;
-            More)            A_PAGE=$((A_PAGE + 1)); menu_back ;;
-            Back)            account_back ;;
-            *)               google_again "$(google_name "$CHOICE")" ;;
+            Back)            menu_leave ;;  # setup-hermes.sh shows its menu again
         esac
     done
-}
-
-# The accounts under a screen's fixed options, as letters: a page at a time when the window is too low for all.
-A_ROWS=(); A_HEAD=""; A_PAGE=0
-account_rows() {  # account_rows <number of fixed options> <row>...; fills A_HEAD and A_ROWS
-    local per pages
-    per=$(menu_per $(( $1 + 6 ))); shift  # More, Back and the heading take 6
-    pages=$(( ($# + per - 1) / per )); (( A_PAGE < pages )) || A_PAGE=$(( pages ? pages - 1 : 0 ))
-    if (( pages > 1 )); then
-        A_HEAD="Accounts, page $((A_PAGE + 1)) of ${pages}"; A_ROWS=("${@:A_PAGE*per+1:per}")
-        (( A_PAGE + 1 == pages )) || A_ROWS+=("More")
-    else A_HEAD="Accounts"; A_ROWS=("$@"); fi
-}
-account_back() {  # the page before, or setup-hermes.sh's menu
-    (( A_PAGE && ! _MENU_HOME )) || menu_leave
-    A_PAGE=$((A_PAGE - 1))
 }
 
 # The screen reads the accounts once per visit, and again only after an action that can change them (O_FRESH).
 O_FRESH=1
 outlook_menu() {
-    local ready=0
+    local ready=0 a old="" silent=""
     local -a accts=()
-    A_PAGE=0
     while true; do
-        banner "Outlook"
+        banner "$_TOP"
         if (( O_FRESH )); then
-            O_FRESH=0; ready=0; accts=()
+            O_FRESH=0; ready=0; accts=(); old=""; silent=""
             busy "Checking Outlook..."
             if outlook_ready "$EXISTING_CTID"; then ready=1; mapfile -t accts < <(outlook_accounts "$EXISTING_CTID"); fi
+            for a in "${accts[@]}"; do  # one at a time, as in outlook_state
+                case "$(outlook_status "$EXISTING_CTID" "$a" </dev/null)" in
+                    CONNECTED*) ;;
+                    NOT_CONNECTED*) old+="${old:+, }$a" ;;
+                    *)              silent+="${silent:+, }$a" ;;
+                esac
+            done
             busy_done
         fi
         if (( ! ready )); then info "Not set up in this Hermes"
-        elif (( ${#accts[@]} )); then ok "Connected: $(plural "${#accts[@]}" account)"
+        elif (( ${#accts[@]} )); then accounts_line "${#accts[@]}" "$old" "$silent"
         else info "Not connected. Hermes can read and send Outlook mail for anyone added"; fi
-        account_rows 2 "${accts[@]}"
-        menu "Connect" "Disconnect" "--|${A_HEAD}" "${A_ROWS[@]}" "Back"
+        menu "Connect" "Disconnect" "Back"
         case "$CHOICE" in
             Connect)
                 if (( ! ready )); then outlook_check "$EXISTING_CTID" || { O_FRESH=1; continue; }; fi
-                outlook_connect "${accts[@]}" ;;
+                a="${old%%, *}"; outlook_connect "${a:-${silent%%, *}}" "${#accts[@]}" ;;
             Disconnect) outlook_disconnect "${accts[@]}" ;;
-            More)       A_PAGE=$((A_PAGE + 1)); menu_back ;;
-            Back)       account_back ;;
-            *)          outlook_sign_in "$CHOICE" ;;
+            Back)       menu_leave ;;
         esac
     done
 }
@@ -1905,7 +1890,7 @@ outlook_menu() {
 github_menu() {
     local i rows=()
     while true; do
-        banner "GitHub"
+        banner "$_TOP"
         if (( GH_FRESH )); then
             GH_FRESH=0; GH_ST=""; rows=()
             busy "Checking GitHub..."

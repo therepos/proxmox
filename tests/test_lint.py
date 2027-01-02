@@ -127,6 +127,40 @@ class Questions(LintCase):
         self.assertEqual(r.stdout.count("\x1b[95m"), 1, r)
 
 
+class Titles(LintCase):
+    """Titles are the whole path, a list as a result goes through listed, and only the helpers show the keys."""
+
+    def add(self, *lines):
+        more = "".join(f"x{i}() {{ {line}; }}\n" for i, line in enumerate(lines))
+        self.edit(self.PART, lambda s: s + more)
+        r = self.lint()
+        self.git("checkout", "-q", "--", self.PART)
+        return r.text
+
+    def test_a_title_starts_with_the_path(self):
+        self.assertEqual(self.add('banner "Settings"', '_MENU_TITLE="Restore"', 'check_list "Step 2" x', '_banner "STEP 1"').count("is not the whole path"), 4)
+        self.assertNotIn("is not the whole path", self.add('banner "$_TOP > Settings"', '_MENU_TITLE="$at > Restore"', '_MENU_TITLE=""',
+                                                           'banner "${_MENU_TITLE:-$_TOP > Status}"', 'echo "banner x"'))
+
+    def test_a_script_with_titles_has_a_name_for_them(self):
+        says = "has titles but no name"
+        self.assertNotIn(says, self.lint().text)
+        self.edit(self.MAIN, lambda s: re.sub(r'(?m)^: "\$\{_TOP:=.*\n', "", s))
+        self.assertIn(says, self.lint().text)
+
+    def test_a_supporting_script_gets_the_path(self):
+        self.assertIn('MENU_FROM="$_MENU_TITLE"', self.add('MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash part.sh'))
+        self.assertNotIn("pass the path", self.add('MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE" bash part.sh'))
+
+    def test_a_list_as_a_result_goes_through_listed(self):
+        self.assertEqual(self.add('ok "Users: ${u[*]}"', 'st_warn "Shares: 2, ${u[*]}" x').count("a result that is a list"), 2)
+        self.assertNotIn("a result that is a list", self.add('listed ok "Users:" 6 "${u[@]}"', 'ok "Users: ${#u[@]}"', 'ok "Installed ${u[*]}"'))
+
+    def test_only_the_helpers_say_how_to_go_back(self):
+        self.assertEqual(self.add('cont "<  Back"', 'echo " Esc  Main menu"', 'info "Press Esc to stop"').count("leave out how to go back"), 3)
+        self.assertNotIn("leave out how to go back", self.add('menu "One" "Back"', 'info "Back up first"'))
+
+
 class Indent(LintCase):
     """Text beside messages starts under their text, through cont."""
 

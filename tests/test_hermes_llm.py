@@ -585,7 +585,8 @@ local_model_menu""", env={"PICKS": "Configure llama.cpp\nBack"})
 
     def test_a_server_stopped_elsewhere_shows_as_stopped(self):
         r = self.screen("stopped", "stopped")
-        self.assertIn("Stopped: Qwen in VM 5. Configure llama.cpp > Server starts it", r.err, r)
+        self.assertIn("[INFO] Server llama.cpp is off\n", r.out, r)
+        self.assertNotIn("Qwen in VM", r.text)
 
 
 class Server(LlmCase):
@@ -651,7 +652,8 @@ vm_exec() {{ echo "LAN_IP=x"; }}; llm_gpu() {{ if (( S_ACTIVE )); then echo load
 
     def test_fixed_options_come_before_the_models(self):
         r = self.menu("local_model_menu", "Remove a model", "Back")
-        self.assertEqual(r.out.split("row: Back")[0], """row: Download a model
+        self.assertEqual(r.out.split("row: Back")[0], """[INFO] Server llama.cpp is off
+row: Download a model
 row: Remove a model
 row: Load on demand|[off]  always on the GPU
 row: Thinking mode|[on]

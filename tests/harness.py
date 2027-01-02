@@ -83,16 +83,14 @@ def _blocks_one_by_one(lines, pattern):
 
 
 # question without a terminal's keys, for a test that puts something else in the place of /dev/tty: each answer is a
-# line, "<" is Back and an Esc byte goes to the main menu (tests/test_question.py presses the real keys)
+# line, and an Esc byte is Back (tests/test_question.py presses the real keys)
 QUESTION = r"""question() {
   local _qo="" _qa=""
   while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
   _BACK=0; printf -v "$1" '%s' ''; busy_done
-  if (( _MENU_HOME )); then _BACK=1; return 1; fi
   { IFS= read -r _qa </dev/tty; } 2>/dev/null || [[ -n "$_qa" ]] || return 2
   [[ "$_qo" == *k* ]] || { _qa="${_qa#"${_qa%%[![:space:]]*}"}"; _qa="${_qa%"${_qa##*[![:space:]]}"}"; }
-  if [[ "$_qa" == $'\033' ]] && _q_home; then question_home; fi
-  if [[ "$_qa" == "<" || "$_qa" == $'\033' ]] || { [[ -z "$_qa" ]] && ! _q_enter "$2"; }; then _BACK=1; return 1; fi
+  if [[ "$_qa" == $'\033' ]] || { [[ -z "$_qa" ]] && ! _q_enter "$2"; }; then _BACK=1; return 1; fi
   printf -v "$1" '%s' "$_qa"
 }"""
 

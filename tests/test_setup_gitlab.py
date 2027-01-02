@@ -249,13 +249,17 @@ class Screens(GitLab):
 
     def cleared_before(self, out, title):
         lines = out.splitlines()
-        at = next(i for i, line in enumerate(lines) if line.strip() == title)
+        at = next(i for i, line in enumerate(lines) if line.strip().endswith(title))
         return lines[at - 3] == "CLEAR"
 
     def test_install_is_one_screen_and_the_next_title_is_install(self):
-        r = self.gl(self.SCREEN + "PICKS=(Install); gl_start() { :; }; configure_gitlab() { :; }; action_guide() { :; }; action_install")
-        titles = [line.strip() for line in r.out.splitlines() if line.startswith("  ") and "Install" in line]
-        self.assertEqual(titles[:2], ["Install GitLab", "Install"], r)
+        code = ('_TOP=GitLab; menu() { echo "MENU $_MENU_TITLE|$*"; CHOICE="${PICKS[0]:-Back}"; PICKS=("${PICKS[@]:1}"); }\n'
+                'PICKS=(Install); gl_start() { :; }; configure_gitlab() { :; }; action_guide() { echo "AFTER $_MENU_TITLE"; }\n'
+                'action_install')
+        r = self.gl(self.SCREEN + code)
+        menus = [line[5:] for line in r.out.splitlines() if line.startswith("MENU ")]
+        self.assertTrue(menus[0].startswith("GitLab > Install|Install Address|"), menus)
+        self.assertIn("AFTER GitLab > Install\n", r.out, r)
         self.assertNotIn("Use these", r.out + r.err)
 
     def test_the_addresses_replace_the_domain_screen(self):
