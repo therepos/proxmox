@@ -443,13 +443,14 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
-`setup-hermes.sh` > Settings lists every on/off switch of the install, each read live: Thinking
-(from `hermes-llm.sh state`, only when a GPU VM has a local model; `hermes-llm.sh toggle <name>` flips one),
-Shared folder and Dashboard (with Dashboard login while it is on). A new switch goes there, not in its feature's menu.
+`setup-hermes.sh` > Settings lists the on/off switches of the install, each read live: Shared folder and Dashboard (with
+Dashboard login while it is on). A new switch goes there, not in its feature's menu. The exception is a switch that
+holds for the local models only (Load on demand, Thinking): it sits in Models > Local and Models > Main > Local, since
+under Settings it read as a setting for every model.
 Its last row, Data folder, opens `hermes-data.sh`; coming back from it does not read the switches again.
 Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
 `Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
-(Thinking, Dashboard off, Sandbox) share the one `[INFO]` line.
+(the local model's two switches, Dashboard off, Sandbox) share the one `[INFO]` line.
 
 `setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
 `/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
@@ -600,6 +601,14 @@ removed: switch first): a key removes that one and `Remove all` every one not ru
 lists the files that fit; both run in the VM through the guest agent (`wget` of the latest script). The switch itself is
 `setup-llama.sh switch <preset>` or `switch <repo> <file>` (no questions; exit 1 when it rolled back), run in the
 background like install (`LLM_ARGS`), after which setup-hermes points Hermes at the new model.
+Load on demand (`setup-llama.sh on-demand on|off`, `ON_DEMAND` in the env, off unless chosen) gives the service
+`--sleep-idle-seconds 900`: llama-server drops the model, its context and the vision file after that long without a
+request, keeps listening, and loads them again for the next one. It is one choice for every model: `write_service` reads it, so a
+switch (menu, `/local`), Repair, Tune and a rebuilt VM keep it. A build without the flag is updated first, and a change
+that fails is undone (`try_change`). A VM start, and every restart of the service, loads the model once. `/health`,
+`/props` (`is_sleeping`) and `/v1/models` neither load it nor count as use; any other call does, so a screen asks only those. While
+it loads, `/props` and `/v1/models` wait. Whatever sends a real request allows for the load (400 s here, four tries in
+the mail job; Hermes itself waits 15 minutes for the first word of a local model).
 The server name (`MODEL_ALIAS`) comes from the loaded file without its quantisation (`model_slug`), so Hermes can tell
 the model what it is. A run by hand keeps a saved name so Hermes keeps working; a run from setup-hermes sets the new one,
 and setup-hermes then updates Hermes and drops provider and alias entries of an older id for the same server.
@@ -629,14 +638,13 @@ Mail goes to Anthropic or the local model, never to another company. The Gmail a
 by Hermes and not in the repo; on Update `hermes-models mail-job` replaces only the parts that choose and ask the model,
 and leaves a script it does not recognize alone.
 The GPU VM is checked once per run, as setup-hermes starts, and never by a screen: `llm_prefetch` runs
-`hermes-llm.sh summary` and `state` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
-into `HERMES_LLM_CACHE` (a temp file, removed on exit; its `.state` file holds the Settings line, `none` without a
-local model): VM, running model, server state and `downloaded` list, plus Server llama.cpp's line and Download's `presets`
+`hermes-llm.sh summary` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
+into `HERMES_LLM_CACHE` (a temp file, removed on exit): VM, running model, its two switches, server state and `downloaded` list, plus Server llama.cpp's line and Download's `presets`
 list, each read the first time its screen shows. Every later screen reads that file (setup-hermes directly, without
 starting hermes-llm.sh). Only an action changes it, and only what it changed: a switch, Repair or Update reads the VM
-again as its last step (`llm_refresh`), Remove takes the model off the kept list, Running and Thinking set their one
-value. A screen never drops it; a first install or a VM that stopped answering does. Status is the one live check
-(`state fresh`). Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
+again as its last step (`llm_refresh`), Remove takes the model off the kept list, Running, Load on demand and Thinking
+set their one value. A screen never drops it; a first install or a VM that stopped answering does. Status is the one live check
+(`state`). Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
 sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
@@ -663,7 +671,7 @@ reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
 rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision`/`n_cpu_moe`/`tokens_per_sec` from the env, plus
-`pinned` from `/etc/llama/tuning` and `layers`, the model's `block_count` read from its GGUF header), `POST /switch {"model": name}`
+`on_demand`, `asleep` (the server says the model is off the GPU), `pinned` from `/etc/llama/tuning` and `layers`, the model's `block_count` read from its GGUF header), `POST /switch {"model": name}`
 (202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists), `GET /fits?repo=` (`setup-llama.sh fits`
 as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). It starts the switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.

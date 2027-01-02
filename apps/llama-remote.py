@@ -7,7 +7,8 @@
 #   GET  /health           ok (no key)
 #   GET  /models           [{name, label, state}]: setup-llama.sh presets, state running, downloaded or ""
 #   GET  /status           the switch in progress (busy, step, progress, rc, last) and the loaded model with its
-#                          GPU/RAM split (n_cpu_moe of layers, pinned), speed (tokens_per_sec) and context
+#                          GPU/RAM split (n_cpu_moe of layers, pinned), speed (tokens_per_sec), context, on_demand
+#                          and asleep (not on the GPU until the next request)
 #   GET  /fits?repo=o/n    GGUF files of a Hugging Face repo that fit this VM (setup-llama.sh fits)
 #   POST /switch           {"model": "<name from /models>"}: runs setup-llama.sh switch <name> in the background
 #   POST /switch           {"repo": "o/n", "file": "<file from /fits>"}: adds that model (download, tune), then switches
@@ -254,6 +255,17 @@ def _layers(path):
     return found
 
 
+def _asleep(e):
+    """True when the server runs but the model has left the GPU (setup-llama.sh on-demand); asking does not load it."""
+    req = urllib.request.Request(f"http://127.0.0.1:{e.get('PORT') or 8080}/props",
+                                 headers={"Authorization": f"Bearer {e.get('LLAMA_API_KEY', '')}"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return json.loads(r.read() or b"{}").get("is_sleeping") is True
+    except (OSError, ValueError, AttributeError):  # also while it loads: no answer until it has
+        return False
+
+
 def status():
     e = env()
     try:
@@ -276,11 +288,13 @@ def status():
         rc = None
     run = busy()
     up = subprocess.run(["systemctl", "is-active", "-q", "llama"]).returncode == 0
+    demand = e.get("ON_DEMAND") == "on"
     return {
         "busy": run, "step": step if run else "", "progress": (pct[-1] + "%") if run and pct else "",
         "rc": None if run else rc, "last": last[7:].strip() if last else "", "server": "running" if up else "stopped",
         "model": {**{k.lower(): e.get(k, "") for k in ("MODEL_ALIAS", "MODEL_LABEL", "CTX", "THINKING", "VISION",
                                                        "N_CPU_MOE", "TOKENS_PER_SEC")},
+                  "on_demand": demand, "asleep": demand and up and _asleep(e),
                   "pinned": _pinned(e.get("TUNED_FOR", "")), "layers": _layers(e.get("MODEL_PATH", ""))},
     }
 

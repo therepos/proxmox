@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -912,13 +912,13 @@ run_sandbox() {
     MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$SB_SRC") "$@"
 }
 
-# Models > Local and its switches (Settings, Status) live in hermes-llm.sh; downloaded once per run.
+# Models > Local, its switches included, lives in hermes-llm.sh; downloaded once per run.
 LLM_SRC=""; LLM_PRE=""
 # The GPU VM is read once, in the background as the script starts (hermes-llm.sh keeps the result in
 # HERMES_LLM_CACHE), so no screen checks it later; one that opens before it is done waits for it.
 llm_prefetch() {
     [[ -n "$EXISTING_CTID" ]] && command -v qm >/dev/null 2>&1 || return 0
-    ( LLM_PRE=""; run_llm summary; run_llm state ) >/dev/null 2>&1 </dev/null &
+    ( LLM_PRE=""; run_llm summary ) >/dev/null 2>&1 </dev/null &
     LLM_PRE=$!
 }
 llm_prefetch_wait() {
@@ -938,7 +938,6 @@ run_llm() {
     [[ -n "$LLM_SRC" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
     if (( $# )) && [[ "$1" != fallback && "$1" != main ]]; then
         HERMES_CTID="$EXISTING_CTID" bash <(printf '%s' "$LLM_SRC") "$@" || rc=$?
-        [[ "$1" != toggle ]] || menu_sub "$rc" || true  # 20: flipped, back to Settings at once
         return 0
     fi
     HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$LLM_SRC") "$@" || rc=$?
@@ -1977,38 +1976,28 @@ dash_toggle() {
 }
 
 # --- Settings ----------------------------------------------------------------
-# Every on/off switch of this install, each read live. The local model's switches (hermes-llm.sh)
-# show only when a GPU VM has one.
+# The on/off switches of this install, each read live. Those of the local model are in Models > Local.
 action_settings() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-    local id="$EXISTING_CTID" vm="" think="" share=off dash=off fresh=1
+    local id="$EXISTING_CTID" share=off dash=off fresh=1
     while true; do
         local opts=() on=0 o
         banner "Settings"
         if (( fresh )); then  # Data folder changes no switch
             share=off; dash=off
             busy "Checking switches..."
-            llm_prefetch_wait
-            # hermes-llm.sh keeps the local model's switches for this run ("none": no local model)
-            if [[ -s "${HERMES_LLM_CACHE}.state" ]]; then read -r vm think _ <<<"$(grep -vx none "${HERMES_LLM_CACHE}.state" || true)"
-            else read -r vm think _ <<<"$(run_llm state 2>/dev/null)"; fi
             [[ -n "$(share_path "$id")" ]] && share=on
             [[ -n "$(dash_user "$id")" ]] && dash=on
             busy_done
         fi
         fresh=1
-        if [[ -n "$vm" && "$think" != unreachable ]]; then
-            opts+=("Thinking|[${think}]")
-        fi
-        opts+=("Shared folder|[${share}]" "Dashboard|[${dash}]")
+        opts=("Shared folder|[${share}]" "Dashboard|[${dash}]")
         for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
-        if [[ "$think" == unreachable ]]; then info "VM ${vm} not answering, so Thinking is hidden"
-        else info "${on} of ${#opts[@]} switches on"; fi
+        info "${on} of ${#opts[@]} switches on"
         [[ "$dash" == on ]] && opts+=("Dashboard login")
         opts+=("Data folder")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            Thinking)             run_llm toggle thinking ;;
             "Shared folder")      share_toggle "$id"; menu_stay ;;
             Dashboard)            dash_toggle "$id" ;;
             "Dashboard login")    dash_change "$id" ;;
@@ -2184,9 +2173,9 @@ action_status() {
 
 # One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
 status_switches() {
-    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat guard path code url u prefs=()
+    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat demand guard path code url u prefs=()
     busy "Checking switches..."
-    read -r vm think chat <<<"$(run_llm state fresh 2>/dev/null)"
+    read -r vm think chat demand <<<"$(run_llm state 2>/dev/null)"
     guard="$(run_llm guard 2>/dev/null)"
     busy_done
     case "$guard" in
@@ -2196,9 +2185,9 @@ status_switches() {
     esac
     if [[ "$think" == unreachable ]]; then
         st_note "Local model not checked: VM ${vm} not answering" \
-            "Local model: start VM ${vm} to check Thinking and /local."
+            "Local model: start VM ${vm} to check its switches and /local."
     elif [[ -n "$vm" ]]; then
-        prefs+=("Thinking ${think}")
+        prefs+=("Local thinking ${think}" "Local model $([[ "$demand" == on ]] && echo "on demand" || echo "always on GPU")")
         case "$chat" in
             on)   st_ok "/local reaches the local model" ;;
             down) st_fail "/local: Hermes cannot reach VM ${vm}" "/local: check VM ${vm}'s firewall, then choose Update." ;;

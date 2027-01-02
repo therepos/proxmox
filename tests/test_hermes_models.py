@@ -444,6 +444,37 @@ class Watch(TempCase):
             self.mod._set({}, "a.b", "c")
 
 
+class OnDemand(unittest.TestCase):
+    """/local and /local status with a model that leaves the GPU when idle."""
+
+    def status(self, **model):
+        mod = load_py("apps/hermes-models.py")
+        st = {"rc": None, "server": "running", "model": {"model_alias": "qwen", "model_label": "Qwen", **model}}
+        pointed = []
+        with mock.patch.object(mod, "_config", lambda: {}), mock.patch.object(mod, "_api", lambda *a, **k: (200, st)), \
+                mock.patch.object(mod, "_effort_name", lambda *a: ""), \
+                mock.patch.object(mod, "_point", lambda *a: pointed.append(1)), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mod.cmd_status([]), 0)
+        return out.getvalue(), bool(pointed)
+
+    def test_a_model_off_the_gpu_is_ready_and_stays_off(self):
+        out, pointed = self.status(on_demand=True, asleep=True)
+        self.assertIn("Ready: Qwen. It loads on the GPU with your next message", out)
+        self.assertFalse(pointed)  # pointing Hermes at it sends a request, which would load it
+
+    def test_a_loaded_model(self):
+        out, pointed = self.status(on_demand=True, asleep=False)
+        self.assertIn("Loaded now: Qwen", out)
+        self.assertIn("on the GPU only when used", out)
+        self.assertTrue(pointed)
+
+    def test_an_older_vm_service_says_nothing_about_it(self):
+        out, _ = self.status()
+        self.assertIn("Loaded now: Qwen", out)
+        self.assertNotIn("only when used", out)
+
+
 class AiFix(unittest.TestCase):
     def setUp(self):
         self.mod = load_py("apps/hermes-models.py")

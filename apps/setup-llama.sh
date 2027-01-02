@@ -10,6 +10,7 @@
 #   test             one real tool-calling request + speed measurement
 #   update           newest llama.cpp release (model and settings untouched)
 #   thinking on|off  model thinks before answering (smarter) or not (faster)
+#   on-demand on|off model leaves the GPU when idle and loads at the next request, or stays on it
 #   new-key          replace the API key; prints the one command Hermes needs
 #   model            switch model (official, uncensored or any GGUF); Hermes needs no change
 #   presets          list the built-in and downloaded models, recommended first
@@ -29,7 +30,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -633,6 +634,7 @@ UNIT_FILE="/etc/systemd/system/${SERVICE}.service"
 UNDO_DIR="/run/llama-undo"              # settings and unit from before a change that is under way (try_change)
 TUNE_LOG="/var/log/llama-setup-tune.log"
 TEST_PORT=18080
+IDLE_SECONDS=900                        # on-demand on: idle time before the model leaves the GPU
 
 GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 LLAMA_RELEASES="https://github.com/ggml-org/llama.cpp/releases"
@@ -665,6 +667,7 @@ usage() {
     test              one tool-calling request + speed measurement
     update            newest llama.cpp release
     thinking on|off   smarter (on) or faster (off) replies
+    on-demand on|off  model leaves the GPU when idle (on) or stays on it (off)
     new-key           replace the API key (then update Hermes)
     model             switch model (Hermes needs no change)
     presets           list the built-in and downloaded models, recommended first
@@ -962,11 +965,15 @@ extra_save() { # extra_save flags (empty clears)
       [[ -n "$1" ]] && echo "${MODEL_FILE_NAME}|$1"; } > "$EXTRA_FILE.tmp"
     mv -f "$EXTRA_FILE.tmp" "$EXTRA_FILE"; chmod 600 "$EXTRA_FILE"; backup_env
 }
+# True when the llama.cpp build in use knows flag $1.
+server_has() {
+    local h; h="$(LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" --help 2>&1 || true)"
+    [[ "$h" == *"$1"* ]]
+}
 # Older llama.cpp builds lack --image-max-tokens; they then use the model's own limit.
 has_image_cap() {
     if [[ -z "${IMAGE_CAP:-}" ]]; then
-        local h; h="$(LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" --help 2>&1 || true)"
-        if [[ "$h" == *--image-max-tokens* ]]; then IMAGE_CAP=1; else IMAGE_CAP=0; fi
+        if server_has --image-max-tokens; then IMAGE_CAP=1; else IMAGE_CAP=0; fi
     fi
     [[ "$IMAGE_CAP" == 1 ]]
 }
@@ -1595,6 +1602,12 @@ write_service() {
     set_env VISION "${VISION:-off}"
     apply_thinking_env
     commit_env; load_env
+    # Only the service sleeps, never a trial server. The choice is not a model's own, so every model gets it.
+    local idle=""
+    if [[ "$(get_env ON_DEMAND)" == on ]]; then
+        if server_has --sleep-idle-seconds; then idle="--sleep-idle-seconds ${IDLE_SECONDS}"
+        else warn "This llama.cpp cannot load on demand; choose Update, then Repair"; fi
+    fi
     local old_unit; old_unit="$(cat "$UNIT_FILE" 2>/dev/null || true)"
     cat > "$UNIT_FILE" <<EOF
 [Unit]
@@ -1607,7 +1620,7 @@ RequiresMountsFor=$(dirname "$MODEL_PATH")
 User=${SVC_USER}
 EnvironmentFile=${ENV_FILE}
 Environment=LD_LIBRARY_PATH=${APP_DIR}/current
-ExecStart=${APP_DIR}/current/llama-server $(server_args '${N_CPU_MOE}' 0.0.0.0 '${PORT}' "$VISION")
+ExecStart=${APP_DIR}/current/llama-server $(server_args '${N_CPU_MOE}' 0.0.0.0 '${PORT}' "$VISION")${idle}
 Restart=on-failure
 RestartSec=5
 # llama-server reads the key from LLAMA_API_KEY in the env file.
@@ -1643,7 +1656,8 @@ run_test() {
     else warn "Context is ${nctx}; Hermes needs 64,000+. Choose Repair."; fi
 
     note "Sending one tool-calling request..."
-    resp=$(curl -s --max-time 180 "$base/v1/chat/completions" \
+    # On demand, this request first loads the model
+    resp=$(curl -s --max-time 400 "$base/v1/chat/completions" \
         -H "Authorization: Bearer ${LLAMA_API_KEY}" -H "Content-Type: application/json" \
         -d '{"model":"'"${MODEL_ALIAS}"'",
              "messages":[{"role":"user","content":"What is the weather in Singapore right now? Use the tool."}],
@@ -1716,6 +1730,19 @@ action_install() {
     print_connect
 }
 
+# True when the model has left the GPU and waits for a request. Asking does not load it.
+is_asleep() {
+    [[ "$(get_env ON_DEMAND)" == on ]] || return 1
+    local p; p="$(printf 'header = "Authorization: Bearer %s"\n' "$(get_env LLAMA_API_KEY)" \
+        | curl -fsS --max-time 3 -K - "http://127.0.0.1:${PORT:-8080}/props" 2>/dev/null || true)"
+    [[ "$(jq -r '.is_sleeping // false' <<<"$p" 2>/dev/null || true)" == true ]]
+}
+loading_text() {
+    if [[ "$(get_env ON_DEMAND)" != on ]]; then echo "always on the GPU"
+    elif is_asleep; then echo "on demand, not on the GPU now"
+    else echo "on demand, leaves the GPU after $(( IDLE_SECONDS / 60 )) idle minutes"; fi
+}
+
 action_status_brief() {
     load_env || return 0
     echo ""
@@ -1729,6 +1756,7 @@ action_status_brief() {
         *)   echo "  Images   : not available for this model" ;;
     esac
     echo "  GPU      : $(gpu_mem)"
+    echo "  Loading  : $(loading_text)"
     echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
     [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/local), port $(( ${PORT:-8080} + 1 ))"
     return 0
@@ -1775,6 +1803,27 @@ action_thinking() {
     apply_thinking_env
     systemctl restart "$SERVICE"
     ok "Thinking ${THINKING}. Server restarting (about a minute)."
+}
+
+# On demand: llama-server unloads the model after IDLE_SECONDS without a request and loads it again at the next
+# one. Kept in the env file, so every model, Repair, Update and restart follows it.
+action_on_demand() {
+    require_root; load_env || fail "Not installed yet."
+    [[ "${1:-}" =~ ^(on|off)$ ]] || fail "Use: on-demand on   (GPU free when idle)   or   on-demand off"
+    use_loaded_model
+    try_change "change how the model loads" on_demand_to "$1" || exit 1
+    if [[ "$1" == on ]]; then ok "On demand: leaves the GPU after $(( IDLE_SECONDS / 60 )) idle minutes"
+    else ok "The model stays on the GPU"; fi
+}
+on_demand_to() {
+    local tag
+    if [[ "$1" == on ]] && ! server_has --sleep-idle-seconds; then
+        tag="$(latest_tag)"; [[ -n "$tag" ]] || fail "Could not look up the latest llama.cpp."
+        info "This llama.cpp cannot load on demand; updating it to ${tag}"
+        step_llama "$tag"
+        server_has --sleep-idle-seconds || fail "llama.cpp ${tag} cannot load on demand."
+    fi
+    set_env ON_DEMAND "$1"; write_service
 }
 
 action_uninstall() {
@@ -2028,11 +2077,16 @@ model_menu() {
     done
 }
 
+# What write_service needs to know of the model in use, after load_env.
+use_loaded_model() {
+    load_model_choice; MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
+    MODEL_EXTRA="$(model_extra)"
+}
+
 # Pins this model's split (n MoE layers on the CPU) or hands it back to the tuner, then restarts the server.
 action_split() {
     require_root; load_env || fail "Not installed yet."
-    load_model_choice; MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
-    MODEL_EXTRA="$(model_extra)"
+    use_loaded_model
     [[ "${1:-}" =~ ^([0-9]{1,3}|auto)$ ]] || fail "Use: split <number of layers>   or   split auto"
     try_change "change the split" split_to "$1" || exit 1
 }
@@ -2170,17 +2224,19 @@ action_resume() {
 
 # --- Settings menu -----------------------------------------------------------
 settings_menu() {
-    local think
+    local think demand
     load_env || fail "Not installed yet. Choose Install first."
     while true; do
         load_env
         banner "Local LLM > Settings"
         think=on; [[ "${THINKING:-off}" == on ]] || think=off
         if [[ "$think" == on ]]; then info "Replies: smarter, slower"; else info "Replies: faster, less careful"; fi
-        menu "Thinking|[${think}]" "GPU/RAM split" "New API key" "Back"
+        demand=on; [[ "$(get_env ON_DEMAND)" == on ]] || demand=off
+        menu "Load on demand|[${demand}]" "Thinking|[${think}]" "GPU/RAM split" "New API key" "Back"
         case "$CHOICE" in
             "GPU/RAM split")     split_menu ;;
             Thinking)            if [[ "$think" == on ]]; then action_thinking off; else action_thinking on; fi; menu_stay ;;
+            "Load on demand")    if [[ "$demand" == on ]]; then action_on_demand off; else action_on_demand on; fi; menu_stay ;;
             "New API key")       action_new_key ;;
             Back)                return 0 ;;
         esac
@@ -2204,7 +2260,8 @@ main_menu() {
         load_env; load_model_choice
         st="$(svc_state)"
         case "$st" in
-            active)     ok "Running · ${MODEL_LABEL}" ;;
+            active)     if is_asleep; then ok "On demand, not on the GPU now · ${MODEL_LABEL}"
+                        else ok "Running · ${MODEL_LABEL}"; fi ;;
             inactive)   ok "Paused · ${MODEL_LABEL}" ;;
             activating) info "Starting · ${MODEL_LABEL}" ;;
             *)          warn "Not running (${st}) · ${MODEL_LABEL}. Choose Status to see why." ;;
@@ -2254,6 +2311,7 @@ case "${1:-}" in
     test)       run_test ;;
     update)     action_update ;;
     thinking)   action_thinking "${2:-}" ;;
+    on-demand)  action_on_demand "${2:-}" ;;
     new-key)    action_new_key ;;
     retune)     load_env || fail "Not installed yet."
                 load_model_choice; MODEL_OT="$(model_ot)"; MODEL_EXTRA="$(model_extra)"

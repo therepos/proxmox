@@ -12,13 +12,17 @@ Hermes Agent
 ├── Models
 │   ├── Main
 │   │   ├── Local
-│   │   │   └── Model
+│   │   │   ├── Model
+│   │   │   ├── Load on demand
+│   │   │   └── Thinking
 │   │   └── <each cloud provider>
 │   │       ├── Model
 │   │       ├── API key
 │   │       └── Remove key
 │   ├── Local
 │   │   ├── <each downloaded model>
+│   │   ├── Load on demand
+│   │   ├── Thinking
 │   │   ├── Download a model
 │   │   │   ├── <each built-in model>
 │   │   │   └── Other model
@@ -50,7 +54,6 @@ Hermes Agent
 │       └── Disconnect
 ├── Browser
 ├── Settings
-│   ├── Thinking
 │   ├── Shared folder
 │   ├── Dashboard
 │   ├── Dashboard login
@@ -67,6 +70,8 @@ Hermes Agent
 - **Models** - which AI answers.
   - **Main** - the AI model Hermes uses. Choosing another under Model switches to it at once.
   - **Local** - models on your own GPU VM. Choosing one switches to it.
+    - **Load on demand** - on frees the GPU after 15 idle minutes; the next message loads the model again, so that reply is slow.
+    - **Thinking** - local models think before they answer: smarter, slower. Cloud models are not affected.
     - **Download a model** - a built-in one, or any from Hugging Face that fits the GPU.
     - **Remove model** - deletes one or all of them, except the running one.
     - **Server llama.cpp** - build, port and speed, and stops or starts the server.
@@ -79,7 +84,6 @@ Hermes Agent
   - **GitHub** - Hermes works under its own bot account, not yours.
 - **Browser** - a web browser in a separate VM, cut off from your home network.
 - **Settings** - on/off switches, and the data folder.
-  - **Thinking** - the local model thinks before it answers: smarter, slower.
   - **Shared folder** - a host folder to pass files between you and Hermes.
   - **Dashboard** - logs, skills, memory and settings at `http://<host-ip>:9119`.
   - **Data folder** - repairs file permissions. Move to host and Delete old are for older installs only.

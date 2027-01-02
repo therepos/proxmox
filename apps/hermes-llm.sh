@@ -5,8 +5,7 @@
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
-#   hermes-llm.sh state [fresh]  "<vm> <thinking> <chat>", "<vm> unreachable" or nothing (fresh: not cached)
-#   hermes-llm.sh toggle <name>  flips thinking
+#   hermes-llm.sh state          "<vm> <thinking> <chat> <on demand>", "<vm> unreachable" or nothing, read live
 #   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /local when Telegram is or was connected;
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
@@ -16,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -1001,11 +1000,12 @@ PY
     printf '%s\n' "$out"
 }
 
-# True when the local server takes reasoning effort $4 (one-token request, sent the way Hermes sends it).
+# True when the local server takes reasoning effort $4 (one-token request, sent the way Hermes sends it). On demand,
+# that request may have to load the model first.
 effort_ok() {
     jq -n --arg m "$3" --arg e "$4" \
         '{model: $m, max_tokens: 1, reasoning_effort: $e, messages: [{role: "user", content: "Hi"}]}' \
-        | curl -fsS --max-time 120 -o /dev/null -H "Authorization: Bearer $2" \
+        | curl -fsS --max-time 400 -o /dev/null -H "Authorization: Bearer $2" \
             -H "Content-Type: application/json" "$1/chat/completions" -d @- 2>/dev/null
 }
 
@@ -1064,7 +1064,7 @@ local_model_menu() {
         if (( rc )) || ! llm_scan "$id"; then llm_cache_drop; action_local_llm "$id" "$rc" || (( _CANCELLED )) || return 1; return 0; fi
         llm_cache_save
     fi
-    local name mlabel state gb spare opts=()
+    local name mlabel state gb spare opts=() ROWS=()
     while true; do
         banner "Models > Local"
         # a failed read after an action leaves no model to list: the next visit checks the VM afresh
@@ -1075,12 +1075,17 @@ local_model_menu() {
             if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB")
             else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); spare=1; fi
         done <<<"$S_LIST"
-        if (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
+        if (( S_ACTIVE )) && [[ "$S_DEMAND" == on ]]; then ok "On demand: ${S_LABEL} on llama.cpp in VM ${id}"
+        elif (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
         else warn "Stopped: ${S_LABEL} in VM ${id}. Server llama.cpp > Running starts it"; fi
+        info "Load on demand and Thinking apply to all local models, not cloud models"
+        ROWS=(); switch_rows; opts+=("${ROWS[@]}")
         opts+=("Download a model")
         (( spare )) && opts+=("Remove model")
         menu "${opts[@]}" "Server llama.cpp" "Back"
         case "$CHOICE" in
+            "Load on demand")  llm_demand_toggle "$id"; menu_stay ;;
+            Thinking)          llm_thinking "$id"; menu_stay ;;
             "Download a model") llm_download "$id" || true ;;
             "Remove model")    llm_remove "$id" ;;
             "Server llama.cpp") llm_server "$id" ;;
@@ -1098,27 +1103,28 @@ local_model_menu() {
 # an action updates what it changed (llm_refresh after a switch, the one value after a toggle or a removal).
 # S_SERVER (Server llama.cpp's line) and S_PRESETS (Download's list) are read the first time their screen shows.
 LLM_CACHE="${HERMES_LLM_CACHE:-}"
-S_VM=""; S_LABEL=""; S_N=0; S_LIST=""; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""
-llm_cache_drop() { S_VM=""; [[ -z "$LLM_CACHE" ]] || rm -f "$LLM_CACHE" "$LLM_CACHE.state"; }
+S_VM=""; S_LABEL=""; S_N=0; S_LIST=""; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""; S_THINK=off; S_DEMAND=off
+llm_cache_drop() { S_VM=""; [[ -z "$LLM_CACHE" ]] || rm -f "$LLM_CACHE"; }
 llm_cache_save() {
     [[ -n "$LLM_CACHE" ]] || return 0
-    printf 'S_VM=%q\nS_LABEL=%q\nS_N=%q\nS_LIST=%q\nS_ACTIVE=%q\nS_SERVER=%q\nS_PRESETS=%q\n' \
-        "$S_VM" "$S_LABEL" "$S_N" "$S_LIST" "$S_ACTIVE" "$S_SERVER" "$S_PRESETS" > "$LLM_CACHE" 2>/dev/null || true
+    printf 'S_VM=%q\nS_LABEL=%q\nS_N=%q\nS_LIST=%q\nS_ACTIVE=%q\nS_SERVER=%q\nS_PRESETS=%q\nS_THINK=%q\nS_DEMAND=%q\n' \
+        "$S_VM" "$S_LABEL" "$S_N" "$S_LIST" "$S_ACTIVE" "$S_SERVER" "$S_PRESETS" "$S_THINK" "$S_DEMAND" > "$LLM_CACHE" 2>/dev/null || true
 }
 # After an action changed the VM's model or server: reads VM $1 again and keeps the result.
 llm_refresh() {
     busy "Reading VM ${1}..."
     llm_scan "$1" || true
-    [[ -z "$LLM_CACHE" ]] || rm -f "$LLM_CACHE.state"
     llm_cache_save
     busy_done
 }
 
-# Reads VM $1's running model, server state and downloaded models into S_*; returns 1 when it has no local model.
+# Reads VM $1's running model, its two switches, server state and downloaded models into S_*; returns 1 when it has no
+# local model.
 llm_scan() {
     S_VM=""; S_LIST=""; S_N=0; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""
     S_LABEL="$(vm_exec "$1" bash -c '[ -f /etc/llama/env ] && [ -f /etc/systemd/system/llama.service ] || exit 1
-        . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}"')" || { S_LABEL=""; return 1; }
+        . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}|${THINKING:-off}|${ON_DEMAND:-off}"')" || { S_LABEL=""; return 1; }
+    IFS='|' read -r S_LABEL S_THINK S_DEMAND <<<"$S_LABEL"
     # The menus find a model by its label, so a label that repeats gets a number
     S_LIST="$(llm_vm_cmd "$1" downloaded 2>/dev/null | awk -F'|' -v OFS='|' '{ r[NR] = $0; n[$2]++ }
         END { for (i = 1; i <= NR; i++) { $0 = r[i]; if (n[$2] > 1) $2 = $2 " (" ++k[$2] ")"; print } }' || true)"
@@ -1213,19 +1219,13 @@ llm_remove() {
 # Sets LLM_VM, L_THINK (on|off) and L_CHAT (on|off|down: on, but Hermes cannot reach the VM).
 # Returns 3 when there is no local model, 4 when its VM does not answer (LLM_VM set).
 llm_state() {
-    local id ip port vms=() down=() known=0
-    if [[ "${LLM_KNOWN_VM:-}" == 1 && -n "$LLM_CACHE" && -s "$LLM_CACHE" ]]; then
-        llm_summary  # Settings: the VM this run found already, not a new search
-        [[ -n "$S_VM" ]] || return 3
-        vms=("$S_VM"); known=1
-    else
-        while read -r id; do
-            [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
-        done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
-    fi
+    local id ip port vms=() down=()
+    while read -r id; do
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
+    done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     for id in "${vms[@]}"; do
-        (( known )) || { qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id"; } || { down+=("$id"); continue; }
-        LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { (( ! known )) || down+=("$id"); continue; }
+        { qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id"; } || { down+=("$id"); continue; }
+        LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || continue
         LLM_VM="$id"
         L_THINK="$(llm_val THINKING)"; [[ "$L_THINK" == on ]] || L_THINK=off
         L_CHAT="$(llm_chat_state "$id")"
@@ -1241,43 +1241,40 @@ llm_state() {
     return 4
 }
 
-# hermes-llm.sh state: one line for setup-hermes.sh (Settings and Status).
+# hermes-llm.sh state: "<vm> <thinking> </local> <on demand>" for setup-hermes.sh > Status.
 llm_state_line() {
-    local rc=0
+    local rc=0 demand
     llm_state || rc=$?
+    demand="$(llm_val ON_DEMAND)"
     case "$rc" in
-        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT}" ;;
+        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT} ${demand:-off}" ;;
         4) echo "${LLM_VM} unreachable" ;;
     esac
     return 0
 }
 
-# hermes-llm.sh toggle thinking: flips one switch (setup-hermes.sh > Settings).
-llm_toggle() {
-    local id="" rc=0
-    LLM_DATA=""; L_THINK=""; L_CHAT=""
-    # Settings has read the VM's switches this run: flip from that, without checking the VM again
-    if [[ -n "$LLM_CACHE" && -s "$LLM_CACHE.state" ]]; then read -r id L_THINK L_CHAT < "$LLM_CACHE.state" || true; fi
-    if [[ "$L_THINK" != on && "$L_THINK" != off ]]; then
-        llm_pick_vm || return 0
-        id="$LLM_VM"
-        llm_vm_ready "$id" || return 0
-        busy "Checking VM ${id}..."
-        llm_state || rc=$?
-        busy_done
-        if (( rc )) || [[ "$LLM_VM" != "$id" ]]; then
-            warn "No local model in VM ${id}; Models > Local installs one"
-            return 0
-        fi
+# The two switches of the local model, for Models > Local and Models > Main > Local. They hold for every local model.
+switch_rows() {
+    if [[ "$S_DEMAND" == on ]]; then ROWS+=("Load on demand|[on]   off GPU after 15 min idle")
+    else ROWS+=("Load on demand|[off]  always on the GPU"); fi
+    if [[ "$S_THINK" == on ]]; then ROWS+=("Thinking|[on]   smarter, slower")
+    else ROWS+=("Thinking|[off]  faster"); fi
+}
+
+# Load on demand: setup-llama.sh keeps the choice, restarts the server with it and goes back when that fails.
+llm_demand_toggle() {
+    local id="$1" c want=on rc=0
+    if [[ "$S_DEMAND" == on ]]; then
+        read -rp "${_ASK}Keep the local model on the GPU all the time? [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy] ]] || { cancelled "It stays on demand"; return 0; }
+        want=off
     fi
-    case "$1" in
-        thinking) llm_thinking "$id" "$L_THINK" ;;
-    esac
-    # llm_thinking read the VM's settings after the change: keep the new state for Settings
-    if [[ -n "$LLM_DATA" && -n "$LLM_CACHE" ]]; then
-        L_THINK="$(llm_val THINKING)"; [[ "$L_THINK" == on ]] || L_THINK=off
-        echo "${id} ${L_THINK} ${L_CHAT:-off}" > "$LLM_CACHE.state" 2>/dev/null || true
-    fi
+    LLM_PRESET=""
+    llm_run "$id" "on-demand ${want}" || rc=$?
+    (( rc != 2 )) || return 0  # busy: nothing ran
+    if (( rc )); then llm_refresh "$id"; return 0; fi
+    S_DEMAND="$want"; S_ACTIVE=1; S_SERVER=""  # it may have updated llama.cpp
+    llm_cache_save
 }
 
 # Thinking: the model reasons before it answers (smarter, slower replies); setup-llama.sh restarts the server,
@@ -1293,13 +1290,14 @@ llm_wait_model() {
 }
 llm_thinking() {
     local id="$1" c want=on base key
-    if [[ "$2" == on ]]; then
-        read -rp "${_ASK}Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
+    if [[ "$S_THINK" == on ]]; then
+        read -rp "${_ASK}Turn off local thinking? Faster, but less careful replies [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy] ]] || { cancelled "Thinking stays on"; return 0; }
         want=off
     fi
     steps 2 "$STEPS_LOG"
     step "Turning thinking ${want} in VM ${id}" llm_vm_cmd "$id" thinking "$want" || { warn "Thinking not changed"; return 0; }
+    S_THINK="$want"; S_ACTIVE=1; llm_cache_save  # it restarts the server
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the settings from VM ${id}"; return 0; }
     key="$(llm_val LLAMA_API_KEY)"; base="http://$(llm_val LAN_IP):$(llm_val PORT)"
     if step "Waiting for the model" llm_wait_model "$base"; then ok "Thinking ${want}; the model answers again"
@@ -1627,7 +1625,8 @@ llm_point_hermes() {
     base="http://${ip}:${port}/v1"
 
     say working "Checking the local model at ${base}..."
-    if ! curl -fsS --max-time 5 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
+    # A model that is just being loaded on demand answers only once it is there
+    if ! curl -fsS --connect-timeout 5 --max-time 300 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
         fail "Local LLM: no answer at ${base}. GPU VM on? setup-llama.sh > Status"
     fi
     say ok "Local model is online (${model})."
@@ -2012,18 +2011,22 @@ provider_screen() {
 
 # Models > Main > Local: a downloaded model chosen under Model becomes the main one; one not running is loaded first.
 local_main_screen() {
-    local m name mlabel state gb rc opts=()
+    local m name mlabel state gb rc opts=() ROWS=()
     while true; do
         banner "Main model > Local"
         llm_summary; cfg_load
-        if [[ -n "$S_VM" ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
+        if [[ -n "$S_VM" && "$S_DEMAND" == on ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} on demand in VM ${S_VM}"
+        elif [[ -n "$S_VM" ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
         elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Server llama.cpp starts it"
         else warn "GPU VM not answering"; fi
         main_now local
         m="choose to switch"; [[ "$R_MAIN_P" == local ]] && m="$R_MAIN_M"
-        menu "Model|${m}" "Back"
+        ROWS=(); [[ -z "$S_VM" ]] || switch_rows
+        menu "Model|${m}" "${ROWS[@]}" "Back"
         case "$CHOICE" in
             Back)  return 0 ;;
+            "Load on demand") llm_demand_toggle "$S_VM"; menu_stay; continue ;;
+            Thinking) llm_thinking "$S_VM"; menu_stay; continue ;;
             Model) ;;  # below
         esac
         opts=(); state=running
@@ -2068,7 +2071,7 @@ main_menu() {
         else warn "No main model: Hermes cannot reply"; fi
         ROWS=(); st="[off]"; [[ "$R_MAIN_P" == local ]] && st="[on] "
         if [[ -n "$S_VM" ]]; then
-            name=running; (( S_ACTIVE )) || name=stopped
+            name=running; [[ "$S_DEMAND" != on ]] || name="on demand"; (( S_ACTIVE )) || name=stopped
             ROWS+=("Local|${st}  ${name} in VM ${S_VM}")
         elif cfg_has_provider "$ctid" local; then ROWS+=("Local|${st}  VM not answering"); fi
         provider_rows "$R_MAIN_P"
@@ -2105,15 +2108,7 @@ fallback_menu() {
 trap busy_done EXIT
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Models > Local."
 case "${1:-}" in
-    state)  ensure_host_deps  # "none" in the file: read already, no local model
-            if [[ -n "$LLM_CACHE" && -s "$LLM_CACHE.state" && "${2:-}" != fresh ]]; then grep -vx none "$LLM_CACHE.state" || true
-            else
-                [[ "${2:-}" == fresh ]] || LLM_KNOWN_VM=1
-                st="$(llm_state_line)"
-                [[ -z "$LLM_CACHE" ]] || echo "${st:-none}" > "$LLM_CACHE.state" 2>/dev/null || true
-                [[ -z "$st" ]] || echo "$st"
-            fi ;;
-    toggle) ensure_host_deps; llm_toggle "${2:-}"; (( _WARNED && ! _CANCELLED )) || menu_leave ;;
+    state)  ensure_host_deps; llm_state_line ;;
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
     summary) ensure_host_deps; llm_summary; [[ -z "$S_VM" ]] || printf '%s\t%s\n' "$S_LABEL" "$S_N" ;;

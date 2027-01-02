@@ -5,6 +5,7 @@
 #   python3 -m unittest discover -s tests -p test_llama_remote.py
 # =============================================================================
 
+import io
 import json
 import socket
 import struct
@@ -182,6 +183,24 @@ class Status(RemoteCase):
         self.write("state/rc", "1\n")
         s = self.status(b"Step 3/7  Download\n[FAIL] No space\n", False)
         self.assertEqual((s["step"], s["progress"], s["rc"], s["last"]), ("", "", 1, "No space"))
+
+    def test_on_demand(self):
+        for choice, props, want in ((None, {"is_sleeping": True}, (False, False)), ("on", {"is_sleeping": True}, (True, True)),
+                                    ("on", {"is_sleeping": False}, (True, False)), ("on", {}, (True, False)),
+                                    ("on", TimeoutError(), (True, False))):
+            with self.subTest(choice, props=props):
+                self.write("env", "LLAMA_API_KEY='secret'\nPORT='1'\n" + (f"ON_DEMAND='{choice}'\n" if choice else ""))
+                asked = []
+
+                def answer(req, timeout=0, props=props, asked=asked):
+                    asked.append(req.full_url)
+                    if isinstance(props, Exception):
+                        raise props
+                    return io.BytesIO(json.dumps(props).encode())
+                with mock.patch.object(self.m.urllib.request, "urlopen", answer):
+                    m = self.status(b"", False)["model"]
+                self.assertEqual((m["on_demand"], m["asleep"]), want)
+                self.assertLessEqual(set(asked), {"http://127.0.0.1:1/props"})  # does not load the model
 
 
 class Layers(RemoteCase):
