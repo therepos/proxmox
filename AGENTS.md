@@ -199,7 +199,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   1, 2, 3 ... skipping them, so the range leaves them out (`Choose 0-2`). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
-  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on row 1 when there is
+  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on the first item when there is
   no last choice, so Space works at once. After a pick the helper waits 0.3 s to drop an
   Enter typed out of habit, so it never answers a prompt; `Back`, `More`, Space and the on/off rows of a checklist go on
   at once and the next menu ignores that Enter instead (`MENU_QUICK=1` on the line before `menu` does the same for a list
@@ -213,16 +213,20 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   The option `"--|Models"` does that: it draws a space, the heading and a line, and the rows after it are keyed a, b, c
   (at most 26, with at most 9 before it: one key each), with a space above `More` and `Back`. The prompt follows what is
   shown (`Choose 0-5 or a-b`). A fixed option keeps its number: it always shows, and says so when it has nothing to do.
-  Models > Local has this; older screens that mix the two change when the owner asks. What follows a switch (`always on the GPU`) and a size in
+  First of all, with no fixed option before it, it gives the letters alone and no heading is drawn. `choose_long` gives
+  letters by itself and takes fixed options and a heading too (`choose_long "<status>" "New account" "--|Accounts"
+  "${opts[@]}"`). Lint refuses a list picked from without it (`# Fixed options` above the menu for one that cannot grow,
+  such as the cloud providers). What follows a switch (`always on the GPU`) and a size in
   the same menu start in one column: no padding in front of the size.
-  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
+  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options (26 as letters):
   a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
-  instead, which pages it to fit the terminal (`menu_per`, at most 30 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
+  instead, which pages it to fit the terminal (`menu_per`, at most 26 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
   the status line; never split a list into ranges. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
   states: its key, or Space on the highlighted row, turns one item on or off (`"name|[on]  size"`) and redraws the
-  list with the highlight kept on it, `All` and `None` change every item (the standard names, the same in therepos/windows; never `All on`/`All off` or `Add all`/`Remove all`), the status line counts what is on (with
+  list with the highlight kept on it; `All`, `None` and `Done` come first as 1, 2 and 3 and the items after them as
+  letters. `All` and `None` change every item (the standard names, the same in therepos/windows; never `All on`/`All off` or `Add all`/`Remove all`), the status line counts what is on (with
   nothing on, it says Space or a key turns an item on or off and Enter is done), and `MENU_DEFAULT=Done` on the line
   before `menu` makes Enter finish. With `MENU_MULTI=1` too, Shift+Up/Down marks a range and Space turns all of it on,
   or off when all of it was on.
@@ -429,7 +433,7 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
 destination, or running restic once per item, is too slow on OneDrive. Its list is a paged checklist
-(`name  [off]  <latest copy>`, `More`, `All`, `None`, `Done`, `Back`; status `A key opens an item. Space marks several`,
+(`All`, `None`, `Done`, then `name  [off]  <latest copy>` as letters, `More`, `Back`; status `A key opens an item. Space marks several`,
 then `2 marked: a, b`): a key opens that one item at once (the common case, `_MENU_VIA`), Space or a Shift range marks
 items, and Enter or `Done` goes on with the marked ones (title `> N items`); after `All`/`None` Enter is Done again.
 Back from the next screens returns to the list with the marks kept. One item shows `Latest copy of <item>: <time>`,
@@ -639,7 +643,7 @@ when another provider becomes the main model.
 Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
 `<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Under Main there is no separate step to
 make a model main: the one chosen under `Model` is, at once, and the status line `Main now: <model> (<provider>)` says which
-it is (`[ OK ]` on the screen of the provider in use, `[INFO]` on the others, whose Model row says `choose to switch`).
+it is (`[ OK ]` on the screen of the provider in use, `[INFO]` on the others, whose Model row names no model).
 Local's `Model` lists the downloaded models (`LLM_MAIN=1`: the running one only becomes main, another is switched to
 first). Choosing the model in use changes nothing. A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
 on Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while on, a new Model applies at once; no separate Remove), `Model` (`pick_fallback_model`; for a Fallback that
