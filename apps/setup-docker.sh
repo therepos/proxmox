@@ -8,7 +8,7 @@
 #   setup-docker watchdog          Check containers once (what the watchdog timer runs)
 #   setup-docker watchdog-off      Turn the restart watchdog off
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -29,12 +29,15 @@ else
 fi
 # The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
+# The times after done steps and waits line up: the text is padded to _TCOL, wide enough for a web address
+# ("Firefly started at http://255.255.255.255:65535"); a longer text has its time one space after it.
+_TCOL=50
 ok() {
   local t="$_WORK_T0"
   busy_done
   if [[ -z "$t" ]]; then _put "$_CK" ' OK ' "$*"; return 0; fi
   t=$(( SECONDS - t ))
-  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+  printf '%s[ OK ]%s %-*s %s%d:%02d%s\n' "$_CK" "$_C0" "$_TCOL" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
 }
 info() { busy_done; _put "$_CI" INFO "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
@@ -209,7 +212,7 @@ steps() {
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-34s %snot needed%s\n' "$_CK" "$_C0" "$1" "$_CD" "$_C0"; }
+step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-*s %snot needed%s\n' "$_CK" "$_C0" "$_TCOL" "$1" "$_CD" "$_C0"; }
 # "3 of 8  Label" while a step runs, the label alone when the total is unknown
 _step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
@@ -240,10 +243,10 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( ! live )) || live_clear
   if (( rc == 0 )); then
-    (( quiet == 1 )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet == 1 )) || printf '%s[ OK ]%s %-*s %s%s%s\n' "$_CK" "$_C0" "$_TCOL" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
-  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  printf '%s[FAIL]%s %-*s %s%s%s\n' "$_CE" "$_C0" "$_TCOL" "$label" "$_CD" "$t" "$_C0" >&2
   if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2

@@ -115,7 +115,7 @@ class Install(Case):
         self.kept("DB_PASSWORD='real'", f"DB_DATA='{self.db}'")
         self.write("data/library/upload/a.jpg")
         self.dump()
-        r = self.go("action_install", answers=["y"])        # no Start fresh or Restore question
+        r = self.go("action_install", answers=["Install"])        # no Start fresh or Restore question
         self.assertEqual(r.rc, 0, r)
         self.assertTrue(any("exec -i immich-db psql" in c for c in r.calls), r)
         self.assertIn("DB_PASSWORD='real'", self.env.read_text())
@@ -146,10 +146,19 @@ class Install(Case):
         self.assertIn("IMMICH_PORT='3402'", self.env.read_text())
 
     def test_status_port_is_never_the_port_chosen_for_immich(self):
-        r = self.go("action_install", answers=["n", "Port", "3403", "Install", "Start fresh", "a@b.c", "secret"])
+        r = self.go("action_install", answers=["Port", "3403", "Install", "Start fresh", "a@b.c", "secret"])
         self.assertEqual(r.rc, 0, r)
         self.assertIn("IMMICH_PORT='3403'", self.env.read_text())
         self.assertIn("STATUS_PORT='3404'", self.env.read_text())
+
+    def test_install_is_one_screen_and_the_next_title_is_install(self):
+        code = ('_TOP="Immich"; menu() { echo "MENU $_MENU_TITLE|$*"; IFS= read -r CHOICE; }\n'
+                '_menu_tty() { :; }; _menu_clear() { :; }; _menu_row() { _ROW=1; }\naction_install')
+        r = self.go(code, answers=["Install", "Back"])
+        menus = [line[5:] for line in r.out.splitlines() if line.startswith("MENU ")]
+        self.assertTrue(menus[0].startswith("Immich > Install|Install Photo folder|"), menus)
+        self.assertTrue(menus[1].startswith("Immich > Install|Start fresh"), menus)
+        self.assertNotIn("Use these", r.out + r.err)
 
     def test_busy_port_stops_the_install(self):
         r = self.go("action_install", stubs={"ss": "echo a b c 0.0.0.0:3402"})
@@ -181,19 +190,19 @@ class DataFolder(Case):
 
     def test_restore_refuses_a_folder_with_other_files(self):
         self.write("data/film.mkv")
-        r = self.go(self.RESTORE, answers=["y", "Restore from backup", "Back"])
+        r = self.go(self.RESTORE, answers=["Install", "Restore from backup", "Back"])
         self.assertEqual(r.rc, 0, r)
         self.assertNotIn("RESTORED", r.out)
 
     def test_restore_over_photos_asks_first(self):
         self.write("data/library/upload/new.jpg")
-        r = self.go(self.RESTORE, answers=["y", "Restore from backup", "", "Back"])
+        r = self.go(self.RESTORE, answers=["Install", "Restore from backup", "", "Back"])
         self.assertNotIn("RESTORED", r.out)
-        r = self.go(self.RESTORE, answers=["y", "Restore from backup", "y", "a@b.c", "secret"])
+        r = self.go(self.RESTORE, answers=["Install", "Restore from backup", "y", "a@b.c", "secret"])
         self.assertIn("RESTORED", r.out)
 
     def test_restore_into_an_empty_folder_asks_nothing(self):
-        r = self.go(self.RESTORE, answers=["y", "Restore from backup", "a@b.c", "secret"])
+        r = self.go(self.RESTORE, answers=["Install", "Restore from backup", "a@b.c", "secret"])
         self.assertIn("RESTORED", r.out)
 
     def test_restore_goes_to_the_chosen_folder(self):
@@ -222,7 +231,7 @@ class Restore(Case):
 
     def test_restore_loads_the_copy_and_keeps_this_vms_database_aside(self):
         self.write("vm/postgres/PG_VERSION", "stale")
-        r = self.go(self.TOOL + "action_install", answers=["y", "Restore from backup"])
+        r = self.go(self.TOOL + "action_install", answers=["Install", "Restore from backup"])
         self.assertEqual(r.rc, 0, r)
         self.assertTrue(any("exec -i immich-db psql" in c for c in r.calls), r)
         self.assertEqual((self.db / "PG_VERSION").read_text(), "stale")
@@ -360,7 +369,7 @@ class TwoFolders(Case):
 
     def install(self, data, *answers, before=""):
         # The stub's "copy loaded" flag lives in a new HOME each time, so no account is counted beforehand.
-        r = self.go(before + "action_install", stubs=self.PG, answers=["n", "Data folder", data, "Install", *answers])
+        r = self.go(before + "action_install", stubs=self.PG, answers=["Data folder", data, "Install", *answers])
         self.assertEqual(r.rc, 0, r)
         return r
 

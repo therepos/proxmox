@@ -20,13 +20,13 @@ Firefly III
 └── Uninstall
 ```
 
-- **Install** - the first account you register in the browser is the owner. The import connects to it by itself.
+- **Install** - one screen: change a setting on its row, then choose Install. The first account you register is the owner.
   - **Start fresh, Restore from backup** - asked only when there is no data yet.
 - **Status** - checks Firefly, the database, the daily jobs and the import.
 - **Import now** - reads the statements folder at once. It also runs every hour.
 - **Update** - the newest Firefly III and import. Data stays.
-- **Settings** - where statements are read from and messages about them.
-  - **Statements folder** - where you drop bank statements.
+- **Settings** - where statements are read from and messages about them. Changes apply at once.
+  - **Statements folder** - where you drop bank statements. Change it on its row; a path under the shared folder is enough.
   - **Telegram** - a message after each import. Needs a bot token and chat ID.
   - **Shortcut** - adds the `setup-firefly3` command.
 - **Uninstall** - removes the containers. Data stays unless you type `DELETE`.

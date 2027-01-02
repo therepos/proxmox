@@ -15,7 +15,7 @@
 #   - Run apt dist-upgrade (no prompts)
 #   - Reboot at the end
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -35,12 +35,15 @@ else
 fi
 # The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
+# The times after done steps and waits line up: the text is padded to _TCOL, wide enough for a web address
+# ("Firefly started at http://255.255.255.255:65535"); a longer text has its time one space after it.
+_TCOL=50
 ok() {
   local t="$_WORK_T0"
   busy_done
   if [[ -z "$t" ]]; then _put "$_CK" ' OK ' "$*"; return 0; fi
   t=$(( SECONDS - t ))
-  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+  printf '%s[ OK ]%s %-*s %s%d:%02d%s\n' "$_CK" "$_C0" "$_TCOL" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
 }
 info() { busy_done; _put "$_CI" INFO "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
@@ -211,28 +214,35 @@ _q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
 _q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
 # The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
 _q_draw() {
-  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out lead="${_ASK}${_qt}"
+  [[ "$_qo" != *e* ]] || { base=$_QLW; lead="$_QLEAD"; }
   s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
   [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
   [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
   [[ "$_qo" != *s* ]] || { typed=""; before=""; }
   # Longer than the window: the part that ends at the cursor
   max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  [[ "$_qo" != *e* ]] || max=$(( cols - base - 1 < 10 ? 10 : cols - base - 1 ))   # a row stays one line
   if (( ${#typed} > max )); then
     if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
   fi
   _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
   out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
-  out+="${_ASK}${_qt}${typed}"
+  out+="${lead}${typed}"
   # A full line: on to the next one, as the cursor waits behind the last letter
   (( all % cols )) || out+=$'\r\n'
   out+=$'\033[K'
+  if [[ "${1:-}" == end && "$_qo" == *e* ]]; then printf '%s\r\033[?25h' "$out" >/dev/tty; _qp=0; return 0; fi
   if [[ "${1:-}" == end ]]; then
     (( all % cols == 0 )) || out+=$'\r\n'
     printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
   fi
-  down=$(( all / cols - pos / cols + 2 ))
-  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  if [[ "$_qo" == *e* ]]; then down=$(( all / cols - pos / cols ))   # a row being edited: nothing drawn under it
+  else
+    down=$(( all / cols - pos / cols + 2 ))
+    out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J'
+  fi
+  (( ! down )) || out+=$'\033['"${down}A"
   out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
   printf '%s\033[?25h' "$out" >/dev/tty
   _qp=$pos
@@ -274,10 +284,12 @@ question() {
   printf -v "$_qv" '%s' ''
   busy_done
   { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qo" == *e* ]]; then _qb="${_QINIT:-}"; _qc=${#_qb}; fi
   _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
   [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
   # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
   _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  (( ! ${_MENU_SIG:-0} )) || _qstop=1   # a Ctrl+C that came while the menu before it still had the terminal
   stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
   _q_draw
   while [[ -z "$_qe" ]]; do
@@ -309,7 +321,7 @@ question() {
   if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
   [[ "$_qe" != gone ]] || return 2
   if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
-  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" == enter && -z "$_qb" && "$_qo" != *e* ]] && ! _q_enter "$_qt"; then _qe=back; fi
   if [[ "$_qe" != enter ]]; then
     _BACK=1
     # An Enter typed after Esc out of habit is not for the menu that shows next
@@ -340,7 +352,7 @@ steps() {
   { mkdir -p "$(dirname "$log")" && : >"$log"; } 2>/dev/null || STEP_LOG="$(mktemp /tmp/steps.XXXXXX.log)"
 }
 steps_time() { _step_mmss $(( SECONDS - STEP_T0 )); }
-step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-34s %snot needed%s\n' "$_CK" "$_C0" "$1" "$_CD" "$_C0"; }
+step_skip() { busy_done; STEP_N=$(( STEP_N + 1 )); printf '%s[ OK ]%s %-*s %snot needed%s\n' "$_CK" "$_C0" "$_TCOL" "$1" "$_CD" "$_C0"; }
 # "3 of 8  Label" while a step runs, the label alone when the total is unknown
 _step_title() { if (( STEP_TOTAL > 0 )); then printf '%d of %d  %s' "$STEP_N" "$STEP_TOTAL" "$1"; else printf '%s' "$1"; fi; }
 step() {
@@ -371,10 +383,10 @@ step() {
   t="$(_step_mmss $(( SECONDS - t0 )))"
   (( ! live )) || live_clear
   if (( rc == 0 )); then
-    (( quiet == 1 )) || printf '%s[ OK ]%s %-34s %s%s%s\n' "$_CK" "$_C0" "$label" "$_CD" "$t" "$_C0"
+    (( quiet == 1 )) || printf '%s[ OK ]%s %-*s %s%s%s\n' "$_CK" "$_C0" "$_TCOL" "$label" "$_CD" "$t" "$_C0"
     return 0
   fi
-  printf '%s[FAIL]%s %-34s %s%s%s\n' "$_CE" "$_C0" "$label" "$_CD" "$t" "$_C0" >&2
+  printf '%s[FAIL]%s %-*s %s%s%s\n' "$_CE" "$_C0" "$_TCOL" "$label" "$_CD" "$t" "$_C0" >&2
   if (( live || quiet )); then
     awk -v l="=== $label (" 'index($0, l) == 1 { n = 0; c = 0; next } { a[n++ % 8] = $0; c = n }
       END { s = (c > 8) ? c - 8 : 0; for (i = s; i < c; i++) print "       " a[i % 8] }' "$STEP_LOG" >&2

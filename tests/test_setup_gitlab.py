@@ -174,7 +174,7 @@ class Folder(GitLab):
 
 class Install(GitLab):
     # action_install stops after the download, before anything that needs a real GitLab
-    INSTALL = "gl_start() { :; }; configure_gitlab() { :; }; action_guide() { :; }; action_install\n"
+    INSTALL = "gl_start() { :; }; configure_gitlab() { :; }; action_guide() { :; }; PICKS+=(Install); action_install\n"
 
     def test_reinstall_keeps_version_address_and_domain(self):
         self.installed(host="198.51.100.1", urls="https://git.example.com https://pages.example.com")
@@ -228,7 +228,7 @@ class Install(GitLab):
         other = self.write("apps/immich/compose/docker-compose.yml", "services: {}\n")
         for bad in (self.tmp / "apps", self.tmp / "apps/immich"):
             with self.subTest(bad.name):
-                pick = ("have_tty() { true; }; ANSWERS=(n '%s'); PICKS=('Data folder' Install); " % bad)
+                pick = ("have_tty() { true; }; ANSWERS=('%s'); PICKS=('Data folder'); " % bad)
                 r = self.gl(pick + self.INSTALL + "echo in $DATA_DIR")
                 self.assertIn(f"in {self.data}\n", r.out, r)
         self.assertEqual((photo.read_text(), other.read_text()), ("x", "services: {}\n"))
@@ -237,9 +237,36 @@ class Install(GitLab):
     def test_picking_a_folder_with_gitlab_brings_that_one_back(self):
         kept = self.tmp / "kept"
         self.installed(tag="19.4.2-ce.0", folder=kept, urls="https://git.example.com https://pages.example.com")
-        pick = f"have_tty() {{ true; }}; ANSWERS=(n '{kept}'); PICKS=('Data folder' Install); "
+        pick = f"have_tty() {{ true; }}; ANSWERS=('{kept}'); PICKS=('Data folder'); "
         r = self.gl(pick + self.INSTALL + Compose.READ)
         self.assertIn(f"\n19.4.2-ce.0 {IP} https://git.example.com ", r.out, r)
+
+
+class Screens(GitLab):
+    # The main menu's choice just drew; each call of _menu_row finds the cursor further down.
+    SCREEN = ('_menu_tty() { :; }; _menu_clear() { echo CLEAR; }; R=0; _menu_row() { R=$((R + 5)); _ROW=$R; }\n'
+              '_MENU_PENDING=1; _MENU_FROM="GitLab"; _MENU_ROW=5; have_tty() { true; }\n')
+
+    def cleared_before(self, out, title):
+        lines = out.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.strip().endswith(title))
+        return lines[at - 3] == "CLEAR"
+
+    def test_install_is_one_screen_and_the_next_title_is_install(self):
+        code = ('_TOP=GitLab; menu() { echo "MENU $_MENU_TITLE|$*"; CHOICE="${PICKS[0]:-Back}"; PICKS=("${PICKS[@]:1}"); }\n'
+                'PICKS=(Install); gl_start() { :; }; configure_gitlab() { :; }; action_guide() { echo "AFTER $_MENU_TITLE"; }\n'
+                'action_install')
+        r = self.gl(self.SCREEN + code)
+        menus = [line[5:] for line in r.out.splitlines() if line.startswith("MENU ")]
+        self.assertTrue(menus[0].startswith("GitLab > Install|Install Address|"), menus)
+        self.assertIn("AFTER GitLab > Install\n", r.out, r)
+        self.assertNotIn("Use these", r.out + r.err)
+
+    def test_the_addresses_replace_the_domain_screen(self):
+        self.installed()
+        # set_domain prints the addresses and asks first: the cursor has moved since the menu's choice
+        r = self.gl(self.SCREEN + "_MENU_ROW=1; ANSWERS=(example.com n); PICKS=(Back); set_domain")
+        self.assertTrue(self.cleared_before(r.out, "Domain > Addresses"), r)
 
 
 class Upgrade(GitLab):

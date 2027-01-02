@@ -20,7 +20,7 @@ Immich
 └── Uninstall
 ```
 
-- **Install** - makes the owner account, adds your photo folder read-only and starts the first scan.
+- **Install** - one screen: change a setting on its row, then choose Install. Makes the owner account and starts the first scan.
   - **Start fresh, Restore from backup** - asked only when there is no data yet.
 - **Status** - checks Immich, the database, photo analysis, the GPU and the photo folder.
 - **Update** - the newest Immich. Data stays. Run it after a restore too, as it loads the database.

@@ -22,7 +22,7 @@ GitLab
     └── Shortcut
 ```
 
-- **Install** - reserve the VM's address in your router first, as GitLab's links use it. Run it again to repair.
+- **Install** - one screen: change a setting on its row, then choose Install. Reserve the VM's address in your router first. Run it again to repair.
 - **Guide** - addresses, the `root` login and its first password.
 - **Upgrade** - moves to the next safe version, so the newest can take several upgrades a day apart. Offline about 10 minutes.
 - **Admin account** - the admin is `root`. Changes its email or sets a new random password.

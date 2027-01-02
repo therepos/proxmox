@@ -13,7 +13,7 @@
 #   report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
 #   report-whichllm.sh <other>          passed straight through to whichllm
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.7"
+SCRIPT_VERSION="2027.01.02.8"
 
 set -euo pipefail
 
@@ -26,12 +26,15 @@ else
 fi
 # The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
+# The times after done steps and waits line up: the text is padded to _TCOL, wide enough for a web address
+# ("Firefly started at http://255.255.255.255:65535"); a longer text has its time one space after it.
+_TCOL=50
 ok() {
   local t="$_WORK_T0"
   busy_done
   if [[ -z "$t" ]]; then _put "$_CK" ' OK ' "$*"; return 0; fi
   t=$(( SECONDS - t ))
-  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+  printf '%s[ OK ]%s %-*s %s%d:%02d%s\n' "$_CK" "$_C0" "$_TCOL" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
 }
 info() { busy_done; _put "$_CI" INFO "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
@@ -226,6 +229,16 @@ menu_sub() {
     *)  return 1 ;;
   esac
 }
+# menu_value <check> <row> <value now>: after a menu with MENU_EDIT, the row's new value in MENU_VALUE, taken by
+# <check> <row> <value>. Asked for where the row was not edited in place. 1 when the value stays as it was.
+# MENU_EDIT and menu_value need the question block too.
+menu_value() {
+  (( MENU_EDITED )) && return 0
+  "question" MENU_VALUE "$2 [$3]: " || MENU_VALUE=""   # quoted: this block alone does not need the question block
+  [[ -n "$MENU_VALUE" ]] || { menu_back; return 1; }
+  "$1" "$2" "$MENU_VALUE" || return 1
+  menu_back
+}
 # After an action's output, when the next screen has another title: Back/Exit first, then a clean screen.
 menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
@@ -295,7 +308,7 @@ _menu_read() {
 # Key shown for row <i> (set by menu in _MENU_GL): Esc for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
 # _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
-_MENU_GL=(); _MENU_HD=0; _MENU_HT=""
+_MENU_GL=(); _MENU_HD=0; _MENU_HT=""; _MENU_AT=(); _MENU_RN=(); MENU_EDITED=0; MENU_VALUE=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -376,6 +389,7 @@ _menu_draw() {
       printf '%s%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
     fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    _MENU_AT[i]=$_MENU_LINES
     [[ "$name" != Back || -n "$_MK" ]] || lead=''   # [Esc] is as wide as the others with their indent
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
@@ -386,17 +400,52 @@ _menu_draw() {
     printf '%s%s\n' "$_C0" "$eol"
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
+    _MENU_RN[i]=$(( _MENU_LINES - _MENU_AT[i] ))
   done
   printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
 }
+# Can this row be edited in place: it has a value that is not a switch
+_menu_editable() { local d="${1#*|}"; [[ "$1" == *"|"* && -n "$d" && "$d" != "[on]"* && "$d" != "[off]"* && "${1%%|*}" != Back && "${1%%|*}" != More ]]; }
+# _menu_edit <row> <name width> <name> <value> <check>: the row's value edited where it stands, the cursor starting on
+# the prompt line and ending there. 0 with MENU_VALUE taken by <check>, 1 when left as it was.
+_menu_edit() {
+  local i="$1" w="$2" name="$3" val="$4" chk="$5" up g msg rc n j
+  up=$(( _MENU_LINES + 2 - _MENU_AT[i] )); g="$(_menu_glyph "$i")"
+  _QLEAD="${_ML}$(_menu_key "$g" "$_MK") ${_CH}$(printf '%-*s' "$w" "$name")${_C0}  "
+  _QLW=$(( ${#_ML} + (${#_MK} ? 5 : ${#g} + 2) + 1 + w + 2 )); _QINIT="$val"
+  # Keys typed from now on wait for the editor as they are: in line mode the terminal would eat a Backspace
+  stty -icanon -echo min 1 time 0 </dev/tty 2>/dev/null || true
+  while true; do
+    printf '\r\033[K  %sEnter saves, Esc cancels%s\033[%dA\r' "$_CH" "$_C0" "$up" >/dev/tty
+    # The lines a long value wrapped onto go blank while it is edited on one
+    for (( j = 1; j < ${_MENU_RN[i]:-1}; j++ )); do printf '\033[B\r\033[K' >/dev/tty; done
+    (( ${_MENU_RN[i]:-1} < 2 )) || printf '\033[%dA' $(( _MENU_RN[i] - 1 )) >/dev/tty
+    rc=0; "question" -e MENU_VALUE "$name" || rc=$?
+    printf '\033[%dB\r' "$up" >/dev/tty
+    (( ! _MENU_SIG )) || _menu_echo_on     # Ctrl+C
+    (( rc == 0 )) && [[ -n "$MENU_VALUE" ]] || { MENU_VALUE=""; _menu_echo_on; return 1; }
+    rc=0; msg="$("$chk" "$name" "$MENU_VALUE" 2>&1)" || rc=$?
+    (( rc )) || { _menu_echo_on; return 0; }
+    # A wrong entry: its warning under the menu, and the row again with what was typed
+    printf '\033[K\033[J\r\n\r\n%s\r\n' "${msg//$'\n'/$'\r\n'}" >/dev/tty
+    n="${msg//[!$'\n']/}"; printf '\033[%dA' $(( ${#n} + 3 )) >/dev/tty
+    _QINIT="$MENU_VALUE"
+  done
+}
 # MENU_DEFAULT=<option> on the line before menu: Enter picks that option this once (Done in a checklist),
 # while Space picks the highlighted row. MENU_MULTI=1 on the line before menu allows a Shift range.
 # MENU_QUICK=1: on/off rows flip without the short wait, for a list of switches that ask nothing (a checklist has it).
 # _MENU_VIA says how the row was picked (key, space or enter), for a list where a key opens and Space marks.
+# MENU_EDIT=<check> on the line before menu: a row with a value ("Port|8080", not [on] or [off]) is edited where it
+# stands when picked, and menu returns only once <check> <row> <value> takes the value: MENU_EDITED=1 and MENU_VALUE
+# hold it, and the next banner draws the screen again with it. A value <check> refuses shows its warning under the
+# menu and the row stays open; Esc, or Enter with nothing typed, leaves the value as it was. Where nothing can be
+# edited in place (no terminal, output into a log) the row is picked as usual, MENU_EDITED=0, and the caller asks.
 menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
+  local edit="${MENU_EDIT:-}"; MENU_EDIT=""; MENU_EDITED=0; MENU_VALUE=""
   busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
   _MENU_HD=0
@@ -468,6 +517,19 @@ menu() {
         k="${k,,}"
         [[ "$k" == [0-9a-z] ]] && for (( i = 1; i <= n; i++ )); do [[ "${_MENU_GL[i]}" == "$k" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
     esac
+    # A value edited in place: saved, or the rows as they were and the menu waits again
+    if (( pick && ! rng )) && [[ -n "$edit" ]] && _menu_editable "${!pick}" && _menu_tty; then
+      o="${!pick}"; cur=$pick
+      if _menu_edit "$pick" "$w" "${o%%|*}" "${o#*|}" "$edit"; then
+        _MENU_LAST[$key]="${o%%|*}"; CHOICE="${o%%|*}"; MENU_EDITED=1
+        _WARNED=0; _CANCELLED=0; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000))
+        _MENU_PENDING=0; _MENU_BACK=1; return 0
+      fi
+      pick=0; _menu_echo_off
+      _menu_enter "$cur" "$dflt" "$@"
+      { printf '\033[?25l\r\033[%dA' $(( _MENU_LINES + 2 ))
+        _menu_draw "$cur" "$anc" "$_MENU_ENT" "$w" "$range" $'\033[K' "$@"; printf '\033[J\033[?25h'; } >/dev/tty
+    fi
   done
   if (( rng )); then                        # Space (or Enter) on a range: the caller gets its names
     echo ""; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on
@@ -536,28 +598,35 @@ _q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
 _q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
 # The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
 _q_draw() {
-  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out lead="${_ASK}${_qt}"
+  [[ "$_qo" != *e* ]] || { base=$_QLW; lead="$_QLEAD"; }
   s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
   [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
   [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
   [[ "$_qo" != *s* ]] || { typed=""; before=""; }
   # Longer than the window: the part that ends at the cursor
   max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  [[ "$_qo" != *e* ]] || max=$(( cols - base - 1 < 10 ? 10 : cols - base - 1 ))   # a row stays one line
   if (( ${#typed} > max )); then
     if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
   fi
   _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
   out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
-  out+="${_ASK}${_qt}${typed}"
+  out+="${lead}${typed}"
   # A full line: on to the next one, as the cursor waits behind the last letter
   (( all % cols )) || out+=$'\r\n'
   out+=$'\033[K'
+  if [[ "${1:-}" == end && "$_qo" == *e* ]]; then printf '%s\r\033[?25h' "$out" >/dev/tty; _qp=0; return 0; fi
   if [[ "${1:-}" == end ]]; then
     (( all % cols == 0 )) || out+=$'\r\n'
     printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
   fi
-  down=$(( all / cols - pos / cols + 2 ))
-  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  if [[ "$_qo" == *e* ]]; then down=$(( all / cols - pos / cols ))   # a row being edited: nothing drawn under it
+  else
+    down=$(( all / cols - pos / cols + 2 ))
+    out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J'
+  fi
+  (( ! down )) || out+=$'\033['"${down}A"
   out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
   printf '%s\033[?25h' "$out" >/dev/tty
   _qp=$pos
@@ -599,10 +668,12 @@ question() {
   printf -v "$_qv" '%s' ''
   busy_done
   { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qo" == *e* ]]; then _qb="${_QINIT:-}"; _qc=${#_qb}; fi
   _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
   [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
   # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
   _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  (( ! ${_MENU_SIG:-0} )) || _qstop=1   # a Ctrl+C that came while the menu before it still had the terminal
   stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
   _q_draw
   while [[ -z "$_qe" ]]; do
@@ -634,7 +705,7 @@ question() {
   if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
   [[ "$_qe" != gone ]] || return 2
   if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
-  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" == enter && -z "$_qb" && "$_qo" != *e* ]] && ! _q_enter "$_qt"; then _qe=back; fi
   if [[ "$_qe" != enter ]]; then
     _BACK=1
     # An Enter typed after Esc out of habit is not for the menu that shows next

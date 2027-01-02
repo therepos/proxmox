@@ -99,6 +99,9 @@ class Terminal:
                 self.marks = {r for r in self.marks if r < self.row or (r == self.row and self.col)}
             elif end == "A":
                 self.row = max(0, self.row - int(arg or 1))
+            elif end == "B":
+                self.row += int(arg or 1)
+                self.lines += [""] * (self.row + 1 - len(self.lines))
             elif end == "C":
                 self.col = min(self.col, self.cols - 1) + int(arg or 1)
             elif end == "K":
@@ -557,5 +560,72 @@ class LongLists(MenuCase):
             self.assertEqual(t.picks, [size])
 
 
+class Edit(MenuCase):
+    """MENU_EDIT: a row's value changed where it stands."""
+    CHECK = ('check() { [[ "$1" != Port || "$2" =~ ^[0-9]+$ ]] || { warn "The port is a number."; return 1; }; }\n'
+             'PORT=8080; DIR=/srv/app\n')
+
+    def form(self, **kw):
+        return self.term(self.CHECK + 'while true; do\nbanner "Install App"\ninfo "Enter installs"\nMENU_EDIT=check\n'
+                         'menu "Install" "Folder|$DIR" "Port|$PORT" "Back"\n'
+                         'printf "%s %s %s\\n" "$CHOICE" "$MENU_EDITED" "$MENU_VALUE" >>"$LOG"\n'
+                         'case "$CHOICE" in Port) PORT="$MENU_VALUE" ;; Folder) DIR="$MENU_VALUE" ;; *) break ;; esac\n'
+                         'done', **kw)
+
+    def row(self, t, name):
+        return next(line for line in t.screen.split("\n") if line.split()[1:2] == [name])
+
+    def test_a_value_is_edited_on_its_own_row(self):
+        t = self.form().ready()
+        before = t.screen.split("\n")
+        t.press("3").until(lambda: "Enter saves, Esc cancels" in t.screen, "edit line")
+        now = t.screen.split("\n")
+        self.assertEqual(now.index(self.row(t, "Port")), before.index(self.row(t, "Port")))   # nothing moved
+        self.assertEqual(now[:now.index(self.row(t, "Port"))], before[:before.index(self.row(t, "Port"))])
+        t.press("\177" * 4, "3600", ENTER).picked("Port 1 3600")
+        t.ready()
+        self.assertIn("3600", self.row(t, "Port"))
+        self.assertEqual(t.screen.count("Install App"), 1)                 # the same screen, drawn again
+
+    def test_a_wrong_value_warns_under_the_menu_and_the_row_stays_open(self):
+        t = self.form().ready()
+        t.press("3").until(lambda: "Enter saves" in t.screen, "edit line").press("x", ENTER).until(lambda: "The port is a number." in t.screen, "warning")
+        self.assertIn("8080x", self.row(t, "Port"))
+        self.assertEqual(t.picks, [])
+        t.press("\177", ENTER).picked("Port 1 8080")
+
+    def test_esc_keeps_the_value_and_the_menu_waits_again(self):
+        t = self.form().ready()
+        t.press("3").until(lambda: "Enter saves" in t.screen, "edit line").press("99").until(lambda: "808099" in t.screen, "typing")
+        t.press(ESC).ready()
+        self.assertIn("8080", self.row(t, "Port"))
+        self.assertNotIn("808099", t.screen)
+        self.assertNotIn("Enter saves", t.screen)
+        t.press("1").picked("Install 0 ")
+
+    def test_pasted_text_and_a_less_than_sign_go_in_as_they_are(self):
+        t = self.form().ready()
+        t.press("2", "\025").press("/data/<new>", ENTER).picked("Folder 1 /data/<new>")
+
+    def test_a_long_value_stays_on_one_line_while_edited(self):
+        t = self.form(cols=40).ready()
+        t.press("2").until(lambda: "Enter saves" in t.screen, "edit line").press("/" + "x" * 60).until(lambda: "x" * 20 in t.screen, "typing")
+        rows = [line for line in t.screen.split("\n") if "x" * 10 in line]
+        self.assertEqual(len(rows), 1, t.screen)
+        self.assertLessEqual(len(rows[0]), 40)
+        t.press(ENTER).picked("Folder 1 /srv/app/" + "x" * 60)
+
+    def test_ctrl_c_ends_the_script_and_puts_echo_back(self):
+        t = self.form().ready()
+        t.press("3").until(lambda: "Enter saves" in t.screen, "edit line")
+        t.press("\003")
+        self.assertNotEqual(t.exit(), 0)
+
+    def test_switches_and_rows_without_a_value_are_picked_as_before(self):
+        t = self.term('MENU_EDIT=check; menu "Go" "Load|[off]" "Back"; pick; MENU_EDIT=check; menu "Go" "Load|[off]" "Back"; pick').ready()
+        t.press("2").picked("Load key").ready().press("1").picked("Load key", "Go key")
+
+
 if __name__ == "__main__":
     unittest.main()
+
