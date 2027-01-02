@@ -30,7 +30,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.7"
+SCRIPT_VERSION="2027.01.02.8"
 
 set -euo pipefail
 
@@ -135,16 +135,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -1018,9 +1034,9 @@ step_driver() {
     if [[ $rc -eq 10 ]]; then
         echo ""
         hr
-        echo "  The driver is installed but needs one reboot to start working."
-        echo "  After the VM is back, log in and run this same command again."
-        echo "  It carries on from here; nothing is repeated."
+        cont "The driver is installed but needs one reboot to start working."
+        cont "After the VM is back, log in and run this same command again."
+        cont "It carries on from here; nothing is repeated."
         hr
         # Unattended callers (setup-hermes.sh) restart the VM themselves.
         [[ "$YES" == "1" ]] && exit 10
@@ -1061,7 +1077,7 @@ step_storage() {
     else
         MODEL_DIR="${APP_DIR}/models/$(model_subdir "$HF_REPO")"
         warn "No '${VIRTIOFS_TAG}' share; the model would go on this VM's own disk"
-        echo "  To use the host's big drive instead, run setup-vm.sh on the Proxmox host and choose Share a folder."
+        cont "To use the host's big drive instead, run setup-vm.sh on the Proxmox host and choose Share a folder."
         ask_yn "Continue with the VM disk (${MODEL_DIR})?" n || fail "Stopped. Fix the share, then re-run."
     fi
     mkdir -p "$MODEL_DIR"
@@ -1101,8 +1117,9 @@ fetch_prebuilt() {
     local base="${LLAMA_RELEASES}/download/${tag}"
     tmp="$(mktemp -d)"
     working "Downloading llama.cpp ${tag} (CUDA ${label}, prebuilt)..."
-    if ! curl -fsSL --retry 3 -o "$tmp/llama.tar.gz"  "${base}/llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz" \
-    || ! curl -fsSL --retry 3 -o "$tmp/cudart.tar.gz" "${base}/cudart-llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz"; then
+    # Without -S: a release that lacks this build is a plain 404, and the caller then tries another
+    if ! curl -fsL --retry 3 -o "$tmp/llama.tar.gz"  "${base}/llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz" \
+    || ! curl -fsL --retry 3 -o "$tmp/cudart.tar.gz" "${base}/cudart-llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz"; then
         rm -rf "$tmp"; return 1
     fi
     rm -rf "$dest"; mkdir -p "$dest"
@@ -1164,7 +1181,7 @@ step_llama() {
     if [[ -n "$label" ]]; then
         fetch_prebuilt "$tag" "$label" && done_prebuilt=1
         # Fall back to the other CUDA generation if the asset for this one is missing.
-        if [[ $done_prebuilt -eq 0 && "$label" == "13.4" ]]; then fetch_prebuilt "$tag" "12.8" && done_prebuilt=1; fi
+        if [[ $done_prebuilt -eq 0 && "$label" == "13.4" ]]; then label="12.8"; fetch_prebuilt "$tag" "$label" && done_prebuilt=1; fi
     fi
     if [[ $done_prebuilt -eq 1 ]] && verify_binary; then
         ok "llama.cpp ${tag} installed (prebuilt CUDA ${label})."
@@ -1284,7 +1301,7 @@ hf_get() {
     wait "$pid" || rc=$?
     if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
     live_clear
-    if (( rc == 0 )); then _WORK_T0=$t0; ok "$4"; else tail -n 2 "$err" | sed 's/^/       /' >&2; fi
+    if (( rc == 0 )); then _WORK_T0=$t0; ok "$4"; else tail -n 2 "$err" | cont >&2; fi
     rm -f "$err"
     return "$rc"
 }
@@ -1424,10 +1441,9 @@ use_split() { # use_split n pinned_label
     local tps
     free_gpu
     : > "$TUNE_LOG"
-    printf '  trying --n-cpu-moe %-3s ... ' "$1"
+    working "Trying --n-cpu-moe $1..."
     tps="$(try_split "$1")"
-    if [[ -z "$tps" ]]; then echo "does not fit"; warn "Pinned split $1 does not fit now; tuning instead"; return 1; fi
-    echo "fits, ~${tps} tokens/sec"
+    if [[ -z "$tps" ]]; then warn "Pinned split $1 does not fit now; tuning instead"; return 1; fi
     set_env N_CPU_MOE "$1"; set_env TOKENS_PER_SEC "$tps"; set_env TUNED_FOR "${MODEL_FILE_NAME}:${CTX}"
     tune_save 1
     ok "GPU/RAM split ${2}: --n-cpu-moe $1 (~${tps} tokens/sec)"
@@ -1493,7 +1509,7 @@ step_tune() {
     tune_save 0
     if (( best_tps > 0 && best_tps < 15 )); then
         warn "About ${best_tps} tokens/sec is on the slow side for an agent."
-        echo "  Options: 'thinking off' (big speed-up) or the smaller model LLM_QUANT=UD-Q3_K_XL (slightly less accurate)."
+        cont "Options: 'thinking off' (big speed-up) or the smaller model LLM_QUANT=UD-Q3_K_XL (slightly less accurate)."
     fi
     ok "Chosen: --n-cpu-moe ${best_n} (~${best_tps} tokens/sec)"
 }
@@ -1570,7 +1586,7 @@ step_vision() {
         VISION="gpu"; ok "Image reading runs on the GPU."
     else
         VISION="cpu"; ok "Image reading runs on the CPU (GPU full); images take seconds longer"
-        has_cmd python3 || echo "       python3 is missing, so the GPU could not be checked; the CPU is the safe choice."
+        has_cmd python3 || cont "python3 is missing, so the GPU could not be checked; the CPU is the safe choice."
     fi
     set_env VISION "$VISION"
     set_env VISION_FOR "$want_for"
@@ -1657,7 +1673,7 @@ EOF
     fi
     service_up \
         || fail "The server did not start. Recent log:
-$(journalctl -u "$SERVICE" --no-pager -n 15 | sed 's/^/    /')"
+$(journalctl -u "$SERVICE" --no-pager -n 15)"
     same "Service '${SERVICE}' is running on port ${PORT}."
 }
 
@@ -1682,7 +1698,7 @@ run_test() {
                "parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}' || true)
     tool="$(echo "$resp" | jq -c '.choices[0].message.tool_calls[0].function // empty' 2>/dev/null || true)"
     if [[ -n "$tool" ]]; then ok "Tool call works."
-    else warn "No tool call came back. Raw reply:"; echo "$resp" | jq . 2>/dev/null | head -30 | sed 's/^/    /' || echo "$resp"; fi
+    else warn "No tool call came back. Raw reply:"; echo "$resp" | jq . 2>/dev/null | head -30 | cont || cont "$resp"; fi
 
     if [[ "${VISION:-off}" =~ ^(gpu|cpu)$ ]]; then
         note "Sending one image..."
@@ -1700,7 +1716,7 @@ run_test() {
 
     tps="$(measure_tps "$PORT" "$LLAMA_API_KEY")"
     [[ "$tps" != "0" ]] && { set_env TOKENS_PER_SEC "$tps"; ok "Speed: ~${tps} tokens/sec"; }
-    (( QUIET )) || echo "  GPU now: $(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | head -1)"
+    (( QUIET )) || cont "GPU now: $(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | head -1)"
 }
 
 # --- Hermes connection details -----------------------------------------------
@@ -1764,18 +1780,18 @@ action_status_brief() {
     load_env || return 0
     echo ""
     local st; st="$(svc_state)"
-    echo "  Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
-    echo "  Model    : ${MODEL_LABEL:-?}  (${MODEL_PATH:-?})"
-    echo "  Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
+    cont "Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
+    cont "Model    : ${MODEL_LABEL:-?}  (${MODEL_PATH:-?})"
+    cont "Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
     case "${VISION:-off}" in
-        gpu) echo "  Images   : read on the GPU" ;;
-        cpu) echo "  Images   : read on the CPU (the GPU is full with the model)" ;;
-        *)   echo "  Images   : not available for this model" ;;
+        gpu) cont "Images   : read on the GPU" ;;
+        cpu) cont "Images   : read on the CPU (the GPU is full with the model)" ;;
+        *)   cont "Images   : not available for this model" ;;
     esac
-    echo "  GPU      : $(gpu_mem)"
-    echo "  Loading  : $(loading_text)"
-    echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
-    [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/local), port $(( ${PORT:-8080} + 1 ))"
+    cont "GPU      : $(gpu_mem)"
+    cont "Loading  : $(loading_text)"
+    cont "Address  : http://$(lan_ip):${PORT:-8080}/v1"
+    [[ -f "$REMOTE_UNIT" ]] && cont "Chat     : Hermes can switch models (/local), port $(( ${PORT:-8080} + 1 ))"
     return 0
 }
 
@@ -1784,12 +1800,10 @@ action_status() {
     load_env
     gpu_needs_reboot && warn "NVIDIA driver updated: reboot the VM so the model can use the GPU"
     action_status_brief
-    echo -n "  Health   : "
-    curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "(no response)"
+    cont "Health   : $(curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "(no response)")"
     echo ""
-    echo ""
-    echo "  Recent log:"
-    journalctl -u "$SERVICE" --no-pager -n 8 2>/dev/null | sed 's/^/    /' || true
+    cont "Recent log:"
+    journalctl -u "$SERVICE" --no-pager -n 8 2>/dev/null | cont || true
     print_connect
 }
 
@@ -1847,7 +1861,7 @@ action_uninstall() {
     require_root; is_installed || { info "Nothing to remove."; return; }
     load_env
     echo ""
-    echo "  This stops and removes the LLM server, its settings and API key."
+    cont "This stops and removes the LLM server, its settings and API key."
     ask_yn "Remove the server?" n || { cancelled "Cancelled"; return; }
     systemctl disable --now "$SERVICE" "$REMOTE_SERVICE" >/dev/null 2>&1 || true
     rm -f "$UNIT_FILE" "$REMOTE_UNIT" "$REMOTE_PY"; systemctl daemon-reload
@@ -1855,14 +1869,14 @@ action_uninstall() {
     ok "Server removed."
     if [[ -f "$STATE_DIR/env" ]]; then
         echo ""
-        echo "  A copy of the settings and API key is kept on the host drive: ${STATE_DIR}"
-        echo "  Keep it and a reinstall reconnects to Hermes with no changes needed."
+        cont "A copy of the settings and API key is kept on the host drive: ${STATE_DIR}"
+        cont "Keep it and a reinstall reconnects to Hermes with no changes needed."
         if ask_yn "Delete that saved copy too?" n; then rm -rf "$STATE_DIR"; ok "Saved settings deleted."; fi
     fi
     if [[ -n "${MODEL_PATH:-}" && -f "$MODEL_PATH" ]]; then
         echo ""
-        echo "  The model file is still on disk ($(du -h "$MODEL_PATH" | cut -f1)): ${MODEL_PATH}"
-        echo "  Keep it for a possible reinstall later (saves the 22 GB download)."
+        cont "The model file is still on disk ($(du -h "$MODEL_PATH" | cut -f1)): ${MODEL_PATH}"
+        cont "Keep it for a possible reinstall later (saves the 22 GB download)."
         if ask_yn "Delete the model file too?" n; then
             local FREED=0; delete_files "$(dirname "$MODEL_PATH")" "$MODEL_PATH"; ok "Model deleted."
         fi
@@ -1876,19 +1890,19 @@ action_uninstall() {
 # one until the printed command is run on the Proxmox host, so it is shown here.
 action_new_key() {
     load_env || fail "Not installed yet."
-    echo "  The old key stops working immediately. Hermes will be offline until the"
-    echo "  two commands printed below are run on the Proxmox host."
+    cont "The old key stops working immediately. Hermes will be offline until the"
+    cont "two commands printed below are run on the Proxmox host."
     ask_yn "Generate a new API key?" n || { cancelled "Cancelled"; return; }
     local key; key="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)"
     set_env LLAMA_API_KEY "$key"
     systemctl restart "$SERVICE"
     ok "New API key set. Server restarting (about a minute)."
     echo ""
-    echo "  Now give Hermes the new key (copy-paste on the Proxmox host shell):"
+    cont "Now give Hermes the new key (copy-paste on the Proxmox host shell):"
     echo ""
-    echo "  CT=${HERMES_CT}; HU=\$(pct exec \$CT -- stat -L -c %u /opt/hermes/data)"
-    echo "  pct exec \$CT -- docker exec -u \$HU hermes hermes config set LLAMA_API_KEY ${key}"
-    echo "  pct exec \$CT -- docker restart hermes"
+    cont --whole "CT=${HERMES_CT}; HU=\$(pct exec \$CT -- stat -L -c %u /opt/hermes/data)"
+    cont --whole "pct exec \$CT -- docker exec -u \$HU hermes hermes config set LLAMA_API_KEY ${key}"
+    cont "pct exec \$CT -- docker restart hermes"
     echo ""
 }
 
@@ -1945,9 +1959,9 @@ switch_model() { # switch_model repo file label
     fi
     echo ""
     info "${label}"
-    echo "       ${repo}/$(model_name "$file")${size:+, $(( size / 1000000000 )) GB}"
-    [[ -s "$path" ]] && echo "       Already downloaded."
-    echo "       Hermes keeps the same address and key. While it switches, Hermes replies with its fallback model."
+    cont "${repo}/$(model_name "$file")${size:+, $(( size / 1000000000 )) GB}"
+    [[ -s "$path" ]] && cont "Already downloaded."
+    cont "Hermes keeps the same address and key. While it switches, Hermes replies with its fallback model."
     ask_yn "Switch to this model?" y || { cancelled "Cancelled"; return 0; }
     if ! is_installed; then
         HF_REPO="$repo"; MODEL_FILE_NAME="$file"; MODEL_LABEL="$label"; action_install; return 0
@@ -1956,7 +1970,7 @@ switch_model() { # switch_model repo file label
     ok "Switched to ${label}."
     if ! by_hermes; then
         info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local,"
-        echo "       so Hermes shows the new name and matches its image setting."
+        cont "so Hermes shows the new name and matches its image setting."
     fi
 }
 switch_to() {
@@ -2036,7 +2050,7 @@ custom_model() {
 untested_model_warning() {
     [[ "${1,,}" == *qwen* ]] && return 0
     warn "Not a tested model family; the reply settings may not suit it."
-    echo "       Hermes needs working tool calls; the test at the end shows whether they work."
+    cont "Hermes needs working tool calls; the test at the end shows whether they work."
 }
 
 delete_model() {
@@ -2136,7 +2150,7 @@ split_menu() {
     IFS='|' read -r _ n _ pin _ _ <<< "$(tune_get "$(get_env MODEL_FILE):${CTX}")"
     n="${n:-$(get_env N_CPU_MOE)}"
     info "${MODEL_LABEL}: --n-cpu-moe ${n:-?} ($([[ "$pin" == 1 ]] && echo pinned || echo tuned))"
-    echo "       More layers on the CPU use less GPU memory but run slower."
+    cont "More layers on the CPU use less GPU memory but run slower."
     read -rp "${_ASK}Layers on the CPU (a number, a for auto, Enter keeps it): " c </dev/tty || c=""
     case "$c" in
         "") cancelled ;;
@@ -2218,7 +2232,7 @@ action_pause() {
     working "Unloading the model..."
     systemctl stop "$SERVICE"
     ok "Paused: the model is unloaded. GPU: $(gpu_mem)"
-    echo "       Hermes uses its fallback model meanwhile, if one is set. Resume or a VM reboot loads it again."
+    cont "Hermes uses its fallback model meanwhile, if one is set. Resume or a VM reboot loads it again."
 }
 
 action_resume() {

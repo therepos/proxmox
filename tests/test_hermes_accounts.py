@@ -172,11 +172,11 @@ class GoogleAccounts(Accounts):
         ok = "cmd /gc 1\\ncmd /gt 1\\nskill mail 1\\n"
         r = self.status(ok, ("you", "CONNECTED a@example.com"), ("primary", "CONNECTED b@example.com"))
         self.assertEqual(r.out, "[ OK ] Commands:\n         /gc\n         /gt\n[ OK ] Skills:\n         mail\n[ OK ] Accounts:\n"
-                                "         owner    a@example.com\n         primary  b@example.com\n\n  3 passed\n", r)
+                                "         owner    a@example.com\n         primary  b@example.com\n\n       3 passed\n", r)
         r = self.status(ok.replace("cmd /gt 1\\n", ""), ("you", "CONNECTED a@example.com"), ("secondary", "EXPIRED"))
         self.assertIn("[FAIL] Commands:", r.out)
         self.assertRegex(r.out, r"/gt +missing")
-        self.assertIn("         secondary  sign-in expired\n\n  1 passed, 2 failed\n\n  To fix:\n    1. Commands: ", r.out)
+        self.assertIn("         secondary  sign-in expired\n\n       1 passed, 2 failed\n\n       To fix:\n         1. Commands: ", r.out)
         self.assertIn("    2. secondary: ", r.out)
 
 
@@ -260,7 +260,7 @@ exec "$@" """
         r = self.act("outlook_connect ryan ryan-work", "ryan\nB@d\nPersonal\n", SAYS=self.STOCK)
         self.assertIn("ryan is already connected", r.text)
         self.assertIn("(e.g. personal)", r.text)
-        self.assertIn("  1. Open https://www.microsoft.com/link on any device.\n  2. Enter the code ABCD2345.\n", r.text)
+        self.assertIn("       1. Open https://www.microsoft.com/link on any device.\n       2. Enter the code ABCD2345.\n", r.text)
         self.assertIn("[ OK ] Connected personal", r.text, r)
         self.assertIn("outlook_personal.json", self.files())
 

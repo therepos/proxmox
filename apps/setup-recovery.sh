@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -148,16 +148,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -635,6 +651,7 @@ def say(tag, col, m, err=False):
 def ok(m): say("[ OK ]", "92", m)
 def info(m): say("[INFO]", "37", m)
 def warn(m): say("[WARN]", "93", m, err=True)
+ASK = "\033[95m[ASK?]\033[0m " if C else "[ASK?] "
 _live = [0, 0.0, 0.0]                      # frame, start, last: the live line of the admonition block; no text clears it
 def live(m=""):
     if not TTY: return
@@ -1180,7 +1197,9 @@ def a_run(only=""):
         hints = list(dict.fromkeys(hints))
         body = "\n".join(lines) + ("\n\nTo fix:\n" + "\n".join(hints) if hints else "") + (f"\n\nThe USB drive is {free}." if plugged else "")
         try: send_mail(f"[{host}] App data backup FAILED", body + "\n")
-        except Exception as m: print(fit(f"Alert email failed too: {m}"), file=sys.stderr)
+        except Exception as m:                # a scheduled run's goes to the journal, where History reads it
+            if nightly: print(fit(f"Alert email failed too: {m}"), file=sys.stderr)
+            else: warn(f"Alert email failed too: {m}")
         sys.exit(1)
     if plugged:
         try: send_mail(f"[{host}] USB drive updated, {free}", "\n".join(lines) + "\n")
@@ -1289,7 +1308,7 @@ def ask_tty(prompt):
     try: fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError: return False
     try:
-        os.write(fd, prompt.encode()); ans = b""
+        os.write(fd, (ASK + prompt).encode()); ans = b""
         while not ans.endswith(b"\n"):
             c = os.read(fd, 1)
             if not c: break
@@ -1566,7 +1585,7 @@ def main():
         elif a[0] == "github-mirror": a_github_mirror()
         elif a[0] == "mail-test":
             if not send_mail(f"[{os.uname().nodename}] Test alert", "Alert email is working.\n"): raise Fail("Email settings incomplete")
-            print("Test email sent")
+            ok("Test email sent")
         else: raise Fail(f"unknown engine action {a[0]}")
     except Fail as e:
         say("[FAIL]", "91", e, err=True); sys.exit(1)
@@ -1588,16 +1607,16 @@ gh_latest(){ # gh_latest owner/repo -> version without the v
   printf '%s' "${u##*v}"
 }
 need_restic(){
-  command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null || fail "Could not install rsync"
+  command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null 2>&1 || fail "Could not install rsync"
   command -v restic >/dev/null && return
   working "Installing restic..."
   command -v curl >/dev/null && command -v bunzip2 >/dev/null || apt-get install -y -qq curl bzip2 >/dev/null
   local v a t; a="$(dpkg --print-architecture)"; v="$(gh_latest restic/restic)" || fail "Could not reach GitHub"
   t="$(mktemp -d)"
-  curl -fsSL -o "$t/restic.bz2" "https://github.com/restic/restic/releases/download/v$v/restic_${v}_linux_$a.bz2" \
-    && curl -fsSL -o "$t/SHA256SUMS" "https://github.com/restic/restic/releases/download/v$v/SHA256SUMS" \
+  curl -fsL -o "$t/restic.bz2" "https://github.com/restic/restic/releases/download/v$v/restic_${v}_linux_$a.bz2" \
+    && curl -fsL -o "$t/SHA256SUMS" "https://github.com/restic/restic/releases/download/v$v/SHA256SUMS" \
     || { rm -rf "$t"; fail "restic download failed"; }
-  ( cd "$t" && grep " restic_${v}_linux_$a.bz2\$" SHA256SUMS | sed 's/restic_.*$/restic.bz2/' | sha256sum -c --quiet ) \
+  ( cd "$t" && grep " restic_${v}_linux_$a.bz2\$" SHA256SUMS | sed 's/restic_.*$/restic.bz2/' | sha256sum -c --status ) \
     || { rm -rf "$t"; fail "restic download is corrupt"; }
   bunzip2 "$t/restic.bz2" && install -m 755 "$t/restic" /usr/local/bin/restic
   rm -rf "$t"
@@ -1607,7 +1626,7 @@ need_rclone(){
   command -v rclone >/dev/null && [[ "$(rclone version 2>/dev/null | head -1)" != *v1.6* ]] && return
   working "Installing rclone..."
   command -v unzip >/dev/null && command -v curl >/dev/null || apt-get install -y -qq curl unzip >/dev/null
-  local src; src="$(curl -fsSL https://rclone.org/install.sh)" || fail "Could not download the rclone installer"
+  local src; src="$(curl -fsL https://rclone.org/install.sh)" || fail "Could not download the rclone installer"
   bash -c "$src" >/dev/null 2>&1 || command -v rclone >/dev/null || fail "rclone install failed"
   ok "$(rclone version | head -1) installed"
 }
@@ -1695,7 +1714,12 @@ plug_disable(){
 }
 run_backup(){ # run_backup [usb|onedrive]: one backup at a time
   mkdir -p "$STATE_DIR"; ROOM=()
-  ( flock -w 14400 9 || { echo "Failed   0.0 MB  another backup was still running after 4 hours"; exit 1; }
+  ( if ! flock -w 14400 9; then
+      # a scheduled run's goes to the journal, where History reads it
+      if [[ "${NIGHTLY:-}" == 1 ]]; then echo "Failed   0.0 MB  another backup was still running after 4 hours"
+      else warn "Another backup was still running after 4 hours"; fi
+      exit 1
+    fi
     engine run "$@" ) 9>"$STATE_DIR/lock"
 }
 engine_alone(){ # engine_alone <action> [args]: a restore, never beside a backup (it would start the apps again)
@@ -1723,13 +1747,13 @@ setup_onedrive(){
   fi
   echo ""
   info "OneDrive needs a one-time sign-in from a computer with a browser."
-  echo "       On a Windows PC, open PowerShell and paste this line:"
+  cont "On a Windows PC, open PowerShell and paste this line:"
   echo ""
   # shellcheck disable=SC2016  # PowerShell text, shown to the user
-  echo '       winget install -e --id Rclone.Rclone; $env:Path=[Environment]::GetEnvironmentVariable("Path","User")+";"+$env:Path; rclone authorize "onedrive"'
+  cont --whole 'winget install -e --id Rclone.Rclone; $env:Path=[Environment]::GetEnvironmentVariable("Path","User")+";"+$env:Path; rclone authorize "onedrive"'
   echo ""
-  echo "       Sign in in the browser that opens. PowerShell then shows a line"
-  echo "       starting with {\"access_token\". Copy all of it and paste it here."
+  cont "Sign in in the browser that opens. PowerShell then shows a line"
+  cont "starting with {\"access_token\". Copy all of it and paste it here."
   echo ""
   local tok
   while true; do
@@ -1747,7 +1771,7 @@ for cand in (t, ):
     j = j.get("token", j) if isinstance(j, dict) else j
     if isinstance(j, str): j = json.loads(j)
     if "access_token" not in j: sys.exit(1)
-    print(json.dumps(j))')" && break
+    print(json.dumps(j))' 2>/dev/null)" && break
     warn "Not the token line. Copy the line that starts with {\"access_token\"."
   done
   _menu_drain   # drop the rest of a multi-line paste, so it cannot answer the next question
@@ -1801,8 +1825,11 @@ prepare_dest(){ # prepare_dest usb|onedrive [restore]: connect, then open its re
     usb)      setup_usb || return 1 ;;
     onedrive) setup_onedrive || return 1 ;;
   esac
-  local rc=0; engine repo-exists "$1" || rc=$?
-  if (( rc && rc != 2 )); then warn "$(label "$1") not reachable; try again in a minute"; return 1; fi
+  local rc=0 why; why="$(engine repo-exists "$1" 2>&1)" || rc=$?
+  if (( rc && rc != 2 )); then
+    warn "$(label "$1") not reachable; try again in a minute"; [[ -z "$why" ]] || cont "$why"
+    return 1
+  fi
   if (( rc == 0 )); then
     info "Found existing backups on $(label "$1")"
     local known="${BACKUP_PASSWORD:-}" pw="${BACKUP_PASSWORD:-}"
@@ -1838,7 +1865,7 @@ need_password(){ # 1 when cancelled
 mail_set(){ [[ -n "${SMTP_HOST:-}" && -n "${SMTP_PASSWORD:-}" && -n "${ALERT_TO:-}" ]]; }
 setup_mail(){
   local pw
-  echo "Alert email (Enter = default):"
+  cont "Alert email (Enter = default):"
   SMTP_HOST="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
   SMTP_PORT="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")"
   SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
@@ -2026,18 +2053,18 @@ github_toggle(){
 }
 github_token(){ # ask for a token, check it, then copy everything once
   local t who
-  cat <<EOF
-  Each backup first copies every repository the GitHub account owns to
-  $MIRROR_DIR. That needs a read-only GitHub token:
-    github.com → Settings → Developer settings → Fine-grained tokens
-    → Generate new token. Resource owner: the account with the repos
-    Repository access: All repositories
-    Permissions → Contents: Read-only
+  cont <<EOF
+Each backup first copies every repository the GitHub account owns to
+$MIRROR_DIR. That needs a read-only GitHub token:
+  github.com → Settings → Developer settings → Fine-grained tokens
+  → Generate new token. Resource owner: the account with the repos
+  Repository access: All repositories
+  Permissions → Contents: Read-only
 EOF
   t="$(ask_secret 'GitHub token (Enter cancels)')"
   [[ -n "$t" ]] || { cancelled "Cancelled"; return 0; }
   who="$(GITHUB_BACKUP_TOKEN="$t" engine github-check)" || { warn "Nothing changed. Check the token and try again."; return 0; }
-  command -v git >/dev/null || { working "Installing git..."; apt-get install -y -qq git >/dev/null || fail "Could not install git"; ok "git installed"; }
+  command -v git >/dev/null || { working "Installing git..."; apt-get install -y -qq git >/dev/null 2>&1 || fail "Could not install git"; ok "git installed"; }
   GITHUB_BACKUP_TOKEN="$t"; export GITHUB_BACKUP_TOKEN; save_conf
   ok "GitHub accepted the token: $who"
   info "Copying them now"
@@ -2060,7 +2087,7 @@ ask_time(){ # ask_time <dest>: HH:MM, offering the time in use (this destination
   while true; do
     t="$(ask "Time, 24h server time $(date +%Z)" "$dt")"
     [[ "$t" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]] && break
-    echo "Use HH:MM, e.g. 03:00" >/dev/tty
+    warn "Use HH:MM, e.g. 03:00" 2>/dev/tty
   done
   printf '%02d:%s' "$((10#${t%%:*}))" "${t#*:}"
 }
@@ -2164,7 +2191,7 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     elif (( n )); then
       v=copies; if (( n == 1 )); then v=copy; fi
       warn "The next backup deletes $n $v on $(the_label "$d"), for good."
-      [[ -z "$oc" || "$oc" == "$on" ]] || echo "       Oldest copy left: $on (now $oc)"
+      [[ -z "$oc" || "$oc" == "$on" ]] || cont "Oldest copy left: $on (now $oc)"
       yesno "Continue?" n || { cancelled; return 0; }
     fi
   fi
@@ -2782,7 +2809,7 @@ migrate(){ # once: the one nightly timer of older versions becomes a schedule pe
   save_conf
   for d in "${todo[@]}"; do schedule_apply "$d"; done
   info "Each destination now has its own Schedule:"
-  for d in $DESTS; do echo "       $(label "$d"): $(sched_text "$(sched_of "$d")")"; done
+  for d in $DESTS; do cont "$(label "$d"): $(sched_text "$(sched_of "$d")")"; done
 }
 migrate
 schedule_heal(){ # units written by an older version (or before the rename) get today's text; unchanged ones are left alone

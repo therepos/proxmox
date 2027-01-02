@@ -57,7 +57,7 @@ class SandboxCase(TempCase):
                  "/opt/hermes/data": self.tmp / "data", "/var/lib/vz": self.tmp / "vz", "/root/.ssh": self.tmp / "ssh"}
         stubs = {"pct": PCT, "docker": DOCKER, "ip": IP, "qm": "", "sleep": "", "ssh": "", "ssh-keygen": "", "pvesm": "",
                  "pve-firewall": "echo Status: enabled/running", "pveversion": "", **stubs}
-        return Script(SCRIPT).run("LOG_FILE=log; " + code, vars=vars, stubs=stubs, paths=paths,
+        return Script(SCRIPT).run("LOG_FILE=log/t; " + code, vars=vars, stubs=stubs, paths=paths,
                                   env={"STATE": str(self.tmp / "state")})
 
     def assertGone(self, r, gone=True):
@@ -305,7 +305,7 @@ class Provision(SandboxCase):
         paths = {"/etc/systemd": etc / "systemd", "/etc/apt": etc / "apt", "/etc/ssh": etc / "ssh"}
         stubs = {"ssh": 'eval "${@: -1}"', "sudo": 'exec "$@"', "google-chrome": "", "curl": "echo '\"Browser\"'",
                  **{n: "" for n in ("apt-get", "systemctl", "cloud-init", "usermod", "sshd", "sleep", "wget")}}
-        r = Script(SCRIPT).run("LOG_FILE=log; VM_USER=toor; SB_IP=192.168.222.250; provision", vars=("CDP_PORT",),
+        r = Script(SCRIPT).run("LOG_FILE=log/t; VM_USER=toor; SB_IP=192.168.222.250; provision", vars=("CDP_PORT",),
                                stubs=stubs, paths=paths)
         self.assertEqual(r.rc, 0, r)
         self.assertTrue([c for c in r.calls if c.startswith("apt-get") and c.endswith("google-chrome-stable")], r)

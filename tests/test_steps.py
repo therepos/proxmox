@@ -471,6 +471,21 @@ class Screen(unittest.TestCase):
     def test_a_word_wider_than_the_screen_is_cut(self):
         self.assertEqual(CLAUDE.run(f'info "{"y" * 100}"').out, "[INFO] " + "y" * 72 + "\n       " + "y" * 28 + "\n")
 
+    def test_a_line_that_goes_on_sits_under_the_message(self):
+        r = CLAUDE.run(f'ok "3 disks found"; cont "Largest: sda"; cont "  - {self.LONG}"; cont "1. {self.LONG}"; '
+                       f'cont --whole "{self.LONG}"; printf "a\\n  b\\n" | cont; info "Log:\n  one"')
+        self.assertEqual(r.out.splitlines(), [
+            "[ OK ] 3 disks found",
+            "       Largest: sda",
+            "         - Claude Code 2.1.358, Claude Desktop 20.12914.0, Brave 1.101.68,",
+            "           Selkies 2.3.2-1",
+            "       1. Claude Code 2.1.358, Claude Desktop 20.12914.0, Brave 1.101.68,",
+            "          Selkies 2.3.2-1",
+            "       " + self.LONG, "       a", "         b", "[INFO] Log:", "         one"], r)
+
+    def test_text_of_spaces_only_ends(self):
+        self.assertEqual(CLAUDE.run('cont "$(printf "%200s" "")x"; echo end', timeout=20).out.splitlines()[-1], "end")
+
     def test_the_title_is_as_wide_as_a_full_message(self):
         lines = CLAUDE.run('_banner "Title"').out.splitlines()
         self.assertEqual([lines[1], lines[3]], ["=" * 79] * 2, lines)

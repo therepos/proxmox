@@ -232,7 +232,7 @@ action_status'''
 [ OK ] Data folder: {self.host}, 2.0GB
 [ OK ] Shared folder: /mnt/sec/media/shared, read and write
 
-  15 passed
+       15 passed
 """, r)
 
     def test_what_was_never_set_up_gets_no_line(self):
@@ -245,7 +245,7 @@ action_status'''
 [ OK ] Config, memory and sessions: no errors
 [ OK ] Data folder: {self.host}, 2.0GB
 
-  6 passed
+       6 passed
 """, r)
         self.assertEqual(r.err, "", r)
 

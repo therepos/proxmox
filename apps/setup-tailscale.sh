@@ -3,7 +3,7 @@
 # Name: Tailscale
 # Purpose: Installs Tailscale subnet router LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -108,16 +108,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -553,9 +569,6 @@ if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
 fi
 # <<< root
 
-CYAN="\e[36m"
-RESET="\e[0m"
-
 # Back-compat wrapper used within this script:
 status_message() {
     case "$1" in
@@ -594,17 +607,14 @@ ensure_jq() {
 print_subnet_instructions() {
     local subnet="$1"
     echo ""
-    echo -e "${CYAN}=============================================="
-    echo "  Enable Subnet Routing"
-    echo -e "==============================================${RESET}"
+    info "Enable subnet routing:"
+    cont "1. Go to https://login.tailscale.com/admin/machines"
+    cont "2. Find '$HOSTNAME' -> ... -> Edit route settings"
+    cont "3. Tick $subnet and Save"
+    cont "4. ... -> Disable key expiry, or the sign-in ends after 180 days"
     echo ""
-    echo "  1. Go to https://login.tailscale.com/admin/machines"
-    echo "  2. Find '$HOSTNAME' -> ... -> Edit route settings"
-    echo "  3. Tick $subnet and Save"
-    echo "  4. ... -> Disable key expiry, or the sign-in ends after 180 days"
-    echo ""
-    echo "  Reach any LAN device from the tailnet at its normal IP,"
-    echo "  e.g. <device-ip>:8080"
+    cont "Reach any LAN device from the tailnet at its normal IP,"
+    cont "e.g. <device-ip>:8080"
     echo ""
 }
 
@@ -642,7 +652,7 @@ remove_lxc() {
     local id="$1" out
     pct stop "$id" >/dev/null 2>&1 || true
     out=$(pct destroy "$id" --purge 2>&1) || {
-        busy_done; printf '%s\n' "$out" >&2
+        cont "$out" >&2
         fail "Could not delete LXC $id. Try: pct destroy $id --purge"
     }
     rm -f "/root/.tailscale-lxc-${id}.pw"
@@ -738,7 +748,7 @@ create_ct() {  # create_ct <ctid> <template> <password>: created or not at all, 
         --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
         --rootfs "${STORAGE}:${DISK}" \
         --unprivileged 1 --features nesting=1 --onboot 1 \
-        --password "$3" 2>&1) || { busy_done; printf '%s\n' "$out" >&2; fail "Could not create CT $1."; }
+        --password "$3" 2>&1) || { cont "$out" >&2; fail "Could not create CT $1."; }
 }
 
 start_ct() {  # start_ct <ctid>: started with the TUN device, and it reaches Tailscale
@@ -805,10 +815,9 @@ action_install() {
 
     # Auth
     echo ""
-    echo -e "${CYAN}=============================================="
-    echo "  Open the URL below in a browser to log in:"
-    echo -e "==============================================${RESET}"
-    pct exec "$ctid" -- tailscale up --advertise-routes="$lan_subnet" --accept-routes \
+    info "Open the URL below in a browser to log in:"
+    pct exec "$ctid" -- tailscale up --advertise-routes="$lan_subnet" --accept-routes 2>&1 \
+        | while IFS= read -r line || [[ -n "$line" ]]; do cont --whole "${line#$'\t'}"; done \
         || fail "Not signed in to Tailscale (CTID $ctid)."
 
     echo ""
@@ -870,21 +879,21 @@ action_status() {
          | grep -oP 'src \K\S+' || true)
 
     echo ""
-    echo "LXC $EXISTING_CTID status:"
-    echo "${ip:-(no ip)}  ${state}"
+    cont "LXC $EXISTING_CTID status:"
+    cont "${ip:-(no ip)}  ${state}"
 
     echo ""
-    echo "Tailscale status:"
-    pct exec "$EXISTING_CTID" -- tailscale status 2>/dev/null \
-        || echo "  (LXC not running or tailscale not authenticated)"
+    cont "Tailscale status:"
+    pct exec "$EXISTING_CTID" -- tailscale status 2>/dev/null | cont \
+        || cont "(LXC not running or tailscale not authenticated)"
 
     echo ""
-    echo "Tailscale version:"
-    pct exec "$EXISTING_CTID" -- tailscale version 2>/dev/null | head -1 || true
+    cont "Tailscale version:"
+    pct exec "$EXISTING_CTID" -- tailscale version 2>/dev/null | head -1 | cont || true
 
     # --- Subnet route approval check ---
     echo ""
-    echo "Subnet route:"
+    cont "Subnet route:"
 
     if ! ensure_jq; then
         return
