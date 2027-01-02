@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT, CLAUDE_SELKIES_PORT
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -763,14 +763,14 @@ print_done() {
     echo "  Open          https://${ip}:${SELKIES_PORT}   Selkies: smooth, the one for a tunnel"
     [[ "$(screen_by)" == selkies ]] || echo "                https://${ip}:${DESKTOP_PORT}   KasmVNC: the fallback"
     echo "                (self-signed certificate: accept the browser warning)"
-    echo "  Login         ${CLAUDE_USER} + the browser password you set"
+    echo "  Login         ${CLAUDE_USER} + the browser password"
     echo "  Remote        Cloudflare tunnel -> https://<host-ip>:${SELKIES_PORT} with No TLS Verify,"
     echo "                behind Cloudflare Access"
     echo "  Keyring       if asked for a new keyring password, leave it BLANK"
     [[ "$(screen_by)" == selkies ]] || echo "  Streaming     $(stream_label "${CLAUDE_STREAM:-$STREAM_DEFAULT}") mode; change it under Settings"
     echo "  Restart       sudo systemctl restart ${DESKTOP_SERVICE}"
     echo ""
-    echo "  Remote Control (your phone and other devices)"
+    echo "  Remote Control (phone and other devices)"
     echo "  Turn on       in the app: Settings > Code > Remote Control > Continue and start,"
     echo "                then Add folder: ${CLAUDE_WORKDIR}"
     echo "  Use it        Claude app -> Code tab -> tap '$(hostname)' under Devices"
@@ -1531,7 +1531,7 @@ connect_github() {
     echo ""
     as_user "$u" gh auth login --hostname github.com --git-protocol https --web </dev/tty         || fail "GitHub login did not complete. Run Connectors again to retry."
     as_user "$u" gh auth setup-git >/dev/null 2>&1 || warn "Could not wire git to gh; 'git push' may still ask for a password."
-    ok "GitHub: $(gh_state "$u"). Claude Code on this VM can now read and push your repos."
+    ok "GitHub: $(gh_state "$u"). Claude Code on this VM can now read and push repos."
 }
 
 disconnect_github() {
@@ -1607,7 +1607,7 @@ do_uninstall() {
         remove_rc
         rm -rf "${home}/.local/bin/claude" "${home}/.local/share/claude" "${home}/.claude" "${home}/.claude.json"
         removed=1
-        ok "Claude Code removed; your files in ${CLAUDE_WORKDIR:-the folder} stay"
+        ok "Claude Code removed; the files in ${CLAUDE_WORKDIR:-the folder} stay"
     fi
     [[ -f "$DESKTOP_SERVICE_FILE" || ( -n "${CLAUDE_USER:-}" && -x "$(claude_bin "$CLAUDE_USER")" ) ]] || rm -f "$CONF_FILE"
     (( removed )) || cancelled "Nothing removed"

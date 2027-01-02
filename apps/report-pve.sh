@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -1498,7 +1498,7 @@ def names(out):  # account names, or none when the command printed a status such
 py, d = "/opt/hermes/.venv/bin/python", "/opt/data"
 py = py if os.path.exists(py) else "python3"
 hg, ol, gh = f"{d}/bin/hermes-google", f"{d}/scripts/outlook_auth.py", f"{d}/bin/hermes-github"
-print("google (you):", "sign-in saved" if os.path.exists(f"{d}/google_token.json") else "not connected",
+print("google (owner):", "sign-in saved" if os.path.exists(f"{d}/google_token.json") else "not connected",
       "|", run(py, hg, "status", "--account", "you")[0] if os.path.exists(hg) else "helper not installed")
 if os.path.exists(hg):
     for n in names(run(py, hg, "accounts")):

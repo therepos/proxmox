@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -928,7 +928,7 @@ action_install() {
     echo "  Version      ${tag%-ce.0}"
     echo ""
     echo "  The address is built into GitLab's links, so reserve ${host} for this VM"
-    echo "  in your router."
+    echo "  in the router."
     grep -qs "\"${host}:${PORT_REGISTRY}\"" /etc/docker/daemon.json \
         || echo "  Docker restarts once during the install (other apps on this VM restart with it)."
     if have_tty; then
@@ -1003,10 +1003,10 @@ action_status() {
     fi
     if has_domain; then
         if curl -fsS --max-time 20 -o /dev/null "$(web_url)/users/sign_in" 2>/dev/null; then good "$(web_url) answers"
-        else soso "$(web_url) does not answer" "Choose Settings, Domain, Cloudflare settings and add the GitLab address to your tunnel."; fi
+        else soso "$(web_url) does not answer" "Choose Settings, Domain, Cloudflare settings and add the GitLab address to the tunnel."; fi
         code=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$(pages_url)/" 2>/dev/null || true)
         if [[ "$code" =~ ^[234] ]]; then good "$(pages_url) answers"
-        else soso "$(pages_url) does not answer" "Choose Settings, Domain, Cloudflare settings and add the Pages address to your tunnel."; fi
+        else soso "$(pages_url) does not answer" "Choose Settings, Domain, Cloudflare settings and add the Pages address to the tunnel."; fi
     fi
     if ctr_running gitlab-runner; then good "CI runner is running"
     else bad "CI runner is not running" "Choose Install to start it."; fi
@@ -1017,7 +1017,7 @@ action_status() {
         "Add \"$(gitlab_host):${PORT_REGISTRY}\" to insecure-registries in /etc/docker/daemon.json, then: systemctl restart docker"; fi
     if host_ok "$(gitlab_host)"; then good "This VM still has the address GitLab was installed with"
     else bad "This VM's address changed; GitLab's links point to $(gitlab_host)" \
-        "Give this VM the address $(gitlab_host) again (reserve it in your router)."; fi
+        "Give this VM the address $(gitlab_host) again (reserve it in the router)."; fi
 
     ver=$(version)
     info "Version ${ver:-unknown} · data in ${DATA_DIR}"
@@ -1044,7 +1044,8 @@ action_guide() {
         echo "  Password    ${pw}"
         echo "              Change it after the first sign-in: this one stops working after 24 hours."
     else
-        echo "  Password    the one you chose. Forgot it? Choose Admin account, then Reset password."
+        echo "  Password    as set in GitLab."
+        echo "              Forgot it? Choose Admin account, then Reset password."
     fi
     echo ""
     echo "  Test it     Sign in, choose New project > Create blank project, then add a file."
@@ -1054,7 +1055,7 @@ action_guide() {
     echo "  Pages       $(pages_url)/<user>/<project>"
     has_domain || echo "  Own domain  Choose Settings, then Domain (needs a Cloudflare Tunnel)."
     echo ""
-    echo "  Data        ${DATA_DIR} (in your app backups"
+    echo "  Data        ${DATA_DIR} (in the app backups"
     echo "              when it sits under /mnt/sec/apps)"
     echo "  Undo        Run this again and choose Uninstall."
     echo ""
@@ -1197,7 +1198,7 @@ tunnel_hint() {
     local host
     host=$(gitlab_host)
     echo ""
-    echo "  In Cloudflare, open your tunnel's Public hostnames and add these two:"
+    echo "  In Cloudflare, open the tunnel's Public hostnames and add these two:"
     echo "    $(web_url | sed 's|^https://||')  ->  http://${host}:${PORT_WEB}"
     echo "    $(pages_url | sed 's|^https://||')  ->  http://${host}:${PORT_PAGES}"
     echo ""
@@ -1242,7 +1243,7 @@ domain_names() {
 set_domain() {
     local d web pages c
     echo "  For a domain managed by Cloudflare, with a Cloudflare Tunnel (cloudflared)."
-    read -rp "${_ASK}Your domain, like example.com (Enter cancels): " d </dev/tty || d=""
+    read -rp "${_ASK}Domain, like example.com (Enter cancels): " d </dev/tty || d=""
     d=$(tr 'A-Z' 'a-z' <<<"$d" | sed -E 's|^https?://||; s|/.*$||')
     [[ -n "$d" ]] || { cancelled "Domain unchanged"; return 0; }
     [[ "$d" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$d' is not a domain like example.com."; return 0; }
@@ -1275,7 +1276,7 @@ domain_menu() {
         case "$CHOICE" in
             "Change domain") set_domain ;;
             "Remove domain")
-                read -rp "${_ASK}Put GitLab back on your home network only? [y/N]: " c </dev/tty || c=n
+                read -rp "${_ASK}Put GitLab back on the home network only? [y/N]: " c </dev/tty || c=n
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 apply_address
                 menu_stay   # Settings shows it

@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -896,13 +896,13 @@ button_add() { # button_add <name> [quiet]; quiet: the caller reports
         c=n
         if { true </dev/tty; } 2>/dev/null; then
             _menu_drain
-            read -rp "${_ASK}You already have a '$1' command. Replace it with this one? [Y/n]: " c </dev/tty || c=n
+            read -rp "${_ASK}A '$1' command already exists. Replace it with this one? [Y/n]: " c </dev/tty || c=n
         fi
         if [[ ! "$c" =~ ^[Nn]$ ]]; then
             for f in "${copies[@]}"; do rm -f "$f" "${f%.cmd}.html" "${f%.cmd}.hosts"; done
-            ok "Your own '$1' command removed."
+            ok "Removed the '$1' command made by hand."
         else
-            info "Kept your own '$1' command as well."
+            info "Kept the '$1' command made by hand as well."
         fi
     fi
     [[ -n "${2:-}" ]] || ok "$1 added"
@@ -951,9 +951,9 @@ remove_all() {
     fi
     n=${#own[@]}; s=s; (( n != 1 )) || s=""
     if (( n )); then
-        read -rp "${_ASK}Also remove ${n} you made in Webmin? [y/N]: " c </dev/tty || c=""
+        read -rp "${_ASK}Also remove ${n} made by hand in Webmin? [y/N]: " c </dev/tty || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then rm_button_files "${own[@]}"; ok "Completed: ${n} command${s} removed"
-        else info "Kept your ${n} command${s}"; fi
+        else info "Kept the ${n} command${s} made by hand"; fi
     fi
     return 0
 }

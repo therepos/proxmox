@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -690,7 +690,8 @@ update_ct() {  # update_ct <ctid>
 ask_token() {
     [[ -z "${CF_TOKEN:-}" ]] || return 0
     echo ""
-    echo "Get your token: Cloudflare Zero Trust → Networks → Tunnels → Add a connector → copy the 'eyJ...' string"
+    echo "Get the token: Cloudflare Zero Trust → Networks → Tunnels →"
+    echo "Add a connector → copy the 'eyJ...' string"
     echo ""
     read -rsp "${_ASK}CF_TOKEN: " CF_TOKEN </dev/tty || CF_TOKEN=""
     echo ""

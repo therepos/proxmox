@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -824,15 +824,15 @@ wait_account() {
     connected && { ok "Import connected to Firefly"; return 0; }
     info "Open that address and register. The first account is the owner."
     have_tty || return 0
-    working "Waiting for your account (Enter to skip)..."
+    working "Waiting for the first account (Enter to skip)..."
     for (( i = 0; i < 360; i++ )); do
         connected && { ok "Import connected to Firefly"; return 0; }
         if read -rsn1 -t 5 k </dev/tty; then
-            info "Skipped. The import connects by itself once you register."
+            info "Skipped. The import connects by itself once an account is registered."
             return 0
         fi
     done
-    info "No account yet. The import connects by itself once you register."
+    info "No account yet. The import connects by itself once one is registered."
 }
 
 # setup-recovery.sh restore <app>: 0 restored, 3 no backup for that app, 20-22 Back, Esc and 0, else failed.
@@ -1019,13 +1019,13 @@ action_guide() {
     banner "Guide"
     echo ""
     echo "  Open        $(web_url)"
-    echo "  Account     The first account you register is the owner."
+    echo "  Account     The first account registered is the owner."
     echo "  Statements  Drop bank statements into ${st}"
     echo "              They go into Firefly within the hour, or at once with Import now."
     echo "  Review      Lines it can't place get the tag needs-review in Firefly."
     echo "  Telegram    A message after each import: Settings > Telegram."
     echo ""
-    echo "  Data        ${DATA_DIR} (in your app backups"
+    echo "  Data        ${DATA_DIR} (in the app backups"
     echo "              when it sits under /mnt/sec/apps). Its secrets folder holds the"
     echo "              keys to the database: without it the data can't be opened."
     echo "  Undo        Run this again and choose Uninstall."

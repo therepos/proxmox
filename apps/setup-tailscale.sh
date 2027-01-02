@@ -3,7 +3,7 @@
 # Name: Tailscale
 # Purpose: Installs Tailscale subnet router LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -586,7 +586,7 @@ print_subnet_instructions() {
     echo "  3. Tick $subnet and Save"
     echo "  4. ... -> Disable key expiry, or the sign-in ends after 180 days"
     echo ""
-    echo "  Reach any LAN device from your tailnet at its normal IP,"
+    echo "  Reach any LAN device from the tailnet at its normal IP,"
     echo "  e.g. <device-ip>:8080"
     echo ""
 }
@@ -789,7 +789,7 @@ action_install() {
     # Auth
     echo ""
     echo -e "${CYAN}=============================================="
-    echo "  Open the URL below in your browser to log in:"
+    echo "  Open the URL below in a browser to log in:"
     echo -e "==============================================${RESET}"
     pct exec "$ctid" -- tailscale up --advertise-routes="$lan_subnet" --accept-routes \
         || fail "Not signed in to Tailscale (CTID $ctid)."

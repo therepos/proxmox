@@ -7,7 +7,7 @@
 #   webmin-disk.sh report   largest folders, Docker images and media folders, then the checks
 #   webmin-disk.sh clean    unused Docker images and build cache, old logs, crash dumps, package cache
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -232,9 +232,9 @@ do_report() {
 
     pct=$(disk_pct); free=$(human "$(disk_free)"); size=$(human "$(disk_size)")
     if ((pct >= 90)); then broken "System disk: ${pct}% used, ${free} free of ${size}" \
-        "Click Disk Cleanup, then remove apps you no longer use (largest images above)"
+        "Click Disk Cleanup, then remove apps no longer needed (largest images above)"
     elif ((pct >= 80)); then bad "System disk: ${pct}% used, ${free} free of ${size}" \
-        "Click Disk Cleanup, then remove apps you no longer use (largest images above)"
+        "Click Disk Cleanup, then remove apps no longer needed (largest images above)"
     else pass "System disk: ${pct}% used, ${free} free of ${size}"; fi
     if has_docker; then
         spare=$(docker_spare)

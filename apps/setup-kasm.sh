@@ -28,7 +28,7 @@
 #   REMOVE_SWAP              Remove the install swap file          (default: false)
 #   FORCE                    Skip the uninstall confirmation       (default: false)
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -856,7 +856,7 @@ wd_toggle(){ # the token and the email question only the first time: off keeps t
     wd_save_token || return 0
     load_env "$MAIL_CONF"
     if ! mail_ready; then
-      info "The watchdog emails you only when it cannot fix something itself."
+      info "The watchdog sends an email only when it cannot fix something itself."
       if askyn "Set up alert email now? (recommended)"; then setup_mail; fi
     fi
   fi
@@ -1007,7 +1007,7 @@ show_guide(){
   echo ""
   banner "Getting Started"
   echo ""
-  echo "  1. Open https://${ip}:${port} in your browser."
+  echo "  1. Open https://${ip}:${port} in a browser."
   echo "     Accept the self-signed certificate warning."
   echo ""
   echo "  2. Log in as admin@kasm.local with the password above."
@@ -1054,8 +1054,8 @@ show_guide(){
   echo ""
   echo "  Kasm's RDP gateways renew their own login token. If that fails,"
   echo "  they restart every few minutes and RDP stops working."
-  echo "  The watchdog (now: $(wd_state)) re-registers them with your saved"
-  echo "  Component Registration Token and emails you if that does not work."
+  echo "  The watchdog (now: $(wd_state)) re-registers them with the saved"
+  echo "  Component Registration Token and sends an email if that does not work."
   echo ""
   echo "  On or off  run this again and choose Token watchdog"
   echo "  Token      Admin > Settings > Global, under Authentication"
@@ -1090,7 +1090,7 @@ check_half_done(){
   half_done || return 0
   from="$(pend_get PENDING_FROM)"
   warn "The last install or update stopped halfway"
-  if askyn "Can you log in to Kasm and see your workspaces?"; then rm -f "$PENDING"; return 0; fi
+  if askyn "Does logging in to Kasm work, and do the workspaces show?"; then rm -f "$PENDING"; return 0; fi
   [[ -n "$from" && -d "/opt/kasm/$from" ]] || fail "Kasm is not complete. Choose Uninstall, then Install"
   info "Kasm $from and its data are still there. To go back to it, run:"
   echo "       ln -sfn /opt/kasm/$from /opt/kasm/current"
@@ -1264,7 +1264,7 @@ do_install(){
       echo "  Web UI        https://${SERVER_IP}:${KASM_PORT}"
       [[ -z "$BACKUP_FILE" ]] || echo "  Backup        ${BACKUP_FILE}"
       echo ""
-      echo "  Log in with your existing credentials."
+      echo "  Log in with the existing credentials."
       echo "  Check the Workspace Registry for updated images."
       echo ""
       echo "  Tip: run this again and choose Guide to see setup info."

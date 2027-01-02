@@ -15,7 +15,7 @@
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, CHOWN_SKIP, SHUTDOWN_TIMEOUT.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -525,7 +525,7 @@ host_setup() {
     qm status "$VMID" &>/dev/null || fail "VM ${VMID} does not exist on this host."
 
     if [[ ! -d "$HOST_SHARE_PATH" ]]; then
-        fail "'${HOST_SHARE_PATH}' does not exist. Mount your storage there first."
+        fail "'${HOST_SHARE_PATH}' does not exist. Mount the storage there first."
     fi
     ok "Host share path present: ${HOST_SHARE_PATH}"
 
@@ -595,7 +595,7 @@ host_setup() {
                 && ok "Ownership set to ${CHOWN_UID}:${CHOWN_GID} on ${CHOWN_PATH}." \
                 || warn "chown encountered errors; review manually."
         else
-            warn "Skipped chown. You can set CHOWN_ENABLE=0 to silence this prompt."
+            warn "Skipped chown. To silence this prompt, set CHOWN_ENABLE=0."
         fi
     fi
 

@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -1066,7 +1066,7 @@ start_portainer(){
   working "Starting Portainer..."
   if ! run_portainer "$(data_mount)"; then
     (( ! WENT_BACK )) || fail "The new Portainer did not start; the one from before runs again"
-    ! still_starting || fail "Portainer runs but does not answer yet; wait before you update again"
+    ! still_starting || fail "Portainer runs but does not answer yet; wait before updating again"
     fail "Container failed to start"
   fi
   local ip; ip=$(hostname -I | awk '{print $1}')
@@ -1324,7 +1324,7 @@ flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup
     *) warn "Restore failed; restore portainer in setup-recovery, then Install"; return 1 ;;
   esac
   start_portainer
-  info "Log in with your Portainer account from the backup"
+  info "Log in with the Portainer account from the backup"
   PORTAINER_TOKEN=""
   need_token || { _MENU_BACK=0; _CANCELLED=0; warn "The stacks and their app data are not restored yet"; return 0; }   # 0: the screen stays
   if need_pat; then engine update-source >/dev/null || true      # stacks pull with the current PAT
@@ -1335,7 +1335,7 @@ flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup
   if (( ${#full[@]} )) && yesno "Replace the current data of ${#full[@]} stack(s) with the backup?" n; then chosen+=("${full[@]}"); fi
   if (( ${#chosen[@]} )); then restore_app_data "${chosen[@]}"; fi
   engine redeploy-all || true
-  ok "Completed: log in with your account from the backup"
+  ok "Completed: log in with the account from the backup"
 }
 
 flow_fresh(){

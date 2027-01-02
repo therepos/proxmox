@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -855,13 +855,13 @@ check_iommu_group_isolation() {
 
   if [[ ${#non_gpu[@]} -gt 0 ]]; then
     echo
-    warn "IOMMU group $group_num contains non-GPU devices alongside your GPU:"
+    warn "IOMMU group $group_num contains non-GPU devices alongside the GPU:"
     local d
     for d in "${non_gpu[@]}"; do
       echo "  - $d ($(lspci -s "${d#0000:}" 2>/dev/null | sed -E 's/^[0-9a-fA-F:.]+ //' || echo unknown))"
     done
     warn "Passthrough may not work, or may require ACS override patch."
-    warn "If your VM fails to start, this is the most likely cause."
+    warn "If the VM fails to start, this is the most likely cause."
     echo
     if ! prompt_yn "Continue anyway?"; then
       die "Aborted due to IOMMU group isolation concern."
@@ -963,7 +963,7 @@ enable_iommu_kernel_flags_if_missing() {
       # Not a line to edit, but fine when the flags are already in it
       cur="$(grep '^GRUB_CMDLINE_LINUX' "$f" | tr "\"'\n" '   ' || true)"
       for t in $tokens; do
-        cmdline_has_token "$cur" "$t" || die "Add '$tokens' to the kernel line in $f yourself."
+        cmdline_has_token "$cur" "$t" || die "Add '$tokens' to the kernel line in $f by hand."
       done
       return 0
     fi
@@ -1411,7 +1411,7 @@ mode_snapshot() {
   } >"$out" 2>&1
 
   say "Saved snapshot to: $out"
-  info "Share this file if you need help troubleshooting."
+  info "Share this file to get help with troubleshooting."
 }
 
 mode_enable() {
@@ -1432,9 +1432,9 @@ mode_enable() {
     err "This means the host is using the GPU. Passthrough requires the"
     err "host to NOT use the GPU."
     echo
-    info "If you just installed Proxmox and haven't installed NVIDIA drivers"
-    info "on the host, try rebooting first. If the modules are still loaded"
-    info "after reboot, you may need to remove the host NVIDIA driver package."
+    info "On a new Proxmox install without NVIDIA drivers on the host,"
+    info "try rebooting first. If the modules are still loaded after that,"
+    info "the host NVIDIA driver package may need to be removed."
     die "Cannot proceed while host NVIDIA/nouveau modules are loaded."
   fi
 
@@ -1548,7 +1548,7 @@ mode_bind() {
   if [[ $all_vfio -eq 0 ]]; then
     echo
     warn "Not all GPU functions are bound to vfio-pci."
-    info "Did you choose Enable and reboot?"
+    info "Likely cause: Enable was not run, or no reboot followed it."
     info "Try: Enable, reboot, then Bind"
     if ! prompt_yn "Continue anyway (advanced users only)?"; then
       declined "Aborted. Choose Enable first."
@@ -1588,7 +1588,7 @@ mode_bind() {
     fi
     info "Target: ${target//__FREE__/Free GPU (unbind)}"
   else
-    prompt_vmid_menu "What do you want to do with the GPU?"; target="$TARGET"
+    prompt_vmid_menu "What should happen with the GPU?"; target="$TARGET"
   fi
 
   if [[ "$target" == "__EXIT__" ]]; then
@@ -1706,7 +1706,7 @@ mode_bind() {
       start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
     else
       echo
-      info "When you're ready, start the VM with:"
+      info "When ready, start the VM with:"
       echo "  qm start $target"
       echo "  (or use the Proxmox web UI)"
     fi
@@ -2219,7 +2219,7 @@ mode_driver_install() {
     fi
   else
     info "Docker not found. Skipping container toolkit setup."
-    info "If you install Docker later, re-run this script to add GPU support."
+    info "If Docker is installed later, re-run this script to add GPU support."
   fi
 
   # Summary
