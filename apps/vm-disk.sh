@@ -12,7 +12,7 @@
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 

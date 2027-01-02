@@ -12,7 +12,7 @@
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 

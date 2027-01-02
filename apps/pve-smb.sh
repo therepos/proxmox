@@ -19,7 +19,7 @@
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
 #   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 

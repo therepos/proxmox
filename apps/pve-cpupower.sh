@@ -9,7 +9,7 @@
 #   pve-cpupower.sh off      back to the mode the host had before
 #   pve-cpupower.sh status   mode, driver, CPU temperature
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 

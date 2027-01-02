@@ -3,7 +3,7 @@
 # Name: PVE Drive Mount
 # Purpose: Mount a drive and optionally register as Proxmox storage
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 

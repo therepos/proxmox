@@ -3,7 +3,7 @@
 # Name: Tailscale
 # Purpose: Installs Tailscale subnet router LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
