@@ -106,7 +106,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
 - `tests/`  `test_<script without its dash>.py`, Python standard library only, header like `scripts/`. `harness.py` runs
   one function of a script (`Script("apps/x.sh").run("code", stubs={"qm": "echo ok"}, paths={"/etc/pve": tmp})`) or the
-  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal and temp paths, and imports a Python helper
+  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal (or with `keys=[("Port", "81\r")]` on one, pressing each once its text shows) and temp paths, and imports a Python helper
   (`load_py`). A test never reaches the network or a real path: stub every command that would. `ci-test.yml` runs them on
   every PR and push. A bug fix comes with a test that fails without it.
 - `sites/<project>/`: public pages Cloudflare publishes from `main` (`wrangler.jsonc` and `public/`), the same setup as

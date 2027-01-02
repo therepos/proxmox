@@ -6,14 +6,21 @@
 #   python3 -m unittest discover -s tests -p test_x.py    run one file
 # =============================================================================
 
+import fcntl
 import importlib.machinery
 import importlib.util
 import os
+import pty
 import re
+import select
 import shutil
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 import unittest
 from pathlib import Path
 
@@ -135,12 +142,13 @@ class Script:
         """A shared block, e.g. admonition, with the variables its functions need."""
         return self.text.split(f"\n# >>> {name}\n", 1)[1].split(f"\n# <<< {name}\n", 1)[0]
 
-    def run(self, code, vars=(), stubs=None, env=None, paths=None, stdin="", strict=True, timeout=60):
+    def run(self, code, vars=(), stubs=None, env=None, paths=None, stdin="", strict=True, timeout=60, keys=None):
         """Run code with every function of the script defined, and nothing else of it run.
 
         vars:  names of top-level assignments to define too
         stubs: {"qm": "echo running"}: commands put first on PATH; each call is logged in .calls
         paths: {"/etc/pve": tmp}: paths rewritten in the script's own code
+        keys:  [("Port [8080]:", "81\\r"), ...]: run it on a terminal, and press these keys once their text shows
         """
         parts = ["set -euo pipefail"] if strict else []
         parts += [self.block(b) for b in ("admonition", "menu", "question", "steps") if f"\n# >>> {b}\n" in self.text]
@@ -148,17 +156,17 @@ class Script:
         parts += [blocks[-1] for blocks in self.funcs.values()]
         if "question" in self.funcs and any("/dev/tty" in p for p in paths or {}):
             parts.append(QUESTION)
-        return self._go(_swap("\n".join(parts), paths) + "\n" + code + "\n", [], stubs, env, stdin, timeout)
+        return self._go(_swap("\n".join(parts), paths) + "\n" + code + "\n", [], stubs, env, stdin, timeout, keys)
 
-    def main(self, *args, stubs=None, env=None, paths=None, stdin="", timeout=60):
-        """Run the whole script (no terminal) with arguments."""
+    def main(self, *args, stubs=None, env=None, paths=None, stdin="", timeout=60, keys=None):
+        """Run the whole script with arguments; no terminal without keys (see run)."""
         text = self.text
         if any("/dev/tty" in p for p in paths or {}):
             text = text.replace("\n# <<< question\n", f"\n{QUESTION}\n# <<< question\n", 1)
-        return self._go(_swap(text, paths), list(args), stubs, env, stdin, timeout)
+        return self._go(_swap(text, paths), list(args), stubs, env, stdin, timeout, keys)
 
     @staticmethod
-    def _go(text, args, stubs, env, stdin, timeout):
+    def _go(text, args, stubs, env, stdin, timeout, keys=None):
         # A stand-in command that outlives the script can still write its log line while the folder is removed
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             bin_, log = Path(tmp, "bin"), Path(tmp, "calls")
@@ -176,10 +184,44 @@ class Script:
             script.write_text(text, encoding="utf-8")
             full = {"PATH": f"{bin_}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                     "HOME": tmp, "LANG": "C.UTF-8", "TERM": "dumb", "TMPDIR": tmp, **(env or {})}
+            if keys is not None:
+                proc = _on_a_terminal(["bash", str(script), *args], full, tmp, timeout, keys)
+                return Result(proc, log.read_text().splitlines())
             # its own session has no terminal, so /dev/tty reads fail as in an unattended run
             proc = subprocess.run(["bash", str(script), *args], input=stdin, text=True, capture_output=True,
                                   env=full, cwd=tmp, timeout=timeout, start_new_session=True)
             return Result(proc, log.read_text().splitlines())
+
+
+def _on_a_terminal(command, env, cwd, timeout, keys):
+    """Run command on a terminal of its own; what it printed is in stdout, without colours and cursor moves."""
+    fd, child = pty.openpty()
+    fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 120, 0, 0))
+    proc = subprocess.Popen(command, stdin=child, stdout=child, stderr=child, env=env, cwd=cwd, start_new_session=True,
+                            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    os.close(child)
+    out, seen, keys, end = "", 0, list(keys), time.monotonic() + timeout
+    while True:
+        ready = select.select([fd], [], [], 0.1)[0]
+        try:
+            data = os.read(fd, 65536) if ready else None
+        except OSError:                 # it ended
+            break
+        if data:
+            out += data.decode("utf-8", "replace")
+            continue
+        plain = re.sub(r"\x1b\[[\d;?]*[A-Za-z]", "", out)
+        at = plain.find(keys[0][0], seen) if keys else -1
+        if at >= 0:                     # quiet, and the text shows
+            seen = len(plain)
+            os.write(fd, keys.pop(0)[1].encode())
+        elif time.monotonic() > end:
+            os.killpg(proc.pid, signal.SIGKILL)
+            out += f"\n--- still waiting, for {keys[0][0]!r}" if keys else "\n--- still waiting"
+            break
+    os.close(fd)
+    out = re.sub(r"\x1b\[[\d;?]*[A-Za-z]", "", out).replace("\r", "")
+    return subprocess.CompletedProcess(command, proc.wait(), out, "")
 
 
 def _swap(text, paths):
