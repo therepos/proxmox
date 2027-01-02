@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.5"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -1524,7 +1524,7 @@ outlook_menu() {
         elif (( ${#accts[@]} )); then ok "Connected: $(plural "${#accts[@]}" account)"
         else info "Not connected. Hermes can read and send Outlook mail for anyone added"; fi
         # The accounts come under the fixed options as letters, a page at a time when the window is too low for all
-        per=$(menu_per 8); (( per <= 26 )) || per=26
+        per=$(menu_per 8)
         pages=$(( (${#accts[@]} + per - 1) / per )); (( page < pages )) || page=$(( pages ? pages - 1 : 0 ))
         if (( pages > 1 )); then
             opts=("--|Accounts, page $((page + 1)) of ${pages}" "${accts[@]:page*per:per}")
