@@ -297,7 +297,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `Use these? [Y/n]`; `n` opens a menu of those settings (`"Data folder|<value>"`, the action itself first and
   `MENU_DEFAULT` on it, `Back`), never a run of prompts: choosing one asks for that value, Enter keeps it, and a
   wrong entry warns and comes back to the menu instead of ending the script (Install in `setup-immich.sh`,
-  `setup-firefly.sh` and `setup-gitlab.sh`, its Domain addresses, and the sandbox settings of `hermes-sandbox.sh`).
+  `setup-firefly3.sh` and `setup-gitlab.sh`, its Domain addresses, and the sandbox settings of `hermes-sandbox.sh`).
   Do recommended steps without asking.
   What to back up or share (the user's own data) is never preselected: show the checklist empty and let them choose.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
@@ -759,6 +759,15 @@ then passes its test, and tunes it again with them; `$(server_args)` runs under 
 rewrites that file. The registry, SSH and the CI runner always use the VM's LAN address. Settings > Domain moves only
 the web and Pages addresses to https names served by a Cloudflare Tunnel (plain http to ports 3028 and 8090). Pages runs
 with `namespace_in_path`, so every site sits under one address and no wildcard DNS is needed.
+
+`setup-firefly3.sh` installs the official Firefly III on the Docker VM from the stack in `therepos/firefly3-mod`
+(`docker-compose.yml`, downloaded on Install and Update; its settings are the compose `.env` in `<data>/compose`). It is
+named `firefly3`, as the upstream app, never plain `firefly`; the containers are `firefly3`, `firefly3-db`,
+`firefly3-cron`, `firefly3-init`, `firefly3-token` and `firefly3-import-bankstatement`, so keep them in step with that
+repo. An older Firefly III run as a Portainer stack may use the same names, project and data folder: a container is
+this install's only when its compose file is `<data>/compose/docker-compose.yml` (`ours`), and a data folder or backup
+with a database but none of this stack's secrets is never installed on (`not_foreign`). `setup-firefly.sh` is the stub
+for the old name.
 
 `setup-immich.sh` installs Immich on the Docker VM from the stack in `therepos/immich-mod` (`docker-compose.yml`,
 downloaded on Install and Update); its settings are the compose `.env` in `<data>/compose`, which the menu rewrites.

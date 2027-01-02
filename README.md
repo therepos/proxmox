@@ -59,7 +59,7 @@ sync-codes.sh
 - [setup-cloudflared](docs/setup-cloudflared.md)
 - [setup-docker](docs/setup-docker.md)
 - [setup-filebrowser](docs/setup-filebrowser.md)
-- [setup-firefly](docs/setup-firefly.md)
+- [setup-firefly3](docs/setup-firefly3.md)
 - [setup-gitlab](docs/setup-gitlab.md)
 - [setup-hermes](docs/setup-hermes.md)
 - [setup-immich](docs/setup-immich.md)

@@ -192,9 +192,9 @@ class SecretLocations(TempCase):
 
     def test_token_files_of_hermes_and_firefly(self):
         apps = self.tmp / "apps"
-        files = ("hermes/data/google_token.json", "hermes/data/google_client_secret.json", "firefly/secrets/app_key",
+        files = ("hermes/data/google_token.json", "hermes/data/google_client_secret.json", "firefly3/secrets/app_key",
                  "hermes/data/google_accounts/mum.json", "hermes/data/secrets/github_app.pem",
-                 "firefly/import-bankstatement/firefly-token")
+                 "firefly3/import-bankstatement/firefly-token")
         for f in files + ("hermes/data/google_accounts/mum.rules", "hermes/data/cron/jobs.json"):
             self.write("apps/" + f, X)
         r = R.run("set +e; _secret_files", vars=KEYS, paths={
