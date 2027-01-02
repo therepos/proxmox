@@ -208,6 +208,12 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   a plain arrow or a key ends it. The cursor is hidden while the rows are redrawn in place (some terminals leave a
   block where it passed). Without `MENU_MULTI`, or where the terminal sends plain arrows for Shift, Shift+arrow
   moves like an arrow.
+  Fixed options come first, in numbers (1, 2, 3). Items in a list that grows come after, in letters (a, b, c).
+  The option `"--|Models"` does that: it draws a space, the heading and a line, and the rows after it are keyed a, b, c
+  (at most 26, with at most 9 before it: one key each), with a space above `More` and `Back`. The prompt follows what is
+  shown (`Choose 0-5 or a-b`). A fixed option keeps its number: it always shows, and says so when it has nothing to do.
+  Models > Local has this; older screens that mix the two change when the owner asks. What follows a switch (`always on the GPU`) and a size in
+  the same menu start in one column: no padding in front of the size.
   A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
   a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
   instead, which pages it to fit the terminal (`menu_per`, at most 30 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
@@ -446,7 +452,7 @@ or fetch changes nothing, is reported like a failed destination, and the backup 
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
 `setup-hermes.sh` > Settings holds the on/off switch Shared folder, read live. A new switch goes there, not in its
-feature's menu. The exception is a switch that holds for the local models only (Load on demand, Thinking): it sits in
+feature's menu. The exception is a switch that holds for the local models only (Load on demand, Thinking mode): it sits in
 Models > Local and Models > Main > Local, since under Settings it read as a setting for every model. Webapp login changes the login; the Webapp itself
 has no switch. Older installs also get Move to host and Delete old there (`hermes-data.sh`), each only while there is
 something to move or delete (`data_left`).
@@ -596,12 +602,14 @@ settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALI
 Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
 GGUF is chosen later, once the GPU driver can check what fits.
-Once installed, Models > Local lists every downloaded model (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
-`[on]` for the running one and `[off]` for the rest; a key switches to it), then Download a model, Remove model and Server llama.cpp (build, port and speed; `Running|[on]` stops or starts the
+Once installed, Models > Local shows Download a model, Remove a model, Load on demand, Thinking mode and Configure
+llama.cpp, then under `Models` every downloaded model as a letter (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
+`[on]` for the running one and `[off]` for the rest; a key switches to it; `More` and `Models, page 1 of 2` when the
+window is too low for all). Configure llama.cpp has (build, port and speed; `Running|[on]` stops or starts the
 `llama` service, `[y/N]` before stopping; Repair re-runs `install -y` in the
 VM, then updates Hermes, and shows only what changed, the test results and problems (`QUIET` in `setup-llama.sh` when
 setup-hermes runs it on an install, `LLM_QUIET=1` in `hermes-llm.sh`; a waiting line covers the silent parts); Update runs `setup-llama.sh update`). The Models screen shows Main as `Local` while the local model is main, and Local as `<running model>  ·  N
-downloaded` (`hermes-llm.sh summary`). Remove model lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
+downloaded` (`hermes-llm.sh summary`). Remove a model lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
 removed: switch first): a key removes that one and `Remove all` every one not running, each after a `[y/N]`; `setup-llama.sh remove
 <name>` deletes the parts, the folder's vision file once no other model is left in it, and its `models`, `tuning` and
 `extra` lines, and refuses the running model. Download a model lists `setup-llama.sh presets`
@@ -647,10 +655,10 @@ by Hermes and not in the repo; on Update `hermes-models mail-job` replaces only 
 and leaves a script it does not recognize alone.
 The GPU VM is checked once per run, as setup-hermes starts, and never by a screen: `llm_prefetch` runs
 `hermes-llm.sh summary` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
-into `HERMES_LLM_CACHE` (a temp file, removed on exit): VM, running model, its two switches, server state and `downloaded` list, plus Server llama.cpp's line and Download's `presets`
+into `HERMES_LLM_CACHE` (a temp file, removed on exit): VM, running model, its two switches, server state and `downloaded` list, plus Configure llama.cpp's line and Download's `presets`
 list, each read the first time its screen shows. Every later screen reads that file (setup-hermes directly, without
 starting hermes-llm.sh). Only an action changes it, and only what it changed: a switch, Repair or Update reads the VM
-again as its last step (`llm_refresh`), Remove takes the model off the kept list, Running, Load on demand and Thinking
+again as its last step (`llm_refresh`), Remove takes the model off the kept list, Running, Load on demand and Thinking mode
 set their one value. A screen never drops it; a first install or a VM that stopped answering does. Status is the one live check
 (`state`). Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
 sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
