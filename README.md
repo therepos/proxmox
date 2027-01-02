@@ -42,6 +42,7 @@ proxmox
 sync-codes.sh
 ├── admonition
 ├── menu
+├── question
 ├── shortcut
 ├── steps
 ├── autofix
@@ -49,6 +50,7 @@ sync-codes.sh
 ```
 - **admonition** - the `[ OK ]` `[WARN]` messages, screen titles and the wrong-machine check.
 - **menu** - the one-key menu: `<` back. `>` more. `Esc` main menu. `0` exits.
+- **question** - a typed answer, with `<` back and `Esc` main menu under it.
 - **shortcut** - runs the latest version from GitHub.
 - **steps** - long installs shown as named steps with one progress line.
 - **autofix** - one cron job that keeps folder permissions right.

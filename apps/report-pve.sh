@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.5"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -40,7 +40,7 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+# The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"

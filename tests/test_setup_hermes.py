@@ -147,8 +147,9 @@ class Webapp(HermesCase):
                 self.assertIn(says, r.out)
 
     def test_install_asks_only_for_the_login(self):
-        r = self.sh(SETUP, 'setup_dashboard >/dev/null; echo "[$DASH_USER][$DASH_PASS]"', stdin="\n\nlongenough\n")
+        r = self.sh(SETUP, 'setup_dashboard >/dev/null; echo "[$DASH_USER][$DASH_PASS]"', stdin="\nshort\nlongenough\n")
         self.assertEqual(r.out, "[admin][longenough]\n", r)
+        self.assertIn("Too short", r.err)
 
     def test_update_leaves_a_webapp_that_is_off_alone(self):
         for text, on in (("", False), ("HERMES_DASHBOARD=\n", False),
@@ -685,7 +686,7 @@ class Install(HermesCase):
     def test_the_old_container_stays_until_everything_is_answered(self):
         for name, stdin, kw in (("no at Review", "reinstall\n\nlongenough\nn\n", {}),
                                 ("Back at the data question", "reinstall\n", {"detect": 20}),
-                                ("no key", "reinstall\n\n", {"detect": 11}),
+                                ("no key", "reinstall\n\n", {"detect": 11, "code": 'menu() { CHOICE="${NEXT:-OpenRouter}"; NEXT=Back; }; '}),
                                 ("no template", "reinstall\n\nlongenough\ny\n", {"stubs": {"pveam": ""}})):
             with self.subTest(name):
                 self.wipe()

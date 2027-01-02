@@ -14,7 +14,7 @@ import unittest
 
 from harness import ROOT, Script, TempCase
 
-BLOCKS = ("admonition", "menu", "shortcut", "steps", "autofix", "root")
+BLOCKS = ("admonition", "menu", "question", "shortcut", "steps", "autofix", "root")
 
 
 def sample(*blocks):

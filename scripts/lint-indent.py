@@ -27,7 +27,7 @@ def helpers(src):
     """The functions that print a message: the shared ones, and short ones of the script that pass theirs on."""
     found = set(TAGGED)
     for name, body in re.findall(r"^(\w+)\(\) *\{(.*?)(?:^\}|\}[^\n]*$)", src, re.S | re.M):
-        if body.count("\n") < 8 and re.search(r'\b(?:ok|info|warn|_put\s.*)\s+"\$(?:1|\*|@)|_ASK\}.*\$\{?[1*@]', body):
+        if body.count("\n") < 8 and re.search(r'\b(?:ok|info|warn|_put\s.*)\s+"\$(?:1|\*|@)|(?:_ASK\}|\bquestion\s.*").*\$\{?[1*@]|\bquestion\s+(?:-\w+\s+)*\w+\s+"\$\{?[1*@]', body):
             found.add(name)
     return found
 
@@ -35,7 +35,7 @@ def helpers(src):
 def screens(src):
     """Lists of (line number, line, kind) of the lines that print: M a message, T typed spaces. One per title."""
     src = BLOCK.sub(lambda m: "\n" * m.group(0).count("\n"), src)
-    message = re.compile(r"(?:^|[\s;{(&|])(?:" + "|".join(helpers(src)) + r')\s+["$-]|_ASK\}')
+    message = re.compile(r"(?:^|[\s;{(&|])(?:" + "|".join(helpers(src)) + r')\s+["$-]|\bquestion\s+(?:-\w+\s+)*\w+\s+"|_ASK\}')
     screen, until, text, usage = [], None, None, False
     for n, line in enumerate(src.split("\n"), 1):
         if until:

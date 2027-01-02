@@ -143,6 +143,12 @@ if (( FIX )); then
             cat "$f.tmp" > "$f" && rm -f "$f.tmp"
             echo "[FIX ] $f: added steps block"
         fi
+        if grep -qE '^[^#]*\bquestion (-\w+ )*\w+ "' "$f" && ! grep -qE '^# (>>>|<<<) question$' "$f"; then
+            after=admonition; ! grep -qx '# <<< menu' "$f" || after=menu
+            awk -v a="# <<< $after" '{print} $0 == a {print "# >>> question"; print "# <<< question"}' "$f" > "$f.tmp"
+            cat "$f.tmp" > "$f" && rm -f "$f.tmp"
+            echo "[FIX ] $f: added question block"
+        fi
     done
     scripts/sync-codes.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
     python3 scripts/lint-indent.py --fix "${APPS[@]}" | grep '^\[FIX \]'
@@ -241,15 +247,46 @@ read_found() {
     (( $1 == 0 )) || bad "scripts/lint.sh" "the $2 check stopped with an error (above)"
 }
 
+# --- Questions: through the question helper, which shows the way back, and with an answer to Back ---
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
+call = re.compile(r'(?<![\w$"./-])question\s+(?:-\w+\s+)*[\w\[\]$]+\s+"((?:\$\([^()]*\)|[^"\\]|\\.)*)"([^\n]*)')
+for f in sys.argv[1:]:
+    whole = open(f, encoding="utf-8").read()
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), whole)
+    src = re.sub(r"\\\n", "  ", src)            # a call that goes on over the next line
+    used = False
+    for n, line in enumerate(src.split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        # a wait for any key (-n1) is no question; without </dev/tty it is the answer of a pipe
+        if re.search(r"\bread\s[^|;]*</dev/tty", line) and not re.search(r"\bread\s+(?:-\w+\s+)*-\w*n\s?1", line) \
+                or re.search(r"""open\(["']/dev/tty""", line) or re.search(r"\b(?:rm|cp|mv)\s+-\w*i\w*\s", line):
+            print(f"{f}|'{line.strip()[:60]}': ask with question, which shows < Back and Esc Main menu")
+        for m in call.finditer(line):
+            used = True
+            text, rest = m.groups()
+            if not re.match(r"\s*(?:\|\||&&)", rest) and not re.search(r"(?:\b(?:if|while|until)|!)\s+$", line[:m.start()]):
+                print(f"{f}|'{text[:60]}': say what Back does: question ... || {{ cancelled; return 0; }}")
+            if "[Y/n]" in text and "_BACK" not in rest and re.match(r"""\s*\|\|\s*\w+=(?:["']?[Yy]|["']{2}|;|\s|$)""", rest):
+                print(f"{f}|'{text[:60]}': Back would count as yes here: cancel when (( _BACK ))")
+            if re.search(r"Enter (?:cancels|to cancel|to skip|goes back)", text):
+                print(f"{f}|'{text[:60]}': leave out how to cancel; the rows under the question say it")
+    if used and "\n# >>> question\n" not in whole:
+        print(f"{f}|calls question but has no question block (scripts/lint.sh --fix)")
+PY
+)"; read_found $? question
+
 # --- Messages and questions: one line of at most 72 characters, no lists of names ---
 found="$(python3 - "${APPS[@]}" <<'PY'
 import re, sys
 pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
-ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
-names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
+ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm)|(?<![$"\w])question\s(?:-\w+\s+)*\w+)\s+"((?:\$\([^()]*\)|[^"\\]|\\.)*)"')
+names = re.compile(r'(?<![$"\w])question\s(?:-\w+\s+)*\w+\s+".*\[\*\]')
 # A question starts with the [ASK?] tag, ${_ASK} of the admonition block. The helpers add it, so their callers pass none.
 prompt = re.compile(r"""\bread\s(?:-\w+\s+)*-\w*p\s+(?!"\$\{_ASK\}[^ ])["']""")
-passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn)\s+["'](?:\s|\\n)""")
+passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn)\s+["'](?:\s|\\n)|(?<![$"\w])question\s+(?:-\w+\s+)*\w+\s+["'](?:\s|\\n|\$\{_ASK)""")
 for f in sys.argv[1:]:
     for n, line in enumerate(open(f, encoding="utf-8"), 1):
         for m in pat.finditer(line):
@@ -263,7 +300,7 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: question lists names; give a count")
         if not line.lstrip().startswith("#"):
             if prompt.search(line):
-                print(f"{f}|line {n}: a question starts with the [ASK?] tag: read -rp \"${{_ASK}}Port [8080]: \"")
+                print(f"{f}|line {n}: a question starts with the [ASK?] tag: question port \"Port [8080]: \"")
             if passed.search(line):
                 print(f"{f}|line {n}: pass the question without leading spaces; the helper adds the [ASK?] tag")
 PY

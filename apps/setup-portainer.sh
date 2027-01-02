@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.5"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -47,7 +47,7 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+# The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
@@ -533,6 +533,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -630,40 +771,40 @@ fi
 # terminal, and the open then fails at runtime.
 have_tty(){ [[ -r /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
 
-ask(){ # ask "prompt" [default] -> answer on stdout
+ask(){ # ask "prompt" [default] -> answer on stdout; 1 when the user went back
   local p="$1" def="${2:-}" in=""
   have_tty || fail "No terminal to ask: $p"
-  if [[ -n "$def" ]]; then read -rp "${_ASK}$p (default: $def): " in </dev/tty; else read -rp "${_ASK}$p: " in </dev/tty; fi
+  if [[ -n "$def" ]]; then p+=" (default: $def)"; fi
+  question in "$p: " || return 1
   printf '%s' "${in:-$def}"
 }
-askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = "
+askv(){ # askv "LABEL" [default] [e.g.] -> prompts "LABEL (default: x) = "; 1 when the user went back
   local l="$1" def="${2:-}" eg="${3:-}" in="" h=""
   have_tty || fail "No terminal to ask: $l"
   [[ -n "$eg" ]] && h="e.g. $eg"
   [[ -n "$def" ]] && h="${h:+$h, }default: $def"
-  read -rp "${_ASK}$l${h:+ ($h)} = " in </dev/tty
+  question in "$l${h:+ ($h)} = " || return 1
   printf '%s' "${in:-$def}"
 }
-ask_secret(){ # ask_secret "prompt" -> answer on stdout (hidden)
+ask_secret(){ # ask_secret "prompt" -> answer on stdout (hidden); 1 when the user went back
   local in=""
   have_tty || fail "No terminal to ask: $1"
-  read -rsp "${_ASK}$1: " in </dev/tty; echo >/dev/tty
+  question -s in "$1: " || return 1
   printf '%s' "$in"
 }
-ask_new_secret(){ # ask_new_secret "prompt" [minlen] -> asks twice; returns 1 for an empty answer
+ask_new_secret(){ # ask_new_secret "prompt" [minlen] -> asks twice; 1 when the user went back
   local a b min="${2:-1}"
   while true; do
-    a="$(ask_secret "$1")"; [[ -n "$a" ]] || return 1
-    b="$(ask_secret "Confirm password")"
+    a="$(ask_secret "$1")" && b="$(ask_secret "Confirm password")" || return 1
     [[ "$a" == "$b" ]] || { warn "Passwords do not match." 2>/dev/tty; continue; }
     (( ${#a} >= min )) || { warn "Must be at least $min characters." 2>/dev/tty; continue; }
     printf '%s' "$a"; return
   done
 }
-yesno(){ # yesno "prompt" default(y|n)
-  local in d="${2:-y}"
+yesno(){ # yesno "prompt" default(y|n); Back is no, with _BACK=1
+  local in d="${2:-y}"; _BACK=0
   have_tty || { [[ "$d" == y ]]; return; }
-  read -rp "${_ASK}$1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
+  question in "$1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " || return 1
   in="${in:-$d}"; [[ "${in,,}" == y* ]]
 }
 
@@ -689,7 +830,8 @@ fi
 need_vm Docker
 if ! command -v docker >/dev/null; then
   have_tty || fail "Docker not found. Install it first: setup-docker.sh"
-  read -rp "${_ASK}Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+  question c "Docker is not installed. Install it now? [Y/n]: " || c=n
+  (( ! _BACK )) || { cancelled "Nothing installed"; exit 0; }
   [[ "${c:-y}" =~ ^[Yy]$ ]] || fail "Docker is required."
   src=$(wget -qLO- "https://github.com/therepos/proxmox/raw/main/apps/setup-docker.sh?$(date +%s)") && [[ -n "$src" ]] \
     || fail "Could not download setup-docker.sh."
@@ -710,7 +852,7 @@ exists_container(){ docker ps -a --format '{{.Names}}' | grep -x "$NAME" >/dev/n
 engine(){ # engine <action> [args]  — secrets are passed via environment, never argv
   local py rc=0; py="$(mktemp)"
   cat >"$py" <<'PY'
-import datetime, json, os, re, secrets, ssl, string, sys, textwrap, threading, time
+import datetime, json, os, re, secrets, signal, ssl, string, subprocess, sys, textwrap, threading, time
 import urllib.error, urllib.request
 
 E = os.environ
@@ -803,34 +945,21 @@ def gh_get(path, raw=True, repo=None):
     return http("GET", f"{GHAPI}/repos/{repo or REPO}/contents/{path}?ref={BRANCH}",
                 headers=ghdr("application/vnd.github.raw" if raw else "application/vnd.github+json"),
                 raw=raw, timeout=120, ctx=None)
-# ---- tty prompts (stdin is not usable under bash -c "$(wget …)") ----
-TTY_FD = None
-ASK = "\033[95m[ASK?]\033[0m" if COLOR else "[ASK?]"
-def tty_in(prompt, secret=False):
-    """Read one line from the terminal, byte by byte, so nothing typed ahead is swallowed."""
-    global TTY_FD
-    if TTY_FD is None:
-        try: TTY_FD = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
-        except OSError: return None
-    os.write(TTY_FD, prompt.encode())
-    old = None
-    if secret:
-        import termios
-        try:
-            old = termios.tcgetattr(TTY_FD); new = termios.tcgetattr(TTY_FD)
-            new[3] &= ~termios.ECHO; termios.tcsetattr(TTY_FD, termios.TCSADRAIN, new)
-        except termios.error: old = None
-    buf = b""
-    try:
-        while True:
-            ch = os.read(TTY_FD, 1)
-            if not ch: return None if not buf else buf.decode()
-            if ch == b"\n": break
-            buf += ch
-    finally:
-        if old is not None:
-            import termios; termios.tcsetattr(TTY_FD, termios.TCSADRAIN, old); os.write(TTY_FD, b"\n")
-    return buf.decode().rstrip("\r")
+# ---- questions: the script's own, with its Back row (QUESTION is question_code of the question block) ----
+class Back(Exception):
+    """Back, or Esc on the way to the main menu: code is what the engine exits with, for the shell."""
+    def __init__(self, code=20): self.code = code
+def question(text, secret=False):
+    """The answer, None without a terminal; raises Back when the user went back."""
+    p = subprocess.Popen(["bash", "-c", E["QUESTION"] + '\nquestion $2 v "$1" || { r=$?; (( ! _MENU_HOME )) || r=11; exit $((10 + r)); }; printf %s "$v"',
+                          "bash", text, "-s" if secret else ""], stdout=subprocess.PIPE, text=True)
+    old = signal.signal(signal.SIGINT, signal.SIG_IGN)     # Ctrl+C is the question's: it puts the terminal back first
+    try: v = p.communicate()[0]
+    finally: signal.signal(signal.SIGINT, old)
+    if p.returncode == 0: return v
+    if p.returncode in (11, 21): raise Back(p.returncode if p.returncode == 21 else 20)
+    if p.returncode == 12: return None
+    raise KeyboardInterrupt
 
 # ================= actions =================
 def a_wait_up():
@@ -838,7 +967,6 @@ def a_wait_up():
 
 def a_setup_token():
     # Portainer >= 2.45 prints a one-time setup token in its startup log
-    import subprocess
     logs = subprocess.run(["docker", "logs", E.get("NAME", "portainer")], capture_output=True, text=True)
     toks = re.findall(r"setup_token=([0-9a-f]{64})", logs.stdout + logs.stderr)
     print(toks[-1] if toks else "")
@@ -906,7 +1034,9 @@ def label(name, cdef, hint):
     parts += eg
     if is_random: parts.append("default: random")
     elif cdef not in (None, ""): parts.append(f"default: {cdef}")
-    return (f"{name} ({', '.join(parts)})" if parts else name), is_random
+    else: parts.append("Enter leaves it empty")
+    if len(parts) == 1 or is_random or cdef not in (None, ""): return f"{name} ({', '.join(parts)})", is_random
+    return f"{name} ({', '.join(parts[:-1])}) ({parts[-1]})", is_random
 def rand_secret(n=32):
     a = string.ascii_letters + string.digits
     return "".join(secrets.choice(a) for _ in range(n))
@@ -971,7 +1101,7 @@ def a_add(names):
                 lab, is_random = label(name, cdef, hint)
                 val = E.get(name)
                 if val is None:
-                    val = tty_in(f"{ASK} {lab} = ", secret=bool(re.search(r"PASS|SECRET|TOKEN|KEY", name)) and not is_random)
+                    val = question(f"{lab} = ", secret=bool(re.search(r"PASS|SECRET|TOKEN|KEY", name)) and not is_random)
                     if val is None:                       # no terminal: take the default if there is one
                         if is_random or cdef not in (None, ""): val = ""
                         else: fail(f"No terminal to ask for {name}; pass it as a variable, e.g. {name}=...")
@@ -998,7 +1128,6 @@ def a_add(names):
     if failed: fail(f"{len(failed)} app(s) failed: {', '.join(failed)}")
 
 def running(name):   # Portainer runs on this machine, so its Docker can be asked
-    import subprocess
     return bool(subprocess.run(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={name.lower()}"],
                                capture_output=True, text=True).stdout.strip())
 def a_redeploy_all():
@@ -1033,12 +1162,14 @@ try:
      "remove": lambda: a_remove(args)}[act]()
 except KeyboardInterrupt:
     print(file=sys.stderr); sys.exit(130)
+except Back as b: sys.exit(b.code)
 except Fail as e:
     c(31, "[FAIL]", str(e), True); sys.exit(1)
 except OSError as e:           # exit 4: no answer, so nothing is known about the login or the PAT
     c(31, "[FAIL]", f"Network error: {getattr(e, 'reason', e)}", True); sys.exit(4)
 PY
-  SCREEN_COLS="$_COLS" PORTAINER_URL="$PORTAINER_URL" GH_REPO="$GH_REPO" GH_BRANCH="$GH_BRANCH" NAME="$NAME" python3 "$py" "$@" || rc=$?
+  QUESTION="$(question_code)" SCREEN_COLS="$_COLS" PORTAINER_URL="$PORTAINER_URL" GH_REPO="$GH_REPO" GH_BRANCH="$GH_BRANCH" NAME="$NAME" python3 "$py" "$@" || rc=$?
+  if (( rc == 21 )); then question_home; rc=20; fi   # Esc at a question of its own
   rm -f "$py"
   return "$rc"
 }
@@ -1163,7 +1294,7 @@ PAT_OK=""; TOKEN_OK=""  # the PAT and the token that passed their check in this 
 ask_pat(){ # ask for a PAT until one works, then save it; 1 when cancelled or GitHub does not answer
   local v rc
   while true; do
-    v="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")"
+    v="$(ask_secret "GitHub PAT for ${GH_REPO} (Contents: Read)")" || v=""
     [[ -n "$v" ]] || { cancelled "GitHub PAT unchanged"; return 1; }
     rc=0; GH_PAT="$v" engine check-pat || rc=$?
     (( rc )) || break
@@ -1208,8 +1339,7 @@ need_token(){ # ensure a working Portainer API token is stored; 1 when cancelled
   have_tty || fail "Portainer API token missing or bad; run setup-portainer in a terminal"
   if (( rc == 3 )); then                   # installed without a terminal, or the setup was not finished
     info "Portainer has no admin account yet; make one now"
-    u="$(ask 'Admin username' admin)"
-    p="$(ask_new_secret 'Admin password (min 12 chars)' 12)" || { cancelled; return 1; }
+    u="$(ask 'Admin username' admin)" && p="$(ask_new_secret 'Admin password (min 12 chars)' 12)" || { cancelled; return 1; }
     working "Restarting Portainer..."
     docker restart "$NAME" >/dev/null 2>&1 || fail "Portainer did not restart"
     engine wait-up >/dev/null 2>&1 || { warn "Portainer is not reachable"; return 1; }
@@ -1218,8 +1348,7 @@ need_token(){ # ensure a working Portainer API token is stored; 1 when cancelled
     return 0
   fi
   while true; do
-    u="$(ask 'Portainer username' admin)"; p="$(ask_secret 'Portainer password')"
-    [[ -n "$p" ]] || { cancelled; return 1; }
+    u="$(ask 'Portainer username' admin)" && p="$(ask_secret 'Portainer password')" || { cancelled; return 1; }
     rc=0; t="$(P_USER="$u" P_PASS="$p" engine make-token)" || rc=$?
     (( rc )) || break
     (( rc != 4 )) || return 1
@@ -1275,7 +1404,7 @@ check_list(){
 # Every app as a checklist, deployed ones on; Done deploys the apps turned on and, after a [y/N],
 # removes the stacks turned off (their data stays)
 manage_stacks(){
-  local o n st free=() was=() add=() del=() v
+  local o n st free=() was=() add=() del=() v gone=0
   local -A run=() pick=()
   have_tty || fail "No terminal; pass app names, e.g. add jellyfin vaultwarden"
   busy "Reading the apps..."
@@ -1292,12 +1421,14 @@ manage_stacks(){
   if (( ${#del[@]} )); then
     v="Turned off: ${del[*]}"; (( ${#v} <= 60 )) || v="Turned off: ${#del[@]} stacks"
     warn "$v"
-    if yesno "Remove these stacks? Their app data stays" n; then engine remove "${del[@]}" || true   # it says what failed; the apps to add still follow
+    if yesno "Remove these stacks? Their app data stays" n; then gone=1; engine remove "${del[@]}" || true   # it says what failed; the apps to add still follow
+    elif (( _BACK )); then cancelled "No changes"; return 0
     elif (( ${#add[@]} )); then info "No stack removed"
     else cancelled "No stack removed"; fi
   fi
   (( ${#add[@]} )) || return 0
-  engine add "${add[@]}" || true
+  local rc=0; engine add "${add[@]}" || rc=$?
+  if (( rc == 20 )); then if (( gone )); then info "No app added"; else cancelled "No app added"; fi; fi   # Back at one of their values
 }
 
 # --- Old nightly backup ------------------------------------------------------
@@ -1375,17 +1506,18 @@ flow_restore(){ # Portainer's data folder, then its stacks' app data, from setup
   else _MENU_BACK=0; _CANCELLED=0; fi                # without one the rest still runs, and its result stays
   mapfile -t names < <(engine stack-names)
   for n in "${names[@]}"; do if has_files "${HOST_BIND:-/mnt/sec/apps}/$n"; then full+=("$n"); else empty+=("$n"); fi; done
+  _BACK=0
   if (( ${#empty[@]} )) && yesno "Restore the app data of ${#empty[@]} stack(s)?" y; then chosen+=("${empty[@]}"); fi
-  if (( ${#full[@]} )) && yesno "Replace the current data of ${#full[@]} stack(s) with the backup?" n; then chosen+=("${full[@]}"); fi
-  if (( ${#chosen[@]} )); then restore_app_data "${chosen[@]}"; fi
+  if (( ! _BACK && ${#full[@]} )) && yesno "Replace the current data of ${#full[@]} stack(s) with the backup?" n; then chosen+=("${full[@]}"); fi
+  if (( _BACK )); then info "App data left as it is"   # Portainer itself is back already, so the rest still runs
+  elif (( ${#chosen[@]} )); then restore_app_data "${chosen[@]}"; fi
   engine redeploy-all || true
   ok "Completed: log in with the account from the backup"
 }
 
 flow_fresh(){
   local u p
-  u="$(ask 'Admin username' admin)"
-  p="$(ask_new_secret 'Admin password (min 12 chars)' 12)" || { cancelled; return 0; }
+  u="$(ask 'Admin username' admin)" && p="$(ask_new_secret 'Admin password (min 12 chars)' 12)" || { cancelled; return 0; }
   start_portainer
   make_admin "$u" "$p"
   if need_pat; then manage_stacks; fi

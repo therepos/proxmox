@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.10"
+SCRIPT_VERSION="2027.01.02.11"
 
 set -euo pipefail
 
@@ -26,7 +26,7 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+# The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
@@ -512,6 +512,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -761,7 +902,7 @@ llm_vm_ready() {
     local id="$1" c
     if ! qm config "$id" 2>/dev/null | grep -E '^agent:.*(^|[ ,:])(1|enabled=1)' >/dev/null; then
         warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
-        read -rp "${_ASK}Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
+        question c "Turn it on? VM $id restarts. [Y/n]: " || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled; return 1; }
         qm set "$id" --agent enabled=1 >/dev/null 2>&1 || { warn "Could not turn on the guest agent."; return 1; }
         if qm status "$id" 2>/dev/null | grep running >/dev/null; then
@@ -769,7 +910,7 @@ llm_vm_ready() {
         fi
     fi
     if ! qm status "$id" 2>/dev/null | grep running >/dev/null; then
-        read -rp "${_ASK}VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
+        question c "VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled "VM $id not started"; return 1; }
         qm start "$id" >/dev/null 2>&1 || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
     fi
@@ -899,7 +1040,7 @@ llm_from_vm() {
         if ! vm_exec "$id" systemctl is-active -q hermes-llama; then
             info "No local LLM in VM $id ($(vm_name "$id")) yet."
             cont "It runs on the VM's GPU: 20-40 min, about 22 GB download."
-            read -rp "${_ASK}Install it now? [Y/n]: " c </dev/tty || c="n"
+            question c "Install it now? [Y/n]: " || c="n"
             [[ "$c" =~ ^[Nn] ]] && { cancelled "Nothing installed"; return 1; }
             llm_choose_model || return 1
         fi
@@ -917,7 +1058,8 @@ llm_choose_model() {
     list="$(MOUNT_POINT=/nonexistent bash <(printf '%s' "$src") presets 2>/dev/null || true)"
     [[ -n "$list" ]] || return 0
     IFS='|' read -r rec reclabel _ <<<"$(head -n 1 <<<"$list")"
-    read -rp "${_ASK}Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
+    question c "Recommended model: ${reclabel}. Use it? [Y/n]: " \
+        || { (( ! _BACK )) || { cancelled "Nothing installed"; return 1; }; c="y"; }
     if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
     while IFS='|' read -r name label _; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
     info "Models that run well on this setup:"
@@ -984,7 +1126,8 @@ local_fallback() {
         return 0
     fi
     IFS='|' read -r p label m <<<"$route"
-    read -rp "${_ASK}If the local model is down, answer with ${m} (${label})? [Y/n]: " c </dev/tty || c="y"
+    question c "If the local model is down, answer with ${m} (${label})? [Y/n]: " \
+        || { c="y"; (( ! _BACK )) || c="n"; }   # the model is installed already, so Back only skips this
     if [[ "$c" =~ ^[Nn] ]]; then
         info "No fallback set. Add one later: choose Models > Fallback."
         return 0
@@ -1249,7 +1392,7 @@ llm_remove() {
         case "$CHOICE" in
             Back) return 0 ;;
             "Remove all")
-                read -rp "${_ASK}Remove all ${n} models, ${total} GB? [y/N]: " c </dev/tty || c="n"
+                question c "Remove all ${n} models, ${total} GB? [y/N]: " || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 while IFS='|' read -r name mlabel state gb; do
                     [[ -n "$name" && "$state" != running && -z "${gone[$mlabel]:-}" ]] && pick+=("${name}|${mlabel}|${gb}")
@@ -1257,7 +1400,7 @@ llm_remove() {
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
                 if [[ "$state" == running ]]; then info "${mlabel} is running: switch to another model to remove it"; continue; fi
-                read -rp "${_ASK}Remove ${mlabel}, ${gb} GB? [y/N]: " c </dev/tty || c="n"
+                question c "Remove ${mlabel}, ${gb} GB? [y/N]: " || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 pick=("${name}|${mlabel}|${gb}") ;;
         esac
@@ -1366,7 +1509,7 @@ switch_rows() {
 llm_demand_toggle() {
     local id="$1" c want=on rc=0
     if [[ "$S_DEMAND" == on ]]; then
-        read -rp "${_ASK}Keep the local model on the GPU all the time? [y/N]: " c </dev/tty || c=""
+        question c "Keep the local model on the GPU all the time? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy] ]] || { cancelled "It stays on demand"; return 0; }
         want=off
     fi
@@ -1392,7 +1535,7 @@ llm_wait_model() {
 llm_thinking() {
     local id="$1" c want=on base key
     if [[ "$S_THINK" == on ]]; then
-        read -rp "${_ASK}Turn off local thinking? Faster, but less careful replies [y/N]: " c </dev/tty || c=""
+        question c "Turn off local thinking? Faster, but less careful replies [y/N]: " || c=""
         [[ "$c" =~ ^[Yy] ]] || { cancelled "Thinking stays on"; return 0; }
         want=off
     fi
@@ -1539,7 +1682,7 @@ llm_server_toggle() {
         roles_read
         if [[ "$R_MAIN_P" == local && -n "$R_FB_P" ]]; then info "Hermes answers with the fallback model while it is stopped"
         elif [[ "$R_MAIN_P" == local ]]; then warn "The local model is main and there is no fallback: Hermes cannot reply"; fi
-        read -rp "${_ASK}Stop the local model server? [y/N]: " c </dev/tty || c="n"
+        question c "Stop the local model server? [y/N]: " || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
         _WARNED=0  # read and answered, so the row can show the result at once
         busy "Stopping llama.cpp in VM ${id}..."
@@ -1585,7 +1728,7 @@ llm_download() {
         "Other model")
             info "Find a model on huggingface.co (search \"GGUF\") and copy its name"
             cont "from the page title, for example: unsloth/gpt-oss-20b-GGUF"
-            read -rp "${_ASK}Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
+            question repo "Hugging Face repo (owner/name or link): " || repo=""
             [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
             out="$(llm_vm_cmd "$id" fits "$repo")" || rc=$?
             read -r _ vram ram <<<"$(head -n 1 <<<"$out")"
@@ -1629,7 +1772,7 @@ llm_switch_to() {
     if [[ "$main" =~ ^[A-Zx] && "$main" != Local ]]; then info "It takes a few minutes; ${main} keeps answering meanwhile"  # a cloud main model
     elif [[ -n "$fb" ]]; then cont "Replies use the fallback model (${fb% (*}) for a few minutes while it switches."
     else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
-    read -rp "${_ASK}Switch to this model? [Y/n]: " c </dev/tty || c="y"
+    question c "Switch to this model? [Y/n]: " || { (( ! _BACK )) || { cancelled; return 0; }; c="y"; }
     [[ "$c" =~ ^[Nn] ]] && { cancelled; return 0; }
 
     info "Switching VM ${id}. This runs in the VM and shows here."
@@ -1718,7 +1861,8 @@ llm_point_hermes() {
     model="$(llm_val MODEL_ALIAS)"; ctx="$(llm_val CTX)"
     if [[ -z "$ip" && -r /dev/tty ]]; then
         # Settings saved by an older setup-llama.sh have no address; ask once.
-        read -rp "${_ASK}GPU VM IP address (shown by 'setup-llama.sh > Status'): " ip </dev/tty
+        question ip "GPU VM IP address (shown by 'setup-llama.sh > Status'): " || ip=""
+        if (( _BACK )); then warn "Hermes does not use this model yet: no address given"; return 1; fi
     fi
     [[ -n "$key" && -n "$ip" && -n "$port" && -n "$model" ]] \
         || fail "Local LLM settings incomplete. In the GPU VM: setup-llama.sh > Install"
@@ -1741,7 +1885,7 @@ llm_point_hermes() {
     if [[ "${LLM_MAIN:-}" != 1 && -n "$oldp$oldm" && "$oldp" != "$pid" && "$oldb" != "$base" ]]; then
         asmain=0
         if (( ! had )) && [[ -r /dev/tty ]]; then
-            read -rp "${_ASK}Use the local model as the main model? [Y/n]: " c </dev/tty || c="n"
+            question c "Use the local model as the main model? [Y/n]: " || c="n"
             [[ "$c" =~ ^[Nn] ]] || asmain=1
         fi
     fi
@@ -1965,11 +2109,11 @@ roles_read() {
 key_enter() {
     local ctid="$EXISTING_CTID" p="$1" label="$2" var="$3" where="$4" old="${KEYS[$3]:-}" key c rc=0
     if [[ -n "$old" ]]; then
-        read -rp "${_ASK}Replace the saved ${label} key? [y/N]: " c </dev/tty || c="n"
+        question c "Replace the saved ${label} key? [y/N]: " || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 1; }
     fi
     cont "Get a key: ${where}"
-    read -rsp "${_ASK}Paste the ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
+    question -s key "Paste the ${label} API key (typing is hidden): " || key=""
     key="${key//[[:space:]]/}"
     [[ -n "$key" ]] || { cancelled "No API key entered"; return 1; }
     busy "Checking the key with ${label}..."
@@ -2062,7 +2206,7 @@ provider_screen() {
             Back) return 0 ;;
             Fallback)
                 if [[ "$cp" == "$p" ]]; then
-                    read -rp "${_ASK}Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
+                    question c "Turn off the fallback model? [y/N]: " || c="n"
                     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Fallback stays on"; continue; }
                     backup_model_clear "$EXISTING_CTID" || fail "Could not edit config.yaml."
                     hermes_restart "$EXISTING_CTID"
@@ -2087,7 +2231,7 @@ provider_screen() {
                 key_enter "$p" "$label" "$var" "$where" && checked=1
                 menu_stay ;;  # the status line and the row show the key; a rejected one is a warning
             "Remove key")
-                read -rp "${_ASK}Remove the saved ${label} key? [y/N]: " c </dev/tty || c="n"
+                question c "Remove the saved ${label} key? [y/N]: " || c="n"
                 if [[ "$c" =~ ^[Yy] ]]; then
                     c="/^${var}=/d"; [[ "$var" == GEMINI_API_KEY ]] && c+="; /^GOOGLE_API_KEY=/d"
                     pct exec "$EXISTING_CTID" -- sed -i "$c" "${DATA_DIR}/data/.env" 2>/dev/null || fail "Could not edit the key file."

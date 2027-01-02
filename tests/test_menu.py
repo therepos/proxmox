@@ -22,7 +22,7 @@ from pathlib import Path
 from harness import Script
 
 SCRIPT = Script("apps/setup-webmin.sh")
-BLOCKS = SCRIPT.block("admonition") + "\n" + SCRIPT.block("menu")
+BLOCKS = "\n".join(SCRIPT.block(b) for b in ("admonition", "menu", "question"))
 UP, DOWN, RIGHT, LEFT = "\033[A", "\033[B", "\033[C", "\033[D"
 SUP, SDOWN = "\033[1;2A", "\033[1;2B"
 ENTER, ESC, SPACE = "\r", "\033", " "
@@ -33,7 +33,7 @@ _SEQ = re.compile(r"\033\[([?\d;]*)([A-Za-z])")
 class Terminal:
     """Runs bash code on its own terminal, keeps the screen as text and answers cursor questions like a real one."""
 
-    def __init__(self, code, env=None, rows=40, drain=False):
+    def __init__(self, code, env=None, rows=40, drain=False, cols=100):
         self.dir = tempfile.TemporaryDirectory()
         self.log = Path(self.dir.name, "log")
         self.log.touch()
@@ -43,13 +43,13 @@ class Terminal:
         script.write_text(f"set -euo pipefail\n{BLOCKS}\nLOG='{self.log}'\n"
                           'pick() { printf "%s %s\\n" "$CHOICE" "$_MENU_VIA" >>"$LOG"; }\n' + code + "\n")
         self.fd, child = pty.openpty()
-        fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 100, 0, 0))
+        fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.proc = subprocess.Popen(
             ["bash", str(script)], stdin=child, stdout=child, stderr=child, cwd=self.dir.name, start_new_session=True,
             preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
             env={"PATH": "/usr/bin:/bin", "HOME": self.dir.name, "TERM": "xterm", "LANG": "C.UTF-8", **(env or {})})
         os.close(child)
-        self.lines, self.row, self.col, self.rest = [""], 0, 0, ""
+        self.lines, self.row, self.col, self.rest, self.cols = [""], 0, 0, "", cols
         self.white, self.marks, self.fresh = False, set(), False
 
     def close(self):
@@ -66,6 +66,9 @@ class Terminal:
             elif ch == "\r":
                 self.col = 0
             elif ch >= " ":
+                if self.col >= self.cols:           # a full line goes on in the next one
+                    self.row, self.col = self.row + 1, 0
+                    self.lines += [""] * (self.row + 1 - len(self.lines))
                 line = self.lines[self.row].ljust(self.col)
                 self.lines[self.row] = line[:self.col] + ch + line[self.col + 1:]
                 if self.col == 0:
@@ -92,10 +95,14 @@ class Terminal:
             elif end == "H":
                 self.row = self.col = 0
             elif end == "J":
-                self.lines, self.marks = [""], set()
+                self.lines = [*self.lines[:self.row], self.lines[self.row][:self.col]]
+                self.marks = {r for r in self.marks if r < self.row or (r == self.row and self.col)}
             elif end == "A":
                 self.row = max(0, self.row - int(arg or 1))
+            elif end == "C":
+                self.col = min(self.col, self.cols - 1) + int(arg or 1)
             elif end == "K":
+                self.col = min(self.col, self.cols - 1)     # right of a full line it clears that line's last letter
                 self.lines[self.row] = "" if arg == "2" else self.lines[self.row][:self.col]
             elif end == "n":
                 os.write(self.fd, f"\033[{self.row + 1};{self.col + 1}R".encode())

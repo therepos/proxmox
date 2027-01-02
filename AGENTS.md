@@ -106,7 +106,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
 - `tests/`  `test_<script without its dash>.py`, Python standard library only, header like `scripts/`. `harness.py` runs
   one function of a script (`Script("apps/x.sh").run("code", stubs={"qm": "echo ok"}, paths={"/etc/pve": tmp})`) or the
-  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal and temp paths, and imports a Python helper
+  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal (or with `keys=[("Port", "81\r")]` on one, pressing each once its text shows) and temp paths, and imports a Python helper
   (`load_py`). A test never reaches the network or a real path: stub every command that would. `ci-test.yml` runs them on
   every PR and push. A bug fix comes with a test that fails without it.
 - `sites/<project>/`: public pages Cloudflare publishes from `main` (`wrangler.jsonc` and `public/`), the same setup as
@@ -138,7 +138,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
+  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `question` = below, `shortcut` = below,
   `steps` = the steps of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-codes.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
@@ -260,13 +260,25 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   destination in `setup-recovery.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
   A banner inside an action is a plain heading.
-- Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
+- Confirm destructive actions with a typed `[y/N]` (`question`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
-- Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag
-  column is never empty (lint checks): `read -rp "${_ASK}Port [8080]: "`, `_ASK` being the tag in Magenta from the
-  admonition block. A helper (`ask`, `yesno`, `askyn`) adds the tag; its callers pass neither tag nor spaces. `Choose
-  0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
+- Every question and typed value goes through `question [-s] <var> "Port [8080]: "` (question block; lint checks), `-s` for
+  a hidden value, never `read </dev/tty`, `rm -i` or a prompt of Python's own. It puts the `[ASK?]` tag in front, so its
+  text lines up with the messages; neither it nor a helper over it (`ask`, `yesno`, `askyn`) is given the tag or spaces.
+  `Choose 0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
+- No question is a dead end. Under it, after an empty line, stand the rows `<  Back` and `Esc  Main menu`, drawn as on a
+  menu and gone once it is answered; a `[y/N]` or `[Y/n]` question shows no rows, but both keys work there too. `<` with
+  nothing typed goes back to the screen the question came from, Esc to the main menu, from a supporting script too; in a
+  script with no main menu (a plain run from the shell) Esc is Back and only that row shows. Enter alone keeps the value in
+  brackets, or what the text says Enter does (`(Enter leaves it empty)`), and is Back where there is neither. So never
+  `(Enter cancels)` in the text (lint checks).
+- `question` returns 1 for Back and Esc (`_BACK=1`) and 2 with no terminal, and every call says what happens then (lint checks):
+  `|| { cancelled; return 0; }`. Back changes nothing: ask before the first change, undo what was made for the answer, or say
+  what stays. It is never yes: where no terminal means yes, tell them apart with `_BACK`. Steps of a wizard go one step back.
+  Once Esc was pressed every later `question` and menu returns at once until the main menu shows, so a loop that asks
+  again must end on it. Inside `$( )` use the exit code, as `_BACK` is lost there. A Python part asks through the same
+  function, its source passed in `QUESTION="$(question_code)"` (`setup-portainer.sh`, `setup-recovery.sh`).
 - What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
   states the fact (`GPU not available. Photo analysis will use CPU.`), never an instruction while the job still runs.
 - Status messages follow one standard here and in therepos/windows; change both together. Five tags, each 6 wide: `[ OK ]` done or
@@ -294,7 +306,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   own, `step_skip "Label"` (`not needed`) for one that turned out unnecessary. A wait longer
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
-- Read input with `</dev/tty`; with no tty, take the safe default.
+- With no terminal a question takes the safe default. Only a wait for any key reads `</dev/tty` itself (`read -rsn1`).
 - The example name of an account is `personal` everywhere, in prompts, messages and skills (`Account name (e.g. personal): `),
   never a family member.
 - Text on screen never says `you` or `your` (lint checks): `point the Cloudflare tunnel at that address`. The Google

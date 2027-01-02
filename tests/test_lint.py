@@ -64,27 +64,55 @@ class LintCase(TempCase):
 
 
 class Questions(LintCase):
-    """Every question and typed value starts with the [ASK?] tag."""
+    """Every question and typed value goes through question, which shows the way back."""
 
-    def ask(self, prompt):
-        self.edit(self.PART, lambda s: s + f'x() {{ read -rp {prompt} p </dev/tty; }}\n')
-        return self.lint()
+    def add(self, *lines):
+        """What lint says about a script with these lines, each in a function of its own, and the question block."""
+        more = "".join(f"x{i}() {{ local p c; {line}; }}\n" for i, line in enumerate(lines))
+        self.edit(self.PART, lambda s: s + "\n# >>> question\n# <<< question\n" + more)
+        r = self.lint()
+        self.git("checkout", "-q", "--", self.PART)
+        return r.text
 
-    def test_a_question_without_the_tag_is_a_problem(self):
-        for prompt in ('"       Port [8080]: "', '"Port [8080]: "', "'${_ASK}Port [8080]: '", '"${_ASK} Port [8080]: "'):
-            with self.subTest(prompt):
-                r = self.ask(prompt)
-                self.assertEqual(r.returncode, 1, r.text)
-                self.assertIn("a question starts with the [ASK?] tag", r.text)
-                self.git("checkout", "-q", "--", self.PART)
+    def test_a_question_asked_another_way_is_a_problem(self):
+        lines = ('read -rp "${_ASK}Port [8080]: " p </dev/tty', 'read -rsp "${_ASK}Password: " p </dev/tty || p=""',
+                 "read -r p </dev/tty", "rm -i /tmp/x", "python3 -c 'open(\"/dev/tty\")'")
+        self.assertEqual(self.add(*lines).count("ask with question"), len(lines))
 
-    def test_a_question_with_the_tag_passes(self):
-        self.assertNotIn("[ASK?] tag", self.ask('"${_ASK}Port [8080]: "').text)
+    def test_a_wait_for_any_key_and_the_answer_of_a_pipe_pass(self):
+        lines = ("read -rsn1 -t 1 p </dev/tty", "read -rsn 1 p </dev/tty || true", 'read -rp "${_ASK}Port [8080]: " p', "rm -f /tmp/x")
+        self.assertNotIn("ask with question", self.add(*lines))
 
-    def test_the_tag_does_not_count_as_text_of_the_question(self):
-        r = self.ask('"${_ASK}' + "x" * 72 + '"')
-        self.assertNotIn("keep it to 72", r.text)
-        self.assertIn("question is 73 characters", self.ask('"${_ASK}' + "x" * 73 + '"').text)
+    def test_every_question_says_what_back_does(self):
+        lines = ('question p "Port [8080]: "', 'question -s p "Password: "; p="$p"', 'question p "VM $(name "$id") port: "')
+        self.assertEqual(self.add(*lines).count("say what Back does"), len(lines))
+        lines = ('question p "Port [8080]: " || { cancelled; return 0; }', 'question c "Remove it? [y/N]: " || c=n', 'question -s p "Password: " \\\n  || return 1',
+                 'if question p "Port: "; then :; fi', 'while ! question p "Port: "; do :; done', 'question p "VM $(name "$id") port: " || return 1')
+        self.assertNotIn("say what Back does", self.add(*lines))
+
+    def test_back_is_never_yes(self):
+        ask = 'question c "Use these? [Y/n]: " || '
+        self.assertEqual(self.add(*(ask + a for a in ("c=y", 'c="y"', 'c=""', "c="))).count("Back would count as yes"), 4)
+        self.assertNotIn("Back would count as yes", self.add(ask + "c=n", ask + "{ (( ! _BACK )) || return 0; c=y; }"))
+
+    def test_the_rows_say_how_to_cancel_not_the_text(self):
+        self.assertIn("leave out how to cancel", self.add('question p "Domain (Enter cancels): " || return 0'))
+
+    def test_a_question_needs_the_block_and_fix_adds_it(self):
+        self.edit(self.PART, lambda s: s + 'x() { local p; question p "Port [8080]: " || return 0; }\n')
+        self.assertIn("has no question block", self.lint().text)
+        self.assertNotIn("question", self.lint("--fix").text.replace("added question block", ""))
+        self.assertIn("\nquestion() {\n", (self.repo / self.PART).read_text())
+
+    def test_the_text_has_no_tag_or_spaces_in_front(self):
+        r = self.add('question p "       Port [8080]: " || return 0', 'question p "${_ASK}Port [8080]: " || return 0', 'question p "Port: " || return 0')
+        self.assertEqual(r.count("without leading spaces"), 2)
+        self.assertIn("a question starts with the [ASK?] tag", self.add('read -rp "Port [8080]: " p'))
+
+    def test_a_question_is_one_line_without_names(self):
+        self.assertNotIn("keep it to 72", self.add('question p "' + "x" * 72 + '" || return 0'))
+        self.assertIn("question is 73 characters", self.add('question p "' + "x" * 73 + '" || return 0'))
+        self.assertIn("question lists names", self.add('question p "Remove ${all[*]}? [y/N]: " || return 0'))
 
     def test_the_tag_is_plain_text_without_a_terminal(self):
         block = (ROOT / self.MAIN).read_text().split("\n# >>> admonition\n", 1)[1].split("\n# <<< admonition\n", 1)[0]
@@ -141,7 +169,7 @@ class Wording(LintCase):
     def test_the_words_are_a_problem_wherever_they_show(self):
         for line in ('x() { info "Open it in your browser"; }', "x() { echo 'You can close this'; }",
                      'x() { echo "Step # 2: you choose"; }', "x() { cat <<EOF\n  Log in with your account\nEOF\n}",
-                     'x() { read -rp "${_ASK}Your email: " e </dev/tty; }', 'x() { info "When you\'re ready"; }',
+                     'x() { question e "Your email: " || return 0; }', 'x() { info "When you\'re ready"; }',
                      'x() { ok "Signed in as you"; }'):
             with self.subTest(line):
                 self.assertTrue(self.found(line))

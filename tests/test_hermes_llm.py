@@ -355,7 +355,7 @@ class ModelChoice(LlmCase):
         self.assertIn("preset=Small\n", r.out)
 
     def test_the_state_is_not_part_of_the_name(self):
-        r = self.sh('read() { [[ "$1" != -rp ]] || echo "$2"; builtin read "$@"; }; LLAMA_URL=x; llm_choose_model', answer="", env={
+        r = self.sh('question() { echo "$2"; }; LLAMA_URL=x; llm_choose_model', answer="", env={
             "SRC": "echo 'Good|Good (official)|downloaded'"}, stubs={"curl": 'printf %s "$SRC"'})
         self.assertIn("Recommended model: Good (official). Use it?", r.out, r)
 

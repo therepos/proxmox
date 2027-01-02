@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.5"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -24,7 +24,7 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+# The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
@@ -511,6 +511,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
@@ -833,7 +974,8 @@ ensure_docker() {
     if ! command -v docker >/dev/null 2>&1; then
         have_tty || fail "Docker is not installed. Run setup-docker.sh first."
         local c src
-        read -rp "${_ASK}Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        question c "Docker is not installed. Install it now? [Y/n]: " || c=n
+        (( ! _BACK )) || { cancelled "Nothing installed"; return 1; }
         [[ "$c" =~ ^[Nn] ]] && fail "Immich needs Docker."
         src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
         bash <(printf '%s' "$src") || fail "Docker install failed."
@@ -862,7 +1004,8 @@ precheck_install() {  # precheck_install <port> <status port>
         warn "${share} is not mounted; Immich's data would go on this VM's own disk"
         cont "To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
-        read -rp "${_ASK}Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        question c "Use this VM's disk anyway? [y/N]: " || c=n
+        (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
     fi
 }
@@ -899,7 +1042,7 @@ restore_ok() {
     fi
     [[ -n "$(find "${DATA_DIR}/library/" -type f -print -quit 2>/dev/null || true)" ]] || return 0
     warn "This deletes photos in ${DATA_DIR} that the backup lacks"
-    read -rp "${_ASK}Replace this folder with the backup? [y/N]: " c </dev/tty || c=n
+    question c "Replace this folder with the backup? [y/N]: " || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Not restored"; return 1; }
 }
 
@@ -1066,10 +1209,10 @@ owner_sign_in() {
     if [[ -n "$email" && -s "$PW_FILE" ]] && sign_in "$email" "$(cat "$PW_FILE")"; then return 0; fi
     have_tty || return 1
     if [[ -z "$email" ]]; then
-        read -rp "${_ASK}Immich owner email: " email </dev/tty || email=""
+        question email "Immich owner email: " || email=""
         [[ -n "$email" ]] || return 1
     fi
-    read -rsp "${_ASK}Immich password for ${email}: " pass </dev/tty || pass=""
+    question -s pass "Immich password for ${email}: " || pass=""
     echo ""
     [[ -n "$pass" ]] || return 1
     if sign_in "$email" "$pass"; then env_set ADMIN_EMAIL "$email"; return 0; fi
@@ -1127,9 +1270,15 @@ setup_account() {  # setup_account <email> <password> <made: 1 when the password
 }
 
 # --- Actions -----------------------------------------------------------------
+# Back at a question of Install. install_left <1 after a restore>: what was restored stays, and Install goes on from it
+install_left() {
+    if (( $1 )); then info "Not installed yet. The restored data stays in ${DATA_DIR}"
+    else cancelled "Nothing installed"; fi
+}
+
 action_install() {
     local ph port sport c rc email="" pass="" made=0 dbpw gpu=0 total=4 restored=0 dump="" cangpu=0 opts chosen=0
-    ensure_docker
+    ensure_docker || return 0
     locate
     if installed; then
         banner "Start Immich"
@@ -1158,7 +1307,7 @@ action_install() {
     elif (( gpu )); then            cont "GPU           from ${DEF_BATCH} photos in a row"
     else                            cont "GPU           none found: everything runs on the CPU"; fi
     if have_tty; then
-        read -rp "${_ASK}Use these? [Y/n]: " c </dev/tty || c=y
+        question c "Use these? [Y/n]: " || { (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }; c=y; }
         if [[ "$c" =~ ^[Nn] ]]; then
             # One setting at a time; a wrong entry warns and comes back here.
             while true; do
@@ -1172,18 +1321,18 @@ action_install() {
                     Install) break ;;
                     Back)    return 0 ;;
                     "Photo folder")
-                        read -rp "${_ASK}Photo folder, or none [${ph:-none}]: " c </dev/tty || c=""
+                        question c "Photo folder, or none [${ph:-none}]: " || c=""
                         c="${c%/}"
                         if [[ "$c" == "none" ]]; then ph=""; chosen=1; menu_back
                         elif [[ -z "$c" ]]; then menu_back
                         elif check_photos "$c"; then ph="$c"; chosen=1; menu_back; fi ;;
                     "Data folder")
-                        read -rp "${_ASK}Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        question c "Data folder [${DATA_DIR}]: " || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
                         elif check_data "$c"; then DATA_DIR="$c"; set_paths; menu_back; fi ;;
                     Port)
-                        read -rp "${_ASK}Port [${port}]: " c </dev/tty || c=""
+                        question c "Port [${port}]: " || c=""
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 && c < 65536 )); then port="$c"; menu_back
                         else warn "The port is a number from 1 to 65535."; fi ;;
@@ -1196,6 +1345,7 @@ action_install() {
     # The status page takes the next free port by itself.
     while [[ "$sport" == "$port" ]] || port_used "$sport"; do sport=$((sport + 1)); done
     precheck_install "$port" "$sport"
+    (( ! _CANCELLED )) || return 0
 
     db_part 0
     if has_db; then
@@ -1235,11 +1385,11 @@ action_install() {
         echo ""
         info "Immich signs in with an email. This makes the owner account."
         while true; do
-            read -rp "${_ASK}Email: " email </dev/tty || fail "No email given."
+            question email "Email: " || { (( _BACK )) || fail "No email given."; install_left "$restored"; return 0; }
             [[ "$email" == *@*.* && "$email" != *" "* ]] && break
             warn "That is not an email address."
         done
-        read -rsp "${_ASK}Password (Enter makes one): " pass </dev/tty || pass=""
+        question -s pass "Password (Enter makes one): " || { (( ! _BACK )) || { install_left "$restored"; return 0; }; pass=""; }
         echo ""
         if [[ -z "$pass" ]]; then
             pass="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)"
@@ -1415,7 +1565,7 @@ action_uninstall() {
     installed || { info "Immich is not installed. Nothing to do."; return 0; }
     banner "Uninstall Immich"
     warn "This stops Immich and removes its containers."
-    read -rp "${_ASK}Uninstall Immich? [y/N]: " c </dev/tty || c=n
+    question c "Uninstall Immich? [y/N]: " || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
     dbd=$(db_dir)
     dc --profile gpu down >>"$LOG" 2>&1 || warn "Could not remove the containers cleanly."
@@ -1425,7 +1575,7 @@ action_uninstall() {
     echo ""
     warn "Deleting the data removes every account, upload and album."
     info "The photo folder is never deleted."
-    read -rp "${_ASK}To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    question c "To delete it too, type DELETE (Enter keeps it): " || c=""
     if [[ "$c" == "DELETE" ]]; then
         # Only what Immich made: the folder may hold other files too.
         rm -rf "${DATA_DIR:?}"/{library,postgres,postgres.loading,model-cache,no-photos,mod} "$DATA_DIR"/postgres.unfinished-*
@@ -1449,7 +1599,7 @@ action_uninstall() {
 toggle_gpu() {
     local c
     if [[ "$(gpu_state)" == "on" ]]; then
-        read -rp "${_ASK}Run everything on the CPU? [y/N]: " c </dev/tty || c=n
+        question c "Run everything on the CPU? [y/N]: " || c=n
         [[ "$c" =~ ^[Yy] ]] || { cancelled "GPU batches still on"; return 0; }
         working "Turning GPU batches off..."
         env_set GPU_ENABLED 0; env_set COMPOSE_PROFILES ""
@@ -1472,7 +1622,7 @@ toggle_gpu() {
 
 set_batch() {
     local c
-    read -rp "${_ASK}Photos in a row before a batch uses the GPU [$(batch)]: " c </dev/tty || c=""
+    question c "Photos in a row before a batch uses the GPU [$(batch)]: " || c=""
     [[ -n "$c" && "$c" != "$(batch)" ]] || { cancelled "Batch size unchanged"; return 0; }
     [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= 100000 )) || { warn "Use a number from 1 up."; return 0; }
     env_set BATCH_SIZE "$c"
@@ -1483,7 +1633,7 @@ set_batch() {
 set_photos() {
     local c ph changed=0
     ph=$(photos)
-    read -rp "${_ASK}Photo folder [${ph:-none}]: " c </dev/tty || c=""
+    question c "Photo folder [${ph:-none}]: " || { (( ! _BACK )) || { cancelled "Photo folder unchanged"; return 0; }; c=""; }
     c="${c%/}"
     if [[ -z "$c" || "$c" == "$ph" ]]; then
         # Same folder: still add it to Immich, for an account registered in the browser.
@@ -1496,7 +1646,7 @@ set_photos() {
         wait_web || return 0
     fi
     if ! has_account; then info "Register at $(web_url), then choose Photo folder again."; return 0; fi
-    owner_sign_in || { warn "Not signed in. Choose Photo folder again to add it to Immich."; return 0; }
+    owner_sign_in || { (( ! _BACK || changed )) || { cancelled "Photo folder unchanged"; return 0; }; warn "Not signed in. Choose Photo folder again to add it to Immich."; return 0; }
     # A new folder shows on the status line; the same one added again shows nowhere else, so that result stays.
     if add_library && (( changed )); then menu_stay; fi
 }
