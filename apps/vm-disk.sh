@@ -67,7 +67,8 @@ log_to() {
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
   # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
-  exec > >(trap '' INT; tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
