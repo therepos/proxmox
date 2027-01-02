@@ -23,6 +23,7 @@ VARS = ["PORT", "CTX", "QUANT", "THINKING", "YES", "QUIET", "VIRTIOFS_TAG", "MOU
         "MODEL_ALIAS", "DEFAULT_SUBDIR", "MIN_FREE_GB", "IMAGE_MAX_TOKENS", "TEST_IMAGE_PX", "VISION_HEADROOM_MB",
         "APP_DIR", "CONF_DIR", "ENV_FILE", "UNCENSORED_RE", "KNOWN_FILE", "TUNING_FILE", "EXTRA_FILE", "EXTRA_FLAGS",
         "REMOTE_PY", "REMOTE_SERVICE", "REMOTE_UNIT", "SERVICE", "UNIT_FILE", "UNDO_DIR", "TUNE_LOG", "TEST_PORT",
+        "IDLE_SECONDS",
         "GITHUB_BASE", "LLAMA_RELEASES", "HERMES_CT", "STATE_DIR"]
 OFFICIAL = "unsloth/Qwen3.6-35B-A3B-GGUF"
 Q4, Q3 = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "Qwen3.6-35B-A3B-UD-Q3_K_XL.gguf"
@@ -40,7 +41,7 @@ case "$url" in
   *127.0.0.1:{port}/*) exec /usr/bin/env PATH="${{PATH#*:}}" curl "$@" ;;
   */health) [[ ! -f "$T/loading" ]] || {{ n=$(cat "$T/loading"); (( n == 0 )) || {{ echo $((n - 1)) > "$T/loading"; exit 7; }}; }}
      systemctl is-active -q llama || exit 7 ;;
-  */props) echo '{{"default_generation_settings":{{"n_ctx":65536}}}}' ;;
+  */props) echo "{{\"default_generation_settings\":{{\"n_ctx\":65536}},\"is_sleeping\":$(cat "$T/asleep" 2>/dev/null || echo false)}}" ;;
   */completion) echo '{{"timings":{{"predicted_per_second":30.5}}}}' ;;
   *) echo '{{}}' ;;
 esac
@@ -65,7 +66,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 T = "{tmp}"
 a = sys.argv
 if "--list-devices" in a or "--help" in a:
-    print("CUDA0 --image-max-tokens")
+    print("CUDA0 --image-max-tokens" + ("" if "/b1/" in os.path.realpath(a[0]) and os.path.exists(T + "/oldbuild")
+                                        else " --sleep-idle-seconds"))
     sys.exit()
 open(T + "/trials", "a").write(a[a.index("--n-cpu-moe") + 1] + "\n")
 open(T + "/trial.pid", "w").write(str(os.getpid()))
@@ -535,6 +537,93 @@ extra_save ""; echo "[$(model_extra)]"''')
         r = self.go('while IFS= read -r e; do extra_ok "$e" && echo yes || echo no; done <<< "${E%$NL}"',
                     env={"E": bad, "NL": "\n"})
         self.assertEqual(r.out.split(), ["no"] * 6 + ["yes"], r)
+
+
+class OnDemand(Llama):
+    FLAG = "--sleep-idle-seconds 900\n"
+
+    def unit(self):
+        return (self.tmp / "units/llama.service").read_text()
+
+    def test_it_stays_off_until_chosen(self):
+        self.installed()
+        self.assertEqual(self.go("action_install").rc, 0)
+        self.assertNotIn("sleep-idle", self.unit())
+        self.assertNotIn("ON_DEMAND", self.env())
+
+    def test_on_and_off(self):
+        self.installed(PORT="9000", VISION="cpu", MMPROJ_PATH="/m/mmproj.gguf")
+        r = self.go("action_on_demand on")
+        self.assertEqual(r.rc, 0, r)
+        self.assertEqual(self.env()["ON_DEMAND"], "on")
+        self.assertIn(self.FLAG, self.unit())
+        self.assertIn("--no-mmproj-offload ", self.unit())  # the rest of the command line stays
+        self.assertFalse((self.tmp / "trials").exists(), "it was tuned again")
+        r = self.go("action_on_demand off")
+        self.assertEqual((r.rc, self.env()["ON_DEMAND"]), (0, "off"), r)
+        self.assertNotIn("sleep-idle", self.unit())
+
+    def test_every_later_change_keeps_it(self):
+        self.installed(ON_DEMAND="on")
+        self.repo({"Bar-Q4_K_M.gguf": "bar" * 50})
+        for what in ("action_install", "action_split 3", "action_switch b/Bar-GGUF Bar-Q4_K_M.gguf", "action_extra -b 512"):
+            with self.subTest(what):
+                self.write("units/llama.service", self.unit().replace(self.FLAG.strip(), ""))
+                r = self.go(what, env={"LLM_CALLER": "hermes"})
+                self.assertEqual((r.rc, self.env()["ON_DEMAND"]), (0, "on"), r)
+                self.assertIn(self.FLAG, self.unit())
+        self.assertIn("/bar/Bar-Q4_K_M.gguf ", self.unit())
+
+    def test_a_rebuilt_vm_gets_it_back(self):
+        self.installed(ON_DEMAND="on")
+        self.write("sec/apps/llama/env", (self.tmp / "etc/env").read_text())
+        (self.tmp / "etc/env").unlink()
+        (self.tmp / "units/llama.service").unlink()
+        r = self.go("action_install", env={"LLM_CALLER": "hermes"})
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn(self.FLAG, self.unit())
+
+    def test_trial_servers_never_sleep(self):
+        self.installed(ON_DEMAND="on")
+        r = self.go('load_env; use_loaded_model; server_args 3 127.0.0.1 1 cpu')
+        self.assertNotIn("sleep-idle", r.out, r)
+
+    def test_a_failure_goes_back(self):
+        self.installed()
+        before = self.snapshot()
+        self.write("bad", "sleep-idle")
+        r = self.go("action_on_demand on")
+        self.assertEqual(r.rc, 1, r)
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("the previous model is running", r.text)
+
+    def test_an_old_build_is_updated_first(self):
+        self.installed()
+        self.write("oldbuild")
+        r = self.go(Update.LATEST.replace("action_update", "action_on_demand on"))
+        self.assertEqual(r.rc, 0, r)
+        self.assertTrue(os.readlink(self.tmp / "opt/current").endswith("/b2"))
+        self.assertIn(self.FLAG, self.unit())
+
+    def test_an_old_build_still_runs_when_it_cannot_sleep(self):
+        self.installed(ON_DEMAND="on")
+        self.write("oldbuild")
+        r = self.go("action_install")
+        self.assertEqual(r.rc, 0, r)
+        self.assertNotIn("sleep-idle", self.unit())
+        self.assertIn("cannot load on demand", r.text)
+
+    def test_status_says_where_the_model_is(self):
+        for choice, asleep, want in (("off", "false", "always on the GPU"), ("on", "false", "after 15 idle minutes"),
+                                     ("on", "true", "not on the GPU now")):
+            with self.subTest(choice, asleep=asleep):
+                self.installed(ON_DEMAND=choice)
+                self.write("asleep", asleep)
+                r = self.go("action_status_brief")
+                self.assertIn(want, r.out, r)
+                # a look must not load the model: only calls llama-server answers while it sleeps
+                self.assertFalse([c for c in r.calls if c.startswith("curl ") and not c.endswith(("/props", "/health"))], r)
+                self.assertNotIn("k" * 40, " ".join(r.calls))
 
 
 class HuggingFaceNames(Llama):

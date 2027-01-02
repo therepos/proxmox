@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -1416,7 +1416,7 @@ except Exception: print("props:         (not answering)"); sys.exit()
 g = p.get("default_generation_settings") or {}
 for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_alias")),
              ("n_ctx", g.get("n_ctx", p.get("n_ctx"))), ("slots", p.get("total_slots")),
-             ("modalities", p.get("modalities")), ("build_info", p.get("build_info"))):
+             ("modalities", p.get("modalities")), ("asleep", p.get("is_sleeping")), ("build_info", p.get("build_info"))):
     if v is not None: print((k + ":").ljust(14), v)
 ' 2>&1
     if has nvidia-smi && [[ -n "$pid" ]]; then
@@ -1687,7 +1687,7 @@ guest_map() {
         fi
         findmnt -rn -t virtiofs,9p,nfs,nfs4,cifs -o TARGET,FSTYPE 2>/dev/null | awk '{print "mount: " $1 " (" $2 ")"}' || true
         if [[ -f "$LLAMA_ENV" ]]; then
-            echo "llama.cpp: $(systemctl is-active llama 2>/dev/null | grep . || echo '?')  model $(_llama_val MODEL_ALIAS | grep . || echo '?')  ctx $(_llama_val CTX | grep . || echo '?')  vision $(_llama_val VISION | grep . || echo '?')  port $(_llama_val PORT | grep . || echo 8080)"
+            echo "llama.cpp: $(systemctl is-active llama 2>/dev/null | grep . || echo '?')  model $(_llama_val MODEL_ALIAS | grep . || echo '?')  ctx $(_llama_val CTX | grep . || echo '?')  vision $(_llama_val VISION | grep . || echo '?')  on demand $(_llama_val ON_DEMAND | grep . || echo off)  port $(_llama_val PORT | grep . || echo 8080)"
         fi
         if [[ -f "$HERMES_DATA/config.yaml" ]]; then
             echo "hermes: $(_hermes_model | grep . || echo 'model not set')  shared $(_memo _hermes_shared)  $(has docker && _hermes_jobs brief 2>/dev/null | tail -1)"

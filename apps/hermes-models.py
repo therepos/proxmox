@@ -208,7 +208,9 @@ def _loaded_lines(cfg):
     if st.get("server") != "running":
         return st, [f"Stopped: {label}. {FIX} > Repair."]
     detail = _detail(st["model"], _effort_name(cfg, st["model"].get("model_alias") or ""))
-    return st, [f"Loaded now: {label}"] + ([detail] if detail else [])
+    how = f"Ready: {label}. It loads on the GPU with your next message to it." if st["model"].get("asleep") \
+        else f"Loaded now: {label}"
+    return st, [how] + ([detail] if detail else [])
 
 
 def cmd_list(_args):
@@ -219,7 +221,7 @@ def cmd_list(_args):
         print("\n".join(lines))
         return 0
     rows = _downloaded(models)
-    lines += [""] + [f'{i}. {m["label"]}{_note(m)}{" - loaded" if m["state"] == "running" else ""}'
+    lines += [""] + [f'{i}. {m["label"]}{_note(m)}{" - in use" if m["state"] == "running" else ""}'
                      for i, m in enumerate(rows, 1)]
     lines.append("Load one: /local <number>" if len(rows) > 1 else "Get another: /local add <repo>")
     print("\n".join(lines))
@@ -354,7 +356,9 @@ def cmd_status(_args):
     if not st.get("busy") and st.get("server") == "running":
         if st.get("rc") not in (None, 0) and st.get("last"):
             lines.append(f'The last switch failed: {st["last"]}')
-        if _dig(cfg, "providers", "local", "default_model") != st["model"].get("model_alias"):
+        # Pointing Hermes at the model asks it for a token, which would load one that has left the GPU
+        if not st["model"].get("asleep") \
+                and _dig(cfg, "providers", "local", "default_model") != st["model"].get("model_alias"):
             try:
                 _point(cfg, st)  # catches up when a switch ended while Hermes was restarting
             except Fail:
@@ -385,6 +389,8 @@ def _detail(m, effort=""):
         parts.append(f"{int(ctx) // 1024}K context")
     if m.get("thinking") in ("on", "off"):
         parts.append(f'thinking {m["thinking"]}')
+    if m.get("on_demand"):
+        parts.append("on the GPU only when used")
     if effort:
         parts.append(f"reasoning effort {effort}")
     vision = {"gpu": "images on the GPU", "cpu": "images on the CPU", "off": "no images"}.get(m.get("vision") or "")
@@ -416,7 +422,7 @@ def _effort_ok(base, key, model, effort):
     req = urllib.request.Request(base + "/chat/completions", data=body, method="POST",
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=400) as r:  # on demand, it may have to load the model first
             return 200 <= r.status < 300
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
         return False
@@ -731,8 +737,8 @@ metadata:
 The local model runs in llama.cpp on a separate GPU VM, not in this container: this container has no GPU, so
 nvidia-smi, free or ps here say nothing about it. For any question about the local model, run
 `/opt/data/bin/hermes-models status` and answer from its output. It prints the running model, then one line
-with its GPU/RAM split (MoE layers kept on the CPU), speed, context, thinking and image reading, or how far a
-switch has got. `/opt/data/bin/hermes-models list` lists the models the VM has.
+with its GPU/RAM split (MoE layers kept on the CPU), speed, context, thinking, whether it is on the GPU only when
+used, and image reading, or how far a switch has got. `/opt/data/bin/hermes-models list` lists the models the VM has.
 
 Never switch, add or fix a model yourself: the owner does that with /local.
 

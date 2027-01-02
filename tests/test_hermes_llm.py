@@ -43,7 +43,7 @@ class LlmCase(TempCase):
         paths = {"/opt/hermes": self.tmp, **(paths or {})}
         if answer is not None:
             paths["/dev/tty"] = self.write("tty", answer + "\n")
-        code = 'EXISTING_CTID=100; S_VM=""; LLM_CACHE=""\n' + code
+        code = 'EXISTING_CTID=100; S_VM=""; LLM_CACHE=""; S_THINK=off; S_DEMAND=off\n' + code
         return Script(PATH).run(code, vars=("DATA_DIR", "CHAT_PLUGINS", *vars), strict=strict, env=env,
                                 stubs={"pct": PCT, "docker": DOCKER, **(stubs or {})},
                                 paths=paths, timeout=15)
@@ -508,6 +508,61 @@ main_menu''', config="model:\n  provider: local\n  default: q\n", env={"PICKS": 
         r = self.main_screen(1)
         self.assertIn("row: Local|[on]   running in VM 5\n", r.out, r)
         self.assertIn("Qwen running in VM 5", r.out)
+
+
+class Switches(LlmCase):
+    """Load on demand and Thinking, in Models > Local and Models > Main > Local."""
+
+    def menu(self, menu, *picks, demand="off", think="on", rc=0, answer=None):
+        return self.sh(MENUS + f'''ensure_host_deps() {{ :; }}; llm_summary() {{ :; }}; cfg_load() {{ :; }}; main_now() {{ :; }}
+S_VM=5; S_LABEL=Qwen; S_ACTIVE=0; S_LIST="q|Qwen|running|20"; S_DEMAND={demand}; S_THINK={think}; R_MAIN_P=anthropic
+llm_run() {{ echo "ran: $2"; return {rc}; }}; llm_refresh() {{ echo refreshed; }}
+llm_vm_cmd() {{ echo "ran: $2 $3"; }}; step() {{ shift; "$@"; }}; llm_wait_model() {{ :; }}; llm_effort() {{ echo "effort: $5"; }}
+vm_exec() {{ echo "LAN_IP=x"; }}
+{menu}''', vars=("STEPS_LOG",), env={"PICKS": "\n".join(picks)}, answer=answer)
+
+    def test_both_screens_switch_it_on_without_a_question(self):
+        for menu in ("local_model_menu", "local_main_screen"):
+            with self.subTest(menu):
+                r = self.menu(menu, "Load on demand", "Back")
+                self.assertIn("row: Load on demand|[off]  always on the GPU\n", r.out, r)
+                self.assertIn("ran: on-demand on\n", r.out)
+                self.assertIn("row: Load on demand|[on]   off GPU after 15 min idle\n", r.out)
+                self.assertRegex(r.out, "On demand: Qwen|Qwen on demand in VM 5")  # a stopped server runs again
+
+    def test_off_asks_first(self):
+        r = self.menu("local_model_menu", "Load on demand", "Back", demand="on", answer="n")
+        self.assertNotIn("ran:", r.out, r)
+        r = self.menu("local_model_menu", "Load on demand", "Back", demand="on", answer="y")
+        self.assertIn("ran: on-demand off\n", r.out, r)
+
+    def test_a_failure_reads_the_vm_again(self):
+        r = self.menu("local_model_menu", "Load on demand", "Back", rc=1)
+        self.assertIn("refreshed\n", r.out, r)
+        self.assertNotIn("Load on demand|[on]", r.out)
+
+    def test_a_busy_vm_changes_nothing(self):
+        r = self.menu("local_model_menu", "Load on demand", "Back", rc=2)
+        self.assertNotRegex(r.out, r"refreshed|Load on demand\|\[on\]")
+
+    def test_thinking(self):
+        r = self.menu("local_model_menu", "Thinking", "Back", answer="y")
+        self.assertIn("not cloud models", r.out, r)
+        self.assertIn("ran: thinking off\n", r.out)
+        self.assertIn("effort: off\n", r.out)
+        self.assertIn("row: Thinking|[off]  faster\n", r.out)
+        r = self.menu("local_model_menu", "Thinking", "Back", answer="n")
+        self.assertNotIn("ran:", r.out, r)
+
+    def test_the_vm_says_how_they_are(self):
+        r = self.sh('''vm_exec() { [[ "$*" != *MODEL_LABEL* ]] || echo "Qwen (official)|on|on"; }; llm_vm_cmd() { :; }
+llm_scan 5; echo "$S_LABEL/$S_THINK/$S_DEMAND"''')
+        self.assertIn("Qwen (official)/on/on\n", r.out, r)
+
+    def test_main_names_it(self):
+        r = self.sh(MENUS + '''provider_rows() { :; }; S_VM=5; S_LABEL=Qwen; S_ACTIVE=1; S_DEMAND=on; llm_summary() { :; }
+CFG_FRESH=1; FB_PROVIDERS=(); main_menu''', config="model:\n  provider: anthropic\n  default: c\n")
+        self.assertIn("row: Local|[off]  on demand in VM 5\n", r.out, r)
 
 
 class PointHermes(LlmCase):
