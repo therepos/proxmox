@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.5"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -1098,7 +1098,7 @@ local_model_menu() {
         else opts=("--|Models" "${opts[@]}"); fi
         if (( S_ACTIVE )) && [[ "$S_DEMAND" == on ]]; then ok "On demand: ${S_LABEL} on llama.cpp in VM ${id}"
         elif (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
-        else warn "Stopped: ${S_LABEL} in VM ${id}. Configure llama.cpp > Running starts it"; fi
+        else warn "Stopped: ${S_LABEL} in VM ${id}. Configure llama.cpp > Server starts it"; fi
         ROWS=(); switch_rows
         menu "Download a model" "Remove a model" "${ROWS[@]}" "Configure llama.cpp" "${opts[@]}" "Back"
         case "$CHOICE" in
@@ -1444,9 +1444,9 @@ llm_server() {
         st="$S_SERVER"; on=off; (( S_ACTIVE )) && on=on
         if [[ "$on" == on ]]; then ok "${st}"
         else warn "Stopped: ${st}"; fi
-        menu "Running|[${on}]" "Repair" "Update" "Back"
+        menu "Server|[${on}]" "Repair" "Update" "Back"
         case "$CHOICE" in
-            Running) llm_server_toggle "$id" "$on"; menu_stay ;;
+            Server) llm_server_toggle "$id" "$on"; menu_stay ;;
             Repair) llm_repair "$id" || true; llm_refresh "$id" ;;
             Update) info "Updating llama.cpp in VM ${id}; the model and settings stay"
                     LLM_PRESET=""; llm_run "$id" update || true; llm_refresh "$id" ;;
@@ -1455,7 +1455,7 @@ llm_server() {
     done
 }
 
-# Configure llama.cpp > Running: stops the server (frees the GPU; the model stays the loaded one) or starts it.
+# Configure llama.cpp > Server: stops the server (frees the GPU; the model stays the loaded one) or starts it.
 llm_server_toggle() {
     local id="$1" c
     if [[ "$2" == on ]]; then
