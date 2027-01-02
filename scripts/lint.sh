@@ -263,7 +263,7 @@ for f in sys.argv[1:]:
         # a wait for any key (-n1) is no question; without </dev/tty it is the answer of a pipe
         if re.search(r"\bread\s[^|;]*</dev/tty", line) and not re.search(r"\bread\s+(?:-\w+\s+)*-\w*n\s?1", line) \
                 or re.search(r"""open\(["']/dev/tty""", line) or re.search(r"\b(?:rm|cp|mv)\s+-\w*i\w*\s", line):
-            print(f"{f}|'{line.strip()[:60]}': ask with question, which shows < Back and Esc Main menu")
+            print(f"{f}|'{line.strip()[:60]}': ask with question, which shows Esc Back under it")
         for m in call.finditer(line):
             used = True
             text, rest = m.groups()
@@ -305,6 +305,34 @@ for f in sys.argv[1:]:
                 print(f"{f}|line {n}: pass the question without leading spaces; the helper adds the [ASK?] tag")
 PY
 )"; read_found $? message
+
+# --- Titles: the whole path from the main menu; a list as a result: through listed; the rows of the keys: the helpers' ---
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
+title = re.compile(r'(?<![\w$"./-])(?:_?banner|check_list|_MENU_TITLE=|STEPS_AT=)\s*"((?:\$\([^()]*\)|[^"\\]|\\.)*)"')
+result = re.compile(r'\b(?:st_)?(?:ok|info|warn)\s+"[A-Z/][^":]*: [^"]*\[\*\]')
+for f in sys.argv[1:]:
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), open(f, encoding="utf-8").read())
+    titles = False
+    for n, line in enumerate(src.split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in title.finditer(line):
+            titles = titles or "anner" in m.group(0)
+            # $_TOP, or a variable that holds a path already ($at, $title, ${_MENU_TITLE:-...}), or empty
+            if m.group(1) and not m.group(1).startswith("$"):
+                print(f"{f}|line {n}: title '{m.group(1)[:50]}' is not the whole path: banner \"$_TOP > {m.group(1)[:20]}\"")
+        if re.search(r'\bMENU_FROM="?\$\{?_MENU_FROM', line):
+            print(f"{f}|line {n}: pass the path of the screen the choice opened: MENU_FROM=\"$_MENU_TITLE\"")
+        if result.search(line):
+            print(f"{f}|line {n}: a result that is a list: listed ok \"Commands:\" 9 \"${{names[@]}}\", one item a line")
+        if re.search(r"""["'(]\s*(?:<\s+Back|Esc\s+(?:Back|Main menu))\b|\b(?:[Pp]ress|[Tt]ype|[Uu]se) (?:<|Esc)(?:\s|["'.])""", line):
+            print(f"{f}|line {n}: leave out how to go back; the menu and the question show Esc Back")
+    if titles and not re.search(r'^: "\$\{_TOP:=[^}"]+\}"$', src, re.M):
+        print(f"{f}|has titles but no name for them: : \"${{_TOP:=Name}}\" under the admonition block")
+PY
+)"; read_found $? title
 
 # --- Status messages: tags through ok/info/warn/fail, the live line through live_line ---
 found="$(python3 - "${APPS[@]}" <<'PY'
@@ -411,7 +439,7 @@ for f in sys.argv[1:]:
         for n in names:
             if n in ("All on", "All off", "Add all", "Remove all", "Select all", "Clear all"):
                 print(f"{f}|line {i+1}: menu option '{n}': use \"All\" / \"None\"")
-        # Every screen but the main menu has Back (Esc walks Back to the main menu); a list built
+        # Every screen but the main menu has Back (Esc is Back, one screen at a time); a list built
         # above the call counts when it adds Back
         if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
                 and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
@@ -457,7 +485,7 @@ for f in sys.argv[1:]:
         if re.search(r'\binfo "(Cancelled|Nothing (changed|removed|deleted)|[A-Z][a-z]+ [a-z]+ unchanged)[^"]*"; *(return|continue)', line):
             print(f"{f}|line {i+1}: a cancelled question: use cancelled, so the menu shows again at once")
         if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
-            print(f"{f}|line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")
+            print(f"{f}|line {i+1}: exit 20: use menu_leave, the one way back to the caller's menu")
 PY
 )"; read_found $? menu
 

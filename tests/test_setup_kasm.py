@@ -108,7 +108,7 @@ class Update(Kasm):
         self.assertEqual(r.rc, 0, r)
         self.assertIn("UPGRADE -L 443", r.out)
         self.assertEqual(self.backup(), "live-dump\n")
-        self.assertIn("kasm_db_backup_pre_1.18.1.tar", r.out.split("Upgrade Complete")[1])
+        self.assertIn("kasm_db_backup_pre_1.18.1.tar", r.out.split("Update > Completed")[1])
         self.assertEqual(list((self.tmp / "conf").iterdir()), [])
         self.assertEqual(list((self.tmp / "run").iterdir()), [])
 

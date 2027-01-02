@@ -3,7 +3,7 @@
 # Name: Filebrowser
 # Purpose: Installs FileBrowser.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -69,7 +69,8 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  exec > >(trap '' INT; tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -147,17 +148,41 @@ cont() {
   if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
   printf '       '; _wrap "$*"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
-_banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
-  _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
+_banner() {
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  _screen
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+}
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -170,21 +195,13 @@ row() {
 }
 # <<< admonition
 # >>> question
-_BACK=0; : "${_MENU_HOME:=0}"
-if [[ -n "$_C0" ]]; then
-  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
-else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
-# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
-_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
-# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
-# itself is told.
-question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
-trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
 # Does Enter alone answer this question
 _q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
 # Width of a text on the screen into _QW: letters such as Chinese ones take two columns
 _q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
-# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
 _q_draw() {
   local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
   s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
@@ -206,25 +223,26 @@ _q_draw() {
     (( all % cols == 0 )) || out+=$'\r\n'
     printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
   fi
-  down=$(( all / cols - pos / cols ))
-  case "$_qrows" in
-    0) out+=$'\033[J' ;;
-    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
-    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
-  esac
-  (( ! down )) || out+=$'\033['"${down}A"
+  down=$(( all / cols - pos / cols + 2 ))
+  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
   out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
   printf '%s\033[?25h' "$out" >/dev/tty
   _qp=$pos
 }
-# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
 _q_key() {
-  local rc=0
-  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
-  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
 }
 _q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
-# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+# Esc alone goes back; the rest of an arrow or another key follows at once
 _q_escape() {
   local seq
   _q_key 0.1 || { _qe=esc; return 0; }
@@ -242,14 +260,12 @@ _q_escape() {
   esac
 }
 question() {
-  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
   while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
   _qv="$1"; _qt="$2"; _BACK=0
   printf -v "$_qv" '%s' ''
   busy_done
-  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
   { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
-  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
   _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
   [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
   # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
@@ -257,14 +273,11 @@ question() {
   stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
   _q_draw
   while [[ -z "$_qe" ]]; do
-    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
-    else
-      # Drawn once every key at hand is in: pasted text comes as many
-      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
-      _qrc=0; _q_key 0.2 || _qrc=$?
-      if (( _qstop )); then _qe=stop; continue; fi
-      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
-    fi
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
     _qn=1
     case "$_qk" in
       "")      _qe=enter ;;
@@ -277,10 +290,6 @@ question() {
       $'\001') _qc=0 ;;
       $'\005') _qc=${#_qb} ;;
       $'\t')   _q_add " " ;;
-      "<")     # a key of its own, or the start of pasted text
-               if [[ -n "$_qb" ]]; then _q_add "<"
-               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
-               else _qe=back; fi ;;
       [[:cntrl:]]) ;;
       *)       _q_add "$_qk" ;;
     esac
@@ -295,8 +304,7 @@ question() {
   if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
   if [[ "$_qe" != enter ]]; then
     _BACK=1
-    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
-    # An Enter typed after < out of habit is not for the menu that shows next
+    # An Enter typed after Esc out of habit is not for the menu that shows next
     if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
     return 1
   fi
@@ -304,9 +312,8 @@ question() {
 }
 # The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
 question_code() {
-  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
-  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
-  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
   echo 'busy_done() { :; }'
 }
 # <<< question

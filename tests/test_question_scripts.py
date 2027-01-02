@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Purpose: Press Back and Esc at a question of every script that asks one: nothing changes, and the script goes on
+# Purpose: Press Esc at a question of every script that asks one: nothing changes, and the script goes on
 # =============================================================================
 # Usage:
 #   python3 -m unittest discover -s tests -p test_question_scripts.py
@@ -10,7 +10,7 @@ import unittest
 
 from harness import ROOT, Script, TempCase
 
-# Commands that change something; a question left with Back or Esc runs none of them
+# Commands that change something; a question left with Esc runs none of them
 CHANGES = ("qm", "pct", "pvesh", "pvesm", "systemctl", "docker", "umount", "mount", "useradd", "usermod", "groupadd", "smbpasswd",
            "curl", "wget", "ssh", "rm", "mv", "cp", "crontab", "sed", "tee", "update-grub", "mkfs.ext4", "fuser", "visudo", "git")
 READS = re.compile(r"(?:qm|pct) (?:status|config|list|listsnapshot)\b|systemctl (?:is-|show)|docker (?:ps|inspect)|findmnt|sed -[nE]|git ls")
@@ -72,33 +72,31 @@ ASKS = {
 class EveryScript(TempCase):
     def press(self, script, text, code, before, key):
         stubs = {name: "exit 0" for name in CHANGES if name not in ("rm", "sed", "cp", "mv", "tee")}
-        code = (f'MENU_FROM=; DIM=""; LOG_FILE=/dev/null\nrm() {{ echo "rm $*" >>"{self.tmp}/calls"; }}\ntrap \'echo "END $? home=$_MENU_HOME"\' EXIT\n'
+        code = (f'DIM=""; LOG_FILE=/dev/null\nrm() {{ echo "rm $*" >>"{self.tmp}/calls"; }}\ntrap \'echo "END $?"\' EXIT\n'
                 f"act() {{ {code}\n}}\nrc=0; act || rc=$?\nexit \"$rc\"")
         r = Script(f"apps/{script}.sh").run(code, stubs=stubs, keys=[*before, (text, key)], timeout=20)
         calls = self.tmp / "calls"
         return r, [c for c in r.calls if not READS.match(c)] + (calls.read_text().splitlines() if calls.exists() else [])
 
-    def test_back_and_esc_leave_each_question_with_nothing_changed(self):
+    def test_esc_leaves_each_question_with_nothing_changed(self):
         for script, asks in ASKS.items():
             for text, code, options in asks:
-                before = options.get("before", [])
-                for key, name in (("<", "Back"), ("\033", "Esc")):
-                    with self.subTest(script=script, question=text, key=name):
-                        r, changed = self.press(script, text, code, before, key)
-                        self.assertNotIn("still waiting", r.out)
-                        self.assertNotRegex(r.out, r"unbound variable|command not found|syntax error|\[FAIL\]")
-                        self.assertRegex(r.out, r"END (0|1|20|21|22|3) home=" + ("1" if name == "Esc" else "0"))
-                        self.assertEqual(changed, [])
-                        after = r.out[r.out.rindex(text):]
-                        self.assertNotIn("[ASK?]", after.split("\n", 1)[1].split("Main menu")[-1], "it asks on")
-                        self.assertEqual("Main menu" in r.out, "[y/N]" not in text and "[Y/n]" not in text or bool(before))
+                with self.subTest(script=script, question=text):
+                    r, changed = self.press(script, text, code, options.get("before", []), "\033")
+                    self.assertNotIn("still waiting", r.out)
+                    self.assertNotRegex(r.out, r"unbound variable|command not found|syntax error|\[FAIL\]")
+                    self.assertRegex(r.out, r"END (0|1|20|22|3)\b")
+                    self.assertEqual(changed, [])
+                    after = r.out[r.out.rindex(text):]
+                    self.assertRegex(r.out[r.out.index(text):], r"Esc\W.*Back")
+                    self.assertNotIn("[ASK?]", after.split("\n", 1)[1], "it asks on")
 
     def test_every_script_with_questions_is_here(self):
         asks = {f.stem for f in (ROOT / "apps").glob("*.sh") if "\n# >>> question\n" in f.read_text()}
         self.assertEqual(sorted(asks - ASKS.keys()), ["pve-nosub", "setup-filebrowser"])     # both ask outside a function: below
 
     def test_pve_nosub_changes_nothing_and_tells_the_menu_that_started_it(self):
-        for key, env, rc in (("<", {}, 0), ("\033", {}, 0), ("<", {"MENU_FROM": ""}, 20), ("\033", {"MENU_FROM": ""}, 21), ("n\r", {"MENU_FROM": ""}, 20)):
+        for key, env, rc in (("\033", {}, 0), ("\033", {"MENU_FROM": ""}, 20), ("n\r", {"MENU_FROM": ""}, 20)):
             with self.subTest(key=key, env=env):
                 r = Script("apps/pve-nosub.sh").main(
                     stubs={**{n: "" for n in CHANGES}, "pveversion": "echo pve-manager/9.1.1/abc"}, env=env, keys=[("Continue? [y/N]:", key)],
@@ -107,7 +105,7 @@ class EveryScript(TempCase):
                 self.assertEqual((r.rc, r.calls), (rc, ["pveversion"]), r)
 
     def test_setup_filebrowser_keeps_what_is_there(self):
-        for key in ("<", "\033", "\r"):
+        for key in ("\033", "\r"):
             with self.subTest(key):
                 r = Script("apps/setup-filebrowser.sh").main(
                     stubs={**{n: "" for n in CHANGES}, "filebrowser": "", "ss": "", "sudo": "", "id": "echo 0"}, keys=[("Uninstall it? [y/N]:", key)],
@@ -116,17 +114,17 @@ class EveryScript(TempCase):
                 self.assertEqual((r.rc, [c for c in r.calls if re.match(r"rm|systemctl (stop|disable)", c)]), (0, []), r)
 
     def test_the_steps_of_the_hermes_install_go_one_back(self):
-        code = ("MENU_FROM=; EXISTING_CTID=; HOST_DATA=/x; preflight() { :; }; run_data() { return 11; }; pick_template() { echo PICKED; exit 9; }; tg_steps() { :; }\n"
+        code = ("_TOP=Hermes; _MENU_TITLE='Hermes > Install'; EXISTING_CTID=; HOST_DATA=/x; preflight() { :; }; run_data() { return 11; }; pick_template() { echo PICKED; exit 9; }; tg_steps() { :; }\n"
                 "tg_connect() { question c 'Paste the bot token: ' || return 1; }\n"
-                "menu() { _MENU_DONE=1; CHOICE=Google; if (( _MENU_HOME )); then CHOICE=Back; fi; }; menu_back() { :; }\n"
-                "confirm_plan() { banner 'Step 4 of 4 - Review'; question c 'Start? [Y/n]: ' || return 1; }\naction_install; echo LEFT")
+                "menu() { _MENU_DONE=1; CHOICE=Google; (( --PICKS >= 0 )) || CHOICE=Back; }; menu_back() { :; }\n"
+                "confirm_plan() { banner 'Hermes > Install > Step 4 of 4: Review'; question c 'Start? [Y/n]: ' || return 1; }\naction_install; echo LEFT")
         go = [("Gemini API key", "key\r"), ("Set up Telegram now?", "y\r"), ("Paste the bot token", "tok\r"), ("Webapp username", "\r"), ("Webapp password", "longpassword\r")]
-        steps = lambda r: [int(n) for n in re.findall(r"^  Step (\d) of 4", r.out, re.M)]
-        run = lambda *keys: Script("apps/setup-hermes.sh").run(code, keys=keys, vars=("GEMINI_MODEL",))
-        r = run(*go, ("Start?", "<"), ("Webapp username", "<"), ("Set up Telegram now?", "<"), ("Gemini API key", "\033"))
-        self.assertEqual((steps(r), "LEFT" in r.out), ([1, 2, 3, 4, 3, 2, 1, 1], True), r)
-        r = run(*go[:2], ("Paste the bot token", "<"), ("Set up Telegram now?", "n\r"), ("Webapp username", "\033"))
-        self.assertEqual(steps(r)[:4], [1, 2, 2, 3], r)
+        steps = lambda r: [int(n) for n in re.findall(r"^  Hermes > Install > Step (\d) of 4: ", r.out, re.M)]
+        run = lambda *keys, picks=2: Script("apps/setup-hermes.sh").run(f"PICKS={picks}; STEPS_AT=''; {code}", keys=keys, vars=("GEMINI_MODEL",))
+        r = run(*go, ("Start?", "\033"), ("Webapp username", "\033"), ("Set up Telegram now?", "\033"), ("Gemini API key", "\033"))
+        self.assertEqual((steps(r), "LEFT" in r.out), ([1, 2, 3, 4, 3, 2, 1], True), r)
+        r = run(*go[:2], ("Paste the bot token", "\033"), ("Set up Telegram now?", "n\r"), ("Webapp username", "\033"), ("Set up Telegram now?", "\033"), picks=1)
+        self.assertEqual(steps(r), [1, 2, 3, 2, 1], r)
         self.assertIn("LEFT", r.out)
         self.assertNotIn("PICKED", r.out)
         r = run(*go, ("Start?", "\r"))
@@ -138,16 +136,16 @@ class EveryScript(TempCase):
         self.assertEqual(texts["setup-portainer"], texts["setup-recovery"])
         py = self.write("ask.py", "import os, signal, subprocess\nE = os.environ\n" + texts["setup-recovery"] + """
 try: print("GOT", repr(question("Port [81]: ", secret="S" in E)))
-except Back as b: print("BACK", b.code)
+except Back: print("BACK")
 except KeyboardInterrupt: print("STOP")
 """)
-        for env, key, want in ((" ", "82\r", "GOT '82'"), (" ", "\r", "GOT ''"), (" S=1", "a'b\\\r", 'GOT "a\'b\\\\"'), (" ", "<", "BACK 20"),
-                               (" ", "\033", "BACK 21"), (" ", "\x03", "STOP")):
+        for env, key, want in ((" ", "82\r", "GOT '82'"), (" ", "\r", "GOT ''"), (" S=1", "a'b\\\r", 'GOT "a\'b\\\\"'), (" ", "<\r", "GOT '<'"),
+                               (" ", "\033", "BACK"), (" ", "\x03", "STOP")):
             with self.subTest(key=key, env=env):
-                code = f'MENU_FROM=; trap : INT; QUESTION="$(question_code)"{env} python3 "{py}"'
+                code = f'trap : INT; QUESTION="$(question_code)"{env} python3 "{py}"'
                 r = Script("apps/setup-recovery.sh").run(code, keys=[("Port [81]:", key)])
                 self.assertIn(want, r.out)
-                self.assertIn("Main menu", r.out)
+                self.assertRegex(r.out, r"Esc\W.*Back")
         r = Script("apps/setup-recovery.sh").run(f'QUESTION="$(question_code)" python3 "{py}"')
         self.assertEqual(r.out, "GOT None\n", r)
 

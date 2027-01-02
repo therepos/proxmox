@@ -5,7 +5,7 @@ Sets up Hermes, your own AI agent on Telegram or in the Hermes app, in a contain
 ## Structure
 
 ```
-Hermes Agent
+Hermes
 ├── Status
 ├── Logs
 ├── Update
@@ -43,15 +43,13 @@ Hermes Agent
 │   │   ├── Connect
 │   │   └── Disconnect
 │   ├── Google
+│   │   ├── Status
 │   │   ├── Connect
 │   │   ├── Disconnect
-│   │   ├── Status
-│   │   ├── Consent pages
-│   │   └── <each account>
+│   │   └── Consent pages
 │   ├── Outlook
 │   │   ├── Connect
-│   │   ├── Disconnect
-│   │   └── <each account>
+│   │   └── Disconnect
 │   └── GitHub
 │       ├── Connect
 │       ├── Disconnect
@@ -67,7 +65,7 @@ Hermes Agent
 └── Uninstall
 ```
 
-- **Status** - checks what is set up, one line each, then `To fix:` steps.
+- **Status** - checks what is set up, one line each, then what is wrong and how to fix it.
 - **Update** - the newest Hermes, its tools and chat commands. Sign-ins, memories and skills stay. Repairs file permissions.
 - **Models** - which AI answers.
   - **Main** - the AI model Hermes uses. Choosing another under Model switches to it at once.
@@ -81,8 +79,8 @@ Hermes Agent
 - **Connector** - the apps and accounts Hermes can use.
   - **Telegram** - connects the bot you chat with.
     - **Disconnect** - for the Hermes app instead: alerts move to your phone, then the bot's key is removed.
-  - **Google** - Gmail, Calendar, Tasks and Contacts. Choosing an account signs it in again; yours is `owner`.
-  - **Outlook** - Outlook mail, one or more accounts. Choosing one in the list signs it in again.
+  - **Google** - Gmail, Calendar, Tasks and Contacts. Connect adds an account or signs one in again; yours is `owner`.
+  - **Outlook** - Outlook mail, one or more accounts. Connect adds one or signs one in again.
   - **GitHub** - Hermes works under its own bot account, not yours. Choosing another account switches to it.
     - **Connect** - adds another account. It stays off until chosen.
     - **Disconnect** - removes one. If it was on, another takes over.
