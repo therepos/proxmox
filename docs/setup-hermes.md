@@ -52,7 +52,9 @@ Hermes Agent
 │   │   └── Connect
 │   └── GitHub
 │       ├── Connect
-│       └── Disconnect
+│       ├── Disconnect
+│       ├── Repair
+│       └── <each account>
 ├── Browser
 ├── Settings
 │   ├── Shared folder
@@ -79,7 +81,11 @@ Hermes Agent
     - **Disconnect** - for the Hermes app instead: alerts move to your phone, then the bot's key is removed.
   - **Google** - Gmail, Calendar, Tasks and Contacts, for you and family members.
   - **Outlook** - signs in to Outlook mail.
-  - **GitHub** - Hermes works under its own bot account, not yours.
+  - **GitHub** - Hermes works under its own bot account, not yours. Choosing another account switches to it.
+    - **Connect** - adds another account. It stays off until chosen.
+    - **Disconnect** - removes one. If it was on, another takes over.
+    - **Repair** - reinstalls the GitHub tools in Hermes.
+    - **One at a time** - Hermes reaches only the repos of the account that is on, scheduled jobs too.
 - **Browser** - a web browser in a separate VM, cut off from your home network.
 - **Settings** - what can change after Install.
   - **Shared folder** - a host folder to pass files between you and Hermes.
@@ -144,7 +150,7 @@ proxmox
     - **hermes-tasks** - Google Tasks.
     - **hermes-help** - `/menu` and the help of each command.
     - **hermes-models** - switches the local model, limits uncensored ones and adds the daily fresh chat.
-    - **hermes-github** - GitHub access for the bot account.
+    - **hermes-github** - GitHub access for the bot accounts.
   - **google_accounts** - sign-ins and mail rules of extra accounts. Don't edit by hand.
   - **secrets** - sign-ins for Google, Outlook, GitHub and the AI provider. Don't edit by hand.
   - **state.db** - chat history.
