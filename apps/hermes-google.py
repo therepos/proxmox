@@ -39,6 +39,7 @@ Never prints secrets.
   hermes-google contacts-find --account A [--account B] --query Q   masked matches in each account
   hermes-google contacts-show --account A [--account B] --query Q   full details (address, phones ...); --notes adds notes,
                     --field address|phone|email|birthday prints only that one detail per match
+  hermes-google contacts-note --account A --text "<name> > <heading> > <item>"   preview: add one line to the notes
   hermes-google contacts-birthdays --account A [--period week|month|quarter | --month Jan..Dec | --year YYYY]
                                                   birthdays in the next 7/30/90 days, one month or one year
   hermes-google contacts-reply --text "<owner's answer>"              answer the last contacts question
@@ -1419,7 +1420,7 @@ def _code(state):
 
 FLAGS = (("--pair", "pair"), ("--account", "account"), ("--from", "source"), ("--to", "target"), ("--check-in", "check_in"),
          ("--query", "query"), ("--pick", "pick"), ("--into", "into"), ("--as-new", "as_new"), ("--tag", "tag"),
-         ("--no-tag", "no_tag"), ("--exact", "exact"), ("--later", "later"))
+         ("--no-tag", "no_tag"), ("--exact", "exact"), ("--later", "later"), ("--text", "text"), ("--heading", "heading"))
 EXCLUSIVE = ({"--into", "--as-new"}, {"--tag", "--no-tag"})
 
 
@@ -1978,6 +1979,78 @@ def cmd_contacts_show(a):
             print(f"{name}: {len(hits)} match")
         for p in hits[:SHOW_MAX]:
             print(_field(p, a.field) if a.field else _full(p, a.notes))
+
+
+NOTE_HOW = "Say it as name > heading > item, e.g. \"ann tan > food > laksa\"."
+NO_ITEM = re.compile(r"^\s*(?:[-*•]\s*)?no\s*:", re.I)
+BULLET = re.compile(r"^\s*[-*•]\s*")
+
+
+def _headings(lines):
+    """[(heading, its line, the line after its last one)] of notes written as '# heading:' sections."""
+    out = []
+    for i, x in enumerate(lines):
+        m = HEAD.match(x)
+        if m:
+            end = next((j for j in range(i + 1, len(lines)) if HEAD.match(lines[j]) or
+                        (lines[j].strip() and not _content(lines[j]))), len(lines))
+            out.append((m.group(1), i, end))
+    return out
+
+
+def _add_item(lines, start, end, item):
+    """(new lines, where) with item under the heading at start: a like above the "no:" items, a "no:" item last;
+    (lines, None) when it is already there."""
+    body = [j for j in range(start + 1, end) if lines[j].strip()]
+    if any(_norm(lines[j]) == _norm(item) for j in body):
+        return lines, None
+    before = body if NO_ITEM.match(item) else [j for j in body if not NO_ITEM.match(lines[j])]
+    at = (before[-1] if before else start) + 1
+    mark = BULLET.match(lines[body[0]]) if body else None
+    mark = mark.group(0) if mark else "" if body else "- "
+    return lines[:at] + [mark + item] + lines[at:], at
+
+
+def cmd_contacts_note(a):
+    """Add one item under a heading of one person's notes; every other line stays as it is."""
+    parts = [" ".join(x.split()) for x in a.text.split(">", 2)]
+    item = BULLET.sub("", parts[-1])
+    if len(parts) < 3 or not parts[0] or not parts[1] or not item:
+        return _done(NOTE_HOW)
+    a.query = parts[0]
+    p = _source(a, a.account)
+    if p is None:
+        return
+    old = p.get("biographies") or []
+    lines = (old or [{}])[0].get("value", "").split("\n")
+    heads, want = _headings(lines), parts[1].strip("#: ").lower()
+    if not heads:
+        return _done(f"{_name(p)}'s notes in {a.account} have no headings (like \"# food:\"), so nothing was added.")
+    found = [h for h in heads if h[0].lower() == want]
+    if a.heading:
+        if not 1 <= a.heading <= len(heads):
+            return _done(f"There is no heading {a.heading}; nothing changed.")
+        found = [heads[a.heading - 1]]
+    if len(found) != 1:
+        print(f"{_name(p)}'s notes have " + ("several headings" if found else "no heading") + f" \"{parts[1]}\". The headings:")
+        print("\n".join(f"  {i}. {h[0]}" for i, h in enumerate(heads, 1)))
+        return _ask("Which one? Reply with the number.", {"#": _again(a, "--heading", "{n}")})
+    head, start, end = found[0]
+    new, at = _add_item(lines, start, end, item)
+    if at is None:
+        return _done(f"\"{item}\" is already under {head} in {_name(p)}'s notes; nothing changed.")
+    print(f"{_name(p)} ({a.account}), notes > {head}:")
+    for j in range(max(start + 1, at - 2), min(end + 1, at + 3)):
+        if new[j].strip():
+            print(("  + " if j == at else "    ") + new[j].strip())
+    value = "\n".join(new)
+    if not _confirm(a, _code([a.account, p["resourceName"], p.get("etag"), value]), "note"):
+        return
+    body = {"etag": p["etag"], "biographies": [{**_clean(old[0]), "value": value}]}
+    after = _apply(a.account, p, body, ["biographies"], {})
+    if (after.get("biographies") or [{}])[0].get("value", "").strip() != value.strip():
+        raise Fail(f"{a.account} did not keep the notes as shown; check them with /gc notes")
+    _done(f"Done: added \"{item}\" to {_name(p)}'s {head} notes in {a.account}.")
 
 
 PERIODS = {"week": 7, "month": 30, "quarter": 90}  # days from today, today included
@@ -2835,7 +2908,7 @@ owner wants the new rule to win, run rules-add again with `--before <that number
 CONTACTS_SKILL = os.path.join(DATA, "skills", "productivity", "google-contacts")
 CONTACTS_SKILL_TEXT = r"""---
 name: google-contacts
-description: Use for Google Contacts. Find, sync, load, delete.
+description: Use for Google Contacts. Find, sync, load, delete, notes.
 author: therepos/proxmox (hermes-google install-skill)
 ---
 
@@ -2846,6 +2919,7 @@ author: therepos/proxmox (hermes-google install-skill)
 - Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect, answer y to contacts).
 - Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
   list), **show** (one person's full details: address, phones, emails, birthday; notes on request),
+  **note** (adds one line under a heading of someone's notes in secondary),
   **birthdays** (everyone in secondary with a birthday in the next week, month or quarter, one month or one year).
   To retire someone the owner says "sync X", then "delete X from primary".
 - The owner's shortcut is `/gc <action> <name>` (`/gc address ann tan`). The gc plugin answers it
@@ -2897,7 +2971,8 @@ You reply with exactly that line.
 | "birthdays in <month>" (e.g. March) | `python /opt/data/bin/hermes-google contacts-birthdays --account secondary --month <Mmm>` (e.g. `--month Mar`) |
 | "birthdays in <year>" (e.g. 2027) | `python /opt/data/bin/hermes-google contacts-birthdays --account secondary --year <yyyy>` |
 | "<name>'s notes" | `python /opt/data/bin/hermes-google contacts-show --account primary --account secondary --query "<name>" --notes` |
-| either of those, with "in primary" or "in secondary" | the same command with only that one `--account` |
+| "add <item> to <name>'s <heading> notes" / "<name> > <heading> > <item>" | `python /opt/data/bin/hermes-google contacts-note --account secondary --text "<name> > <heading> > <item>"` |
+| "<name>'s notes" or details, with "in primary" or "in secondary" | the same command with only that one `--account` |
 
 Use the owner's words for `<name>` exactly as typed. If they name several people ("sync ann and ben",
 "delete ann, ben and cat from primary"), still run ONE command with all of them in the one `--query`, exactly as
@@ -2928,6 +3003,8 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
   load leaves notes behind.
 - Secondary may label contacts by birthday month (`Jan`..`Dec` contact groups); sync adds the month label when a
   record has a birthday and those groups exist.
+- `contacts-note` adds one item under an existing `# heading:`, above its `no:` items (a `no:` item goes last). It never
+  makes a heading, and every other line stays byte for byte.
 - Never merge on a name-only match without the owner's choice (the tool asks).
 
 ## Access and the Google app
@@ -2953,6 +3030,8 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Output contract the playbook relies on: every contacts command prints only owner-facing text; a stop point ends
   with a question and saves its options to `google_accounts/contacts.question` (1 h); `contacts-reply --text`
   maps ok / a number / different person / no tag / an account name / no-stop to the saved step and runs it.
+- After a preview `/gc` asks ok or no with Hermes' own prompt (`ctx.ask_choice`: buttons, or the word typed) and passes
+  the answer to `contacts-reply`. Another message or no answer in time changes nothing; `/gc ok` still works for an hour.
 - Test every write path on live accounts with throwaway contacts (`Zz...` names, fake numbers) in both accounts,
   walking each flow through `contacts-reply`, then delete them. Never test on real contacts.
 - After any bulk write, rerun `contacts-sync-all` without `--yes`: it must say nothing to copy.
@@ -3063,18 +3142,21 @@ The reply is exactly what hermes-google printed, so nothing can be summarised, r
     /gc address|phone|email <name>            -> contacts-show --field ...  (one detail per match)
     /gc dob [week|month|quarter|jan..dec|yyyy] -> contacts-birthdays (secondary; default week)
     /gc show <name> / notes <name>            -> contacts-show [--notes]   (the full card / the notes)
+    /gc notes <name> > <heading> > <item>     -> contacts-note             (preview; secondary)
     /gc find <name>                           -> contacts-find             (short masked list)
     ... in primary | in secondary                   -> only that account (default: both)
     /gc sync <name> | sync all                -> contacts-sync / contacts-sync-all  (preview)
     /gc load <name>                           -> contacts-load             (preview)
     /gc delete <name> [from primary|secondary]-> contacts-delete           (preview)
     /gc ok | no | 2 | different person | no tag -> contacts-reply           (answers the last question)
+    a preview that waits for an ok asks for it at once (buttons, or type ok / no); /gc ok works later too
     /gc, an unknown action, or an action without a name -> the usage reply (nothing changes)
 /gc works in private chats only; the gateway already decides who may talk to Hermes.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -3084,6 +3166,8 @@ logger = logging.getLogger(__name__)
 
 TOOL = __TOOL__
 TIMEOUT_S = 90
+ASK_MAX = 3000  # a longer preview does not fit one chat message with buttons
+_ask_choice = None  # Hermes' own question prompt, set by register()
 ACCOUNTS = ("primary", "secondary")
 _TRAIL = ".,!?;:~ \t"
 _PRIVATE = ("dm", "private", "direct")
@@ -3131,6 +3215,8 @@ def _route(rest: str):
                          '"jan" or a year like "2027". One person\'s birthday: "/gc show ann tan".')
     if action in FIELDS + ("show", "notes", "find", "sync", "load", "delete") and not name:
         return ("reply", f'Say who, e.g. "/gc {action} ann tan".')
+    if action == "notes" and ">" in name:
+        return ("run", ["contacts-note", "--account", "secondary", "--text", name])
     if action in FIELDS + ("show", "notes", "find"):
         name, acct = _split_account(name, ("in",))
         if not name:
@@ -3171,15 +3257,22 @@ def _private(source) -> bool:
     return str(_get(source, "chat_type", "dm") or "dm").lower() in _PRIVATE
 
 
-async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
-    if not _private(source):
-        return GROUP_REPLY
-    kind, val = _route(raw_args)
-    if kind == "reply":
-        return val
+def _question():
+    """(when it was asked, its answers) of the contacts question now waiting, or None."""
+    data = os.environ.get("HERMES_GOOGLE_DATA") or os.path.dirname(os.path.dirname(_tool()))
+    try:
+        with open(os.path.join(data, "google_accounts", "contacts.question")) as f:
+            q = json.load(f)
+        return q["at"], q["options"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+async def _run(args):
+    """(what hermes-google printed or a plain failure line, whether it ran to its end)."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, _tool(), *val, stdin=asyncio.subprocess.DEVNULL,
+            sys.executable, _tool(), *args, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_S)
@@ -3188,20 +3281,50 @@ async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
                 proc.kill()
             except ProcessLookupError:
                 pass
-            if val[0] == "contacts-reply":  # an ok: some of it may be written
-                return "Google Contacts is slow right now, so this may be done only in part. Ask for it again to see."
-            return "Google Contacts is slow right now; try again."
+            if args[0] == "contacts-reply":  # an ok: some of it may be written
+                return "Google Contacts is slow right now, so this may be done only in part. Ask for it again to see.", False
+            return "Google Contacts is slow right now; try again.", False
     except Exception:
         logger.warning("/gc failed", exc_info=True)
-        return "Couldn't run Google Contacts just now; try again. If it keeps failing, tell me."
-    reply = out.decode("utf-8", "replace").replace("\x1e", "").strip() or "Done."
-    last = reply.splitlines()[-1]
-    if last.endswith("?") or "Reply with" in last:
-        reply += "\n\n" + ANSWER_HINT
-    return reply
+        return "Couldn't run Google Contacts just now; try again. If it keeps failing, tell me.", False
+    return out.decode("utf-8", "replace").replace("\x1e", "").strip() or "Done.", True
+
+
+async def _answer(reply, asked):
+    """ok, no or None: the owner's answer to the preview in reply, asked with Hermes' own prompt."""
+    if not _ask_choice or not asked or "ok" not in asked[1] or len(reply) > ASK_MAX:
+        return None
+    try:
+        return await asyncio.to_thread(_ask_choice, reply, ["ok", "no"])  # blocks: never on the event loop
+    except Exception:
+        logger.warning("/gc could not ask for the ok", exc_info=True)
+        return None
+
+
+async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
+    if not _private(source):
+        return GROUP_REPLY
+    kind, val = _route(raw_args)
+    if kind == "reply":
+        return val
+    while True:
+        reply, ran = await _run(val)
+        last = reply.splitlines()[-1]
+        if not ran or not (last.endswith("?") or "Reply with" in last):
+            return reply
+        asked = _question()
+        answer = await _answer(reply, asked)
+        if answer is None:
+            return reply + "\n\n" + ANSWER_HINT
+        now = _question()
+        if not now or now[0] != asked[0]:  # answered or replaced from another chat meanwhile
+            return "That preview is no longer the latest one, so nothing was done here. Ask for it again."
+        val = ["contacts-reply", "--text", answer]
 
 
 def register(ctx):
+    global _ask_choice
+    _ask_choice = getattr(ctx, "ask_choice", None)
     ctx.register_command("gc", _contacts, description="Google Contacts: address, dob, show, find, sync, load, delete",
                          args_hint="address <name> | dob week|jan | show <name> | find <name> | ok")
 '''
@@ -3488,6 +3611,13 @@ def main(argv):
             s.add_argument("--notes", action="store_true", help="print the notes in full")
             s.add_argument("--field", choices=("address", "phone", "email", "birthday"),
                            help="print only this detail for each match")
+    s = sub.add_parser("contacts-note")
+    s.add_argument("--account", required=True)
+    s.add_argument("--text", required=True, help="name > heading > item")
+    s.add_argument("--query", help=argparse.SUPPRESS)  # the name in --text, as a saved question repeats it
+    s.add_argument("--pick", type=int)
+    s.add_argument("--heading", type=int, help=argparse.SUPPRESS)  # the number of a listed heading
+    s.add_argument("--yes", metavar="CODE")
     s = sub.add_parser("contacts-birthdays")
     s.add_argument("--account", required=True)
     g = s.add_mutually_exclusive_group()
@@ -3542,6 +3672,7 @@ def main(argv):
              "contacts": cmd_contacts, "contacts-sync": cmd_contacts_sync, "contacts-load": cmd_contacts_load,
              "contacts-sync-all": cmd_contacts_sync_all, "contacts-delete": cmd_contacts_delete,
              "contacts-find": cmd_contacts_find, "contacts-show": cmd_contacts_show, "contacts-reply": cmd_contacts_reply,
+             "contacts-note": cmd_contacts_note,
              "contacts-birthdays": cmd_contacts_birthdays, "calendar": cmd_calendar,
              "calendar-chat": cmd_calendar_chat,
              "mail": cmd_mail}
