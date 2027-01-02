@@ -292,6 +292,36 @@ for f in sys.argv[1:]:
 PY
 )"; read_found $? "status message"
 
+# --- Text on screen: no "you" or "your" -----------------------------------------
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+word = re.compile(r"\b(?:you|your|yours|yourself|yourselves)\b", re.I)
+# The owner's Google account is named you: the word on its own, in quotes, compared with, or as a case branch
+name = re.compile(r"""(["'])\s?you\s?\1|==\s*you\b|^\s*you\)""")
+# Not shown on a screen of these scripts. Each is the start of one line; add one only for text that goes elsewhere.
+ELSEWHERE = (
+    'if hx "$id" send --to push "Test alert: your scheduled jobs will report here."',  # a message on the phone
+    "- Files the owner gives you: ",                                                   # a note to the assistant
+    "- Never delete, move or overwrite a file you did not create",                     # the same
+)
+def code(line):
+    """The line without the comment behind it: a # after a space, outside quotes."""
+    for m in re.finditer(r"\s#\s", line):
+        before = re.sub(r"\\.", "", line[:m.start()])
+        if before.count('"') % 2 == 0 and before.count("'") % 2 == 0:
+            return line[:m.start()]
+    return line
+for f in sys.argv[1:]:
+    for n, line in enumerate(open(f, encoding="utf-8"), 1):
+        text = line.strip()
+        if text.startswith("#") or text.startswith(ELSEWHERE):
+            continue
+        m = word.search(name.sub("", code(line)))
+        if m:
+            print(f"{f}|line {n}: text on screen says '{m.group(0)}': leave the word out (\"Email: \", \"in a browser\")")
+PY
+)"; read_found $? wording
+
 # --- report-pve.sh counts its sections ("3 of 26"): the totals match the collect calls ---
 [[ ! -f apps/report-pve.sh ]] || python3 - <<'PY' || bad "apps/report-pve.sh" "SECTIONS differs from the number of collect calls (host, or in guest_report)"
 import re, sys

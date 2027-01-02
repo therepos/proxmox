@@ -99,6 +99,30 @@ class Questions(LintCase):
         self.assertEqual(r.stdout.count("\x1b[95m"), 1, r)
 
 
+class Wording(LintCase):
+    """Text on screen never says you or your."""
+
+    def found(self, line):
+        self.edit(self.PART, lambda s: s + line + "\n")
+        r = self.lint()
+        self.git("checkout", "-q", "--", self.PART)
+        return "text on screen says" in r.text
+
+    def test_the_words_are_a_problem_wherever_they_show(self):
+        for line in ('x() { info "Open it in your browser"; }', "x() { echo 'You can close this'; }",
+                     'x() { echo "Step # 2: you choose"; }', "x() { cat <<EOF\n  Log in with your account\nEOF\n}",
+                     'x() { read -rp "${_ASK}Your email: " e </dev/tty; }', 'x() { info "When you\'re ready"; }',
+                     'x() { ok "Signed in as you"; }'):
+            with self.subTest(line):
+                self.assertTrue(self.found(line))
+
+    def test_comments_and_the_account_name_pass(self):
+        for line in ("# what you type", "x() { :; }  # your own sign-in", 'x() { [[ "$1" == you || " $* " == *" you "* ]]; }',
+                     'x() { case "$1" in\n  you) : ;;\nesac; }', 'x() { y=(--account "you"); }', 'x() { info "Young yaks"; }'):
+            with self.subTest(line):
+                self.assertFalse(self.found(line))
+
+
 class Versions(LintCase):
     def test_a_changed_script_gets_a_new_version_and_only_that_one(self):
         self.edit(self.MAIN, lambda s: s + "# changed\n")
