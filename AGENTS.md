@@ -690,14 +690,21 @@ it to Telegram or `/local`. It writes its checksum to `/opt/data/state/uncensore
 4:00 starts a fresh chat through the gateway's own `/new` handler (`_handle_reset_command`), since Hermes no longer acts on
 `session_reset`; any error leaves the old chat going, with a warning in the log. `local` with Telegram, and kept up to date once it is there
 (`local_wanted`), since the Hermes app runs it too: `/local` loads another
-local model (`/local <number|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
+local model (`/local <list|number|on|off|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
 rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision`/`n_cpu_moe`/`tokens_per_sec` from the env, plus
 `on_demand`, `asleep` (the server says the model is off the GPU), `pinned` from `/etc/llama/tuning` and `layers`, the model's `block_count` read from its GGUF header), `POST /switch {"model": name}`
 (202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists), `GET /fits?repo=` (`setup-llama.sh fits`
-as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). It starts the switch exactly
+as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). `GET /status` also gives `state`:
+`on`, `loading`, `off` (stopped on purpose) or `failed` (stops while loading, as when another app holds the GPU).
+`POST /server {"on": bool, "now": bool}` is `/local on|off`: it starts or stops the `llama` service, the switch `Server` in
+Configure llama.cpp and Pause in setup-llama.sh use, and nothing else keeps the choice, so all read the same and a VM restart
+turns it on. Off while a reply runs (`/slots`, never asked of a sleeping model, as that loads it) answers 409 `answering`
+(`sure` false when the server does not say), and the chat asks first; `now` skips that. 404 is a VM service from before it: the
+chat says to run Update. Off stays off for a chat message, as nothing listens (Hermes uses its fallback after three tries);
+`/local <number>` turns it on. The service starts a switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.
 `apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/local` and finds the service from `providers.local.base_url`
 (port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,

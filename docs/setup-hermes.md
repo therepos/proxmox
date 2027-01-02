@@ -156,7 +156,10 @@ proxmox
 Hermes chat
 ├── /menu
 ├── /local
+│   ├── list
 │   ├── <number>
+│   ├── on
+│   ├── off
 │   ├── status
 │   ├── add <repo>
 │   └── fix
@@ -193,7 +196,8 @@ Hermes chat
 ```
 
 - **/menu** - lists the commands and skills added here. Hermes' own are in `/help`.
-- **/local** - loads another local model. `/local 2` picks by number.
+- **/local** - the local model on the GPU. `/local 2` loads number 2 of `/local list`, and turns it on if it was off.
+  - **on, off** - off frees the GPU for another app. It stays off until `on`, or until the GPU VM restarts.
   - **/local add** - downloads and loads a Hugging Face model, e.g. `/local add unsloth/gpt-oss-20b-GGUF`.
   - **/local fix** - after a failed load, suggests a fix to try. Needs a fallback model.
 - **/gt** - your Google Tasks, e.g. `/gt add milk`.

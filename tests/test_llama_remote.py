@@ -89,7 +89,9 @@ class Web(RemoteCase):
             self.log.write_text("Step 1/7")
             self.is_busy = True
             return True
-        self.set(start_switch=start)
+        self.set(start_switch=start, _unit=lambda: ("active", 0), server_state=lambda: "on")
+        self.turned = []
+        self.set(turn=lambda on, now=False: self.turned.append((on, now)) or (200, {"on": on, "changed": True}))
 
     def call(self, path, body=None, key="secret"):
         req = urllib.request.Request(f"http://127.0.0.1:{self.srv.server_port}{path}",
@@ -127,7 +129,7 @@ class Web(RemoteCase):
         self.assertEqual(self.started, [])
 
     def test_a_switch_starts(self):
-        self.assertEqual(self.call("/switch", {"model": "Old"}), (202, {"started": True, "downloaded": True}))
+        self.assertEqual(self.call("/switch", {"model": "Old"}), (202, {"started": True, "downloaded": True, "was_off": False}))
         self.is_busy = False
         self.assertEqual(self.call("/switch", {"repo": "o/n", "file": "q/a-Q4.gguf"})[0], 202)
         self.assertEqual(self.started, [("Old", ""), ("o/n q/a-Q4.gguf", "")])
@@ -148,6 +150,24 @@ class Web(RemoteCase):
             t.join()
         self.assertEqual(sorted(got), [202, 409])
         self.assertEqual(len(self.started), 1)
+
+    def test_server(self):
+        for body in ({}, {"on": "yes"}, {"on": 1}, []):
+            self.assertEqual(self.call("/server", body)[0], 400)
+        self.assertEqual(self.call("/server", {"on": False}, key="wrong")[0], 401)
+        self.assertEqual(self.turned, [])
+        self.assertEqual(self.call("/server", {"on": False}), (200, {"on": False, "changed": True}))
+        self.call("/server", {"on": False, "now": True})
+        self.call("/server", {"on": True})
+        self.assertEqual(self.turned, [(False, False), (False, True), (True, False)])
+
+    def test_picking_the_model_in_use_turns_it_on(self):
+        code, out = self.call("/switch", {"model": "Good"})
+        self.assertEqual((code, out["running"], out["changed"], self.turned), (200, True, True, [(True, False)]))
+
+    def test_a_switch_says_when_it_was_off(self):
+        self.set(_unit=lambda: ("inactive", 0))
+        self.assertIs(self.call("/switch", {"model": "Old"})[1]["was_off"], True)
 
     def test_a_silent_connection_is_closed(self):
         self.assertLessEqual(self.m.Handler.timeout or 9999, 60)
@@ -172,7 +192,7 @@ class Status(RemoteCase):
     def status(self, log, busy):
         self.log.write_bytes(log)
         self.is_busy = busy
-        with mock.patch.object(self.m.subprocess, "run", return_value=mock.Mock(returncode=0)):
+        with mock.patch.object(self.m, "server_state", lambda: "on"):
             return self.m.status()
 
     def test_progress_of_a_running_download(self):
@@ -201,6 +221,94 @@ class Status(RemoteCase):
                     m = self.status(b"", False)["model"]
                 self.assertEqual((m["on_demand"], m["asleep"]), want)
                 self.assertLessEqual(set(asked), {"http://127.0.0.1:1/props"})  # does not load the model
+
+
+class OnOff(RemoteCase):
+    """POST /server: the switch of the model server, with systemd and the server as stand-ins."""
+
+    def setUp(self):
+        super().setUp()
+        self.active, self.restarts, self.after_stop, self.after_start = "active", 0, "inactive", "active"
+        self.ran, self.asked, self.props = [], [], {}
+        self.slots = [{"is_processing": False}]
+        for name, new in (("subprocess.run", self.systemctl), ("urllib.request.urlopen", self.answer)):
+            patch = mock.patch(name, new)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def systemctl(self, cmd, **_kw):
+        if cmd[1] == "show":
+            return mock.Mock(stdout=f"NRestarts={self.restarts}\nActiveState={self.active}\n")
+        self.ran.append(" ".join(cmd[1:]))
+        self.active = {"stop": self.after_stop, "start": self.after_start, "reset-failed": "inactive"}[cmd[1]]
+        return mock.Mock(returncode=0)
+
+    def answer(self, req, timeout=0):
+        url = getattr(req, "full_url", req)
+        self.asked.append(url.rsplit("/", 1)[1])
+        got = {"slots": self.slots, "props": self.props, "health": {}}[self.asked[-1]]
+        if isinstance(got, Exception):
+            raise got
+        return io.BytesIO(json.dumps(got).encode())
+
+    def test_off_and_on(self):
+        code, out = self.m.turn(False)
+        self.assertEqual((code, out["on"], out["changed"], self.m.server_state()), (200, False, True, "off"))
+        self.assertEqual(self.m.turn(False)[1]["changed"], False)
+        code, out = self.m.turn(True)
+        self.assertEqual((code, out["on"], out["changed"], out["state"]), (200, True, True, "loading"))
+        self.assertEqual(self.m.turn(True)[1]["changed"], False)
+        self.assertEqual(self.ran, ["stop llama", "start llama"])
+
+    def test_a_reply_is_not_cut_without_a_yes(self):
+        for slots, sure in (([{"is_processing": True}], True), (TimeoutError(), False),
+                            (urllib.error.HTTPError("u", 501, "no slots", {}, None), False)):
+            with self.subTest(slots):
+                self.slots = slots
+                self.assertEqual(self.m.turn(False), (409, {"error": "answering", "sure": sure}))
+                self.assertEqual(self.ran, [])
+        self.assertEqual(self.m.turn(False, now=True)[0], 200)
+        self.assertEqual(self.ran, ["stop llama"])
+
+    def test_a_model_that_still_loads_has_no_reply_to_cut(self):
+        for slots in (urllib.error.HTTPError("u", 503, "loading", {}, None), urllib.error.URLError(ConnectionRefusedError())):
+            with self.subTest(slots):
+                self.active, self.slots = "active", slots
+                self.assertEqual(self.m.turn(False)[0], 200)
+
+    def test_a_sleeping_model_is_not_loaded_to_ask(self):
+        self.write("env", "LLAMA_API_KEY='secret'\nON_DEMAND='on'\n")
+        self.props = {"is_sleeping": True}
+        self.assertEqual(self.m.turn(False)[0], 200)
+        self.assertEqual(self.asked, ["props"])
+
+    def test_a_server_that_had_to_be_killed_reads_as_off(self):
+        self.after_stop = "failed"
+        self.assertEqual(self.m.turn(False)[0], 200)
+        self.assertEqual(self.m.server_state(), "off")
+
+    def test_failures_are_not_reported_as_done(self):
+        self.after_stop = "active"
+        self.assertEqual(self.m.turn(False)[0], 500)
+        self.active, self.after_start = "inactive", "failed"
+        self.assertEqual(self.m.turn(True)[0], 500)
+
+    def test_nothing_changes_during_a_switch(self):
+        self.is_busy = True
+        for on in (True, False):
+            self.assertEqual(self.m.turn(on, now=True), (409, {"error": "busy"}))
+        self.assertEqual(self.ran, [])
+
+    def test_states(self):
+        down = urllib.error.HTTPError("u", 503, "loading", {}, None)
+        for active, restarts, health, want in (
+                ("active", 0, None, "on"), ("active", 3, None, "on"), ("active", 0, down, "loading"),
+                ("active", 3, down, "failed"), ("activating", 3, down, "failed"), ("failed", 0, down, "failed"),
+                ("inactive", 0, down, "off")):
+            with self.subTest(active, restarts=restarts, health=health):
+                self.active, self.restarts = active, restarts
+                with mock.patch("urllib.request.urlopen", side_effect=health or (lambda *a, **k: io.BytesIO(b"{}"))):
+                    self.assertEqual(self.m.server_state(), want)
 
 
 class Layers(RemoteCase):
