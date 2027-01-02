@@ -1349,11 +1349,13 @@ toggle_telegram() {
 }
 
 settings_menu() {
+    local st
     while true; do
         banner "$_TOP > Settings"
         info "Changes apply at once"
         MENU_EDIT=settings_ok
-        menu "Statements folder|$(short_path "$(env_get STATEMENTS_DIR)")" "Telegram|[$(tg_state)]" "Shortcut|[$(shortcut_state)]" "Back"
+        st="$(short_path "$(env_get STATEMENTS_DIR)")"
+        menu "Statements folder|${st}" "Telegram|[$(tg_state)]" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             "Statements folder") set_statements; menu_stay ;;
             Telegram)            toggle_telegram; menu_stay ;;
