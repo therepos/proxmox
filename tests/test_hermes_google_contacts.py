@@ -330,6 +330,74 @@ class Notes(ContactsCase):
         self.assertEqual(self.m.merge_notes(new, "# Work:\n- back door\n# Pets:\n- a cat"), (new, []))
 
 
+class PublicProfile(ContactsCase):
+    """Google lists the text of a person's public profile first, before the notes saved in the contact."""
+    ABOUT = {"value": "# Work:\n- public words", "metadata": {"source": {"type": "PROFILE"}}}
+    NOTE = "=====\n# Work:\n-  desk 4 \n- no: calls\n-----\n# Pets:\n- a cat"
+
+    def people(self, account, method, path, data=None):
+        """Google keeps the profile text whatever is written, and lists it first."""
+        def listed(p):
+            own = [{"metadata": {"source": {"type": "CONTACT"}}, **b} for b in p.get("biographies", [])]
+            return {**p, "biographies": [self.ABOUT] + own}
+        out = super().people(account, method, path, data)
+        if "connections" in out:
+            return {"connections": [listed(p) for p in out["connections"]]}
+        return listed(out) if "resourceName" in out else out
+
+    def notes(self, account):
+        return [x["value"] for p in self.db[account] for x in p.get("biographies", [])]
+
+    def go(self, *argv):
+        seen = self.run_cmd(*argv)
+        out = self.reply("ok")
+        self.assertIn("Done", out)
+        self.assertNotIn("public words", seen + out)
+        return seen
+
+    def test_a_sync_adds_to_the_notes_and_keeps_every_line(self):
+        self.person("primary", "Ann Tan", ["91234567"], note="# Work:\n- back door")
+        self.person("secondary", "Ann Tan", ["91234567"], note=self.NOTE)
+        self.go("contacts-sync", *SYNC, "--query", "ann")
+        self.assertEqual(self.notes("secondary"), [self.NOTE.replace("- no: calls\n", "- no: calls\n- back door\n")])
+
+    def test_sync_all_adds_to_the_notes_and_keeps_every_line(self):
+        self.person("primary", "Ann Tan", ["91234567"], note="# Home:\n- call first")
+        self.person("secondary", "Ann Tan", ["91234567"], note=self.NOTE)
+        self.go("contacts-sync-all", *SYNC)
+        self.assertEqual(self.notes("secondary"), [self.NOTE + "\n-----\n# Home:\n- call first"])
+
+    def test_a_new_contact_gets_the_notes_and_never_the_profile_text(self):
+        self.person("primary", "Ann Tan", ["91234567"], note=self.NOTE)
+        self.person("primary", "Ben Lim", ["98765432"])
+        self.go("contacts-sync", *SYNC, "--query", "ann")
+        self.go("contacts-sync", *SYNC, "--query", "ben")
+        self.assertEqual(self.notes("secondary"), [self.NOTE])
+
+    def test_a_contact_without_notes_gets_them_and_a_load_leaves_them_behind(self):
+        self.person("primary", "Ann Tan", ["91234567"], note=self.NOTE)
+        self.person("secondary", "Ann Tan", ["91234567"])
+        self.go("contacts-sync", *SYNC, "--query", "ann")
+        self.assertEqual(self.notes("secondary"), [self.NOTE])
+        self.person("secondary", "Ben Lim", ["98765432"], note=self.NOTE)
+        self.go("contacts-load", "--from", "secondary", "--to", "primary", "--query", "ben")
+        self.assertEqual(self.notes("primary"), [self.NOTE])
+
+    def test_only_the_notes_are_shown_and_counted(self):
+        self.person("secondary", "Ann Tan", note=self.NOTE)
+        self.person("secondary", "Ben Lim")
+        for who, full, short in (("ann", "a cat", "notes 7 lines"), ("ben", "notes: none", "Ben Lim")):
+            out = self.run_cmd("contacts-show", "--account", "secondary", "--query", who, "--notes")
+            self.assertIn(full, out)
+            self.assertNotIn("public words", out)
+            self.assertTrue(self.run_cmd("contacts-find", "--account", "secondary", "--query", who).rstrip().endswith(short))
+
+    def test_a_delete_does_not_take_the_profile_text_for_a_copy_of_the_notes(self):
+        self.person("primary", "Ann Tan", ["61234567"], note="# Work:\n- public words")
+        self.person("secondary", "Ann Tan", ["61234567"])
+        self.assertIn("Not deleted", self.run_cmd(*DELETE, "--query", "ann"))
+
+
 class AddNote(ContactsCase):
     NOTE = "=====\n# drinks:\n- koi\n-----\n# food:\n- crab\n- abacus seed\n- no: vege\n- no: ginseng\n-----\n# about:\nlikes  quiet \n"
 

@@ -1147,6 +1147,14 @@ def _all(name):
     return list(out)
 
 
+def _own_notes(p):
+    """p with only the notes saved in the contact itself: Google may list the text of the person's public profile
+    beside them, even first. Every contact read or written back passes here, so the rest can take the first one."""
+    notes = [b for b in p.get("biographies") or []
+             if not str(b.get("metadata", {}).get("source", {}).get("type", "")).endswith("PROFILE")]
+    return {**{k: v for k, v in p.items() if k != "biographies"}, **({"biographies": notes} if notes else {})}
+
+
 def _all_read(name):
     out, tok = [], None
     while True:
@@ -1154,7 +1162,7 @@ def _all_read(name):
         if tok:
             q["pageToken"] = tok
         r = _people(name, "GET", "people/me/connections?" + urllib.parse.urlencode(q))
-        out += r.get("connections", [])
+        out += [_own_notes(p) for p in r.get("connections", [])]
         tok = r.get("nextPageToken")
         if not tok:
             return out
@@ -1379,10 +1387,10 @@ def _apply(to, tgt, body, fields, groups):
     if not fields:
         after = tgt
     elif tgt is None:
-        after = _people(to, "POST", "people:createContact?personFields=" + FULL, body)
+        after = _own_notes(_people(to, "POST", "people:createContact?personFields=" + FULL, body))
     else:
-        after = _people(to, "PATCH", f"{tgt['resourceName']}:updateContact?" + urllib.parse.urlencode(
-            {"updatePersonFields": ",".join(fields), "personFields": FULL}), body)
+        after = _own_notes(_people(to, "PATCH", f"{tgt['resourceName']}:updateContact?" + urllib.parse.urlencode(
+            {"updatePersonFields": ",".join(fields), "personFields": FULL}), body))
     lab = _month_label(after, groups)
     if lab:
         _people(to, "POST", f"{lab[1]}/members:modify", {"resourceNamesToAdd": [after["resourceName"]]})
@@ -1986,12 +1994,6 @@ NO_ITEM = re.compile(r"^\s*(?:[-*•]\s*)?no\s*:", re.I)
 BULLET = re.compile(r"^\s*[-*•](?:\s+|(?![\d\s]))")  # not the minus of "-5 kg"
 
 
-def _own_notes(p):
-    """The notes saved in the contact itself: Google may list the text of the person's public profile beside them."""
-    return [b for b in p.get("biographies") or []
-            if not str(b.get("metadata", {}).get("source", {}).get("type", "")).endswith("PROFILE")]
-
-
 def _headings(lines):
     """[(heading, its line, the line after its last one)] of notes written as '# heading:' sections. Any line with a
     # in front ends the one before it ("# food" without its colon), so nothing lands under the wrong heading."""
@@ -2028,7 +2030,7 @@ def cmd_contacts_note(a):
     p = _source(a, a.account)
     if p is None:
         return
-    old = _own_notes(p)
+    old = p.get("biographies") or []
     lines = (old or [{}])[0].get("value", "").split("\n")
     heads, want = _headings(lines), parts[1].strip("#: ").lower()
     if not heads:
@@ -2055,7 +2057,7 @@ def cmd_contacts_note(a):
         return
     body = {"etag": p["etag"], "biographies": [{**_clean(old[0]), "value": value}]}
     after = _apply(a.account, p, body, ["biographies"], {})
-    if (_own_notes(after) or [{}])[0].get("value", "").strip() != value.strip():
+    if (after.get("biographies") or [{}])[0].get("value", "").strip() != value.strip():
         raise Fail(f"{a.account} did not keep the notes as shown; check them with /gc notes")
     _done(f"Done: added \"{item}\" to {_name(p)}'s {head} notes in {a.account}.")
 
@@ -3006,7 +3008,8 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Some contacts keep the name only as free text (`unstructuredName`) with the tag only in the prefix; copying
   given/family alone would create a nameless contact. A nameless contact shows its company.
 - Short service numbers (under 8 digits) don't count as phone matches.
-- Notes live in `biographies`. Sync adds missing note lines to secondary, never overwrites, never duplicates;
+- Notes live in `biographies`, where Google may also list the text of the person's public profile; `_own_notes` drops
+  that on every read, so it is never copied, shown or taken for the notes. Sync adds missing note lines to secondary, never overwrites, never duplicates;
   load leaves notes behind.
 - Secondary may label contacts by birthday month (`Jan`..`Dec` contact groups); sync adds the month label when a
   record has a birthday and those groups exist.
