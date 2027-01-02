@@ -320,6 +320,18 @@ class Heading(MenuCase):
         t = self.loop('"Add" "--|Models" "Back"').ready("Choose 0-1:")
         self.assertNotIn("Models", t.screen)
 
+    def test_a_list_alone_has_letters_and_no_heading(self):
+        t = self.loop('"--|Models" "Qwen" "Gemma" "Back"').ready("Choose 0 or a-b:")
+        self.assertNotIn("Models", t.screen)
+        t.press("1", "b").picked("Gemma key")
+
+    def test_a_checklist_starts_on_its_first_item(self):
+        t = self.loop('"All" "None" "Done" "--|Apps" "Qwen|[on]" "Gemma|[off]" "Back"', before="MENU_DEFAULT=Done; MENU_MULTI=1")
+        t.ready("Choose 0-3 or a-b [3]:").press(SPACE).picked("Qwen space").ready()
+        time.sleep(0.4)
+        t.press(ENTER).picked("Qwen space", "Done enter")
+        t.ready().press("2").picked("Qwen space", "Done enter", "None key")
+
     def test_the_next_menu_has_no_heading(self):
         t = self.term(f'menu {self.OPTIONS}\npick\nbanner "Next"\nmenu "One" "Two" "Back"\npick').ready()
         t.press("b").picked("Gemma key").ready("Choose 0-2:").press("2").picked("Gemma key", "Two key")
@@ -402,12 +414,24 @@ class LongLists(MenuCase):
         self.assertEqual(re.findall(r"Item\d+", t.screen), [f"Item{i}" for i in range(1, 6)])
         t.press(RIGHT).ready("Page 2 of 3").press(RIGHT).ready("Page 3 of 3")
         self.assertNotIn("More", t.screen)
-        t.press(LEFT).ready("Page 2 of 3").press("2").picked("Item7 key")
+        t.press(LEFT).ready("Page 2 of 3").press("2", "b").picked("Item7 key")
+
+    def test_fixed_options_stay_numbered_on_every_page(self):
+        code = '''opts=(); for i in $(seq 1 12); do opts+=("Item$i"); done
+        banner "Pick"; choose_long "12 items" "New" "--|Items" "${opts[@]}"; pick'''
+        t = self.term(code, rows=17).ready("Page 1 of 3")
+        self.assertIn("  Items\n" + "-" * 79, t.screen)
+        t.press(RIGHT).ready("Page 2 of 3").ready("Choose 0-1 or a-e")
+        t.press("b").picked("Item7 key")
+        t = self.term(code, rows=17).ready("Page 1 of 3").press(RIGHT).ready("Page 2 of 3").press("1").picked("New key")
+
+    def test_only_fixed_options(self):
+        self.term('banner "Pick"; choose_long "None yet" "New" "--|Items"; pick').ready("Choose 0-1:").press("1").picked("New key")
 
     def test_page_size(self):
         r = subprocess.run(["bash", "-c", f"{BLOCKS}\nmenu_per"], text=True, capture_output=True, start_new_session=True)
-        self.assertEqual(r.stdout, "30\n")                         # no terminal
-        for rows, size in ((10, "5"), (40, "28"), (100, "30")):
+        self.assertEqual(r.stdout, "26\n")                         # no terminal
+        for rows, size in ((10, "5"), (30, "18"), (100, "26")):
             t = self.term('menu_per 2 >>"$LOG"', rows=rows)
             t.exit()
             self.assertEqual(t.picks, [size])

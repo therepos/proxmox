@@ -209,6 +209,15 @@ class NothingMissed(LintCase):
         self.assertEqual(r.returncode, 1, r.text)
         self.assertIn("'Bogus'", r.text)
 
+    def test_a_growing_list_without_letters_is_a_problem(self):
+        for above, menu, bad in (("", '"${o[@]}"', True), ("", '"Add" "--|Apps" "${o[@]}"', False), ("  # Fixed options\n", '"${o[@]}"', False)):
+            with self.subTest(above + menu):
+                old = (self.repo / self.MAIN).read_text()
+                self.edit(self.MAIN, lambda s: s + f'x() {{\n{above}  menu {menu} "Back"\n  case "$CHOICE" in\n    Add) : ;;\n    Back) return 0 ;;\n'
+                                                   '    *) : ;;\n  esac\n}\n')
+                self.assertEqual("a list that grows" in self.lint().text, bad)
+                self.write(f"repo/{self.MAIN}", old)
+
     def test_a_main_menu_that_needs_letters_is_a_problem(self):
         names = [f"Row{i}" for i in range(1, 11)]
         for n, bad in ((9, False), (10, True)):

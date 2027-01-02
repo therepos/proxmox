@@ -372,7 +372,7 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
-    if (( _MENU_HD && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+    if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
       printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
       _MENU_LINES=$((_MENU_LINES + 3))
     elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a space, so they are not part of that list
@@ -435,8 +435,8 @@ menu() {
   MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
-  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
-  (( cur || ! dflt )) || cur=1
+  # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
   # The range leaves out Back and More (shown as < and >)
   if (( _MENU_HD )); then
     range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
@@ -511,25 +511,28 @@ menu() {
   return 0
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
-# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+# banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
+# the list counts as 4 options, a list of letters without one as 1 (the spaces and the line).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
-  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
   s=$(( s - 10 - ${1:-0} ))
-  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  if (( s < 5 )); then s=5; elif (( s > 26 )); then s=26; fi
   echo "$s"
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
-# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# choose_long <status> [<fixed option>... "--|<Heading>"] <option>...: like menu … "Back" for a list of any length,
+# keyed a, b, c: a page fits the terminal (menu_per), More for the next, Back to the previous page; the status line
+# shows the page. Fixed options come first, numbered, on every page.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
-  _cn=$(menu_per 2)
-  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=() _cf=() _ca=() _o; shift
+  for _o in "$@"; do if [[ "$_o" == "--|"* ]]; then _cf=("${_ca[@]}" "$_o"); _ca=(); else _ca+=("$_o"); fi; done
+  if (( ${#_cf[@]} > 1 )); then _cn=$(menu_per $(( ${#_cf[@]} + 5 ))); else _cf=("--|"); _cn=$(menu_per 3); fi
+  _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
     menu_back; banner "$_ct"
     if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
-    menu "${_co[@]}" "Back"
+    menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
       "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
@@ -1943,7 +1946,7 @@ src_item(){ # src_item <folder> <name>: the item a row of that folder's page sta
 pick_items(){ # pick_items <dest>
   local d="$1" items=() rows=() opts=() sel=() it name p g v on bytes per dir=top page=0 pages=0 base title
   local -A n=() k=() b=() hl=() keep=()
-  per=$(menu_per 4)                           # More, All, None, Back
+  per=$(menu_per 8)                           # More, All, None, Back and the heading
   base="Recovery > Backup > $(mlabel "$d") > Source"
   while true; do
     mapfile -t items < <(all_items "${!keep[@]}"); rows=(); opts=(); on=0; bytes=0; n=(); k=(); b=()
@@ -1959,22 +1962,24 @@ pick_items(){ # pick_items <dest>
       on=$((on + 1)); bytes=$((bytes + ${SIZE[$p]:-0}))
     done
     if [[ "$dir" == top ]]; then
+      opts=("Add a folder" "Done" "--|Folders")
       for g in "$APPS_DIR" "$MEDIA_DIR"; do
         (( ${n[$g]:-0} )) || continue
         v="[${k[$g]:-0} of ${n[$g]} on]"; if (( ${b[$g]:-0} )); then v+="  $(human "${b[$g]}")"; fi
         opts+=("$g|$v")
       done
       for it in "${rows[@]}"; do opts+=("$(item_row "$d" dir "${it#*|}")"); done
-      opts+=("Add a folder" "Done" "Back")
+      opts+=("Back")
       title="$base"
     elif (( ! ${#rows[@]} )); then dir=top; page=0; continue
     else
       pages=$(( (${#rows[@]} + per - 1) / per )); (( page < pages )) || page=$((pages - 1))
+      opts=("All" "None" "--|Items")
       for it in "${rows[@]:page*per:per}"; do
         name="${it#*|}"; opts+=("$(item_row "$d" "${it%%|*}" "$name" "${name##*/}")")
       done
       if (( page + 1 < pages )); then opts+=("More"); fi
-      opts+=("All" "None" "Back")
+      opts+=("Back")
       title="$base > $dir"
     fi
     menu_back; banner "$title"
@@ -2201,7 +2206,7 @@ view_log(){ # History: the last 20 results, newest last; choosing one shows its 
     banner "Recovery > History"
     if (( ! ${#rows[@]} )); then info "No backups logged yet"; return 0; fi
     info "$(nof "${#rows[@]}" result), newest last. Choose one for its items"
-    menu "${rows[@]}" "Back"
+    menu "--|Results" "${rows[@]}" "Back"
     case "$CHOICE" in
       "Back") return 0 ;;
       *)
@@ -2246,7 +2251,7 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
     case "$CHOICE" in
       "Back") menu_leave ;;
       "USB")  d=usb ;;
-      *)      d=onedrive ;;
+      "OneDrive") d=onedrive ;;
     esac
     { mkdir -p "$STATE_DIR"; printf '%s\n' "$d" >"$STATE_DIR/restore-from"; } 2>/dev/null || true   # an installer restoring several apps asks once
     if [[ -n "${S[$d]:-}" ]]; then rc=0; engine_alone restore "$path" "$d" "${S[$d]}" || rc=$?; exit "$rc"; fi
@@ -2386,9 +2391,9 @@ browse_title(){ # browse_title <base> <item> <folder in it>: "<base> > /mnt/sec/
 # older (the item's copies). Back goes to the previous page, then up. Returns 1 after a warning.
 browse(){ # browse <dest>: look only
   local d="$1" base out rc r id when p b v t name view=top grp="" item="" sid="" cwhen="" sub=""
-  local title page pages per nd nf tot=0 known=0 opts=() list=() paths=()
+  local title page pages per perl nd nf tot=0 known=0 opts=() list=() paths=()
   local -A newest=() nid=() nsize=() hist=() pg=() hl=() lsc=() gn=()
-  per=$(menu_per 3)                                   # More, Older copies, Back
+  perl=$(menu_per 3)                                  # More, Back and the space above them
   base="Recovery > Backup > $(mlabel "$d") > Browse"
   working "Reading the copies on $(the_label "$d")..."
   out="$(engine copies "$d")" || return 1
@@ -2439,12 +2444,13 @@ browse(){ # browse <dest>: look only
           if [[ -n "$b" ]]; then list+=("$when|$(human "$b")"); else list+=("$when"); fi
         done <<<"${hist[$item]}" ;;
     esac
+    per=$perl; if [[ "$view" == copy ]]; then per=$(menu_per 7); fi   # Older copies and the heading too
     page="${pg[$title]:-0}"; pages=$(( (${#list[@]} + per - 1) / per ))
     if (( page >= pages )); then page=$(( pages ? pages - 1 : 0 )); fi
     if (( ${#list[@]} )); then opts=("${list[@]:page*per:per}"); fi
     if (( page + 1 < pages )); then opts+=("More"); fi
-    if [[ "$view" == copy ]]; then opts+=("Older copies"); fi
-    opts+=("Back")
+    opts=("--|Files" "${opts[@]}" "Back")
+    if [[ "$view" == copy ]]; then opts=("Older copies" "${opts[@]}"); fi
     menu_back; banner "$title"
     v=""; if (( pages > 1 )); then v=". Page $((page + 1)) of $pages"; fi
     if [[ -n "$NOTE" ]]; then warn "$NOTE"; NOTE=""
@@ -2482,7 +2488,7 @@ browse(){ # browse <dest>: look only
       "copy:Older copies")
         view=older; t="$(browse_title "$base" "$item" "$sub") > Older copies"; r=0
         while IFS=$'\t' read -r id when b; do                # start on the copy being shown
-          if [[ "$id" == "$sid" ]]; then pg[$t]=$((r / per)); hl[$t#$((r / per))]="$when"; break; fi
+          if [[ "$id" == "$sid" ]]; then pg[$t]=$((r / perl)); hl[$t#$((r / perl))]="$when"; break; fi
           r=$((r + 1))
         done <<<"${hist[$item]}" ;;
       copy:*/) sub="$sub/${CHOICE%/}" ;;
@@ -2566,7 +2572,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
     case "$CHOICE" in
       "Back") return 0 ;;
       "USB")  d=usb ;;
-      *)      d=onedrive ;;
+      "OneDrive") d=onedrive ;;
     esac
   fi
   title="$_MENU_TITLE"
@@ -2574,7 +2580,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
   out="$(engine backed-up "$d")" || return 0
   if [[ -z "$out" ]]; then info "No copies on $(the_label "$d") yet"; return 0; fi
   while IFS=$'\t' read -r name path when sid; do names+=("$name"); P[$name]="$path"; W[$name]="$when"; S[$name]="$sid"; done <<<"$out"
-  n=${#names[@]}; per=$(menu_per 5); pages=$(( (n + per - 1) / per ))   # More, All, None, Done, Back
+  n=${#names[@]}; per=$(menu_per 9); pages=$(( (n + per - 1) / per ))   # More, All, None, Done, Back and the heading
   while true; do
     while true; do                            # a key opens that item, Space marks it, Done takes the marked
       opts=(); marked=()
@@ -2591,7 +2597,7 @@ pick_restore(){ # one connected destination (asked when there are two); a key op
       if (( pages > 1 )); then t+=". Page $((page + 1)) of $pages"; fi
       info "$t$off"
       _MENU_LAST[$title]="${hl[$page]:-}"; MENU_DEFAULT=Done; MENU_MULTI=1
-      menu "${opts[@]}" "All" "None" "Done" "Back"
+      menu "All" "None" "Done" "--|Items" "${opts[@]}" "Back"
       hl[$page]="${_MENU_LAST[$title]:-}"
       case "$CHOICE" in
         "Back") if (( page )); then page=$((page - 1)); else return 0; fi ;;
