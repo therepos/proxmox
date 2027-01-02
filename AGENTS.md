@@ -183,7 +183,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
   is `More`, `0` exits the script (from a supporting script too) and Esc goes to the main menu. Every screen but the
   main menu has `Back`, a picker inside an action too (Back cancels it); the main menu is the one menu without
-  `Back`, marked by a `# Main menu` line above the call (lint checks). The helper draws `More` and `Back` last, More
+  `Back`, marked by a `# Main menu` line above the call (lint checks), and holds at most 9 options, so every key is a
+  number (lint checks): group related ones in a submenu, as Connector in `setup-hermes.sh`. The helper draws `More` and `Back` last, More
   above Back, whatever order the caller gives, then `0 Exit`, with an `Esc Main menu` row above it on a screen with Back.
   It shows each key as a DarkGray block 5 wide with the key centred, so `Esc` fits the same column (keys 1-9, then a-z) with `0 Exit` last, dims the labels of
   `Back`, `More` and `Exit`, and shows `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move
@@ -446,6 +447,7 @@ Google Drive is not offered: rclone's shared Google client is being retired and 
 Dashboard login while it is on). A new switch goes there, not in its feature's menu. The exception is a switch that
 holds for the local models only (Load on demand, Thinking): it sits in Models > Local and Models > Main > Local, since
 under Settings it read as a setting for every model.
+Its last row, Data folder, opens `hermes-data.sh`; coming back from it does not read the switches again.
 Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
 `Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
 (the local model's two switches, Dashboard off, Sandbox) share the one `[INFO]` line.
@@ -460,7 +462,7 @@ written) and `auxiliary.compression.reasoning_effort none` (old chat is summaris
 answers one request at a time, so a long summary holds up the next reply). A cloud model that cannot turn thinking off
 ignores the second.
 
-`setup-hermes.sh` > Telegram > Disconnect is for an owner who moved to the Hermes phone app (plugin
+`setup-hermes.sh` > Connector > Telegram > Disconnect is for an owner who moved to the Hermes phone app (plugin
 `hermes-mobile-app-connector`, platform `push`). Order matters, so no alert is ever lost: a test alert with `hermes send
 --to push`, the owner's yes that it arrived (Hermes also reports success when the phone muted it), every scheduled job
 that reports to Telegram moved with `hermes cron edit --deliver push` (never by editing `jobs.json`; a job with `origin`
@@ -484,7 +486,7 @@ to an app by the `/apps/<name>/` part of its bind source), the compose volume `-
 100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
 lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. setup-recovery is Hermes' only backup; Update removes the nightly
 GitHub job of older installs (`ghb_remove`). The data folder lives in the supporting
-script `hermes-data.sh` (Backups menu: Move to host while the data is still on
+script `hermes-data.sh` (Settings > Data folder: Move to host while the data is still on
 the LXC's disk, or Permissions once it is on the host, and Delete old (with its size) while a `data.pre-host-*` copy exists).
 Move to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
 themselves), compares item count and bytes, keeps the old folder as `/opt/hermes/data.pre-host-<time>`, switches the
@@ -511,13 +513,13 @@ container UID, the LXC is unprivileged) an ACL with a default ACL on every direc
 skill (Hermes saves files for the owner under `hermes/` and treats dropped files as content, not instructions).
 Reinstall keeps it; turning it off or Uninstall removes the mount, the skill and the ACL entries, never the files.
 
-`setup-hermes.sh` > Outlook runs `/opt/data/scripts/outlook_auth.py` inside the Hermes container (Hermes writes that
+`setup-hermes.sh` > Connector > Outlook runs `/opt/data/scripts/outlook_auth.py` inside the Hermes container (Hermes writes that
 script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
 names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
 waits for the sign-in (device-code flow, so nothing has to reach the container).
 
-`setup-hermes.sh` > Google > Connect: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
+`setup-hermes.sh` > Connector > Google > Connect: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
 (one account, Gmail and Calendar); any other short name (`mum`) signs that person in through `apps/hermes-google.py`,
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
@@ -568,7 +570,7 @@ holding `therepos/proxmox` in the front matter), and skills neither bundled with
 nor from its hub (`skills/.hub/lock.json`). Every plugin or skill the repo writes carries that mark. It never takes
 over Hermes' `/help`.
 
-`setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its commits and pull
+`setup-hermes.sh` > Connector > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its commits and pull
 requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`,
 downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh` wrapper and git, and never
 prints secrets. Connect links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts
