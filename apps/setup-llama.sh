@@ -2258,7 +2258,6 @@ settings_menu() {
         load_env
         banner "Local LLM > Settings"
         think=on; [[ "${THINKING:-off}" == on ]] || think=off
-        if [[ "$think" == on ]]; then info "Replies: smarter, slower"; else info "Replies: faster, less careful"; fi
         demand=on; [[ "$(get_env ON_DEMAND)" == on ]] || demand=off
         menu "Load on demand|[${demand}]" "Thinking mode|[${think}]" "GPU/RAM split" "New API key" "Back"
         case "$CHOICE" in
