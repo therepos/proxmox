@@ -15,7 +15,7 @@
 #   /etc/homelab/mail.env          Alert email settings
 # Backups: <USB drive>/proxmox and OneDrive:/proxmox (restic repositories)
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 

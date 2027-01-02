@@ -3,7 +3,7 @@
 # Name: Cloudflared
 # Purpose: Installs Cloudflared tunnel LXC on Proxmox.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 

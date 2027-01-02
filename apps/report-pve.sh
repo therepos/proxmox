@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 

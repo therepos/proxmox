@@ -7,7 +7,7 @@
 #   webmin-disk.sh report   largest folders, Docker images and media folders, then the checks
 #   webmin-disk.sh clean    unused Docker images and build cache, old logs, crash dumps, package cache
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 

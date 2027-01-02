@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)

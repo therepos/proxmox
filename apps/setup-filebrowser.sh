@@ -3,7 +3,7 @@
 # Name: Filebrowser
 # Purpose: Installs FileBrowser.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
