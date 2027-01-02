@@ -364,6 +364,28 @@ class AddNote(ContactsCase):
                 self.reply("ok")
                 self.assertEqual(self.log, [])
 
+    def test_it_lands_under_the_heading_asked_for_and_as_typed(self):
+        for note, words, new in (
+                ("# drinks:\n- koi\n# food\n- crab", "ann > drinks > tea", "# drinks:\n- koi\n- tea\n# food\n- crab"),
+                ("# drinks:\n- koi\n# food: crab\n- rice", "ann > drinks > tea", "# drinks:\n- koi\n- tea\n# food: crab\n- rice"),
+                ("# diet:\n- rice", "ann > diet > -5 kg", "# diet:\n- rice\n- -5 kg"),
+                ("# diet:\n-5 kg", "ann > diet > tea", "# diet:\n-5 kg\ntea"),
+                ("# food:\nlikes it hot\n- crab", "ann > food > laksa", "# food:\nlikes it hot\n- crab\n- laksa"),
+                ("# about:\nquiet", "ann > about > # new:", "# about:\nquiet\n- # new:"),
+                ("# about:\nquiet", "ann > about > -----", "# about:\nquiet")):
+            with self.subTest(words, note=note):
+                self.p["biographies"] = [{"value": note}]
+                self.add(words)
+                self.reply("ok")
+                self.assertEqual(self.note(), new)
+
+    def test_the_text_of_a_public_profile_is_never_taken_for_the_notes(self):
+        self.p["biographies"] = [{"value": "# food:\n- profile", "metadata": {"source": {"type": "PROFILE"}}},
+                                 {"value": "# food:\n- crab", "metadata": {"source": {"type": "CONTACT"}}}]
+        self.assertNotIn("profile", self.add("ann > food > laksa"))
+        self.assertIn("Done", self.reply("ok"))
+        self.assertEqual(self.note(), "# food:\n- crab\n- laksa")
+
     def test_an_unknown_heading_and_two_people_are_asked_about(self):
         self.person("secondary", "Ann Lim", note="# food:\n- rice")
         self.assertIn("2. Ann Tan", self.add("ann > snacks > laksa"))
@@ -464,8 +486,18 @@ class ChatCommand(ContactsCase):
             self.run_cmd("contacts-delete", "--account", "secondary", "--query", "ann")
             return "ok"
         reply, _ = self.chat("notes ann > food > laksa", [other])
-        self.assertIn("no longer", reply)
+        self.assertIn("replaced", reply)
         self.assertEqual(self.log, [])
+
+    def test_a_preview_answered_with_gc_ok_while_it_asks_is_not_shown_again(self):
+        self.person("secondary", "Ann", note="# food:\n- rice")
+
+        def typed():
+            self.reply("ok")  # /gc ok beside the open prompt, which then runs out
+        reply, _ = self.chat("notes ann > food > laksa", [typed])
+        self.assertIn("answered", reply)
+        self.assertNotIn("Nothing has changed yet", reply)
+        self.assertEqual(len(self.log), 1)
 
     def test_notes_without_an_item_only_shows_them(self):
         self.assertEqual(self.plugin()["_route"]("notes ann")[1][0], "contacts-show")

@@ -1983,16 +1983,23 @@ def cmd_contacts_show(a):
 
 NOTE_HOW = "Say it as name > heading > item, e.g. \"ann tan > food > laksa\"."
 NO_ITEM = re.compile(r"^\s*(?:[-*•]\s*)?no\s*:", re.I)
-BULLET = re.compile(r"^\s*[-*•]\s*")
+BULLET = re.compile(r"^\s*[-*•](?:\s+|(?![\d\s]))")  # not the minus of "-5 kg"
+
+
+def _own_notes(p):
+    """The notes saved in the contact itself: Google may list the text of the person's public profile beside them."""
+    return [b for b in p.get("biographies") or []
+            if not str(b.get("metadata", {}).get("source", {}).get("type", "")).endswith("PROFILE")]
 
 
 def _headings(lines):
-    """[(heading, its line, the line after its last one)] of notes written as '# heading:' sections."""
+    """[(heading, its line, the line after its last one)] of notes written as '# heading:' sections. Any line with a
+    # in front ends the one before it ("# food" without its colon), so nothing lands under the wrong heading."""
     out = []
     for i, x in enumerate(lines):
         m = HEAD.match(x)
         if m:
-            end = next((j for j in range(i + 1, len(lines)) if HEAD.match(lines[j]) or
+            end = next((j for j in range(i + 1, len(lines)) if lines[j].lstrip().startswith("#") or
                         (lines[j].strip() and not _content(lines[j]))), len(lines))
             out.append((m.group(1), i, end))
     return out
@@ -2006,8 +2013,8 @@ def _add_item(lines, start, end, item):
         return lines, None
     before = body if NO_ITEM.match(item) else [j for j in body if not NO_ITEM.match(lines[j])]
     at = (before[-1] if before else start) + 1
-    mark = BULLET.match(lines[body[0]]) if body else None
-    mark = mark.group(0) if mark else "" if body else "- "
+    marks = [m.group(0) for m in (BULLET.match(lines[j]) for j in body) if m]
+    mark = marks[0] if marks else "" if body and not item.startswith("#") else "- "  # a plain "# x:" would be a heading
     return lines[:at] + [mark + item] + lines[at:], at
 
 
@@ -2015,13 +2022,13 @@ def cmd_contacts_note(a):
     """Add one item under a heading of one person's notes; every other line stays as it is."""
     parts = [" ".join(x.split()) for x in a.text.split(">", 2)]
     item = BULLET.sub("", parts[-1])
-    if len(parts) < 3 or not parts[0] or not parts[1] or not item:
+    if len(parts) < 3 or not parts[0] or not parts[1] or not _content(item):
         return _done(NOTE_HOW)
     a.query = parts[0]
     p = _source(a, a.account)
     if p is None:
         return
-    old = p.get("biographies") or []
+    old = _own_notes(p)
     lines = (old or [{}])[0].get("value", "").split("\n")
     heads, want = _headings(lines), parts[1].strip("#: ").lower()
     if not heads:
@@ -2048,7 +2055,7 @@ def cmd_contacts_note(a):
         return
     body = {"etag": p["etag"], "biographies": [{**_clean(old[0]), "value": value}]}
     after = _apply(a.account, p, body, ["biographies"], {})
-    if (after.get("biographies") or [{}])[0].get("value", "").strip() != value.strip():
+    if (_own_notes(after) or [{}])[0].get("value", "").strip() != value.strip():
         raise Fail(f"{a.account} did not keep the notes as shown; check them with /gc notes")
     _done(f"Done: added \"{item}\" to {_name(p)}'s {head} notes in {a.account}.")
 
@@ -3314,11 +3321,11 @@ async def _contacts(raw_args: str = "", source=None, platform: str = "", **_kw):
             return reply
         asked = _question()
         answer = await _answer(reply, asked)
+        now = _question()
+        if asked and (not now or now[0] != asked[0]):  # by /gc ok, or from another chat
+            return "That preview was answered or replaced meanwhile, so nothing more was done here."
         if answer is None:
             return reply + "\n\n" + ANSWER_HINT
-        now = _question()
-        if not now or now[0] != asked[0]:  # answered or replaced from another chat meanwhile
-            return "That preview is no longer the latest one, so nothing was done here. Ask for it again."
         val = ["contacts-reply", "--text", answer]
 
 
