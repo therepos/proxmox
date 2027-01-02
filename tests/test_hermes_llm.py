@@ -228,7 +228,7 @@ provider_screen main "$p" "$label" "$var" "x > y"; echo "left"'''
         r = self.screen("Model", "m2", "Back")
         self.assertEqual(r.out.count("apply main anthropic m2\n"), 1, r)
         before, after = r.out.split("apply main anthropic m2\n")
-        self.assertIn("[INFO] Main now: qwen (Local)\nrow: Model|choose to switch\n", before)
+        self.assertIn("[INFO] Main now: qwen (Local)\nrow: Model\n", before)
         self.assertIn("[ OK ] Main now: m2 (Anthropic)\nrow: Model|m2\n", after)
         self.assertNotIn("Set as main", r.out)
 
@@ -278,7 +278,7 @@ local_main_screen; echo left''', config=config, env={"PICKS": "\n".join(picks), 
 
     def test_the_running_model_becomes_main_without_a_switch(self):
         r = self.screen("Model", "Qwen", "Back")
-        self.assertIn("[INFO] Main now: c (Anthropic)\nrow: Model|choose to switch\n", r.out, r)
+        self.assertIn("[INFO] Main now: c (Anthropic)\nrow: Model\n", r.out, r)
         self.assertEqual(r.out.count("point main=1\n"), 1)
         self.assertNotIn("switch q", r.out)
         self.assertIn("[ OK ] Main now: q (Local)\nrow: Model|q\n", r.out)
@@ -469,11 +469,11 @@ S_PRESETS="a|A|running"; llm_download 5''', answer="o/repo-GGUF", env={"FITS": "
         self.assertNotIn("switch:", r.out)
 
     def test_a_long_list_uses_pages(self):
-        code = MENUS.replace("menu \"$@\" Back; }", '(( $# == 40 )) && echo paged; CHOICE=f40.gguf; }')
+        code = MENUS.replace("menu \"$@\" Back; }", 'if (( $# == 40 )); then echo paged; fi; menu "$@" Back; }')
         r = self.sh(code + '''
 llm_vm_cmd() { [[ "$2" != fits ]] || { echo "@@fit 24 64"; for i in {1..40}; do echo "f$i.gguf|$i|"; done; }; }
 llm_switch_to() { echo "switch: $2"; }
-S_PRESETS="a|A|running"; llm_download 5''', answer="o/r", env={"PICKS": "Other model"})
+S_PRESETS="a|A|running"; llm_download 5''', answer="o/r", env={"PICKS": "Other model\nf40.gguf"})
         self.assertIn("paged\n", r.out, r)
         self.assertIn("switch: switch o/r f40.gguf\n", r.out)
 
@@ -626,7 +626,7 @@ row: Qwen|[on]   20 GB
     def test_many_models_use_pages(self):
         code = MENUS + """ensure_host_deps() { :; }; llm_summary() { :; }; llm_switch_to() { echo "switch: $2"; }
 S_VM=5; S_LABEL=m1; S_ACTIVE=1; S_LIST="$(for i in {1..30}; do echo "n$i|m$i|$( ((i > 1)) && echo downloaded || echo running)|$i"; done)"
-llm_gpu() { echo asked >&2; echo loaded; }; menu_per() { echo 30; }; local_model_menu"""
+llm_gpu() { echo asked >&2; echo loaded; }; menu_per() { echo 26; }; local_model_menu"""
         r = self.sh(code, env={"PICKS": "More\nm30\nBack\nBack"})
         self.assertEqual(r.rc, 20, r)                      # Back on page 2 shows page 1, there it leaves
         self.assertEqual(r.out.count("row: --|Models, page 1 of 2\n"), 2, r)

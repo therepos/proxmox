@@ -21,8 +21,8 @@ Hermes Agent
 │   │       └── Remove key
 │   ├── Local
 │   │   ├── Download a model
-│   │   │   ├── <each built-in model>
-│   │   │   └── Other model
+│   │   │   ├── Other model
+│   │   │   └── <each built-in model>
 │   │   ├── Remove a model
 │   │   ├── Load on demand
 │   │   ├── Thinking mode
