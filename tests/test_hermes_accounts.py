@@ -16,7 +16,7 @@ VARS = ["DATA_DIR", "OWN", "OUTLOOK_PY", "GSETUP", "GO_HELPER", "GH_HELPER", "GH
 class Accounts(TempCase):
     def act(self, call, pct, stdin="", before=""):
         """Run one action; the answers a person types come from stdin, and pct is the Hermes container."""
-        code = f'EXISTING_CTID=100; HUID=10000; LOG_FILE="{self.tmp}/log"; _MENU_HOME=0\n{before}\n{call}'
+        code = f'EXISTING_CTID=100; HUID=10000; LOG_FILE="{self.tmp}/log"\n{before}\n{call}'
         stub = 'case "$*" in\n"status 100") echo "status: running" ;;\n' + pct + "\nesac"
         return SH.run(code, vars=VARS + ["OWN"], stubs={"pct": stub}, stdin=stdin, paths={"</dev/tty": ""})
 
@@ -111,36 +111,45 @@ class GoogleAccounts(Accounts):
         return super().act(f"G_ST=''; G_FRESH=0; GO_FRESH=1; declare -A G_STATE=(); G_NAMES=(); GO_CMDS='gc gt'; GO_SKILLS='mail'\n"
                            f"menu_pause(){{ :; }}\n{before}\n{call}", pct, stdin)
 
-    def rows(self, pct):
-        return self.act('google_read 100; google_rows; printf "%s\\n" "${G_ROWS[@]}"', pct).out.splitlines()
+    def line(self, pct, before=""):
+        """The status line of Connector > Google."""
+        return self.act('menu(){ CHOICE=Back; }; menu_back(){ :; }; google_open(){ G_FRESH=1; }; google_menu', pct, before=before).text
 
-    def test_the_list_names_the_owner_and_what_needs_a_sign_in(self):
-        self.assertEqual(self.rows(self.IN + self.CHECK), ["owner", "primary", "secondary|sign-in expired"])
-        self.assertEqual(self.rows(self.OUT + self.CHECK), ["owner|sign-in expired", "primary", "secondary|sign-in expired"])
-        self.assertEqual(self.rows(self.OUT + "*app-check) ;;"), ["owner|not connected"])
-        self.assertEqual(self.rows(self.IN + "*app-check) exit 1 ;;\n*accounts) echo 'primary  x@example.com' ;;"), ["owner", "primary"])
+    def test_one_line_counts_the_accounts_and_names_what_needs_a_sign_in(self):
+        for pct, want in ((self.IN + "*app-check) echo 'primary CONNECTED' ;;", "[ OK ] Accounts: 2\n"),
+                          (self.IN + self.CHECK, "[WARN] Accounts: 3, secondary sign-in expired\n"),
+                          (self.OUT + self.CHECK, "[WARN] Accounts: 3, sign-ins expired: owner, secondary\n")):
+            with self.subTest(want):
+                text = self.line(pct)
+                self.assertIn(want, text)
+                self.assertEqual(text.count("[ OK ]") + text.count("[WARN]"), 1, text)
+
+    def test_the_screen_has_four_rows_and_no_list_of_accounts(self):
+        r = self.act('menu(){ printf "row: %s\\n" "$@"; CHOICE=Back; }; menu_back(){ :; }; google_open(){ G_FRESH=1; }; google_menu', self.IN + self.CHECK)
+        self.assertEqual([x[5:] for x in r.out.splitlines() if x.startswith("row: ")], ["Status", "Connect", "Disconnect", "Consent pages", "Back"], r)
 
     def test_an_account_named_owner_is_not_the_owner(self):
         r = self.act('google_label you; google_label owner; google_name "$(google_label owner)"; google_name owner', "")
         self.assertEqual(r.out.splitlines(), ["owner", "owner (other)", "owner", "you"])
 
-    def test_connect_adds_and_a_letter_signs_in_again(self):
+    def test_connect_adds_an_account_or_signs_one_in_again(self):
         pct = self.IN + self.CHECK + self.FILE
-        r = self.act("google_read 100; google_connect", pct, "primary\nme\nB@d\nPersonal\n", self.SIGN_IN)
-        self.assertIn("primary is already connected", r.text)
-        self.assertIn("owner is already connected", r.text)
-        self.assertIn("SIGN IN personal", r.out)
-        r = self.act("google_read 100; google_connect", self.OUT + "*app-check) ;;\n" + self.FILE, "owner\n", self.SIGN_IN)
-        self.assertIn("SIGN IN you", r.out)
-        self.assertNotIn("SIGN IN", self.act("google_read 100; google_again primary", pct, "n\n", self.SIGN_IN).out)
-        self.assertIn("SIGN IN primary", self.act("google_read 100; google_again primary", pct, "y\n", self.SIGN_IN).out)
-        self.assertIn("SIGN IN secondary", self.act("google_read 100; google_again secondary", pct, "", self.SIGN_IN).out)
+        go = lambda keys, pct=pct: self.act("google_read 100; google_connect", pct, keys, self.SIGN_IN)
+        self.assertIn("SIGN IN personal", go("B@d\nPersonal\n").out)
+        self.assertIn("SIGN IN secondary", go("\n").out)                     # the one that expired is offered
+        self.assertIn("SIGN IN primary", go("primary\ny\n").out)
+        for keys in ("primary\nn\n", "primary\n\n", "me\nn\n", "owner\nn\n", "\033\n"):
+            with self.subTest(keys):
+                self.assertNotIn("SIGN IN", go(keys).out)
+        first = self.OUT + "*app-check) ;;\n" + self.FILE
+        self.assertIn("SIGN IN you", go("owner\n", first).out)
+        self.assertIn("SIGN IN you", go("\n", first).out)
+        both = self.IN + "*app-check) echo 'primary CONNECTED' ;;\n" + self.FILE
+        self.assertEqual(go("\n", both).out.count("SIGN IN"), 0)              # nothing expired: no name to offer
 
-    def test_a_dead_app_is_replaced_from_both(self):
+    def test_a_dead_app_is_replaced_first(self):
         pct = self.IN + "*app-check) echo 'primary APP_DEAD' ;;\n" + self.FILE
-        for call in ("google_connect", "google_again primary"):
-            with self.subTest(call):
-                self.assertIn("UPLOAD replace", self.act(f"google_read 100; {call}", pct, "personal\n", self.SIGN_IN).out)
+        self.assertIn("UPLOAD replace", self.act("google_read 100; google_connect", pct, "personal\n", self.SIGN_IN).out)
 
     def remove(self, name, answer, pct):
         return self.act(f"google_read 100; choose_long(){{ CHOICE={name}; }}; google_disconnect", self.IN + self.CHECK + pct, answer)
@@ -171,12 +180,12 @@ class GoogleAccounts(Accounts):
     def test_status_lists_each_check_and_counts_them(self):
         ok = "cmd /gc 1\\ncmd /gt 1\\nskill mail 1\\n"
         r = self.status(ok, ("you", "CONNECTED a@example.com"), ("primary", "CONNECTED b@example.com"))
-        self.assertEqual(r.out, "[ OK ] Commands:\n         /gc\n         /gt\n[ OK ] Skills:\n         mail\n[ OK ] Accounts:\n"
-                                "         owner    a@example.com\n         primary  b@example.com\n\n       3 passed\n", r)
+        self.assertEqual(r.out, "[ OK ] Commands: /gc\n                 /gt\n[ OK ] Skills:   mail\n[ OK ] Accounts: owner    a@example.com\n"
+                                "                 primary  b@example.com\n\n       3 passed\n", r)
         r = self.status(ok.replace("cmd /gt 1\\n", ""), ("you", "CONNECTED a@example.com"), ("secondary", "EXPIRED"))
         self.assertIn("[FAIL] Commands:", r.out)
         self.assertRegex(r.out, r"/gt +missing")
-        self.assertIn("         secondary  sign-in expired\n\n       1 passed, 2 failed\n\n       To fix:\n         1. Commands: ", r.out)
+        self.assertIn("                 secondary  sign-in expired\n\n       1 passed, 2 failed\n\n       To fix:\n         1. Commands: ", r.out)
         self.assertIn("    2. secondary: ", r.out)
 
 
@@ -217,7 +226,7 @@ exec "$@" """
             self.write(f"secrets/outlook_{name}.json", '{"refresh_token": "r"}')
 
     def act(self, call, stdin="", **env):
-        code = f'EXISTING_CTID=100; HUID=10000; LOG_FILE="{self.tmp}/log"; _MENU_HOME=0; O_FRESH=0\n' \
+        code = f'EXISTING_CTID=100; HUID=10000; LOG_FILE="{self.tmp}/log"; O_FRESH=0\n' \
                f'choose_long(){{ CHOICE=ryan; }}; menu_pause(){{ :; }}\n{call}'
         return SH.run(code, vars=["OUTLOOK_PY"], stubs={"pct": self.PCT}, stdin=stdin, env=env,
                       paths={"</dev/tty": "", "/opt/data": self.tmp})
@@ -256,9 +265,8 @@ exec "$@" """
                 self.assertEqual({f: f.read_text() for f in self.tmp.rglob("*.json")}, before)
                 self.assertEqual([p for p in self.tmp.iterdir() if p.name.startswith(".outlook-")], [])
 
-    def test_connect_asks_again_for_a_name_in_the_list(self):
-        r = self.act("outlook_connect ryan ryan-work", "ryan\nB@d\nPersonal\n", SAYS=self.STOCK)
-        self.assertIn("ryan is already connected", r.text)
+    def test_connect_asks_again_for_a_name_it_cannot_use(self):
+        r = self.act("outlook_connect '' 2", "B@d\nPersonal\n", SAYS=self.STOCK)
         self.assertIn("(e.g. personal)", r.text)
         self.assertIn("       1. Open https://www.microsoft.com/link on any device.\n       2. Enter the code ABCD2345.\n", r.text)
         self.assertIn("[ OK ] Connected personal", r.text, r)
@@ -266,12 +274,12 @@ exec "$@" """
 
     def test_other_words_show_as_they_are(self):
         says = "Visit microsoft dot com and type AB-12. " + "word " * 30
-        r = self.act("outlook_connect ryan", "personal\n", SAYS=says)
+        r = self.act("outlook_connect '' 1", "personal\n", SAYS=says)
         self.assertIn(" ".join(says.split()), " ".join(r.out.split()))
         self.assertLessEqual(max(map(len, r.out.splitlines())), 79)
 
     def test_a_failed_sign_in_says_so(self):
-        r = self.act("outlook_connect ryan", "personal\n", SAYS="ERROR: no network", FAILS="1")
+        r = self.act("outlook_connect '' 1", "personal\n", SAYS="ERROR: no network", FAILS="1")
         self.assertIn("ERROR: no network", r.text)
         self.assertIn("[WARN]", r.text)
         self.assertNotIn("[ OK ]", r.text)
@@ -281,6 +289,18 @@ exec "$@" """
         self.assertEqual([c for c in r.calls if " login " in c], [])
         r = self.act("outlook_sign_in ryan", "y\n", SAYS=self.STOCK)
         self.assertIn("[ OK ] Connected ryan", r.text, r)
+
+    def test_connect_offers_the_one_that_needs_a_sign_in(self):
+        for keys in ("\n", "ryan\n"):
+            r = self.act("outlook_sign_in(){ echo \"SIGN IN $1\"; }; outlook_connect ryan 2", keys)
+            self.assertIn("SIGN IN ryan\n", r.out, r)
+
+    def test_the_screen_counts_the_accounts_and_lists_none(self):
+        self.write("scripts/outlook_auth.py", 'import sys\nprint("ryan\\nwork" if sys.argv[1] == "accounts" else '
+                   '"CONNECTED: x" if sys.argv[3] == "work" else "NOT_CONNECTED")\n')
+        r = self.act('O_FRESH=1; menu(){ printf "row: %s\\n" "$@"; CHOICE=Back; }; menu_back(){ :; }; outlook_menu')
+        self.assertIn("[WARN] Accounts: 2, ryan sign-in expired\n", r.text, r)
+        self.assertEqual([x[5:] for x in r.out.splitlines() if x.startswith("row: ")], ["Connect", "Disconnect", "Back"])
 
 
 class GitHubActions(Accounts):

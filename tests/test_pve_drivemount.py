@@ -39,7 +39,7 @@ class DriveMount(TempCase):
             stubs={**base, **stubs}, stdin="\n".join(answers) + "\n",
             paths={"[[ $EUID -eq 0 ]]": "true", "</dev/tty": "", r"\/mnt\/": esc + r"\/", "/mnt/": f"{self.mnt}/",
                    "/etc/fstab": self.fstab, "/etc/pve/storage.cfg": self.cfg,
-                   'banner "Drive Mount Manager"': MENU + 'banner "Drive Mount Manager"'})
+                   '    banner "$_TOP"\n': MENU + '    banner "$_TOP"\n'})
 
     def mount(self, *names, reg="n", **kw):
         return self.go("Mount a drive", "/dev/sdb1", *names, reg, **kw)

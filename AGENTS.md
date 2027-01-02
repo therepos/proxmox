@@ -164,14 +164,20 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Colours are the 16 standard terminal colours, the same as therepos/windows except `[ASK?]`: banner Cyan, `[INFO]` Gray, `[WARN]`
   Yellow, `[FAIL]` Red, `[ OK ]` Green, `[ASK?]` Magenta (bright, so a question stands out; never
   the amber of `[WARN]`), rules and dimmed options DarkGray.
-- Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
+- Every screen's title is the whole path from the main menu of its script: `Hermes > Connector > Google > Status`, a step
+  of a wizard and the end of an install too (`Hermes > Install > Step 2 of 4: Telegram`, `Immich > Install > Completed`).
+  The main menu's title is the script's name alone, with its version. The path starts at `$_TOP`: set once under the
+  shared blocks (`: "${_TOP:=Hermes}"`), or, in a script started from a menu, the path of that screen. So every title is
+  `banner "$_TOP > Settings"` (lint checks). One wider than the screen loses its middle steps
+  (`Recovery > ... > Browse > immich`); the helper does that, and `_MENU_TITLE` keeps the whole path.
+- Screen titles use `banner "$_TOP > Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory.
   A note beside an option stays only when it helps the user decide. A current value (`"Port|8080"`) or what a choice costs
   (`always on the GPU`) does; what an option is or does (`smarter, slower`) does not. Group related options in a submenu instead. An option that
   turns something on or off shows its state beside its name (`"Shortcut|[on]"`, the helper draws `[on]` green and
   `[off]` dimmed); choosing it flips it on the same screen: the
   row shows the result, so its branch ends with `menu_stay` (menu block; lint checks), which shows the menu again at once
-  with no `< Back` stop, a cancelled question too. Only a warning (`warn`), or a result to read that the screen does not
+  with no stop, a cancelled question too. Only a warning (`warn`), or a result to read that the screen does not
   show, keeps the stop. A cancelled question, an empty answer or a kept value
   ends with `cancelled` (`cancelled "Batch size unchanged"`; lint checks), never `info "Cancelled."`, and a new value the
   screen's status line shows ends with `menu_stay`: both show the menu again at once. Turning off asks `[y/N]` first only when the same key does not bring it
@@ -181,31 +187,43 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   shows the menu it came from again, never ends the script or falls back to a menu higher up. A list where one item is in use (models,
   providers) marks it the same way: `[on]` for that item, `[off]` for the rest, never words such as `running`.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
-  (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
-  `Full health report` option. Settings that are neither right nor wrong share one `info` line.
+  (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered line per problem: its name, what is wrong, what to
+  do (`2. Config: config.yaml cannot be read. Choose Update to repair it.`). Several things wrong in one check are as many
+  lines. There is no report behind it: what the user needs is on the screen, the rest is in the log.
+  Settings that are neither right nor wrong share one `info` line.
   It shows only what is set up: a part that was never set up, or is switched off, gets no line, warning or note (never
   `Telegram off` or `Sandbox none`). Half set up, expired or not reachable is a problem, with its step under `To fix:`.
   Advice goes in the guide. A check whose result is a value names it first: `Shared folder: /mnt/x, read and write`.
   A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
-  Google > Status is the one exception, in the owner's own layout: each check is a heading (`[ OK ] Accounts:`) with its items under
-  it, 9 in, and a second column for an address or what is wrong (`sign-in expired`, `missing`), which turns the heading to `[FAIL]`.
+- A status line whose result is a list shows one item a line, never commas: the first item beside its heading, the rest
+  under it, and the items of every list on that screen in one column. `listed ok "Commands:" 9 "${names[@]}"`
+  (admonition block; lint checks) does it, 9 being the longest heading of the screen. An item may have a second column
+  (an address, or what is wrong: `sign-in expired`, `missing`, which makes the line `[FAIL]`):
+
+  ```
+  [ OK ] Commands: /gc
+                   /gcal
+  [ OK ] Skills:   gmail-accounts
+  [ OK ] Accounts: owner      name@example.com
+                   secondary  other@example.com
+  ```
+
 - Menus use the helper: `menu "Install" "Status" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
-  Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
-  is `More`, `0` exits the script (from a supporting script too) and Esc goes to the main menu. Every screen but the
+  Three keys are the same on every screen, so users learn them once: Esc is `Back`, one screen at a time, `>` or Right
+  arrow is `More`, and `0` exits the script (from a supporting script too). `<` and Left arrow go back as well, which no
+  screen shows. Nothing jumps to the main menu. Every screen but the
   main menu has `Back`, a picker inside an action too (Back cancels it); the main menu is the one menu without
   `Back`, marked by a `# Main menu` line above the call (lint checks), and holds at most 9 options, so every key is a
-  number (lint checks): group related ones in a submenu, as Connector in `setup-hermes.sh`. The helper draws `More` and `Back` last, More
-  above Back, whatever order the caller gives, then `0 Exit`, with an `Esc Main menu` row above it on a screen with Back.
+  number (lint checks): group related ones in a submenu, as Connector in `setup-hermes.sh`. On it Esc does nothing. The
+  helper draws `More` (`>`) and `Back` (`Esc`) last, More above Back, whatever order the caller gives, then `0 Exit`.
   It shows each key as a DarkGray block 5 wide with the key centred, so `Esc` fits the same column (keys 1-9, then a-z) with `0 Exit` last, dims the labels of
   `Back`, `More` and `Exit`, and shows `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move
   a highlight (the row's key a White block, `>` without colours; the same in therepos/windows) that starts on the last
   choice and is redrawn in place; Space picks the highlighted row and
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
   does nothing. Left arrow picks `Back` and Right arrow `More` (nothing on a menu without them; the same in
-  therepos/windows). Esc picks `Back` and sets `_MENU_HOME`: every menu with Back then picks Back at once, without
-  drawing, until a menu without Back (the main menu) shows; so a submenu's Back must leave its loop. On the main menu
-  Esc does nothing. `Back` and `More` show `<` and `>` in their key block, not a key; the other rows are keyed
+  therepos/windows). `Back` and `More` show `Esc` and `>` in their key block; the other rows are keyed
   1, 2, 3 ... skipping them, so the range leaves them out (`Choose 0-2`). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
@@ -221,7 +239,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   moves like an arrow.
   Fixed options come first, in numbers (1, 2, 3). Items in a list that grows come after, in letters (a, b, c).
   The option `"--|Models"` does that: it draws a space, the heading and a line, and the rows after it are keyed a, b, c
-  (at most 26, with at most 9 before it: one key each), with a space above `More` and `Back`. The prompt follows what is
+  (at most 26, with at most 9 before it: one key each). Under the last letter stands a dashed line, then `More` and
+  `Back`, so those two are not part of the list; a menu with only numbers has no line or gap there. The prompt follows what is
   shown (`Choose 0-5 or a-b`). A fixed option keeps its number: it always shows, and says so when it has nothing to do.
   First of all, with no fixed option before it, it gives the letters alone and no heading is drawn. `choose_long` gives
   letters by itself and takes fixed options and a heading too (`choose_long "<status>" "New account" "--|Accounts"
@@ -244,18 +263,18 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Menus loop: the main menu until `0 Exit`, a submenu until `Back` (or Esc), so changing several things never needs another
   run. What users change often (each backup destination and what it backs up) sits one step from the main menu
   (Backup > USB), not under Settings.
-- One title per screen. A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own
-  first banner replaces it (only blank lines may come before it), so an action has at most that one title banner.
+- One title per screen. A choice other than Back clears the screen under `banner "<title> > <choice>"`, so an action needs
+  no banner of its own for that path; its own first banner replaces it (only blank lines may come before it).
   Never draw a title by hand (`echo` plus a `====` line; lint checks).
-  A supporting script started from a menu choice is run with `MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM"`, so its
-  first banner replaces the caller's "Title > Choice" banner instead of adding a second title.
-  Its first menu's Back runs `menu_leave`, never `exit 20` (lint checks): exit 20 for Back, 21 when Esc is on its way
-  to the main menu; its `0` exits 22. The caller hands the exit code to `menu_sub "$rc"` (menu block), which acts on
-  it as the same key there: Back shows the caller's menu again with no `< Back` stop, Esc goes on to the main
-  menu, 0 exits; `menu_sub` returns 1 for any other code (`hermes-llm.sh`, `hermes-sandbox.sh`).
-  When the loop comes back to the same menu banner after output (other than an on/off row, `menu_stay`), the helper first shows a rule and the rows `< Back`,
-  `Esc Main menu` and `0 Exit` (always all three), drawn like a menu with Back highlighted, so Enter, Left or `<`
-  show the menu again (`1` too, from habit) and Esc goes to the main menu,
+  A supporting script started from a menu choice is run with `MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE"`: its `$_TOP`
+  is then the path of the screen the choice opened (lint checks), and its first banner replaces that one instead of
+  adding a second title. Its first menu's Back runs `menu_leave` (exit 20), never `exit 20` (lint checks); its `0` exits
+  22. The caller hands the exit code to `menu_sub "$rc"` (menu block), which acts on
+  it as the same key there: Back shows the caller's menu again with no stop, 0 exits; `menu_sub` returns 1 for any other
+  code (`hermes-llm.sh`, `hermes-sandbox.sh`).
+  When the loop comes back to the same menu banner after output (other than an on/off row, `menu_stay`), the helper first
+  shows a dashed line and the rows `Esc Back` and `0 Exit`, drawn like a menu with Back highlighted, so Esc and Enter
+  show the menu again (`1` too, from habit),
   so the result is the last thing on screen. An action that returns to a screen with another title (Remove
   destination in `setup-recovery.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
@@ -267,17 +286,15 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   a hidden value, never `read </dev/tty`, `rm -i` or a prompt of Python's own. It puts the `[ASK?]` tag in front, so its
   text lines up with the messages; neither it nor a helper over it (`ask`, `yesno`, `askyn`) is given the tag or spaces.
   `Choose 0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
-- No question is a dead end. Under it, after an empty line, stand the rows `<  Back` and `Esc  Main menu`, drawn as on a
-  menu and gone once it is answered; a `[y/N]` or `[Y/n]` question shows no rows, but both keys work there too. `<` with
-  nothing typed goes back to the screen the question came from, Esc to the main menu, from a supporting script too; in a
-  script with no main menu (a plain run from the shell) Esc is Back and only that row shows. Enter alone keeps the value in
+- No question is a dead end. Under every one, `[y/N]`, `[Y/n]` and hidden values too, after an empty line, stands the row
+  `Esc  Back`, drawn as on a menu and gone once it is answered. Esc goes back to the screen the question came from, also
+  with something typed; `<` is a letter like any other, as it can be part of an answer. Enter alone keeps the value in
   brackets, or what the text says Enter does (`(Enter leaves it empty)`), and is Back where there is neither. So never
   `(Enter cancels)` in the text (lint checks).
-- `question` returns 1 for Back and Esc (`_BACK=1`) and 2 with no terminal, and every call says what happens then (lint checks):
+- `question` returns 1 for Esc (`_BACK=1`) and 2 with no terminal, and every call says what happens then (lint checks):
   `|| { cancelled; return 0; }`. Back changes nothing: ask before the first change, undo what was made for the answer, or say
   what stays. It is never yes: where no terminal means yes, tell them apart with `_BACK`. Steps of a wizard go one step back.
-  Once Esc was pressed every later `question` and menu returns at once until the main menu shows, so a loop that asks
-  again must end on it. Inside `$( )` use the exit code, as `_BACK` is lost there. A Python part asks through the same
+  Inside `$( )` use the exit code, as `_BACK` is lost there. A Python part asks through the same
   function, its source passed in `QUESTION="$(question_code)"` (`setup-portainer.sh`, `setup-recovery.sh`).
 - What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
   states the fact (`GPU not available. Photo analysis will use CPU.`), never an instruction while the job still runs.
@@ -565,23 +582,22 @@ Reinstall keeps it; turning it off or Uninstall removes the mount, the skill and
 script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
 names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
-waits for the sign-in (device-code flow, so nothing has to reach the container). The screen lists the accounts as letters
-under `Accounts`, below Connect and Disconnect: Connect only adds one (`Account name (e.g. personal):`), a letter signs that one
-in again. `outlook_login` shows the link and code it finds in the script's words as numbered steps, or those words as they are.
+waits for the sign-in (device-code flow, so nothing has to reach the container). The screen is one status line
+(`Accounts: 3`, or `[WARN]` with the name of one whose sign-in expired, `accounts_line`), Connect and Disconnect, with no list of accounts.
+Connect adds one or signs one in again: an expired one is offered in brackets, one that works asks `[y/N]` first. `outlook_login` shows the link and code it finds in the script's words as numbered steps, or those words as they are.
 The script has no command to remove an account, so Disconnect (`outlook_remove`) looks for the account's own sign-in
 file (Outlook in its path, no other word than the name, a refresh token inside), sets it aside and deletes it only when `accounts` then lists
 all the others and not this one and `status` says `NOT_CONNECTED`. Otherwise the file goes back and the screen says it is still
 connected. It never says an account is gone without that second read, and never edits a file several accounts share.
 
-`setup-hermes.sh` > Connector > Google lists the accounts as letters, as Outlook does (`account_rows`): a letter signs that one in again,
-Connect only adds one. The owner's own sign-in is stored and matched as `you` (`google_token.json`, `you.rules`, `--account you`) and
-always listed first as `owner` (`google_label`, `google_name`), with `not connected` beside it until it is signed in: choosing it, or
-typing `owner` at Connect, signs in the owner through Hermes' google-workspace skill
+`setup-hermes.sh` > Connector > Google has the same status line and Connect as Outlook, and the rows Status, Connect, Disconnect and
+Consent pages; only Google > Status lists the accounts. The owner's own sign-in is stored and matched as `you` (`google_token.json`, `you.rules`, `--account you`) and
+always shown first as `owner` (`google_label`, `google_name`); `owner` at Connect, offered until it is signed in, signs in the owner through Hermes' google-workspace skill
 (one account, Gmail and Calendar); any other name (`personal`) signs that account in through `apps/hermes-google.py`,
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
-Gmail. Beside a name stands only what needs the user (`sign-in expired`), from one `app-check` per visit (`google_read`). Both ways in run
+Gmail. The states come from one `app-check` per visit (`google_read`). Connect runs
 `google_prepare` first: the latest tools once per run, and a new app file when the Google app is gone.
 Google > Disconnect lists the accounts with a sign-in: disconnecting `owner` warns what stops
 (Gmail sorting, Calendar, Tasks, Drive), needs a typed `yes`, revokes it through the skill's `setup.py --revoke` when

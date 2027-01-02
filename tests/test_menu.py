@@ -195,6 +195,24 @@ class Keys(MenuCase):
         t = self.term(f'{gone}\nbanner "App"\n# Main menu\nmenu One Two\npick').ready().press("x")
         self.assertEqual((t.exit(), t.picks), (0, []))
 
+    def test_ctrl_c_in_a_script_with_a_log_still_cleans_up(self):
+        part = f"set -euo pipefail\n{BLOCKS}\nbanner Part; menu One Back"
+        for code in ('banner App; menu One', 'banner App; menu One; info result; menu_pause', 'question v "Name: "',
+                     'banner App; menu One; rc=0; MENU_FROM="App > One" bash -c "$PART" || rc=$?; menu_sub "$rc" || true'):
+            with self.subTest(code):
+                t = self.term('log_to "$PWD/run.log"; trap \'echo CLEAN >>"$LOG"; echo bye\' EXIT\n' + code, env={"PART": part})
+                t.until(lambda: "One" in t.screen or "Name:" in t.screen, "the screen")
+                if "menu One;" in code:
+                    t.ready("One").press("1").ready("Choose 0 [Esc]" if "pause" in code else "Part")
+                time.sleep(0.2)
+                os.write(t.fd, b"\x03")
+                self.assertIn(t.exit(), (130, -2))
+                self.assertEqual(t.picks, ["CLEAN"])
+
+    def test_a_read_that_fails_is_tried_again(self):
+        lost = '''n=0; read() { if [[ "$*" == *-rsn1* ]] && (( n < 5 )); then n=$((n + 1)); return 1; fi; builtin read "$@"; }'''
+        self.term(f'{lost}\nbanner "App"\n# Main menu\nmenu One Two\npick').ready().press("2").picked("Two key")
+
     def test_a_key_without_an_option_does_nothing(self):
         t = self.loop("One Two").ready().press("3", "x", "?", LEFT, RIGHT, "\033[H", ESC)
         time.sleep(0.25)
@@ -262,37 +280,38 @@ while true; do banner "App"; # Main menu
 class BackMoreEsc(MenuCase):
     def test_back_and_more_are_last_and_have_their_own_keys(self):
         t = self.term(SUBMENU).ready().press("1").ready("Choose 0-2")
-        rows = re.findall(r"(?m)^ +([^ C]|Esc) +(\w+(?: menu)?)$", t.screen)
-        self.assertEqual(rows, [("1", "One"), ("2", "Two"), (">", "More"), ("<", "Back"), ("Esc", "Main menu"), ("0", "Exit")])
+        rows = re.findall(r"(?m)^ +([^ C]|Esc) +(\w+)$", t.screen)
+        self.assertEqual(rows, [("1", "One"), ("2", "Two"), (">", "More"), ("Esc", "Back"), ("0", "Exit")])
         t.press(RIGHT).picked("Sub key", "More key")
         t.ready(">   More").press(">").picked("Sub key", "More key", "More key")
         t.ready(">   More").press("<")
         t.until(lambda: t.picks[-1] == "Back key", "Back")
         t.ready("Other")
 
-    def test_left_goes_back_one_screen(self):
-        t = self.term(SUBMENU).ready().press("1").ready(">   More").press("2").ready("Deepest").press(LEFT)
-        t.ready(">   More")
-        self.assertEqual(t.picks[-1], "Back key")
-
-    def test_esc_goes_all_the_way_to_the_main_menu(self):
-        t = self.term(SUBMENU).ready().press("1").ready(">   More").press("2").ready("Deepest").press(ESC)
-        t.ready("Other")
-        self.assertEqual(t.picks[:3], ["Sub key", "Two key", "Back key"])
-        t.press("2")                                     # and the main menu takes keys again
-        t.until(lambda: t.picks[-1] == "Other key", "main menu key")
+    def test_esc_left_and_less_than_go_back_one_screen(self):
+        for key in (ESC, LEFT, "<"):
+            with self.subTest(repr(key)):
+                t = self.term(SUBMENU).ready().press("1").ready(">   More").press("2").ready("Deepest").press(key)
+                t.ready(">   More")
+                self.assertEqual(t.picks, ["Sub key", "Two key", "Back key"])
+                t.press(key).ready("Other")
+                self.assertEqual(t.picks[3:], ["Back key"])
+                t.press(key)                                 # nothing on the main menu, which takes keys as before
+                time.sleep(0.2)
+                t.press("2")
+                t.until(lambda: t.picks[4:] == ["Other key"], "main menu key")
 
     def test_a_result_stays_until_a_key(self):
         for key in (ENTER, LEFT, "<", "1", ESC):
             with self.subTest(repr(key)):
-                t = self.term(SUBMENU).ready().press("2").ready("Choose 0 [<]")
-                self.assertIn("a result", t.screen)
+                t = self.term(SUBMENU).ready().press("2").ready("Choose 0 [Esc]")
+                self.assertIn("a result\n\n\n\n" + "-" * 79 + "\n Esc  Back\n  0   Exit\n", re.sub(r"\^\[\[\d+;1R", "", t.screen))
                 t.press(key).ready("Other")
                 self.assertNotIn("a result", t.screen)
                 self.assertEqual(t.picks, ["Other key"])
 
     def test_zero_after_a_result_exits(self):
-        self.assertEqual(self.term(SUBMENU).ready().press("2").ready("Choose 0 [<]").press("0").exit(), 0)
+        self.assertEqual(self.term(SUBMENU).ready().press("2").ready("Choose 0 [Esc]").press("0").exit(), 0)
 
 
 class Heading(MenuCase):
@@ -306,7 +325,7 @@ class Heading(MenuCase):
         self.assertEqual(shown[at - 1], "")
         self.assertEqual(shown[at + 1], "-" * 79)
         self.assertEqual([s.split()[0] for s in shown[at + 2:at + 4]], ["a", "b"])
-        self.assertEqual(shown[at + 4], "")
+        self.assertEqual(shown[at + 4], "-" * 79)          # a line, so More and Back are not part of the list
         self.assertIn("More", shown[at + 5])
         self.assertIn("Choose 0-2 or a-b:", t.screen)
         self.assertEqual(shown[at - 2].index("always"), shown[at + 2].index("22 GB"))
@@ -329,6 +348,7 @@ class Heading(MenuCase):
 
     def test_a_list_alone_has_letters_and_no_heading(self):
         t = self.loop('"--|Models" "Qwen" "Gemma" "Back"').ready("Choose 0 or a-b:")
+        self.assertIn("  b   Gemma\n" + "-" * 79 + "\n Esc  Back\n  0   Exit\n", t.screen)
         self.assertNotIn("Models", t.screen)
         t.press("1", "b").picked("Gemma key")
 
@@ -338,6 +358,9 @@ class Heading(MenuCase):
         time.sleep(0.4)
         t.press(ENTER).picked("Qwen space", "Done enter")
         t.ready().press("2").picked("Qwen space", "Done enter", "None key")
+
+    def test_numbers_alone_have_no_line_or_gap(self):
+        self.assertIn("  2   Two\n Esc  Back\n  0   Exit\n", self.loop('"One" "Two" "Back"').ready().screen)
 
     def test_the_next_menu_has_no_heading(self):
         t = self.term(f'menu {self.OPTIONS}\npick\nbanner "Next"\nmenu "One" "Two" "Back"\npick').ready()
@@ -386,10 +409,10 @@ class ExitCodes(MenuCase):
     """A supporting script hands the key back as its exit code; menu_sub acts on it in the caller."""
 
     PART = 'banner "App > Part"; menu One Back; pick; [[ "$CHOICE" != Back ]] || menu_leave; exit 5'
-    CALLED = {"MENU_ROW": "4", "MENU_FROM": "App"}
+    CALLED = {"MENU_ROW": "4", "MENU_FROM": "App > Part"}
 
     def test_codes_of_a_supporting_script(self):
-        for key, code in ((LEFT, 20), (ESC, 21), ("0", 22), ("1", 5)):
+        for key, code in ((LEFT, 20), (ESC, 20), ("0", 22), ("1", 5)):
             with self.subTest(code=code):
                 self.assertEqual(self.term(self.PART, env=self.CALLED).ready("One").press(key).exit(), code)
 
@@ -402,15 +425,105 @@ class ExitCodes(MenuCase):
           menu_sub %d || { echo "code $?" >>"$LOG"; info done; echo; echo; }; done; }
         while true; do banner "App"; # Main menu
           menu Sub Other; pick; [[ "$CHOICE" != Sub ]] || sub; done'''
-        for rc, shows in ((20, "Part"), (21, "Other"), (22, None), (5, "Choose 0 [<]")):
+        for rc, shows in ((20, "Part"), (22, 0), (130, 130), (5, "Choose 0 [Esc]")):
             with self.subTest(rc):
                 t = self.term(code % rc).ready("Other").press("1").ready("Part").press("1")
-                if shows is None:
-                    self.assertEqual(t.exit(), 0)
+                if isinstance(shows, int):
+                    self.assertEqual(t.exit(), shows)
                     continue
                 t.until(lambda: "Part key" in t.picks, "Part")
                 t.ready(shows)
                 self.assertEqual("code 1" in t.picks, rc == 5)
+
+
+class Titles(MenuCase):
+    """Every title is the whole path from the main menu, whose own name is $_TOP."""
+
+    def title(self, t):
+        return (t.screen.split("\n") + [""] * 3)[2].strip()
+
+    def test_the_main_menu_shows_the_version_and_a_choice_adds_its_name(self):
+        t = self.term('''SCRIPT_VERSION=2027.1.2; _TOP=App
+        while true; do banner "$_TOP"; # Main menu
+          menu Settings; banner "$_TOP > Settings"; menu Port Back; menu_back; done''').ready("Settings")
+        self.assertEqual(self.title(t), "App  v2027.1.2")
+        t.press("1").ready("Port")
+        self.assertEqual(self.title(t), "App > Settings")
+        t.press("1").ready("Settings")
+        self.assertEqual(self.title(t), "App  v2027.1.2")
+
+    def test_a_script_started_from_a_menu_goes_on_from_there(self):
+        part = f'''set -euo pipefail
+{BLOCKS}
+SCRIPT_VERSION=2027.1.2
+: "${{_TOP:=Part alone}}"
+banner "$_TOP"; menu One Back'''
+        t = self.term('_TOP=App; banner "App > Models"; menu Local Back; MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE" bash -c "$PART"', env={"PART": part})
+        t.ready("Local").press("1").ready("One")
+        self.assertEqual(self.title(t), "App > Models > Local")
+        self.assertEqual(t.screen.count("===\n"), 2)                  # one title on the screen
+        t.press("1")
+        t.until(lambda: self.title(t) == "App > Models > Local > One", "the choice")
+        t = self.term(part).ready("One")
+        self.assertEqual(self.title(t), "Part alone  v2027.1.2")
+
+    def test_a_title_that_is_on_the_screen_is_not_drawn_again(self):
+        """A supporting script that says something before its first title, with and without the menu block."""
+        for name, blocks in (("menu", BLOCKS), ("none", SCRIPT.block("admonition"))):
+            with self.subTest(name):
+                part = f'set -euo pipefail\n{blocks}\n: "${{_TOP:=Part}}"\ninfo a; info b; info c; banner "$_TOP"; info d; banner "$_TOP > Review"; info e'
+                t = self.term('_TOP=App; banner App; menu Part; MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE" bash -c "$PART"', env={"PART": part})
+                t.ready("Part").press("1")
+                t.exit()
+                self.assertEqual(t.screen.count("  App > Part\n"), 1)
+                self.assertRegex(t.screen, r"(?s)App > Part\n=+\n\[INFO\] a\n.*\[INFO\] d\n.*  App > Part > Review\n=+\n\[INFO\] e")
+                t = self.term(part)
+                t.exit()
+                self.assertEqual(t.screen.count("  Part\n"), 1)
+
+    def test_a_menu_before_any_title_of_the_script_has_the_path_too(self):
+        t = self.term("menu One Back", env={"MENU_ROW": "4", "MENU_FROM": "App > Part"}).ready("One").press("1")
+        t.until(lambda: "  App > Part > One\n" in t.screen, "title")
+
+    def test_a_title_fits_the_screen(self):
+        for cols, title, want in (
+                (100, "App > " + "x" * 71, "App > " + "x" * 71),
+                (100, "App > Backup > USB > Browse > /mnt/sec/apps > immich > library > a folder with a long name",
+                 "App > ... > /mnt/sec/apps > immich > library > a folder with a long name"),
+                (100, "App > " + "y" * 90, "App > " + "y" * 68 + "..."),
+                (50, "App > Models > Local > Download a model > Other model", "App > ... > Download a model > Other model")):
+            with self.subTest(title=title, cols=cols):
+                t = self.term(f'banner "{title}"; echo "$_MENU_TITLE" >>"$LOG"', cols=cols)
+                t.exit()
+                self.assertEqual(self.title(t), want)
+                self.assertEqual(t.picks, [title])                     # the code goes on with the whole one
+                self.assertLessEqual(max(map(len, t.screen.split("\n"))), 79)
+
+
+class Lists(MenuCase):
+    """A status line whose result is a list."""
+
+    def test_the_first_item_stands_beside_its_heading_and_the_rest_under_it(self):
+        t = self.term('''listed ok "Commands:" 9 /gc /gcal
+        listed fail "Skills:" 9 "google-calendar  missing"
+        listed warn "Accounts:" 9 "owner      a@example.com" "secondary  b@example.com"
+        listed info "None:" 9; echo "$_WARNED" >>"$LOG"''')
+        t.exit()
+        self.assertEqual(t.screen, """[ OK ] Commands: /gc
+                 /gcal
+[FAIL] Skills:   google-calendar  missing
+[WARN] Accounts: owner      a@example.com
+                 secondary  b@example.com
+[INFO] None:     none
+""")
+        self.assertEqual(t.picks, ["1"])
+
+    def test_a_long_item_goes_on_in_its_own_column(self):
+        t = self.term('listed ok "Folders:" 8 "/mnt/a and then $(printf "word %.0s" {1..14})" /mnt/b', cols=70)
+        t.exit()
+        lines = t.screen.rstrip("\n").split("\n")
+        self.assertEqual([line[:17] for line in lines], ["[ OK ] Folders: /", " " * 16 + "w", " " * 16 + "/"])
+        self.assertLessEqual(max(map(len, lines)), 69)
 
 
 class LongLists(MenuCase):

@@ -17,7 +17,7 @@ class RunPart(unittest.TestCase):
         return Script(PVE).run(code, vars=("APPS_URL", "PART_SRC"), stubs={"wget": wget})
 
     def test_exit_codes(self):
-        for rc, back in ((0, 0), (20, 0), (21, 0), (1, 1), (10, 10)):
+        for rc, back in ((0, 0), (20, 0), (21, 21), (1, 1), (10, 10)):
             with self.subTest(rc):
                 r = self.part('rc=0; run_part x.sh || rc=$?; echo "rc=$rc"', f"echo 'exit {rc}'")
                 self.assertEqual(r.out, f"rc={back}\n", r)

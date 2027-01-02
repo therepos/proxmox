@@ -74,7 +74,7 @@ class HermesCase(TempCase):
                 "LOG_FILE": self.tmp / "log/hermes-install-today.log", "HERMES_LLM_CACHE": self.tmp / "llm",
                 "GHB_CONF": self.tmp / "none", "GHB_CRON": self.tmp / "none", "CHAT_DEFAULTS_MARK": self.tmp,
                 "LINK_CARDS_MARK": self.tmp, "QUICK_MARK": self.ct / ".chat-defaults-3", "CYAN": "", "RESET": "", "TG_TOKEN": "", "TG_USERID": "",
-                "TG_PAUSED": "", "KEEP_DATA": "", "BACKUP_MODEL": "some/model"}
+                "TG_PAUSED": "", "STEPS_AT": "Hermes > Install", "KEEP_DATA": "", "BACKUP_MODEL": "some/model"}
         swap = {"/etc/pve": self.pve, "/root/.hermes-lxc-": self.tmp / "root/.hermes-lxc-",
                 "/var/log": self.tmp / "log", "find /root": f"find {self.tmp / 'root'}", "/dev/tty": "/dev/stdin"}
         return script.run(code, stubs={**base, **(stubs or {})}, paths={**swap, **(paths or {})},
@@ -253,7 +253,7 @@ action_status'''
     def test_nothing_to_chat_with_is_said(self):
         r = self.status()
         self.assertIn("[WARN] Nothing set up to chat with", r.err)
-        self.assertIn("  1. Chat: set a login in Settings > Webapp login", r.out)
+        self.assertIn("  1. Chat: nothing set up. Set a login in Settings > Webapp login.", r.out)
         self.write("apps/hermes/.env", "TELEGRAM_BOT_TOKEN=1\n")
         r = self.status()
         self.assertEqual(r.err, "[WARN] Telegram not paired\n", r)
@@ -274,42 +274,61 @@ action_status'''
     def test_each_part_that_fails(self):
         self.everything()
         self.http = "000"
-        self.fails("[FAIL] Webapp not answering (http://192.168.0.100:9119)", "Webapp: choose Logs")
+        self.fails("[FAIL] Webapp not answering (http://192.168.0.100:9119)", "Webapp: not answering. Choose Logs to see why, then Update.")
         self.http, self.browser = "200", ""
-        self.fails("[FAIL] Browser not reachable (sandbox VM 220)", "Browser: choose Install")
+        self.fails("[FAIL] Browser not reachable (sandbox VM 220)", "Browser: not reachable. Choose Install in Browser")
         self.sandbox = "220 hermes-sb stopped"
-        self.fails("[FAIL] Browser not reachable (sandbox VM 220 is stopped)", "Browser: start it with: qm start 220")
+        self.fails("[FAIL] Browser not reachable (sandbox VM 220 is stopped)", "Browser: VM 220 is stopped. Start it with: qm start 220")
         self.sandbox, self.browser, self.share = "220 hermes-sb running", "Browser", "r"
-        self.fails("[WARN] Shared folder: /mnt/sec/media/shared, read only", "Shared folder: turn it off and on")
+        self.fails("[WARN] Shared folder: /mnt/sec/media/shared, read only", "Shared folder: read only. Turn it off and on in Settings.")
         self.share = "no"
-        self.fails("[FAIL] Shared folder: not mounted in Hermes", "Shared folder: turn it off and on")
+        self.fails("[FAIL] Shared folder: not mounted in Hermes", "Shared folder: not mounted. Turn it off and on in Settings.")
         self.share = "rw"
         self.write("apps/hermes/gateway_state.json", '{"platforms":{"push":{"state":"retrying"}}}')
-        self.fails("[WARN] Hermes app not connected", "Hermes app: ")
+        self.fails("[WARN] Hermes app not connected", "Hermes app: not connected. ")
         self.write("apps/hermes/gateway_state.json", '{"platforms":{"push":{"state":"connected"}}}')
-        self.fails("[FAIL] Config, memory and sessions: no config.yaml", "Config, memory and sessions: see Report",
+        self.fails("[FAIL] Config, memory and sessions: 1 error", "Config: no config.yaml. Choose Update to repair it.",
                    doctor=self.DOCTOR.replace("✓ config.yaml", "✗ no config.yaml"))
-        self.fails("[FAIL] Main model: Anthropic API key rejected", "Anthropic API key: replace",
+        self.fails("[FAIL] Main model: Anthropic API key rejected", "Anthropic: API key rejected. Replace it in Models > Main.",
                    doctor=self.DOCTOR.replace("✓ Anthropic", "✗ Anthropic"))
+
+    def test_each_problem_has_one_line_with_what_is_wrong_and_what_to_do(self):
+        self.everything()
+        self.put(cron="  Name: Morning mail\n  Last run: 2027-01-02  error\n  Name: b\n  Last run: 2027-01-02  ok\n"
+                      "  Name: c\n  Last run: 2027-01-02  error\n",
+                 doctor=self.DOCTOR.replace("✓ config.yaml", "✗ config.yaml cannot be read\n  ✗ .env is missing"))
+        r = self.status()
+        self.assertEqual(r.err, "[WARN] Scheduled jobs: 2 of 3 failed\n", r)
+        self.assertIn("[FAIL] Config, memory and sessions: 2 errors\n", r.out)
+        self.assertEqual(r.out.split("read and write\n")[1], """
+       13 passed, 1 warning, 1 failed
+
+       To fix:
+         1. Scheduled jobs: "Morning mail" failed. Choose Logs to see why.
+         2. Scheduled jobs: "c" failed. Choose Logs to see why.
+         3. Config: config.yaml cannot be read. Choose Update to repair it.
+         4. Config: .env is missing. Choose Update to repair it.
+""", r)
+        self.assertLessEqual(max(map(len, r.text.splitlines())), 79)
 
     def test_an_account_that_fails_is_named_unless_all_or_the_only_one_do(self):
         self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
         for lines, says, fix in (
-                ("google|you|CONNECTED\ngoogle|personal|EXPIRED", "[FAIL] Google sign-in expired: personal", "Google: sign in again"),
-                ("google|you|EXPIRED", "[FAIL] Google sign-in expired", "Google: sign in again"),
-                ("google|you|EXPIRED\ngoogle|b|EXPIRED", "[FAIL] Google sign-in expired: all 2 accounts", "Google: sign in again"),
-                ("google|you|APP_DEAD\ngoogle|b|APP_DEAD", "[FAIL] Google app deleted or secret changed", "Google: choose an account"),
-                ("google||ERROR", "[FAIL] Google not answering", "Google: check the internet"),
+                ("google|you|CONNECTED\ngoogle|personal|EXPIRED", "[FAIL] Google sign-in expired: personal", "Google: sign-in expired. Choose Connect in Connector > Google."),
+                ("google|you|EXPIRED", "[FAIL] Google sign-in expired", "Google: sign-in expired. Choose Connect in Connector > Google."),
+                ("google|you|EXPIRED\ngoogle|b|EXPIRED", "[FAIL] Google sign-in expired: all 2 accounts", "Google: sign-in expired. Choose Connect in Connector > Google."),
+                ("google|you|APP_DEAD\ngoogle|b|APP_DEAD", "[FAIL] Google app deleted or secret changed", "Google: app no longer valid. Choose Connect in Connector > Google."),
+                ("google||ERROR", "[FAIL] Google not answering", "Google: not answering. Check the internet, then try again."),
                 ("outlook|a|NOT_CONNECTED\noutlook|b|CONNECTED\noutlook|c|NOT_CONNECTED",
-                 "[FAIL] Outlook sign-in expired: a, c", "Outlook: sign in again in Connector > Outlook."),
-                ("outlook|a|ERROR\noutlook|b|CONNECTED", "[FAIL] Outlook not answering: a", "Outlook: check the internet"),
-                ("github||NOT_INSTALLED|", "[WARN] GitHub app on no repository yet", "GitHub: choose Connect"),
-                ("github|x-02|REFUSED|", "[FAIL] GitHub sign-in refused: x-02", "GitHub: disconnect it"),
-                ("github||ERROR|", "[FAIL] GitHub not answering", "GitHub: check the internet")):
+                 "[FAIL] Outlook sign-in expired: a, c", "Outlook: sign-in expired. Choose Connect in Connector > Outlook."),
+                ("outlook|a|ERROR\noutlook|b|CONNECTED", "[FAIL] Outlook not answering: a", "Outlook: not answering. Check the internet, then try again."),
+                ("github||NOT_INSTALLED|", "[WARN] GitHub app on no repository yet", "GitHub: app on no repository. Choose Connect"),
+                ("github|x-02|REFUSED|", "[FAIL] GitHub sign-in refused: x-02", "GitHub: sign-in refused. Connect it again in Connector > GitHub."),
+                ("github||ERROR|", "[FAIL] GitHub not answering", "GitHub: not answering. Check the internet, then try again.")):
             r = self.fails(says, fix, accounts=lines + "\ndone\n")
             self.assertEqual("connected: 1 account\n" in r.out, "|CONNECTED" in lines, r)
-        self.fails("[WARN] Google, Outlook and GitHub not checked", "Accounts: check", accounts="")
-        self.fails("[WARN] Google, Outlook and GitHub not checked", "Accounts: check", accounts="google|you|CONNECTED\n")
+        self.fails("[WARN] Google, Outlook and GitHub not checked", "Accounts: not checked. Check the internet, then try again.", accounts="")
+        self.fails("[WARN] Google, Outlook and GitHub not checked", "Accounts: not checked. Check the internet, then try again.", accounts="google|you|CONNECTED\n")
 
     def test_the_local_model_in_each_state_and_role(self):
         self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
@@ -342,14 +361,14 @@ action_status'''
     def test_local_and_the_uncensored_rules_show_only_when_wrong(self):
         self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
         self.assertNotRegex(self.status().text, "/local|ncensored")
-        self.fails("[FAIL] /local: Hermes cannot reach VM 130", "/local: check VM 130's firewall", llm="130|on|Q|off|off|down|x\n")
-        self.assertNotIn("/local", self.fails("[WARN] Uncensored rules missing or outdated", "Uncensored rules: choose Update",
+        self.fails("[FAIL] /local: Hermes cannot reach VM 130", "/local: VM 130 not reachable. Check its firewall, then Update.", llm="130|on|Q|off|off|down|x\n")
+        self.assertNotIn("/local", self.fails("[WARN] Uncensored rules missing or outdated", "Uncensored rules: missing or outdated. Choose Update",
                                               llm="130|on|Q|off|off|off|x\n", guard="off\n").text)
-        self.fails("[WARN] Uncensored rules not loaded by Hermes yet", "Uncensored rules: choose Update", guard="waiting\n")
+        self.fails("[WARN] Uncensored rules not loaded by Hermes yet", "Uncensored rules: not loaded. Choose Update", guard="waiting\n")
         self.put(llm="", guard="off\n")
         self.assertNotIn("ncensored", self.status().text)
         self.write("apps/hermes/.env", "VENICE_API_KEY=x\n")
-        self.fails("[WARN] Uncensored rules missing or outdated", "Uncensored rules: choose Update")
+        self.fails("[WARN] Uncensored rules missing or outdated", "Uncensored rules: missing or outdated. Choose Update")
 
 
 class Telegram(HermesCase):
@@ -546,10 +565,10 @@ class TelegramDisconnect(HermesCase):
 class Menus(unittest.TestCase):
     """The main menu and the two screens that hold others, with real keys; supporting scripts are a one-row menu."""
 
-    PART = (BLOCKS + '\nset -euo pipefail\nwhile true; do banner "Part ${1:-data}"; menu Row Back\n'
+    PART = (BLOCKS + '\nset -euo pipefail\nwhile true; do banner "$_TOP"; info "Part ${1:-data}"; menu Row Back\n'
             'case "$CHOICE" in Back) menu_leave ;; *) menu_back ;; esac; done')
     FUNCS = ("main_menu", "connector_menu", "action_settings", "telegram_menu", "accounts_src", "run_accounts", "run_data")
-    READS = ('pct() { [[ "$1" != status ]] || echo "status: running"; }; find_ctid() { echo 120; }; run_llm() { :; }\n'
+    READS = ('_TOP=Hermes; pct() { [[ "$1" != status ]] || echo "status: running"; }; find_ctid() { echo 120; }; run_llm() { :; }\n'
              'llm_prefetch_wait() { :; }; ensure_host_deps() { :; }; tg_bot_name() { :; }; google_deps() { :; }\n'
              'share_path() { echo /x; }; dash_user() { echo ann; }\n'
              'data_left() { DATA_MOVE=0 DATA_OLD=; case "$LEFT" in move) DATA_MOVE=1 ;; *) DATA_OLD="$LEFT" ;; esac; }\n'
@@ -585,11 +604,20 @@ class Menus(unittest.TestCase):
                 self.t.press(LEFT).ready("Apps and accounts")
         self.t.press(LEFT).ready(self.MAIN)
 
-    def test_esc_under_connector_goes_to_the_main_menu(self):
-        for keys, title in (("51", "Telegram\n"), ("52", "Part google")):
+    def test_esc_goes_back_one_screen_at_a_time(self):
+        self.t.press("5").ready("GitHub").press("2").ready("Row").press(ESC).ready("Apps and accounts")
+        self.t.press("1").ready("Connect").press(ESC).ready("Apps and accounts").press(ESC).ready(self.MAIN)
+
+    def test_every_title_is_the_whole_path(self):
+        self.assertRegex(self.t.screen, r"(?m)^  Hermes$")
+        for keys, title in (("51", "Hermes > Connector > Telegram"), ("52", "Hermes > Connector > Google"), ("7", "Hermes > Settings")):
             with self.subTest(title):
-                self.t.press(keys[0]).ready("Back").press(keys[1]).ready(title)
-                self.t.press(ESC).ready(self.MAIN)
+                for key in keys:
+                    self.t.press(key).ready("Back")
+                self.assertIn(f"  {title}\n", self.t.screen)
+                self.assertEqual(self.t.screen.count("=" * 79), 2)
+                for _ in keys:
+                    self.t.press(ESC).ready("Back" if _ != keys[-1] else self.MAIN)
 
     def test_zero_under_connector_ends_the_script(self):
         self.t.press("5").ready("GitHub").press("2").ready("Part google").press("0")
@@ -605,7 +633,7 @@ class Menus(unittest.TestCase):
                 self.assertEqual("not backed up" in self.t.screen, left == "move")
                 if rows:
                     self.t.press("3").ready("Part " + ("move" if left == "move" else "delete-old"))
-                    self.t.press(ESC).ready(self.MAIN)
+                    self.t.press(ESC).ready("Webapp login").press(ESC).ready(self.MAIN)
 
 
 class Uninstall(HermesCase):
@@ -867,6 +895,12 @@ class Reads(HermesCase):
     def head(self, uid):
         """The lines before the shared blocks, run as this user."""
         return SETUP.text.split("\n# --- Helpers", 1)[0].replace("$EUID", str(uid)).replace("exec > >(", ": > >(")
+
+    def test_the_end_cleans_up_also_when_the_read_ahead_is_over(self):
+        line = re.search(r"^trap '.*' EXIT$", SETUP.text, re.M)[0]
+        (self.tmp / "cache").mkdir()
+        r = self.sh(SETUP, f'tg_resume() {{ :; }}; HERMES_LLM_CACHE={self.tmp}/cache/llm; true & LLM_PRE=$!; wait\n{line}\nexit 0')
+        self.assertEqual((r.rc, (self.tmp / "cache").exists()), (0, False), r)
 
     def test_another_user_reaches_the_root_check(self):
         no_log = self.write("file") / "log"  # cannot be made, as /var/log/... for another user
