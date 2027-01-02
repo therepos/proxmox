@@ -5,8 +5,7 @@
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
-#   hermes-llm.sh state [fresh]  "<vm> <thinking> <chat>", "<vm> unreachable" or nothing (fresh: not cached)
-#   hermes-llm.sh toggle <name>  flips thinking
+#   hermes-llm.sh state          "<vm>|<server>|<model>|<on demand>|<thinking>|</local>|<address>" or nothing, read live
 #   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /local when Telegram is or was connected;
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
@@ -16,19 +15,19 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.7"
+SCRIPT_VERSION="2027.01.02.12"
 
 set -euo pipefail
 
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -69,7 +68,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -120,28 +121,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -153,22 +194,22 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+: "${_TOP:=Hermes > Models}"
 # >>> menu
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 _MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
-# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
-_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
-# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
-# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
-if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
-[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
+_MENU_CHILD=0
+# A script run right after a menu choice continues that screen: the caller passes MENU_ROW="$_MENU_ROW" and
+# MENU_FROM="$_MENU_TITLE", so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; _MENU_FROM="${_MENU_FROM% > *}"; fi
+if [[ -n "${MENU_FROM+x}" ]]; then _MENU_CHILD=1; _MENU_TITLE="$MENU_FROM"; fi
 unset MENU_ROW MENU_FROM
 # 0: leave the script, and the caller too when it started this one from a menu
 _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
-# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
-menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
-# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+# A supporting script's Back from its own first menu
+menu_leave() { exit 20; }
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no stop first.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
@@ -176,17 +217,17 @@ menu_stay() { (( _WARNED )) || menu_back; }
 _CANCELLED=0
 # shellcheck disable=SC2120  # the text is optional
 cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
-# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
-# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 22 the 0 key and 130 Ctrl+C (exit here
+# too); returns 1 for any other code, which the caller handles.
 menu_sub() {
   case "$1" in
     20) menu_back ;;
-    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
     22) _menu_quit ;;
+    130) exit 130 ;;          # Ctrl+C there ends this script too
     *)  return 1 ;;
   esac
 }
-# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+# After an action's output, when the next screen has another title: Back/Exit first, then a clean screen.
 menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
@@ -228,16 +269,19 @@ _menu_echo_on() {
 # Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
 _menu_read() {
   local -n _k="$1"; local _r _s
-  local _rc
+  local _rc _bad=0
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
-  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap.
+  # A read that fails is tried again, for 2 seconds; then the terminal is gone.
   while true; do
     _k=""                     # the last key stays in it when the terminal is gone and nothing is read
-    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    { IFS= read -rsn1 -t 0.2 _k </dev/tty; } 2>/dev/null && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
     [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
-    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+    if (( _rc > 128 )); then _bad=0; continue; fi
+    _bad=$((_bad + 1)); (( _bad < 20 )) || { _menu_echo_on; exit 0; }
+    sleep 0.1
   done
   [[ "$_k" == $'\033' ]] || return 0
   _k=ESC
@@ -249,9 +293,10 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
+# Key shown for row <i> (set by menu in _MENU_GL): Esc for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
-_MENU_GL=(); _MENU_HASBACK=0
+# _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
+_MENU_GL=(); _MENU_HD=0; _MENU_HT=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -261,47 +306,45 @@ _menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t;
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
-  (( ! _MENU_HOME )) || return 0
   _menu_echo_off
   _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  # The same rows as every result: Back (picked by Enter), Main menu, Exit
+  # The same rows as every result: Back (picked by Enter), Exit
   if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
-  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
-  printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key Esc)" "$_CD" "$_C0"
   printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
+  printf '  %sChoose 0 [Esc]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
-      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
+      1|""|ESC|LEFT|"<") echo Esc; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
     esac
   done
 }
-# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# Banner of a menu screen: after a choice's output, wait for Back/Exit before the clean screen.
 # An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
 # came after it, so a screen never shows two titles; later banners in an action are headings.
 _menu_banner() {
-  local printed=1 first="$_MENU_FIRST"
+  local printed=1 first="$_MENU_FIRST" old="$_MENU_TITLE"
   _MENU_FIRST=0
   if (( _MENU_PENDING )); then
     _menu_row
     [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
     if [[ "$1" == "$_MENU_FROM" ]]; then
       (( printed )) && _menu_footer
-      _MENU_PENDING=0; _menu_clear
+      _MENU_PENDING=0; old=""; _menu_clear
     elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
-      printed=0; _menu_clear
+      printed=0; old=""; _menu_clear
     fi
   elif (( _MENU_BACK )); then
-    _MENU_BACK=0; _menu_clear
+    _MENU_BACK=0; old=""; _menu_clear
   fi
-  _banner "$1"
+  # The same title again with lines under it that stay (a check before it): one is enough
+  [[ -n "$old" && "$1" == "$old" ]] || _banner "$1"
   _MENU_TITLE="$1"
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
@@ -319,7 +362,7 @@ _menu_enter() {
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi gap=$_MENU_HD
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) && pk=" [$(_menu_glyph "$p")]"
@@ -327,7 +370,14 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+      printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
+      _MENU_LINES=$((_MENU_LINES + 3))
+    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a line, so they are not part of that list
+      printf '%s%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
+    fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    [[ "$name" != Back || -n "$_MK" ]] || lead=''   # [Esc] is as wide as the others with their indent
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
@@ -338,9 +388,6 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
-  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
-    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
-  fi
   printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
@@ -353,26 +400,22 @@ menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
-  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  _MENU_HD=0
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;;
+    --) _MENU_HT="${o#*|}"; _MENU_HD=$((${#_mr[@]} + 1)) ;; *) _mr+=("$o") ;; esac; done
+  (( _MENU_HD <= ${#_mr[@]} )) || _MENU_HD=0   # a heading with nothing under it
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
-  n=$#; _MENU_HASBACK=${#_mb[@]}
-  (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
-  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
-  if (( _MENU_HOME )); then
-    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
-    fi
-    _MENU_HOME=0; _MENU_HOPS=0
-  fi
+  n=$#
   _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
-  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  (( n <= ${#keys} && _MENU_HD <= 10 && (! _MENU_HD || ${#_mr[@]} - _MENU_HD < 26) )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
-    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
+    (( i != _MENU_HD )) || m=9   # letters from here
+    case "$o" in Back) _MENU_GL[i]=Esc ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
@@ -380,10 +423,13 @@ menu() {
   MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
-  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
-  (( cur || ! dflt )) || cur=1
-  # The range leaves out Back and More (shown as < and >)
-  if (( m == 0 )); then range="0"
+  # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
+  # The range leaves out Back and More (shown as Esc and >)
+  if (( _MENU_HD )); then
+    range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
+    range+=" or a"; (( m == 10 )) || range+="-${keys:m-1:1}"
+  elif (( m == 0 )); then range="0"
   elif (( m <= 9 )); then range="0-$m"
   elif (( m == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:m-1:1}"; fi
@@ -402,10 +448,9 @@ menu() {
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; _menu_quit ;;
-      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+      LEFT|"<"|ESC|RIGHT|">")               # Esc, Left and < pick Back, Right and > More
         o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
-        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
-        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
       KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -453,33 +498,159 @@ menu() {
   return 0
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
-# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+# banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
+# the list counts as 4 options, a list of letters without one as 1 (the space and the lines).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
-  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
   s=$(( s - 10 - ${1:-0} ))
-  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  if (( s < 5 )); then s=5; elif (( s > 26 )); then s=26; fi
   echo "$s"
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
-# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# choose_long <status> [<fixed option>... "--|<Heading>"] <option>...: like menu … "Back" for a list of any length,
+# keyed a, b, c: a page fits the terminal (menu_per), More for the next, Back to the previous page; the status line
+# shows the page. Fixed options come first, numbered, on every page.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
-  _cn=$(menu_per 2)
-  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=() _cf=() _ca=() _o; shift
+  for _o in "$@"; do if [[ "$_o" == "--|"* ]]; then _cf=("${_ca[@]}" "$_o"); _ca=(); else _ca+=("$_o"); fi; done
+  if (( ${#_cf[@]} > 1 )); then _cn=$(menu_per $(( ${#_cf[@]} + 5 ))); else _cf=("--|"); _cn=$(menu_per 3); fi
+  _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
     menu_back; banner "$_ct"
     if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
-    menu "${_co[@]}" "Back"
+    menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
-      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
       *)      return 0 ;;
     esac
   done
 }
 # <<< menu
+# >>> question
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols + 2 ))
+  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
+_q_key() {
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes back; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    # An Enter typed after Esc out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -577,7 +748,7 @@ hx() { local id="$1"; shift; pct exec "$id" -- docker exec -u "$(hermes_uid "$id
 # Restarts Hermes and returns once its Telegram gateway runs again (at most 90 seconds), not after a fixed wait.
 hermes_restart() {
     local id="$1" i
-    pct exec "$id" -- docker restart hermes >/dev/null || { busy_done; warn "Could not restart Hermes."; return 0; }
+    pct exec "$id" -- docker restart hermes >/dev/null 2>&1 || { busy_done; warn "Could not restart Hermes."; return 0; }
     if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         sleep 5; return 0
     fi
@@ -600,7 +771,7 @@ ensure_host_deps() {
     command -v curl >/dev/null || missing+=(curl)
     command -v jq   >/dev/null || missing+=(jq)
     if (( ${#missing[@]} )); then
-        info "Installing host prerequisites: ${missing[*]}"
+        info "Installing ${#missing[@]} packages on the host"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null 2>&1 \
             || fail "Could not install: ${missing[*]}. Install them manually and re-run."
     fi
@@ -610,7 +781,7 @@ provider_name() {
     case "${1,,}" in
         anthropic) echo "Anthropic" ;; openrouter) echo "OpenRouter" ;; openai|openai-api) echo "OpenAI" ;;
         nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;;
-        venice) echo "Venice" ;; *) echo "$1" ;;
+        venice) echo "Venice" ;; local) echo "Local" ;; *) echo "$1" ;;
     esac
 }
 
@@ -663,16 +834,16 @@ smoke_test() {
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
-        echo "$out" | tail -12 | sed 's/^/    /'
+        echo "$out" | tail -12 | cont
         warn "Fix the provider: run this again and choose Models > Main, or:"
-        warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
 
     if [[ -n "$TG_TOKEN" && -n "$TG_USERID" ]]; then
         if hx "$ctid" send --to telegram \
              "Hermes is online and ready." >/dev/null 2>&1; then
-            ok "Test message sent to your Telegram."
+            ok "Test message sent to Telegram."
         else
             warn "Telegram test message failed. Run this again and choose Logs."
         fi
@@ -711,13 +882,13 @@ llm_pick_vm() {
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     if (( ${#vms[@]} == 0 )); then
         warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
-        echo "       Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local."
+        cont "Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local."
         return 1
     fi
     if (( ${#vms[@]} == 1 )); then LLM_VM="${vms[0]}"; return 0; fi
     for id in "${vms[@]}"; do opts+=("VM $id|$(vm_name "$id")"); done
     info "Which VM runs the local LLM?"
-    menu "${opts[@]}" "Back"
+    menu "--|VMs" "${opts[@]}" "Back"
     case "$CHOICE" in
         Back) cancelled; return 1 ;;
         *)    LLM_VM="${CHOICE#VM }" ;;
@@ -729,24 +900,24 @@ llm_vm_ready() {
     local id="$1" c
     if ! qm config "$id" 2>/dev/null | grep -E '^agent:.*(^|[ ,:])(1|enabled=1)' >/dev/null; then
         warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
-        read -rp "${_ASK}Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
+        question c "Turn it on? VM $id restarts. [Y/n]: " || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled; return 1; }
-        qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
+        qm set "$id" --agent enabled=1 >/dev/null 2>&1 || { warn "Could not turn on the guest agent."; return 1; }
         if qm status "$id" 2>/dev/null | grep running >/dev/null; then
             qm reboot "$id" --timeout 300 >/dev/null 2>&1 || { warn "Could not restart VM $id. Restart it, then run this again."; return 1; }
         fi
     fi
     if ! qm status "$id" 2>/dev/null | grep running >/dev/null; then
-        read -rp "${_ASK}VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
+        question c "VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled "VM $id not started"; return 1; }
-        qm start "$id" >/dev/null || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
+        qm start "$id" >/dev/null 2>&1 || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
     fi
     vm_agent_up "$id" && return 0
     if ! llm_wait_agent "$id" 180; then
         warn "VM $id does not answer: its guest agent is not installed or running"
-        echo "       In the Proxmox UI open VM $id > Console, log in and run:"
-        echo "         sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
-        echo "       Then run this again and choose Models > Local."
+        cont "In the Proxmox UI open VM $id > Console, log in and run:"
+        cont --whole "  sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
+        cont "Then run this again and choose Models > Local."
         return 3
     fi
 }
@@ -840,7 +1011,7 @@ llm_run() {
                 sleep 10
                 llm_wait_agent "$id" 300 || { warn "VM $id did not come back. Check it in the Proxmox UI."; return 1; } ;;
             *)  warn "The local LLM install stopped (exit $LLM_RC); see the messages above"
-                echo "       Run this again and choose Models > Local; finished steps are skipped."
+                cont "Run this again and choose Models > Local; finished steps are skipped."
                 return 1 ;;
         esac
     done
@@ -866,8 +1037,8 @@ llm_from_vm() {
     if ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         if ! vm_exec "$id" systemctl is-active -q hermes-llama; then
             info "No local LLM in VM $id ($(vm_name "$id")) yet."
-            echo "       It runs on the VM's GPU: 20-40 min, about 22 GB download."
-            read -rp "${_ASK}Install it now? [Y/n]: " c </dev/tty || c="n"
+            cont "It runs on the VM's GPU: 20-40 min, about 22 GB download."
+            question c "Install it now? [Y/n]: " || c="n"
             [[ "$c" =~ ^[Nn] ]] && { cancelled "Nothing installed"; return 1; }
             llm_choose_model || return 1
         fi
@@ -885,19 +1056,20 @@ llm_choose_model() {
     list="$(MOUNT_POINT=/nonexistent bash <(printf '%s' "$src") presets 2>/dev/null || true)"
     [[ -n "$list" ]] || return 0
     IFS='|' read -r rec reclabel _ <<<"$(head -n 1 <<<"$list")"
-    read -rp "${_ASK}Recommended model: ${reclabel}. Use it? [Y/n]: " c </dev/tty || c="y"
+    question c "Recommended model: ${reclabel}. Use it? [Y/n]: " \
+        || { (( ! _BACK )) || { cancelled "Nothing installed"; return 1; }; c="y"; }
     if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
     while IFS='|' read -r name label _; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
     info "Models that run well on this setup:"
-    echo "       Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
-    menu "${opts[@]}" "Back"
+    cont "Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
+    menu "--|Models" "${opts[@]}" "Back"
     case "$CHOICE" in
         Back) cancelled "Nothing installed"; return 1 ;;
         *)    LLM_PRESET="$CHOICE" ;;
     esac
     if [[ "$LLM_PRESET" == Uncensored ]]; then
         warn "Uncensored is a community build: refuses less, less reliable with tools"
-        echo "       Hermes can run commands, so text it reads (web pages, email) has more sway over it."
+        cont "Hermes can run commands, so text it reads (web pages, email) has more sway over it."
     fi
     ok "Model: ${LLM_PRESET}."
 }
@@ -952,7 +1124,8 @@ local_fallback() {
         return 0
     fi
     IFS='|' read -r p label m <<<"$route"
-    read -rp "${_ASK}If the local model is down, answer with ${m} (${label})? [Y/n]: " c </dev/tty || c="y"
+    question c "If the local model is down, answer with ${m} (${label})? [Y/n]: " \
+        || { c="y"; (( ! _BACK )) || c="n"; }   # the model is installed already, so Back only skips this
     if [[ "$c" =~ ^[Nn] ]]; then
         info "No fallback set. Add one later: choose Models > Fallback."
         return 0
@@ -1001,11 +1174,12 @@ PY
     printf '%s\n' "$out"
 }
 
-# True when the local server takes reasoning effort $4 (one-token request, sent the way Hermes sends it).
+# True when the local server takes reasoning effort $4 (one-token request, sent the way Hermes sends it). On demand,
+# that request may have to load the model first.
 effort_ok() {
     jq -n --arg m "$3" --arg e "$4" \
         '{model: $m, max_tokens: 1, reasoning_effort: $e, messages: [{role: "user", content: "Hi"}]}' \
-        | curl -fsS --max-time 120 -o /dev/null -H "Authorization: Bearer $2" \
+        | curl -fsS --max-time 400 -o /dev/null -H "Authorization: Bearer $2" \
             -H "Content-Type: application/json" "$1/chat/completions" -d @- 2>/dev/null
 }
 
@@ -1050,6 +1224,20 @@ llm_vm_cmd() {
         _ "$LLAMA_URL" "$@"
 }
 
+# Where the model of VM $1 is now: free (off the GPU until the next request), loaded, silent (the server is busy
+# loading, or does not answer), stopped, or down (the VM does not answer). /props neither loads it nor counts as use.
+llm_gpu() {
+    local s
+    # shellcheck disable=SC2016
+    s="$(vm_exec "$1" bash -c 'systemctl is-active -q llama || { echo stopped; exit 0; }
+        . /etc/llama/env
+        p=$(printf "header = \"Authorization: Bearer %s\"\n" "$LLAMA_API_KEY" \
+            | curl -fsS --max-time 3 -K - "http://127.0.0.1:${PORT:-8080}/props" 2>/dev/null) \
+            && s=$(jq -r ".is_sleeping // false" <<<"$p" 2>/dev/null) && [ -n "$s" ] || { echo silent; exit 0; }
+        if [ "$s" = true ]; then echo free; else echo loaded; fi')" || true
+    echo "${s:-down}"
+}
+
 local_model_menu() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     ensure_host_deps
@@ -1064,27 +1252,53 @@ local_model_menu() {
         if (( rc )) || ! llm_scan "$id"; then llm_cache_drop; action_local_llm "$id" "$rc" || (( _CANCELLED )) || return 1; return 0; fi
         llm_cache_save
     fi
-    local name mlabel state gb spare opts=()
+    local name mlabel state gb opts=() ROWS=() page=0 pages per gpu=""
     while true; do
-        banner "Models > Local"
+        banner "$_TOP"
         # a failed read after an action leaves no model to list: the next visit checks the VM afresh
         [[ -n "$S_VM" ]] || { llm_cache_drop; warn "VM ${id} is not answering"; return 0; }  # the caller stops for it
-        opts=(); spare=0
+        opts=()
         while IFS='|' read -r name mlabel state gb; do
             [[ -n "$name" ]] || continue
-            if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB")
-            else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); spare=1; fi
+            if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   ${gb} GB")
+            else opts+=("${mlabel}|[off]  ${gb} GB"); fi
         done <<<"$S_LIST"
-        if (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
-        else warn "Stopped: ${S_LABEL} in VM ${id}. Server llama.cpp > Running starts it"; fi
-        opts+=("Download a model")
-        (( spare )) && opts+=("Remove model")
-        menu "${opts[@]}" "Server llama.cpp" "Back"
+        # The models come under the fixed options as letters, a page at a time when the window is too low for all
+        per=$(menu_per 11)
+        pages=$(( (${#opts[@]} + per - 1) / per )); (( page < pages )) || page=$(( pages ? pages - 1 : 0 ))
+        if (( pages > 1 )); then
+            opts=("--|Models, page $((page + 1)) of ${pages}" "${opts[@]:page*per:per}")
+            (( page + 1 == pages )) || opts+=("More")
+        else opts=("--|Models" "${opts[@]}"); fi
+        # asked each time the screen shows, as the model leaves the GPU by itself; not for another page of the list
+        if [[ -z "$gpu" ]]; then
+            busy "Checking VM ${id}..."
+            gpu="$(llm_gpu "$id")"
+            busy_done
+            case "$gpu" in down) ;; stopped) S_ACTIVE=0 ;; *) S_ACTIVE=1 ;; esac
+            llm_cache_save
+        fi
+        [[ "$gpu" != silent || "$S_DEMAND" == on ]] || gpu=loaded  # without Load on demand it never leaves the GPU
+        case "$gpu" in
+            free)    ok "GPU free: Local model loads at the next message" ;;
+            loaded)  ok "On the GPU: Local model on llama.cpp in VM ${id}" ;;
+            silent)  info "Not answering yet: Local model on llama.cpp in VM ${id}" ;;
+            stopped) info "Server llama.cpp is off" ;;
+            *)       warn "VM ${id} is not answering" ;;
+        esac
+        ROWS=(); switch_rows
+        menu "Download a model" "Remove a model" "${ROWS[@]}" "Configure llama.cpp" "${opts[@]}" "Back"
+        [[ "$CHOICE" == More || "$CHOICE" == Back ]] || gpu=""
         case "$CHOICE" in
-            "Download a model") llm_download "$id" || true ;;
-            "Remove model")    llm_remove "$id" ;;
-            "Server llama.cpp") llm_server "$id" ;;
-            Back)               menu_leave ;;  # setup-hermes.sh shows Models again
+            "Download a model")    llm_download "$id" || true ;;
+            "Remove a model")      llm_remove "$id" ;;
+            "Load on demand")      llm_demand_toggle "$id"; menu_stay ;;
+            "Thinking mode")       llm_thinking "$id"; menu_stay ;;
+            "Configure llama.cpp") llm_server "$id" ;;
+            More)                  page=$((page + 1)); menu_back ;;
+            Back)
+                (( page )) || menu_leave  # setup-hermes.sh shows Models again
+                page=$((page - 1)) ;;
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$S_LIST"
                 if [[ "$state" == running ]]; then menu_back; continue; fi  # already on
@@ -1096,29 +1310,30 @@ local_model_menu() {
 
 # The GPU VM is read once per setup-hermes run (HERMES_LLM_CACHE, removed when it exits). No screen reads it again:
 # an action updates what it changed (llm_refresh after a switch, the one value after a toggle or a removal).
-# S_SERVER (Server llama.cpp's line) and S_PRESETS (Download's list) are read the first time their screen shows.
+# S_SERVER (Configure llama.cpp's line) and S_PRESETS (Download's list) are read the first time their screen shows.
 LLM_CACHE="${HERMES_LLM_CACHE:-}"
-S_VM=""; S_LABEL=""; S_N=0; S_LIST=""; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""
-llm_cache_drop() { S_VM=""; [[ -z "$LLM_CACHE" ]] || rm -f "$LLM_CACHE" "$LLM_CACHE.state"; }
+S_VM=""; S_LABEL=""; S_N=0; S_LIST=""; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""; S_THINK=off; S_DEMAND=off
+llm_cache_drop() { S_VM=""; [[ -z "$LLM_CACHE" ]] || rm -f "$LLM_CACHE"; }
 llm_cache_save() {
     [[ -n "$LLM_CACHE" ]] || return 0
-    printf 'S_VM=%q\nS_LABEL=%q\nS_N=%q\nS_LIST=%q\nS_ACTIVE=%q\nS_SERVER=%q\nS_PRESETS=%q\n' \
-        "$S_VM" "$S_LABEL" "$S_N" "$S_LIST" "$S_ACTIVE" "$S_SERVER" "$S_PRESETS" > "$LLM_CACHE" 2>/dev/null || true
+    printf 'S_VM=%q\nS_LABEL=%q\nS_N=%q\nS_LIST=%q\nS_ACTIVE=%q\nS_SERVER=%q\nS_PRESETS=%q\nS_THINK=%q\nS_DEMAND=%q\n' \
+        "$S_VM" "$S_LABEL" "$S_N" "$S_LIST" "$S_ACTIVE" "$S_SERVER" "$S_PRESETS" "$S_THINK" "$S_DEMAND" > "$LLM_CACHE" 2>/dev/null || true
 }
 # After an action changed the VM's model or server: reads VM $1 again and keeps the result.
 llm_refresh() {
     busy "Reading VM ${1}..."
     llm_scan "$1" || true
-    [[ -z "$LLM_CACHE" ]] || rm -f "$LLM_CACHE.state"
     llm_cache_save
     busy_done
 }
 
-# Reads VM $1's running model, server state and downloaded models into S_*; returns 1 when it has no local model.
+# Reads VM $1's running model, its two switches, server state and downloaded models into S_*; returns 1 when it has no
+# local model.
 llm_scan() {
     S_VM=""; S_LIST=""; S_N=0; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""
     S_LABEL="$(vm_exec "$1" bash -c '[ -f /etc/llama/env ] && [ -f /etc/systemd/system/llama.service ] || exit 1
-        . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}"')" || { S_LABEL=""; return 1; }
+        . /etc/llama/env; echo "${MODEL_LABEL:-$MODEL_ALIAS}|${THINKING:-off}|${ON_DEMAND:-off}"')" || { S_LABEL=""; return 1; }
+    IFS='|' read -r S_LABEL S_THINK S_DEMAND <<<"$S_LABEL"
     # The menus find a model by its label, so a label that repeats gets a number
     S_LIST="$(llm_vm_cmd "$1" downloaded 2>/dev/null | awk -F'|' -v OFS='|' '{ r[NR] = $0; n[$2]++ }
         END { for (i = 1; i <= NR; i++) { $0 = r[i]; if (n[$2] > 1) $2 = $2 " (" ++k[$2] ")"; print } }' || true)"
@@ -1151,7 +1366,7 @@ llm_summary() {
     llm_cache_save
 }
 
-# Remove model: the downloaded models that are not running; a key removes one, Remove all every one, each after a [y/N].
+# Remove a model: the downloaded models that are not running; a key removes one, Remove all every one, each after a [y/N].
 llm_remove() {
     local id="$1" list="$S_LIST" name mlabel state gb c n total opts=() pick=() fail=0 l
     local -A gone=()
@@ -1162,17 +1377,20 @@ llm_remove() {
             if [[ "$state" == running ]]; then opts+=("${mlabel}|$(printf '%4s' "$gb") GB  running"); continue; fi
             opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb)); n=$((n + 1))
         done <<<"$list"
-        (( n )) || return 0  # all gone: Models > Local lists what is left
-        banner "Models > Local > Remove model"
+        if (( ! n )); then  # all gone: Models > Local lists what is left
+            (( ${#gone[@]} )) || info "Nothing to remove: the running model stays"
+            return 0
+        fi
+        banner "$_TOP > Remove a model"
         c="models"; (( n == 1 )) && c="model"
-        info "${n} ${c} can be removed, ${total} GB"
-        (( n > 1 )) && opts+=("Remove all")
-        menu "${opts[@]}" "Back"
+        (( n < 2 )) || opts=("Remove all" "--|Models" "${opts[@]}")
+        _MENU_TITLE="$_TOP > Remove a model"
+        choose_long "${n} ${c} can be removed, ${total} GB" "${opts[@]}"
         pick=()
         case "$CHOICE" in
             Back) return 0 ;;
             "Remove all")
-                read -rp "${_ASK}Remove all ${n} models, ${total} GB? [y/N]: " c </dev/tty || c="n"
+                question c "Remove all ${n} models, ${total} GB? [y/N]: " || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 while IFS='|' read -r name mlabel state gb; do
                     [[ -n "$name" && "$state" != running && -z "${gone[$mlabel]:-}" ]] && pick+=("${name}|${mlabel}|${gb}")
@@ -1180,7 +1398,7 @@ llm_remove() {
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$list"
                 if [[ "$state" == running ]]; then info "${mlabel} is running: switch to another model to remove it"; continue; fi
-                read -rp "${_ASK}Remove ${mlabel}, ${gb} GB? [y/N]: " c </dev/tty || c="n"
+                question c "Remove ${mlabel}, ${gb} GB? [y/N]: " || c="n"
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Nothing removed"; continue; }
                 pick=("${name}|${mlabel}|${gb}") ;;
         esac
@@ -1213,19 +1431,13 @@ llm_remove() {
 # Sets LLM_VM, L_THINK (on|off) and L_CHAT (on|off|down: on, but Hermes cannot reach the VM).
 # Returns 3 when there is no local model, 4 when its VM does not answer (LLM_VM set).
 llm_state() {
-    local id ip port vms=() down=() known=0
-    if [[ "${LLM_KNOWN_VM:-}" == 1 && -n "$LLM_CACHE" && -s "$LLM_CACHE" ]]; then
-        llm_summary  # Settings: the VM this run found already, not a new search
-        [[ -n "$S_VM" ]] || return 3
-        vms=("$S_VM"); known=1
-    else
-        while read -r id; do
-            [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
-        done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
-    fi
+    local id ip port vms=() down=()
+    while read -r id; do
+        [[ -n "$id" ]] && qm config "$id" 2>/dev/null | grep '^hostpci' >/dev/null && vms+=("$id")
+    done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     for id in "${vms[@]}"; do
-        (( known )) || { qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id"; } || { down+=("$id"); continue; }
-        LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { (( ! known )) || down+=("$id"); continue; }
+        { qm status "$id" 2>/dev/null | grep running >/dev/null && vm_agent_up "$id"; } || { down+=("$id"); continue; }
+        LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || continue
         LLM_VM="$id"
         L_THINK="$(llm_val THINKING)"; [[ "$L_THINK" == on ]] || L_THINK=off
         L_CHAT="$(llm_chat_state "$id")"
@@ -1241,43 +1453,70 @@ llm_state() {
     return 4
 }
 
-# hermes-llm.sh state: one line for setup-hermes.sh (Settings and Status).
-llm_state_line() {
-    local rc=0
-    llm_state || rc=$?
-    case "$rc" in
-        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT}" ;;
-        4) echo "${LLM_VM} unreachable" ;;
-    esac
-    return 0
+# What the model server of VM $1 does: on, loading, off (stopped on purpose) or failed (it stops while loading), as
+# llama-remote.py tells them apart; nothing when the VM has no server. /health neither loads the model nor counts as use.
+llm_server_state() {
+    # shellcheck disable=SC2016
+    vm_exec "$1" bash -c '[ -f /etc/systemd/system/llama.service ] || exit 0
+        # a model change stops the server for a while
+        if systemctl is-active -q hermes-llama; then echo loading; exit 0; fi
+        . /etc/llama/env; a=""; n=0
+        while IFS="=" read -r k v; do case "$k" in ActiveState) a=$v ;; NRestarts) n=$v ;; esac; done \
+            < <(systemctl show llama -p ActiveState -p NRestarts)
+        case "$a" in
+            active|reloading)
+                if curl -fs --max-time 3 "http://127.0.0.1:${PORT:-8080}/health" >/dev/null 2>&1; then echo on
+                elif [ "${n:-0}" -gt 0 ]; then echo failed
+                else echo loading; fi ;;
+            inactive|deactivating|"") echo off ;;
+            *) echo failed ;;
+        esac' || true
 }
 
-# hermes-llm.sh toggle thinking: flips one switch (setup-hermes.sh > Settings).
-llm_toggle() {
-    local id="" rc=0
-    LLM_DATA=""; L_THINK=""; L_CHAT=""
-    # Settings has read the VM's switches this run: flip from that, without checking the VM again
-    if [[ -n "$LLM_CACHE" && -s "$LLM_CACHE.state" ]]; then read -r id L_THINK L_CHAT < "$LLM_CACHE.state" || true; fi
-    if [[ "$L_THINK" != on && "$L_THINK" != off ]]; then
-        llm_pick_vm || return 0
-        id="$LLM_VM"
-        llm_vm_ready "$id" || return 0
-        busy "Checking VM ${id}..."
-        llm_state || rc=$?
-        busy_done
-        if (( rc )) || [[ "$LLM_VM" != "$id" ]]; then
-            warn "No local model in VM ${id}; Models > Local installs one"
-            return 0
-        fi
-    fi
-    case "$1" in
-        thinking) llm_thinking "$id" "$L_THINK" ;;
+# hermes-llm.sh state, for setup-hermes.sh > Status: "<vm>|<server>|<model>|<on demand>|<thinking>|</local>|<address>".
+# <server>: as llm_server_state, or unreachable (it runs, but Hermes cannot reach it) or down (the VM does not answer).
+# Empty: no local model. Asks only what leaves a sleeping model asleep.
+llm_state_line() {
+    local rc=0 srv="" label demand ip port
+    llm_state || rc=$?
+    case "$rc" in
+        0) srv="$(llm_server_state "$LLM_VM")"; [[ -n "$srv" ]] || return 0 ;;
+        4) LLM_DATA="$(cat "$LLM_ENV")"; L_THINK=""; L_CHAT="" ;;  # the copy on the host: only its name and address
+        *) return 0 ;;
     esac
-    # llm_thinking read the VM's settings after the change: keep the new state for Settings
-    if [[ -n "$LLM_DATA" && -n "$LLM_CACHE" ]]; then
-        L_THINK="$(llm_val THINKING)"; [[ "$L_THINK" == on ]] || L_THINK=off
-        echo "${id} ${L_THINK} ${L_CHAT:-off}" > "$LLM_CACHE.state" 2>/dev/null || true
+    label="$(llm_val MODEL_LABEL)"; label="${label:-$(llm_val MODEL_ALIAS)}"
+    demand="$(llm_val ON_DEMAND)"; ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"
+    if [[ "$rc" == 4 || "$srv" == on ]]; then
+        if pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port:-8080}/health" \
+            >/dev/null 2>&1; then srv=on
+        elif (( rc )); then srv=down
+        else srv=unreachable; fi
     fi
+    echo "${LLM_VM}|${srv}|${label}|${demand:-off}|${L_THINK}|${L_CHAT}|${ip}"
+}
+
+# The two switches of the local model, for Models > Local and Models > Main > Local. They hold for every local model.
+switch_rows() {
+    if [[ "$S_DEMAND" == on ]]; then ROWS+=("Load on demand|[on]   off GPU after 15 min idle")
+    else ROWS+=("Load on demand|[off]  always on the GPU"); fi
+    if [[ "$S_THINK" == on ]]; then ROWS+=("Thinking mode|[on]")
+    else ROWS+=("Thinking mode|[off]"); fi
+}
+
+# Load on demand: setup-llama.sh keeps the choice, restarts the server with it and goes back when that fails.
+llm_demand_toggle() {
+    local id="$1" c want=on rc=0
+    if [[ "$S_DEMAND" == on ]]; then
+        question c "Keep the local model on the GPU all the time? [y/N]: " || c=""
+        [[ "$c" =~ ^[Yy] ]] || { cancelled "It stays on demand"; return 0; }
+        want=off
+    fi
+    LLM_PRESET=""
+    llm_run "$id" "on-demand ${want}" || rc=$?
+    (( rc != 2 )) || return 0  # busy: nothing ran
+    if (( rc )); then llm_refresh "$id"; return 0; fi
+    S_DEMAND="$want"; S_ACTIVE=1; S_SERVER=""  # it may have updated llama.cpp
+    llm_cache_save
 }
 
 # Thinking: the model reasons before it answers (smarter, slower replies); setup-llama.sh restarts the server,
@@ -1293,13 +1532,14 @@ llm_wait_model() {
 }
 llm_thinking() {
     local id="$1" c want=on base key
-    if [[ "$2" == on ]]; then
-        read -rp "${_ASK}Turn thinking off? Replies get faster but less careful [y/N]: " c </dev/tty || c=""
+    if [[ "$S_THINK" == on ]]; then
+        question c "Turn off local thinking? Faster, but less careful replies [y/N]: " || c=""
         [[ "$c" =~ ^[Yy] ]] || { cancelled "Thinking stays on"; return 0; }
         want=off
     fi
     steps 2 "$STEPS_LOG"
     step "Turning thinking ${want} in VM ${id}" llm_vm_cmd "$id" thinking "$want" || { warn "Thinking not changed"; return 0; }
+    S_THINK="$want"; S_ACTIVE=1; llm_cache_save  # it restarts the server
     LLM_DATA="$(vm_exec "$id" cat /etc/llama/env)" || { warn "Could not read the settings from VM ${id}"; return 0; }
     key="$(llm_val LLAMA_API_KEY)"; base="http://$(llm_val LAN_IP):$(llm_val PORT)"
     if step "Waiting for the model" llm_wait_model "$base"; then ok "Thinking ${want}; the model answers again"
@@ -1405,11 +1645,11 @@ llm_tools() {
     esac
 }
 
-# Server llama.cpp: build, port and speed, with Repair and Update.
+# Configure llama.cpp: build, port and speed, with Repair and Update.
 llm_server() {
     local id="$1" st on
     while true; do
-        banner "Models > Local > Server llama.cpp"
+        banner "$_TOP > Configure llama.cpp"
         if [[ -z "$S_SERVER" ]]; then  # read once; Repair and Update read it again
             busy "Checking VM ${id}..."
             # shellcheck disable=SC2016
@@ -1421,10 +1661,10 @@ llm_server() {
         fi
         st="$S_SERVER"; on=off; (( S_ACTIVE )) && on=on
         if [[ "$on" == on ]]; then ok "${st}"
-        else warn "Stopped: ${st}"; fi
-        menu "Running|[${on}]" "Repair" "Update" "Back"
+        else info "Server llama.cpp is off"; fi
+        menu "Server|[${on}]" "Repair" "Update" "Back"
         case "$CHOICE" in
-            Running) llm_server_toggle "$id" "$on"; menu_stay ;;
+            Server) llm_server_toggle "$id" "$on"; menu_stay ;;
             Repair) llm_repair "$id" || true; llm_refresh "$id" ;;
             Update) info "Updating llama.cpp in VM ${id}; the model and settings stay"
                     LLM_PRESET=""; llm_run "$id" update || true; llm_refresh "$id" ;;
@@ -1433,14 +1673,14 @@ llm_server() {
     done
 }
 
-# Server llama.cpp > Running: stops the server (frees the GPU; the model stays the loaded one) or starts it.
+# Configure llama.cpp > Server: stops the server (frees the GPU; the model stays the loaded one) or starts it.
 llm_server_toggle() {
     local id="$1" c
     if [[ "$2" == on ]]; then
         roles_read
         if [[ "$R_MAIN_P" == local && -n "$R_FB_P" ]]; then info "Hermes answers with the fallback model while it is stopped"
         elif [[ "$R_MAIN_P" == local ]]; then warn "The local model is main and there is no fallback: Hermes cannot reply"; fi
-        read -rp "${_ASK}Stop the local model server? [y/N]: " c </dev/tty || c="n"
+        question c "Stop the local model server? [y/N]: " || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
         _WARNED=0  # read and answered, so the row can show the result at once
         busy "Stopping llama.cpp in VM ${id}..."
@@ -1469,7 +1709,7 @@ llm_repair() {
 # Download a model: built-in models not on disk yet, or any Hugging Face GGUF that fits; then switches to it.
 llm_download() {
     local id="$1" list name label state opts=() args="" repo out rc=0 vram ram file gb rec
-    banner "Models > Local > Download a model"
+    banner "$_TOP > Download a model"
     if [[ -z "$S_PRESETS" ]]; then  # read once; a switch or a removal reads it again
         busy "Checking VM ${id}..."
         S_PRESETS="$(llm_vm_cmd "$id" presets || true)"
@@ -1480,14 +1720,13 @@ llm_download() {
     while IFS='|' read -r name label state; do
         [[ -n "$name" && -z "$state" ]] && opts+=("${label}")
     done <<<"$list"
-    info "Built-in models not downloaded yet, or any GGUF from Hugging Face"
-    menu "${opts[@]}" "Other model" "Back"
+    choose_long "Built-in models not downloaded yet, or any GGUF from Hugging Face" "Other model" "--|Models" "${opts[@]}"
     case "$CHOICE" in
         Back) return 0 ;;
         "Other model")
             info "Find a model on huggingface.co (search \"GGUF\") and copy its name"
-            echo "       from the page title, for example: unsloth/gpt-oss-20b-GGUF"
-            read -rp "${_ASK}Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
+            cont "from the page title, for example: unsloth/gpt-oss-20b-GGUF"
+            question repo "Hugging Face repo (owner/name or link): " || repo=""
             [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
             out="$(llm_vm_cmd "$id" fits "$repo")" || rc=$?
             read -r _ vram ram <<<"$(head -n 1 <<<"$out")"
@@ -1511,7 +1750,7 @@ llm_download() {
             repo="${repo#https://huggingface.co/}"; repo="${repo%%/tree/*}"; repo="${repo%%/blob/*}"; repo="${repo%/}"
             if [[ "${repo,,}" != *qwen* ]]; then
                 warn "This is not a Qwen model, so the reply settings may not suit it."
-                echo "       Hermes needs working tool calls; the test at the end shows whether they work."
+                cont "Hermes needs working tool calls; the test at the end shows whether they work."
             fi
             label="${CHOICE%.gguf}"; label="${repo##*/} (${label/-00001-of-[0-9][0-9][0-9][0-9][0-9]/})"
             args="switch ${repo} ${file}" ;;
@@ -1524,16 +1763,17 @@ llm_download() {
 
 # Asks, then runs setup-llama.sh switch in the VM and points Hermes at the new model.
 llm_switch_to() {
-    local id="$1" args="$2" label="$3" fb c
+    local id="$1" args="$2" label="$3" fb c main
     echo ""
     info "${label}"
-    fb="$(backup_model_get "$EXISTING_CTID")"
-    if [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
+    fb="$(backup_model_get "$EXISTING_CTID")"; main="$(cfg_model "$EXISTING_CTID")"; main="$(provider_name "${main%%|*}")"
+    if [[ "$main" =~ ^[A-Zx] && "$main" != Local ]]; then info "It takes a few minutes; ${main} keeps answering meanwhile"  # a cloud main model
+    elif [[ -n "$fb" ]]; then cont "Replies use the fallback model (${fb% (*}) for a few minutes while it switches."
     else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
-    read -rp "${_ASK}Switch to this model? [Y/n]: " c </dev/tty || c="y"
+    question c "Switch to this model? [Y/n]: " || { (( ! _BACK )) || { cancelled; return 0; }; c="y"; }
     [[ "$c" =~ ^[Nn] ]] && { cancelled; return 0; }
 
-    info "Switching VM ${id}. This runs in the VM; you can watch it here."
+    info "Switching VM ${id}. This runs in the VM and shows here."
     LLM_PRESET=""
     # llm_run and the lines from the VM say why, and whether the previous model runs again
     if ! llm_run "$id" "$args"; then
@@ -1619,14 +1859,16 @@ llm_point_hermes() {
     model="$(llm_val MODEL_ALIAS)"; ctx="$(llm_val CTX)"
     if [[ -z "$ip" && -r /dev/tty ]]; then
         # Settings saved by an older setup-llama.sh have no address; ask once.
-        read -rp "${_ASK}GPU VM IP address (shown by 'setup-llama.sh > Status'): " ip </dev/tty
+        question ip "GPU VM IP address (shown by 'setup-llama.sh > Status'): " || ip=""
+        if (( _BACK )); then warn "Hermes does not use this model yet: no address given"; return 1; fi
     fi
     [[ -n "$key" && -n "$ip" && -n "$port" && -n "$model" ]] \
         || fail "Local LLM settings incomplete. In the GPU VM: setup-llama.sh > Install"
     base="http://${ip}:${port}/v1"
 
     say working "Checking the local model at ${base}..."
-    if ! curl -fsS --max-time 5 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
+    # A model that is just being loaded on demand answers only once it is there
+    if ! curl -fsS --connect-timeout 5 --max-time 300 -H "Authorization: Bearer ${key}" "${base}/models" >/dev/null 2>&1; then
         fail "Local LLM: no answer at ${base}. GPU VM on? setup-llama.sh > Status"
     fi
     say ok "Local model is online (${model})."
@@ -1641,7 +1883,7 @@ llm_point_hermes() {
     if [[ "${LLM_MAIN:-}" != 1 && -n "$oldp$oldm" && "$oldp" != "$pid" && "$oldb" != "$base" ]]; then
         asmain=0
         if (( ! had )) && [[ -r /dev/tty ]]; then
-            read -rp "${_ASK}Use the local model as the main model? [Y/n]: " c </dev/tty || c="n"
+            question c "Use the local model as the main model? [Y/n]: " || c="n"
             [[ "$c" =~ ^[Nn] ]] || asmain=1
         fi
     fi
@@ -1703,14 +1945,14 @@ llm_point_hermes() {
     smoke_test "$ctid" || return 1
     (( asmain )) && [[ "${LLM_QUIET:-}" != 1 ]] || return 0
     echo ""
-    ok "Hermes works on your own GPU for free."
+    ok "Hermes works on the local GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
+        cont "In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
     fi
     if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        echo "  In any chat, put /model sol --once or /model astra --once before a question that needs OpenAI."
+        cont "In any chat, put /model sol --once or /model astra --once before a question that needs OpenAI."
     fi
-    echo "  /model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main."
+    cont "/model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main."
     echo ""
 }
 
@@ -1865,11 +2107,11 @@ roles_read() {
 key_enter() {
     local ctid="$EXISTING_CTID" p="$1" label="$2" var="$3" where="$4" old="${KEYS[$3]:-}" key c rc=0
     if [[ -n "$old" ]]; then
-        read -rp "${_ASK}Replace the saved ${label} key? [y/N]: " c </dev/tty || c="n"
+        question c "Replace the saved ${label} key? [y/N]: " || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 1; }
     fi
-    echo "  Get a key: ${where}"
-    read -rsp "${_ASK}Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
+    cont "Get a key: ${where}"
+    question -s key "Paste the ${label} API key (typing is hidden): " || key=""
     key="${key//[[:space:]]/}"
     [[ -n "$key" ]] || { cancelled "No API key entered"; return 1; }
     busy "Checking the key with ${label}..."
@@ -1901,7 +2143,7 @@ role_apply() {
         working "Restarting Hermes..."
         hermes_restart "$ctid"
         ok "Fallback: ${m} via ${label} when the main model fails"
-        [[ "$p" == openrouter ]] && echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
+        [[ "$p" == openrouter ]] && cont "Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
         return 0
     fi
     hx "$ctid" config set model.provider "$p" >/dev/null 2>&1 || fail "Could not set the main model (old config: config.yaml.bak)."
@@ -1914,22 +2156,30 @@ role_apply() {
     hermes_restart "$ctid"
     smoke_test "$ctid" || true
     ok "Main: ${m} via ${label}"
-    [[ "$R_MAIN_P" == local ]] && echo "       The local model stays one command away: /model local"
     return 0
 }
 
-# One provider for Main or Fallback ($1): Set as main or the Fallback switch, Model, API key and Remove key.
+# Status line of a screen under Main: which model is main now, green when it is one of provider $1.
+main_now() {
+    local t="Main now: ${R_MAIN_M:-no model set}${R_MAIN_P:+ ($(provider_name "$R_MAIN_P"))}"
+    if [[ -z "$R_MAIN_P$R_MAIN_M" ]]; then warn "No main model: Hermes cannot reply"
+    elif [[ "$R_MAIN_P" == "$1" ]]; then ok "$t"
+    else info "$t"; fi
+}
+
+# One provider for Main or Fallback ($1): Model, API key and Remove key, and for Fallback its switch. Under Main
+# a model becomes the main one when it is chosen.
 provider_screen() {
     local role="$1" p="$2" label="$3" var="$4" where="$5" Role key m cp cm c rc=0 checked=0 opts=()
     Role="Main"; [[ "$role" == fallback ]] && Role="Fallback"
     PK_LIST=""; PK_RC=0
     while true; do
-        banner "${Role} model > ${label}"
+        banner "$_TOP > ${label}"
         cfg_load; key="${KEYS[$var]:-}"
         if [[ "$role" == main ]]; then cp="$R_MAIN_P"; cm="$R_MAIN_M"; else cp="$R_FB_P"; cm="$R_FB_M"; fi
         m="${PICK[$role:$p]:-}"
         [[ -n "$m" || "$cp" != "$p" ]] || m="$cm"
-        [[ -n "$m" ]] || m="$(fallback_models "$p" "$role" | awk '{print $1}')"
+        if [[ -z "$m" && "$role" != main ]]; then m="$(fallback_models "$p" "$role" | awk '{print $1}')"; fi
         if [[ -z "$key" ]]; then info "No key: get one at ${where%% >*}"
         else
             if (( ! checked )); then
@@ -1942,21 +2192,19 @@ provider_screen() {
                 *) warn "Key ends ${key: -4}, not checked: ${label} unreachable" ;;
             esac
         fi
-        if [[ "$role" == main ]]; then opts=("Set as main")
+        if [[ "$role" == main ]]; then main_now "$p"; opts=()
         elif [[ "$cp" == "$p" ]]; then opts=("Fallback|[on]")
         else opts=("Fallback|[off]"); fi
-        if [[ -n "$key" ]]; then opts+=("Model|${m}" "API key|ends ${key: -4}"); else opts+=("Model|${m}" "API key|none"); fi
+        if [[ -n "$key" ]]; then opts+=("Model${m:+|${m}}" "API key|ends ${key: -4}"); else opts+=("Model${m:+|${m}}" "API key|none"); fi
         [[ -n "$key" && "$R_MAIN_P" != "$p" && "$R_FB_P" != "$p" ]] && opts+=("Remove key")
+        # Fixed options
         menu "${opts[@]}" "Back"
         [[ "$CHOICE" == Back ]] || CFG_FRESH=1
         case "$CHOICE" in
             Back) return 0 ;;
-            "Set as main")
-                if [[ "$cp" == "$p" && "$cm" == "$m" ]]; then info "${m} is already the main model"; continue; fi
-                ;;&
             Fallback)
                 if [[ "$cp" == "$p" ]]; then
-                    read -rp "${_ASK}Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
+                    question c "Turn off the fallback model? [y/N]: " || c="n"
                     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Fallback stays on"; continue; }
                     backup_model_clear "$EXISTING_CTID" || fail "Could not edit config.yaml."
                     hermes_restart "$EXISTING_CTID"
@@ -1966,25 +2214,29 @@ provider_screen() {
                 ;;&
             Model)
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; checked=1; fi
+                if [[ "$role" == main ]] && (( PK_RC == 1 )); then
+                    warn "${label} rejected the key. Choose API key to replace it"; menu_pause; continue
+                fi
                 (( PK_RC == 2 )) && info "${label} unreachable: showing the recommended models"
                 pick_fallback_model "$p" "$PK_LIST" "${cm} (${cp})" "$Role" || continue
-                PICK[$role:$p]="$FB_MODEL"
-                # While this provider is the fallback, a new model takes effect at once.
-                [[ "$role" == fallback && "$cp" == "$p" && "$FB_MODEL" != "$cm" ]] || continue
-                m="$FB_MODEL"
+                [[ "$role" == main ]] || PICK[$role:$p]="$FB_MODEL"
+                if [[ "$cp" == "$p" && "$FB_MODEL" == "$cm" ]]; then menu_back; continue; fi  # in use already
+                # A main model takes effect at once; a fallback one too while this provider is the fallback.
+                [[ "$role" == main || "$cp" == "$p" ]] || continue
+                m="$FB_MODEL"; key="${KEYS[$var]}"  # a key entered just now
                 ;;&
             "API key")
                 key_enter "$p" "$label" "$var" "$where" && checked=1
                 menu_stay ;;  # the status line and the row show the key; a rejected one is a warning
             "Remove key")
-                read -rp "${_ASK}Remove the saved ${label} key? [y/N]: " c </dev/tty || c="n"
+                question c "Remove the saved ${label} key? [y/N]: " || c="n"
                 if [[ "$c" =~ ^[Yy] ]]; then
                     c="/^${var}=/d"; [[ "$var" == GEMINI_API_KEY ]] && c+="; /^GOOGLE_API_KEY=/d"
                     pct exec "$EXISTING_CTID" -- sed -i "$c" "${DATA_DIR}/data/.env" 2>/dev/null || fail "Could not edit the key file."
                     checked=0; PK_LIST=""
                     menu_stay
                 else cancelled; fi ;;
-            *)  # Set as main, Fallback on, or a new fallback model
+            *)  # a new main model, Fallback on, or a new fallback model
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; key="${KEYS[$var]}"; checked=1; fi
                 (( PK_RC == 1 )) && { warn "${label} rejected the key. Choose API key to replace it"; menu_pause; continue; }
                 if [[ "$p" == openrouter ]]; then
@@ -1993,29 +2245,54 @@ provider_screen() {
                     (( rc == 2 )) && warn "Setting it anyway; Hermes tests it on first use."
                 fi
                 role_apply "$role" "$p" "$m" "$label"
-                # the Fallback row shows the result; OpenRouter's spending note and warnings stay on screen
-                if [[ "$role" == fallback && "$p" != openrouter ]] && (( ! _WARNED )); then menu_stay; else menu_pause; fi ;;
+                # the screen shows the result; the Fallback spending note of OpenRouter and warnings stay on screen
+                if [[ "$role:$p" != fallback:openrouter ]] && (( ! _WARNED )); then menu_stay; else menu_pause; fi ;;
         esac
     done
 }
 
-# Models > Main > Local: the local model's state, then Set as main (nothing changes before that).
+# Models > Main > Local: a downloaded model chosen under Model becomes the main one; one not running is loaded first.
 local_main_screen() {
+    local m name mlabel state gb rc opts=() ROWS=()
     while true; do
-        banner "Main model > Local"
+        banner "$_TOP > Local"
         llm_summary; cfg_load
-        if [[ -n "$S_VM" ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
-        elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Server llama.cpp starts it"
+        if [[ -n "$S_VM" && "$S_DEMAND" == on ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} on demand in VM ${S_VM}"
+        elif [[ -n "$S_VM" ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
+        elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Configure llama.cpp starts it"
         else warn "GPU VM not answering"; fi
-        menu "Set as main" "Back"
+        main_now local
+        m=Model; [[ "$R_MAIN_P" != local ]] || m="Model|${R_MAIN_M}"
+        ROWS=(); [[ -z "$S_VM" ]] || switch_rows
+        menu "$m" "${ROWS[@]}" "Back"
         case "$CHOICE" in
-            Back) return 0 ;;
-            "Set as main")
-                if [[ "$R_MAIN_P" == local ]]; then info "The local model is already the main model"; continue; fi
-                CFG_FRESH=1
-                if LLM_MAIN=1 action_local_llm; then menu_pause; return 0; fi  # Main shows Local [on]
-                menu_pause ;;
+            Back)  return 0 ;;
+            "Load on demand") llm_demand_toggle "$S_VM"; menu_stay; continue ;;
+            "Thinking mode") llm_thinking "$S_VM"; menu_stay; continue ;;
+            Model) ;;  # below
         esac
+        opts=(); state=running
+        if [[ -n "$S_VM" ]]; then
+            while IFS='|' read -r name mlabel state gb; do
+                [[ -n "$name" ]] || continue
+                if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   ${gb} GB")
+                else opts+=("${mlabel}|[off]  ${gb} GB"); fi
+            done <<<"$S_LIST"
+            state=running
+        fi
+        if (( ${#opts[@]} )); then
+            m=Running; (( S_ACTIVE )) || m=Stopped
+            choose_long "${m}: ${S_LABEL}" "${opts[@]}"
+            [[ "$CHOICE" != Back ]] || continue
+            while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$S_LIST"
+        fi
+        if [[ "$state" == running && "$R_MAIN_P" == local ]]; then menu_back; continue; fi  # in use already
+        CFG_FRESH=1; rc=0
+        if [[ "$state" == running ]]; then LLM_MAIN=1 action_local_llm || rc=1
+        elif llm_name_taken "$S_LIST" "$mlabel"; then rc=1
+        else LLM_MAIN=1 llm_switch_to "$S_VM" "switch ${name}" "$mlabel" || rc=1; fi
+        # the status line shows the result; a problem stays on screen
+        if (( rc || _WARNED )); then menu_pause; else menu_stay; fi
     done
 }
 
@@ -2023,7 +2300,7 @@ local_main_screen() {
 main_menu() {
     local ctid="$EXISTING_CTID" name st e p label var where ROWS=()
     while true; do
-        banner "Main model"
+        banner "$_TOP"
         if [[ -n "$LLM_CACHE" && -s "$LLM_CACHE" ]]; then llm_summary
         else busy "Checking the GPU VM..."; llm_summary; busy_done; fi
         cfg_load
@@ -2036,7 +2313,7 @@ main_menu() {
         else warn "No main model: Hermes cannot reply"; fi
         ROWS=(); st="[off]"; [[ "$R_MAIN_P" == local ]] && st="[on] "
         if [[ -n "$S_VM" ]]; then
-            name=running; (( S_ACTIVE )) || name=stopped
+            name=running; [[ "$S_DEMAND" != on ]] || name="on demand"; (( S_ACTIVE )) || name=stopped
             ROWS+=("Local|${st}  ${name} in VM ${S_VM}")
         elif cfg_has_provider "$ctid" local; then ROWS+=("Local|${st}  VM not answering"); fi
         provider_rows "$R_MAIN_P"
@@ -2053,12 +2330,12 @@ main_menu() {
 fallback_menu() {
     local ctid="$EXISTING_CTID" c e p label var where ROWS=()
     while true; do
-        banner "Fallback model"
+        banner "$_TOP"
         cfg_load
         if [[ -n "$R_FB_P" ]]; then ok "Fallback: ${R_FB_M} (${R_FB_P})"; else info "No fallback model. If the main model fails, the reply fails."; fi
         echo ""
-        echo "  When the main model fails during a reply, Hermes retries it on the"
-        echo "  fallback, which costs nothing until then."
+        cont "When the main model fails during a reply, Hermes retries it on the"
+        cont "fallback, which costs nothing until then."
         ROWS=(); provider_rows "$R_FB_P"
         menu "${ROWS[@]}" "Back"
         case "$CHOICE" in
@@ -2073,15 +2350,7 @@ fallback_menu() {
 trap busy_done EXIT
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Models > Local."
 case "${1:-}" in
-    state)  ensure_host_deps  # "none" in the file: read already, no local model
-            if [[ -n "$LLM_CACHE" && -s "$LLM_CACHE.state" && "${2:-}" != fresh ]]; then grep -vx none "$LLM_CACHE.state" || true
-            else
-                [[ "${2:-}" == fresh ]] || LLM_KNOWN_VM=1
-                st="$(llm_state_line)"
-                [[ -z "$LLM_CACHE" ]] || echo "${st:-none}" > "$LLM_CACHE.state" 2>/dev/null || true
-                [[ -z "$st" ]] || echo "$st"
-            fi ;;
-    toggle) ensure_host_deps; llm_toggle "${2:-}"; (( _WARNED && ! _CANCELLED )) || menu_leave ;;
+    state)  ensure_host_deps; llm_state_line ;;
     tools)  ensure_host_deps; llm_tools "${2:-}" ;;
     guard)  hmodels guard 2>/dev/null | tail -n 1 || true ;;
     summary) ensure_host_deps; llm_summary; [[ -z "$S_VM" ]] || printf '%s\t%s\n' "$S_LABEL" "$S_N" ;;

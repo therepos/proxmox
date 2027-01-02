@@ -55,9 +55,8 @@ class Tunnel(TempCase):
         self.write("answers", self.answers if answers is None else answers)
         base = {"LXC": str(self.tmp / "lxc"), "FAIL": "", "WHY": "", "OFFLINE": "", "NO_SUBNET": "", "NEWER": "",
                 "PREFS": "", "STATE": "", "MINE": '"PrimaryRoutes": ["10.9.8.0/24"]'}
-        color = ("CYAN", "RESET") if "tailscale" in self.script else ()
         return Script(self.script).run(
-            f'exec 9<"{self.tmp}/answers"; export MAIN=$$; EXISTING_CTID={OLD}; {code}', vars=VARS + color,
+            f'exec 9<"{self.tmp}/answers"; export MAIN=$$; EXISTING_CTID={OLD}; {code}', vars=VARS,
             stubs={**STUBS, **(stubs or {})}, env={**base, **env},
             paths={"/etc/pve/lxc": self.tmp / "lxc", "/root/": f"{self.tmp}/root/", "</dev/tty": "<&9"})
 

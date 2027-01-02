@@ -10,6 +10,7 @@
 #   test             one real tool-calling request + speed measurement
 #   update           newest llama.cpp release (model and settings untouched)
 #   thinking on|off  model thinks before answering (smarter) or not (faster)
+#   on-demand on|off model leaves the GPU when idle and loads at the next request, or stays on it
 #   new-key          replace the API key; prints the one command Hermes needs
 #   model            switch model (official, uncensored or any GGUF); Hermes needs no change
 #   presets          list the built-in and downloaded models, recommended first
@@ -29,7 +30,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.4"
+SCRIPT_VERSION="2027.01.02.10"
 
 set -euo pipefail
 
@@ -37,12 +38,12 @@ set -euo pipefail
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -83,7 +84,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -134,28 +137,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -167,6 +210,7 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+: "${_TOP:=Local LLM}"
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -229,18 +273,17 @@ step() {
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 _MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
-# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
-_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
-# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
-# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
-if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
-[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
+_MENU_CHILD=0
+# A script run right after a menu choice continues that screen: the caller passes MENU_ROW="$_MENU_ROW" and
+# MENU_FROM="$_MENU_TITLE", so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; _MENU_FROM="${_MENU_FROM% > *}"; fi
+if [[ -n "${MENU_FROM+x}" ]]; then _MENU_CHILD=1; _MENU_TITLE="$MENU_FROM"; fi
 unset MENU_ROW MENU_FROM
 # 0: leave the script, and the caller too when it started this one from a menu
 _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
-# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
-menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
-# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+# A supporting script's Back from its own first menu
+menu_leave() { exit 20; }
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no stop first.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
@@ -248,17 +291,17 @@ menu_stay() { (( _WARNED )) || menu_back; }
 _CANCELLED=0
 # shellcheck disable=SC2120  # the text is optional
 cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
-# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
-# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 22 the 0 key and 130 Ctrl+C (exit here
+# too); returns 1 for any other code, which the caller handles.
 menu_sub() {
   case "$1" in
     20) menu_back ;;
-    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
     22) _menu_quit ;;
+    130) exit 130 ;;          # Ctrl+C there ends this script too
     *)  return 1 ;;
   esac
 }
-# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+# After an action's output, when the next screen has another title: Back/Exit first, then a clean screen.
 menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
@@ -300,16 +343,19 @@ _menu_echo_on() {
 # Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
 _menu_read() {
   local -n _k="$1"; local _r _s
-  local _rc
+  local _rc _bad=0
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
-  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap.
+  # A read that fails is tried again, for 2 seconds; then the terminal is gone.
   while true; do
     _k=""                     # the last key stays in it when the terminal is gone and nothing is read
-    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    { IFS= read -rsn1 -t 0.2 _k </dev/tty; } 2>/dev/null && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
     [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
-    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+    if (( _rc > 128 )); then _bad=0; continue; fi
+    _bad=$((_bad + 1)); (( _bad < 20 )) || { _menu_echo_on; exit 0; }
+    sleep 0.1
   done
   [[ "$_k" == $'\033' ]] || return 0
   _k=ESC
@@ -321,9 +367,10 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
+# Key shown for row <i> (set by menu in _MENU_GL): Esc for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
-_MENU_GL=(); _MENU_HASBACK=0
+# _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
+_MENU_GL=(); _MENU_HD=0; _MENU_HT=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -333,47 +380,45 @@ _menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t;
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
-  (( ! _MENU_HOME )) || return 0
   _menu_echo_off
   _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  # The same rows as every result: Back (picked by Enter), Main menu, Exit
+  # The same rows as every result: Back (picked by Enter), Exit
   if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
-  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
-  printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key Esc)" "$_CD" "$_C0"
   printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
+  printf '  %sChoose 0 [Esc]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
-      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
+      1|""|ESC|LEFT|"<") echo Esc; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
     esac
   done
 }
-# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# Banner of a menu screen: after a choice's output, wait for Back/Exit before the clean screen.
 # An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
 # came after it, so a screen never shows two titles; later banners in an action are headings.
 _menu_banner() {
-  local printed=1 first="$_MENU_FIRST"
+  local printed=1 first="$_MENU_FIRST" old="$_MENU_TITLE"
   _MENU_FIRST=0
   if (( _MENU_PENDING )); then
     _menu_row
     [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
     if [[ "$1" == "$_MENU_FROM" ]]; then
       (( printed )) && _menu_footer
-      _MENU_PENDING=0; _menu_clear
+      _MENU_PENDING=0; old=""; _menu_clear
     elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
-      printed=0; _menu_clear
+      printed=0; old=""; _menu_clear
     fi
   elif (( _MENU_BACK )); then
-    _MENU_BACK=0; _menu_clear
+    _MENU_BACK=0; old=""; _menu_clear
   fi
-  _banner "$1"
+  # The same title again with lines under it that stay (a check before it): one is enough
+  [[ -n "$old" && "$1" == "$old" ]] || _banner "$1"
   _MENU_TITLE="$1"
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
@@ -391,7 +436,7 @@ _menu_enter() {
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi gap=$_MENU_HD
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) && pk=" [$(_menu_glyph "$p")]"
@@ -399,7 +444,14 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+      printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
+      _MENU_LINES=$((_MENU_LINES + 3))
+    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a line, so they are not part of that list
+      printf '%s%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
+    fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    [[ "$name" != Back || -n "$_MK" ]] || lead=''   # [Esc] is as wide as the others with their indent
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
@@ -410,9 +462,6 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
-  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
-    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
-  fi
   printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
@@ -425,26 +474,22 @@ menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
-  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  _MENU_HD=0
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;;
+    --) _MENU_HT="${o#*|}"; _MENU_HD=$((${#_mr[@]} + 1)) ;; *) _mr+=("$o") ;; esac; done
+  (( _MENU_HD <= ${#_mr[@]} )) || _MENU_HD=0   # a heading with nothing under it
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
-  n=$#; _MENU_HASBACK=${#_mb[@]}
-  (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
-  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
-  if (( _MENU_HOME )); then
-    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
-    fi
-    _MENU_HOME=0; _MENU_HOPS=0
-  fi
+  n=$#
   _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
-  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  (( n <= ${#keys} && _MENU_HD <= 10 && (! _MENU_HD || ${#_mr[@]} - _MENU_HD < 26) )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
-    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
+    (( i != _MENU_HD )) || m=9   # letters from here
+    case "$o" in Back) _MENU_GL[i]=Esc ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
@@ -452,10 +497,13 @@ menu() {
   MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
-  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
-  (( cur || ! dflt )) || cur=1
-  # The range leaves out Back and More (shown as < and >)
-  if (( m == 0 )); then range="0"
+  # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
+  # The range leaves out Back and More (shown as Esc and >)
+  if (( _MENU_HD )); then
+    range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
+    range+=" or a"; (( m == 10 )) || range+="-${keys:m-1:1}"
+  elif (( m == 0 )); then range="0"
   elif (( m <= 9 )); then range="0-$m"
   elif (( m == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:m-1:1}"; fi
@@ -474,10 +522,9 @@ menu() {
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; _menu_quit ;;
-      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+      LEFT|"<"|ESC|RIGHT|">")               # Esc, Left and < pick Back, Right and > More
         o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
-        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
-        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
       KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -525,33 +572,159 @@ menu() {
   return 0
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
-# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+# banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
+# the list counts as 4 options, a list of letters without one as 1 (the space and the lines).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
-  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
   s=$(( s - 10 - ${1:-0} ))
-  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  if (( s < 5 )); then s=5; elif (( s > 26 )); then s=26; fi
   echo "$s"
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
-# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# choose_long <status> [<fixed option>... "--|<Heading>"] <option>...: like menu … "Back" for a list of any length,
+# keyed a, b, c: a page fits the terminal (menu_per), More for the next, Back to the previous page; the status line
+# shows the page. Fixed options come first, numbered, on every page.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
-  _cn=$(menu_per 2)
-  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=() _cf=() _ca=() _o; shift
+  for _o in "$@"; do if [[ "$_o" == "--|"* ]]; then _cf=("${_ca[@]}" "$_o"); _ca=(); else _ca+=("$_o"); fi; done
+  if (( ${#_cf[@]} > 1 )); then _cn=$(menu_per $(( ${#_cf[@]} + 5 ))); else _cf=("--|"); _cn=$(menu_per 3); fi
+  _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
     menu_back; banner "$_ct"
     if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
-    menu "${_co[@]}" "Back"
+    menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
-      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
       *)      return 0 ;;
     esac
   done
 }
 # <<< menu
+# >>> question
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols + 2 ))
+  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
+_q_key() {
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes back; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    # An Enter typed after Esc out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  echo 'busy_done() { :; }'
+}
+# <<< question
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-llama.sh"
 # >>> root
 if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
@@ -569,11 +742,11 @@ trap 'printf "%s[FAIL]%s Stopped unexpectedly (line %s). Re-run the same command
 
 # Yes/no prompt that works under: bash -c "$(wget ...)". -y answers yes to all.
 YES=0
-ask_yn() { # ask_yn "question" default(y|n)
-    local q="$1" def="${2:-n}" a
+ask_yn() { # ask_yn "question" default(y|n); Back is no, with _BACK=1
+    local q="$1" def="${2:-n}" a; _BACK=0
     [[ "$YES" == "1" ]] && return 0
     if [[ -r /dev/tty ]]; then
-        read -rp "${_ASK}${q} [$( [[ $def == y ]] && echo Y/n || echo y/N )]: " a </dev/tty || a=""
+        question a "${q} [$( [[ $def == y ]] && echo Y/n || echo y/N )]: " || { (( ! _BACK )) || return 1; a=""; }
     else
         a=""
     fi
@@ -633,6 +806,7 @@ UNIT_FILE="/etc/systemd/system/${SERVICE}.service"
 UNDO_DIR="/run/llama-undo"              # settings and unit from before a change that is under way (try_change)
 TUNE_LOG="/var/log/llama-setup-tune.log"
 TEST_PORT=18080
+IDLE_SECONDS=900                        # on-demand on: idle time before the model leaves the GPU
 
 GITHUB_BASE="https://github.com/therepos/proxmox/raw/main/apps"
 LLAMA_RELEASES="https://github.com/ggml-org/llama.cpp/releases"
@@ -665,6 +839,7 @@ usage() {
     test              one tool-calling request + speed measurement
     update            newest llama.cpp release
     thinking on|off   smarter (on) or faster (off) replies
+    on-demand on|off  model leaves the GPU when idle (on) or stays on it (off)
     new-key           replace the API key (then update Hermes)
     model             switch model (Hermes needs no change)
     presets           list the built-in and downloaded models, recommended first
@@ -962,11 +1137,15 @@ extra_save() { # extra_save flags (empty clears)
       [[ -n "$1" ]] && echo "${MODEL_FILE_NAME}|$1"; } > "$EXTRA_FILE.tmp"
     mv -f "$EXTRA_FILE.tmp" "$EXTRA_FILE"; chmod 600 "$EXTRA_FILE"; backup_env
 }
+# True when the llama.cpp build in use knows flag $1.
+server_has() {
+    local h; h="$(LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" --help 2>&1 || true)"
+    [[ "$h" == *"$1"* ]]
+}
 # Older llama.cpp builds lack --image-max-tokens; they then use the model's own limit.
 has_image_cap() {
     if [[ -z "${IMAGE_CAP:-}" ]]; then
-        local h; h="$(LD_LIBRARY_PATH="$APP_DIR/current" "$APP_DIR/current/llama-server" --help 2>&1 || true)"
-        if [[ "$h" == *--image-max-tokens* ]]; then IMAGE_CAP=1; else IMAGE_CAP=0; fi
+        if server_has --image-max-tokens; then IMAGE_CAP=1; else IMAGE_CAP=0; fi
     fi
     [[ "$IMAGE_CAP" == 1 ]]
 }
@@ -994,9 +1173,9 @@ step_driver() {
     if [[ $rc -eq 10 ]]; then
         echo ""
         hr
-        echo "  The driver is installed but needs one reboot to start working."
-        echo "  After the VM is back, log in and run this same command again."
-        echo "  It carries on from here; nothing is repeated."
+        cont "The driver is installed but needs one reboot to start working."
+        cont "After the VM is back, log in and run this same command again."
+        cont "It carries on from here; nothing is repeated."
         hr
         # Unattended callers (setup-hermes.sh) restart the VM themselves.
         [[ "$YES" == "1" ]] && exit 10
@@ -1037,8 +1216,8 @@ step_storage() {
     else
         MODEL_DIR="${APP_DIR}/models/$(model_subdir "$HF_REPO")"
         warn "No '${VIRTIOFS_TAG}' share; the model would go on this VM's own disk"
-        echo "  To use the host's big drive instead, run setup-vm.sh on the Proxmox host and choose Share a folder."
-        ask_yn "Continue with the VM disk (${MODEL_DIR})?" n || fail "Stopped. Fix the share, then re-run."
+        cont "To use the host's big drive instead, run setup-vm.sh on the Proxmox host and choose Share a folder."
+        ask_yn "Continue with the VM disk (${MODEL_DIR})?" n || { (( _BACK )) || fail "Stopped. Fix the share, then re-run."; cancelled "Nothing installed"; return 0; }
     fi
     mkdir -p "$MODEL_DIR"
     MODEL_PATH="${MODEL_DIR}/${MODEL_FILE_NAME##*/}"
@@ -1077,8 +1256,9 @@ fetch_prebuilt() {
     local base="${LLAMA_RELEASES}/download/${tag}"
     tmp="$(mktemp -d)"
     working "Downloading llama.cpp ${tag} (CUDA ${label}, prebuilt)..."
-    if ! curl -fsSL --retry 3 -o "$tmp/llama.tar.gz"  "${base}/llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz" \
-    || ! curl -fsSL --retry 3 -o "$tmp/cudart.tar.gz" "${base}/cudart-llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz"; then
+    # Without -S: a release that lacks this build is a plain 404, and the caller then tries another
+    if ! curl -fsL --retry 3 -o "$tmp/llama.tar.gz"  "${base}/llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz" \
+    || ! curl -fsL --retry 3 -o "$tmp/cudart.tar.gz" "${base}/cudart-llama-${tag}-bin-ubuntu-cuda-${label}-x64.tar.gz"; then
         rm -rf "$tmp"; return 1
     fi
     rm -rf "$dest"; mkdir -p "$dest"
@@ -1140,7 +1320,7 @@ step_llama() {
     if [[ -n "$label" ]]; then
         fetch_prebuilt "$tag" "$label" && done_prebuilt=1
         # Fall back to the other CUDA generation if the asset for this one is missing.
-        if [[ $done_prebuilt -eq 0 && "$label" == "13.4" ]]; then fetch_prebuilt "$tag" "12.8" && done_prebuilt=1; fi
+        if [[ $done_prebuilt -eq 0 && "$label" == "13.4" ]]; then label="12.8"; fetch_prebuilt "$tag" "$label" && done_prebuilt=1; fi
     fi
     if [[ $done_prebuilt -eq 1 ]] && verify_binary; then
         ok "llama.cpp ${tag} installed (prebuilt CUDA ${label})."
@@ -1260,7 +1440,7 @@ hf_get() {
     wait "$pid" || rc=$?
     if [[ -n "$old" ]]; then eval "$old"; else trap - INT; fi
     live_clear
-    if (( rc == 0 )); then _WORK_T0=$t0; ok "$4"; else tail -n 2 "$err" | sed 's/^/       /' >&2; fi
+    if (( rc == 0 )); then _WORK_T0=$t0; ok "$4"; else tail -n 2 "$err" | cont >&2; fi
     rm -f "$err"
     return "$rc"
 }
@@ -1400,10 +1580,9 @@ use_split() { # use_split n pinned_label
     local tps
     free_gpu
     : > "$TUNE_LOG"
-    printf '  trying --n-cpu-moe %-3s ... ' "$1"
+    working "Trying --n-cpu-moe $1..."
     tps="$(try_split "$1")"
-    if [[ -z "$tps" ]]; then echo "does not fit"; warn "Pinned split $1 does not fit now; tuning instead"; return 1; fi
-    echo "fits, ~${tps} tokens/sec"
+    if [[ -z "$tps" ]]; then warn "Pinned split $1 does not fit now; tuning instead"; return 1; fi
     set_env N_CPU_MOE "$1"; set_env TOKENS_PER_SEC "$tps"; set_env TUNED_FOR "${MODEL_FILE_NAME}:${CTX}"
     tune_save 1
     ok "GPU/RAM split ${2}: --n-cpu-moe $1 (~${tps} tokens/sec)"
@@ -1469,7 +1648,7 @@ step_tune() {
     tune_save 0
     if (( best_tps > 0 && best_tps < 15 )); then
         warn "About ${best_tps} tokens/sec is on the slow side for an agent."
-        echo "  Options: 'thinking off' (big speed-up) or the smaller model LLM_QUANT=UD-Q3_K_XL (slightly less accurate)."
+        cont "Options: 'thinking off' (big speed-up) or the smaller model LLM_QUANT=UD-Q3_K_XL (slightly less accurate)."
     fi
     ok "Chosen: --n-cpu-moe ${best_n} (~${best_tps} tokens/sec)"
 }
@@ -1546,7 +1725,7 @@ step_vision() {
         VISION="gpu"; ok "Image reading runs on the GPU."
     else
         VISION="cpu"; ok "Image reading runs on the CPU (GPU full); images take seconds longer"
-        has_cmd python3 || echo "       python3 is missing, so the GPU could not be checked; the CPU is the safe choice."
+        has_cmd python3 || cont "python3 is missing, so the GPU could not be checked; the CPU is the safe choice."
     fi
     set_env VISION "$VISION"
     set_env VISION_FOR "$want_for"
@@ -1595,6 +1774,12 @@ write_service() {
     set_env VISION "${VISION:-off}"
     apply_thinking_env
     commit_env; load_env
+    # Only the service sleeps, never a trial server. The choice is not a model's own, so every model gets it.
+    local idle=""
+    if [[ "$(get_env ON_DEMAND)" == on ]]; then
+        if server_has --sleep-idle-seconds; then idle="--sleep-idle-seconds ${IDLE_SECONDS}"
+        else warn "This llama.cpp cannot load on demand; choose Update, then Repair"; fi
+    fi
     local old_unit; old_unit="$(cat "$UNIT_FILE" 2>/dev/null || true)"
     cat > "$UNIT_FILE" <<EOF
 [Unit]
@@ -1607,7 +1792,7 @@ RequiresMountsFor=$(dirname "$MODEL_PATH")
 User=${SVC_USER}
 EnvironmentFile=${ENV_FILE}
 Environment=LD_LIBRARY_PATH=${APP_DIR}/current
-ExecStart=${APP_DIR}/current/llama-server $(server_args '${N_CPU_MOE}' 0.0.0.0 '${PORT}' "$VISION")
+ExecStart=${APP_DIR}/current/llama-server $(server_args '${N_CPU_MOE}' 0.0.0.0 '${PORT}' "$VISION")${idle}
 Restart=on-failure
 RestartSec=5
 # llama-server reads the key from LLAMA_API_KEY in the env file.
@@ -1627,7 +1812,7 @@ EOF
     fi
     service_up \
         || fail "The server did not start. Recent log:
-$(journalctl -u "$SERVICE" --no-pager -n 15 | sed 's/^/    /')"
+$(journalctl -u "$SERVICE" --no-pager -n 15)"
     same "Service '${SERVICE}' is running on port ${PORT}."
 }
 
@@ -1643,7 +1828,8 @@ run_test() {
     else warn "Context is ${nctx}; Hermes needs 64,000+. Choose Repair."; fi
 
     note "Sending one tool-calling request..."
-    resp=$(curl -s --max-time 180 "$base/v1/chat/completions" \
+    # On demand, this request first loads the model
+    resp=$(curl -s --max-time 400 "$base/v1/chat/completions" \
         -H "Authorization: Bearer ${LLAMA_API_KEY}" -H "Content-Type: application/json" \
         -d '{"model":"'"${MODEL_ALIAS}"'",
              "messages":[{"role":"user","content":"What is the weather in Singapore right now? Use the tool."}],
@@ -1651,7 +1837,7 @@ run_test() {
                "parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}' || true)
     tool="$(echo "$resp" | jq -c '.choices[0].message.tool_calls[0].function // empty' 2>/dev/null || true)"
     if [[ -n "$tool" ]]; then ok "Tool call works."
-    else warn "No tool call came back. Raw reply:"; echo "$resp" | jq . 2>/dev/null | head -30 | sed 's/^/    /' || echo "$resp"; fi
+    else warn "No tool call came back. Raw reply:"; echo "$resp" | jq . 2>/dev/null | head -30 | cont || cont "$resp"; fi
 
     if [[ "${VISION:-off}" =~ ^(gpu|cpu)$ ]]; then
         note "Sending one image..."
@@ -1669,17 +1855,17 @@ run_test() {
 
     tps="$(measure_tps "$PORT" "$LLAMA_API_KEY")"
     [[ "$tps" != "0" ]] && { set_env TOKENS_PER_SEC "$tps"; ok "Speed: ~${tps} tokens/sec"; }
-    (( QUIET )) || echo "  GPU now: $(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | head -1)"
+    (( QUIET )) || cont "GPU now: $(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | head -1)"
 }
 
 # --- Hermes connection details -----------------------------------------------
-print_connect() {
+print_connect() { # print_connect <title of the screen it is on>
     load_env || return 0
     # setup-hermes.sh connects itself and logs this output; keep the key out of it.
     by_hermes && return 0
     local ip; ip="$(lan_ip)"
     echo ""
-    banner "Connect Hermes"
+    banner "$1 > Connect Hermes"
     echo "  On the Proxmox host:"
     echo "    - setup-hermes.sh, choose Models > Local"
     echo ""
@@ -1692,11 +1878,13 @@ print_connect() {
 
 # --- Actions -----------------------------------------------------------------
 action_install() {
+    local at="${_MENU_TITLE:-$_TOP > Install}"
     require_root; require_gpu_vm
     by_hermes && is_installed && QUIET=1
-    (( QUIET )) || banner "Install / Repair"
+    (( QUIET )) || banner "$at"
     note "Step 1/7  NVIDIA driver";        step_driver
     note "Step 2/7  Model storage";        step_storage
+    (( ! _CANCELLED )) || return 0
     # A repair or model switch keeps the saved thinking setting unless LLM_THINKING is given.
     [[ -n "${LLM_THINKING:-}" ]] || THINKING="$(get_env THINKING)"; THINKING="${THINKING:-off}"
     note "Step 3/7  llama.cpp";            step_llama
@@ -1711,26 +1899,41 @@ action_install() {
     [[ -f "$REMOTE_UNIT" ]] && { remote_install >/dev/null || warn "Could not update chat switching; run: remote on"; }
     (( QUIET )) && return 0
     echo ""
-    banner "Done. The model runs as a service and starts with the VM."
+    banner "$at > Completed"
+    ok "The model runs as a service and starts with the VM"
     action_status_brief
-    print_connect
+    print_connect "$at"
+}
+
+# True when the model has left the GPU and waits for a request. Asking does not load it.
+is_asleep() {
+    [[ "$(get_env ON_DEMAND)" == on ]] || return 1
+    local p; p="$(printf 'header = "Authorization: Bearer %s"\n' "$(get_env LLAMA_API_KEY)" \
+        | curl -fsS --max-time 3 -K - "http://127.0.0.1:${PORT:-8080}/props" 2>/dev/null || true)"
+    [[ "$(jq -r '.is_sleeping // false' <<<"$p" 2>/dev/null || true)" == true ]]
+}
+loading_text() {
+    if [[ "$(get_env ON_DEMAND)" != on ]]; then echo "always on the GPU"
+    elif is_asleep; then echo "on demand, not on the GPU now"
+    else echo "on demand, leaves the GPU after $(( IDLE_SECONDS / 60 )) idle minutes"; fi
 }
 
 action_status_brief() {
     load_env || return 0
     echo ""
     local st; st="$(svc_state)"
-    echo "  Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
-    echo "  Model    : ${MODEL_LABEL:-?}  (${MODEL_PATH:-?})"
-    echo "  Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
+    cont "Service  : ${SERVICE}  [${st}]$([[ "$st" == inactive ]] && echo "  paused: choose Resume")"
+    cont "Model    : ${MODEL_LABEL:-?}  (${MODEL_PATH:-?})"
+    cont "Split    : --n-cpu-moe ${N_CPU_MOE:-?}   Speed: ~${TOKENS_PER_SEC:-?} tokens/sec   Thinking: ${THINKING:-off}"
     case "${VISION:-off}" in
-        gpu) echo "  Images   : read on the GPU" ;;
-        cpu) echo "  Images   : read on the CPU (the GPU is full with the model)" ;;
-        *)   echo "  Images   : not available for this model" ;;
+        gpu) cont "Images   : read on the GPU" ;;
+        cpu) cont "Images   : read on the CPU (the GPU is full with the model)" ;;
+        *)   cont "Images   : not available for this model" ;;
     esac
-    echo "  GPU      : $(gpu_mem)"
-    echo "  Address  : http://$(lan_ip):${PORT:-8080}/v1"
-    [[ -f "$REMOTE_UNIT" ]] && echo "  Chat     : Hermes can switch models (/local), port $(( ${PORT:-8080} + 1 ))"
+    cont "GPU      : $(gpu_mem)"
+    cont "Loading  : $(loading_text)"
+    cont "Address  : http://$(lan_ip):${PORT:-8080}/v1"
+    [[ -f "$REMOTE_UNIT" ]] && cont "Chat     : Hermes can switch models (/local), port $(( ${PORT:-8080} + 1 ))"
     return 0
 }
 
@@ -1739,13 +1942,11 @@ action_status() {
     load_env
     gpu_needs_reboot && warn "NVIDIA driver updated: reboot the VM so the model can use the GPU"
     action_status_brief
-    echo -n "  Health   : "
-    curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "(no response)"
+    cont "Health   : $(curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "(no response)")"
     echo ""
-    echo ""
-    echo "  Recent log:"
-    journalctl -u "$SERVICE" --no-pager -n 8 2>/dev/null | sed 's/^/    /' || true
-    print_connect
+    cont "Recent log:"
+    journalctl -u "$SERVICE" --no-pager -n 8 2>/dev/null | cont || true
+    print_connect "${_MENU_TITLE:-$_TOP > Status}"
 }
 
 action_update() {
@@ -1777,11 +1978,32 @@ action_thinking() {
     ok "Thinking ${THINKING}. Server restarting (about a minute)."
 }
 
+# On demand: llama-server unloads the model after IDLE_SECONDS without a request and loads it again at the next
+# one. Kept in the env file, so every model, Repair, Update and restart follows it.
+action_on_demand() {
+    require_root; load_env || fail "Not installed yet."
+    [[ "${1:-}" =~ ^(on|off)$ ]] || fail "Use: on-demand on   (GPU free when idle)   or   on-demand off"
+    use_loaded_model
+    try_change "change how the model loads" on_demand_to "$1" || exit 1
+    if [[ "$1" == on ]]; then ok "On demand: leaves the GPU after $(( IDLE_SECONDS / 60 )) idle minutes"
+    else ok "The model stays on the GPU"; fi
+}
+on_demand_to() {
+    local tag
+    if [[ "$1" == on ]] && ! server_has --sleep-idle-seconds; then
+        tag="$(latest_tag)"; [[ -n "$tag" ]] || fail "Could not look up the latest llama.cpp."
+        info "This llama.cpp cannot load on demand; updating it to ${tag}"
+        step_llama "$tag"
+        server_has --sleep-idle-seconds || fail "llama.cpp ${tag} cannot load on demand."
+    fi
+    set_env ON_DEMAND "$1"; write_service
+}
+
 action_uninstall() {
     require_root; is_installed || { info "Nothing to remove."; return; }
     load_env
     echo ""
-    echo "  This stops and removes the LLM server, its settings and API key."
+    cont "This stops and removes the LLM server, its settings and API key."
     ask_yn "Remove the server?" n || { cancelled "Cancelled"; return; }
     systemctl disable --now "$SERVICE" "$REMOTE_SERVICE" >/dev/null 2>&1 || true
     rm -f "$UNIT_FILE" "$REMOTE_UNIT" "$REMOTE_PY"; systemctl daemon-reload
@@ -1789,14 +2011,14 @@ action_uninstall() {
     ok "Server removed."
     if [[ -f "$STATE_DIR/env" ]]; then
         echo ""
-        echo "  A copy of the settings and API key is kept on the host drive: ${STATE_DIR}"
-        echo "  Keep it and a reinstall reconnects to Hermes with no changes needed."
+        cont "A copy of the settings and API key is kept on the host drive: ${STATE_DIR}"
+        cont "Keep it and a reinstall reconnects to Hermes with no changes needed."
         if ask_yn "Delete that saved copy too?" n; then rm -rf "$STATE_DIR"; ok "Saved settings deleted."; fi
     fi
     if [[ -n "${MODEL_PATH:-}" && -f "$MODEL_PATH" ]]; then
         echo ""
-        echo "  The model file is still on disk ($(du -h "$MODEL_PATH" | cut -f1)): ${MODEL_PATH}"
-        echo "  Keep it if you may reinstall later (saves the 22 GB download)."
+        cont "The model file is still on disk ($(du -h "$MODEL_PATH" | cut -f1)): ${MODEL_PATH}"
+        cont "Keep it for a possible reinstall later (saves the 22 GB download)."
         if ask_yn "Delete the model file too?" n; then
             local FREED=0; delete_files "$(dirname "$MODEL_PATH")" "$MODEL_PATH"; ok "Model deleted."
         fi
@@ -1810,19 +2032,19 @@ action_uninstall() {
 # one until the printed command is run on the Proxmox host, so it is shown here.
 action_new_key() {
     load_env || fail "Not installed yet."
-    echo "  The old key stops working immediately. Hermes will be offline until you"
-    echo "  run the two commands printed below on the Proxmox host."
+    cont "The old key stops working immediately. Hermes will be offline until the"
+    cont "two commands printed below are run on the Proxmox host."
     ask_yn "Generate a new API key?" n || { cancelled "Cancelled"; return; }
     local key; key="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)"
     set_env LLAMA_API_KEY "$key"
     systemctl restart "$SERVICE"
     ok "New API key set. Server restarting (about a minute)."
     echo ""
-    echo "  Now give Hermes the new key (copy-paste on the Proxmox host shell):"
+    cont "Now give Hermes the new key (copy-paste on the Proxmox host shell):"
     echo ""
-    echo "  CT=${HERMES_CT}; HU=\$(pct exec \$CT -- stat -L -c %u /opt/hermes/data)"
-    echo "  pct exec \$CT -- docker exec -u \$HU hermes hermes config set LLAMA_API_KEY ${key}"
-    echo "  pct exec \$CT -- docker restart hermes"
+    cont --whole "CT=${HERMES_CT}; HU=\$(pct exec \$CT -- stat -L -c %u /opt/hermes/data)"
+    cont --whole "pct exec \$CT -- docker exec -u \$HU hermes hermes config set LLAMA_API_KEY ${key}"
+    cont "pct exec \$CT -- docker restart hermes"
     echo ""
 }
 
@@ -1879,9 +2101,9 @@ switch_model() { # switch_model repo file label
     fi
     echo ""
     info "${label}"
-    echo "       ${repo}/$(model_name "$file")${size:+, $(( size / 1000000000 )) GB}"
-    [[ -s "$path" ]] && echo "       Already downloaded."
-    echo "       Hermes keeps the same address and key. While it switches, Hermes replies with its fallback model."
+    cont "${repo}/$(model_name "$file")${size:+, $(( size / 1000000000 )) GB}"
+    [[ -s "$path" ]] && cont "Already downloaded."
+    cont "Hermes keeps the same address and key. While it switches, Hermes replies with its fallback model."
     ask_yn "Switch to this model?" y || { cancelled "Cancelled"; return 0; }
     if ! is_installed; then
         HF_REPO="$repo"; MODEL_FILE_NAME="$file"; MODEL_LABEL="$label"; action_install; return 0
@@ -1890,7 +2112,7 @@ switch_model() { # switch_model repo file label
     ok "Switched to ${label}."
     if ! by_hermes; then
         info "If Hermes uses it: on the host, setup-hermes.sh > Models > Local,"
-        echo "       so Hermes shows the new name and matches its image setting."
+        cont "so Hermes shows the new name and matches its image setting."
     fi
 }
 switch_to() {
@@ -1943,7 +2165,7 @@ repo_from_input() { local r="${1#https://huggingface.co/}"; r="${r%%/tree/*}"; r
 
 custom_model() {
     local repo out rc=0 vram ram name gb rec opts=() line
-    read -rp "${_ASK}Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
+    question repo "Hugging Face repo (owner/name or link): " || repo=""
     [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
     repo="$(repo_from_input "$repo")"
     out="$(fit_files "$repo")" || rc=$?
@@ -1958,8 +2180,7 @@ custom_model() {
         line="${name##*/}|${gb} GB"; [[ -n "$rec" ]] && line+="  recommended"
         opts+=("$line")
     done < <(tail -n +2 <<< "$out")
-    info "Files that fit this VM (${vram} GB GPU + ${ram} GB RAM):"
-    menu "${opts[@]}" "Back"
+    choose_long "Files that fit this VM (${vram} GB GPU + ${ram} GB RAM)" "${opts[@]}"
     case "$CHOICE" in
         Back) return 0 ;;
         *)  while IFS='|' read -r name gb rec; do [[ "${name##*/}" == "$CHOICE" ]] && break; done < <(tail -n +2 <<< "$out")
@@ -1971,7 +2192,7 @@ custom_model() {
 untested_model_warning() {
     [[ "${1,,}" == *qwen* ]] && return 0
     warn "Not a tested model family; the reply settings may not suit it."
-    echo "       Hermes needs working tool calls; the test at the end shows whether they work."
+    cont "Hermes needs working tool calls; the test at the end shows whether they work."
 }
 
 delete_model() {
@@ -1989,9 +2210,9 @@ delete_model() {
             (( gone )) || info "No other downloaded models (the running one cannot be deleted)."
             return 0
         fi
-        banner "Local LLM > Model > Delete a model"
-        info "Downloaded models in ${root} (the running one is not listed):"
-        menu "${opts[@]}" "Back"
+        banner "$_TOP > Model > Delete a model"
+        _MENU_TITLE="$_TOP > Model > Delete a model"
+        choose_long "Downloaded models in ${root}, without the running one" "${opts[@]}"
         case "$CHOICE" in
             Back) return 0 ;;
             *)  ask_yn "Delete ${root}/${CHOICE}?" n || { cancelled "Nothing deleted"; continue; }
@@ -2006,14 +2227,14 @@ model_menu() {
     while true; do
         load_model_choice
         cur="$HF_REPO|$MODEL_FILE_NAME"
-        banner "Local LLM > Model"
+        banner "$_TOP > Model"
         info "Current: ${MODEL_LABEL}"
         opts=()
         for p in "${PRESETS[@]}"; do
             IFS='|' read -r name repo file label <<< "$p"
             opts+=("$label")
         done
-        menu "${opts[@]}" "Custom GGUF" "Delete a model" "Back"
+        menu "Custom GGUF" "Delete a model" "--|Models" "${opts[@]}" "Back"
         case "$CHOICE" in
             "Custom GGUF")    custom_model ;;
             "Delete a model") delete_model ;;
@@ -2028,11 +2249,16 @@ model_menu() {
     done
 }
 
+# What write_service needs to know of the model in use, after load_env.
+use_loaded_model() {
+    load_model_choice; MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
+    MODEL_EXTRA="$(model_extra)"
+}
+
 # Pins this model's split (n MoE layers on the CPU) or hands it back to the tuner, then restarts the server.
 action_split() {
     require_root; load_env || fail "Not installed yet."
-    load_model_choice; MODEL_PATH="$(get_env MODEL_PATH)"; MODEL_OT="$(model_ot)"; MMPROJ_PATH="$(get_env MMPROJ_PATH)"
-    MODEL_EXTRA="$(model_extra)"
+    use_loaded_model
     [[ "${1:-}" =~ ^([0-9]{1,3}|auto)$ ]] || fail "Use: split <number of layers>   or   split auto"
     try_change "change the split" split_to "$1" || exit 1
 }
@@ -2066,8 +2292,8 @@ split_menu() {
     IFS='|' read -r _ n _ pin _ _ <<< "$(tune_get "$(get_env MODEL_FILE):${CTX}")"
     n="${n:-$(get_env N_CPU_MOE)}"
     info "${MODEL_LABEL}: --n-cpu-moe ${n:-?} ($([[ "$pin" == 1 ]] && echo pinned || echo tuned))"
-    echo "       More layers on the CPU use less GPU memory but run slower."
-    read -rp "${_ASK}Layers on the CPU (a number, a for auto, Enter keeps it): " c </dev/tty || c=""
+    cont "More layers on the CPU use less GPU memory but run slower."
+    question c "Layers on the CPU (a number, a for auto, Enter keeps it): " || c=""
     case "$c" in
         "") cancelled ;;
         a|A|auto) action_split auto ;;
@@ -2148,7 +2374,7 @@ action_pause() {
     working "Unloading the model..."
     systemctl stop "$SERVICE"
     ok "Paused: the model is unloaded. GPU: $(gpu_mem)"
-    echo "       Hermes uses its fallback model meanwhile, if one is set. Resume or a VM reboot loads it again."
+    cont "Hermes uses its fallback model meanwhile, if one is set. Resume or a VM reboot loads it again."
 }
 
 action_resume() {
@@ -2170,17 +2396,18 @@ action_resume() {
 
 # --- Settings menu -----------------------------------------------------------
 settings_menu() {
-    local think
+    local think demand
     load_env || fail "Not installed yet. Choose Install first."
     while true; do
         load_env
-        banner "Local LLM > Settings"
+        banner "$_TOP > Settings"
         think=on; [[ "${THINKING:-off}" == on ]] || think=off
-        if [[ "$think" == on ]]; then info "Replies: smarter, slower"; else info "Replies: faster, less careful"; fi
-        menu "Thinking|[${think}]" "GPU/RAM split" "New API key" "Back"
+        demand=on; [[ "$(get_env ON_DEMAND)" == on ]] || demand=off
+        menu "Load on demand|[${demand}]" "Thinking mode|[${think}]" "GPU/RAM split" "New API key" "Back"
         case "$CHOICE" in
             "GPU/RAM split")     split_menu ;;
-            Thinking)            if [[ "$think" == on ]]; then action_thinking off; else action_thinking on; fi; menu_stay ;;
+            "Thinking mode")     if [[ "$think" == on ]]; then action_thinking off; else action_thinking on; fi; menu_stay ;;
+            "Load on demand")    if [[ "$demand" == on ]]; then action_on_demand off; else action_on_demand on; fi; menu_stay ;;
             "New API key")       action_new_key ;;
             Back)                return 0 ;;
         esac
@@ -2191,7 +2418,7 @@ settings_menu() {
 main_menu() {
     local st
     while true; do
-        banner "Local LLM"
+        banner "$_TOP"
         if ! is_installed; then
             info "Not installed"
             # Main menu
@@ -2204,7 +2431,8 @@ main_menu() {
         load_env; load_model_choice
         st="$(svc_state)"
         case "$st" in
-            active)     ok "Running · ${MODEL_LABEL}" ;;
+            active)     if is_asleep; then ok "On demand, not on the GPU now · ${MODEL_LABEL}"
+                        else ok "Running · ${MODEL_LABEL}"; fi ;;
             inactive)   ok "Paused · ${MODEL_LABEL}" ;;
             activating) info "Starting · ${MODEL_LABEL}" ;;
             *)          warn "Not running (${st}) · ${MODEL_LABEL}. Choose Status to see why." ;;
@@ -2254,6 +2482,7 @@ case "${1:-}" in
     test)       run_test ;;
     update)     action_update ;;
     thinking)   action_thinking "${2:-}" ;;
+    on-demand)  action_on_demand "${2:-}" ;;
     new-key)    action_new_key ;;
     retune)     load_env || fail "Not installed yet."
                 load_model_choice; MODEL_OT="$(model_ot)"; MODEL_EXTRA="$(model_extra)"

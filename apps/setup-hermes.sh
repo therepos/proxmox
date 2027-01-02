@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.19"
 
 set -euo pipefail
 
@@ -22,12 +22,12 @@ fi
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -68,7 +68,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -119,28 +121,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -152,6 +194,7 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+: "${_TOP:=Hermes}"
 if [[ $EUID -eq 0 ]]; then log_to "$LOG_FILE"; fi
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
@@ -214,18 +257,17 @@ step() {
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 _MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
-# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
-_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
-# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
-# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
-if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
-[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
+_MENU_CHILD=0
+# A script run right after a menu choice continues that screen: the caller passes MENU_ROW="$_MENU_ROW" and
+# MENU_FROM="$_MENU_TITLE", so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; _MENU_FROM="${_MENU_FROM% > *}"; fi
+if [[ -n "${MENU_FROM+x}" ]]; then _MENU_CHILD=1; _MENU_TITLE="$MENU_FROM"; fi
 unset MENU_ROW MENU_FROM
 # 0: leave the script, and the caller too when it started this one from a menu
 _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
-# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
-menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
-# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+# A supporting script's Back from its own first menu
+menu_leave() { exit 20; }
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no stop first.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
@@ -233,17 +275,17 @@ menu_stay() { (( _WARNED )) || menu_back; }
 _CANCELLED=0
 # shellcheck disable=SC2120  # the text is optional
 cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
-# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
-# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 22 the 0 key and 130 Ctrl+C (exit here
+# too); returns 1 for any other code, which the caller handles.
 menu_sub() {
   case "$1" in
     20) menu_back ;;
-    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
     22) _menu_quit ;;
+    130) exit 130 ;;          # Ctrl+C there ends this script too
     *)  return 1 ;;
   esac
 }
-# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+# After an action's output, when the next screen has another title: Back/Exit first, then a clean screen.
 menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
@@ -285,16 +327,19 @@ _menu_echo_on() {
 # Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
 _menu_read() {
   local -n _k="$1"; local _r _s
-  local _rc
+  local _rc _bad=0
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
-  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap.
+  # A read that fails is tried again, for 2 seconds; then the terminal is gone.
   while true; do
     _k=""                     # the last key stays in it when the terminal is gone and nothing is read
-    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    { IFS= read -rsn1 -t 0.2 _k </dev/tty; } 2>/dev/null && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
     [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
-    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+    if (( _rc > 128 )); then _bad=0; continue; fi
+    _bad=$((_bad + 1)); (( _bad < 20 )) || { _menu_echo_on; exit 0; }
+    sleep 0.1
   done
   [[ "$_k" == $'\033' ]] || return 0
   _k=ESC
@@ -306,9 +351,10 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
+# Key shown for row <i> (set by menu in _MENU_GL): Esc for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
-_MENU_GL=(); _MENU_HASBACK=0
+# _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
+_MENU_GL=(); _MENU_HD=0; _MENU_HT=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -318,47 +364,45 @@ _menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t;
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
-  (( ! _MENU_HOME )) || return 0
   _menu_echo_off
   _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  # The same rows as every result: Back (picked by Enter), Main menu, Exit
+  # The same rows as every result: Back (picked by Enter), Exit
   if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
-  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
-  printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key Esc)" "$_CD" "$_C0"
   printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
+  printf '  %sChoose 0 [Esc]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
-      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
+      1|""|ESC|LEFT|"<") echo Esc; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
     esac
   done
 }
-# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# Banner of a menu screen: after a choice's output, wait for Back/Exit before the clean screen.
 # An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
 # came after it, so a screen never shows two titles; later banners in an action are headings.
 _menu_banner() {
-  local printed=1 first="$_MENU_FIRST"
+  local printed=1 first="$_MENU_FIRST" old="$_MENU_TITLE"
   _MENU_FIRST=0
   if (( _MENU_PENDING )); then
     _menu_row
     [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
     if [[ "$1" == "$_MENU_FROM" ]]; then
       (( printed )) && _menu_footer
-      _MENU_PENDING=0; _menu_clear
+      _MENU_PENDING=0; old=""; _menu_clear
     elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
-      printed=0; _menu_clear
+      printed=0; old=""; _menu_clear
     fi
   elif (( _MENU_BACK )); then
-    _MENU_BACK=0; _menu_clear
+    _MENU_BACK=0; old=""; _menu_clear
   fi
-  _banner "$1"
+  # The same title again with lines under it that stay (a check before it): one is enough
+  [[ -n "$old" && "$1" == "$old" ]] || _banner "$1"
   _MENU_TITLE="$1"
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
@@ -376,7 +420,7 @@ _menu_enter() {
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi gap=$_MENU_HD
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) && pk=" [$(_menu_glyph "$p")]"
@@ -384,7 +428,14 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+      printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
+      _MENU_LINES=$((_MENU_LINES + 3))
+    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a line, so they are not part of that list
+      printf '%s%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
+    fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    [[ "$name" != Back || -n "$_MK" ]] || lead=''   # [Esc] is as wide as the others with their indent
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
@@ -395,9 +446,6 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
-  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
-    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
-  fi
   printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
@@ -410,26 +458,22 @@ menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
-  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  _MENU_HD=0
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;;
+    --) _MENU_HT="${o#*|}"; _MENU_HD=$((${#_mr[@]} + 1)) ;; *) _mr+=("$o") ;; esac; done
+  (( _MENU_HD <= ${#_mr[@]} )) || _MENU_HD=0   # a heading with nothing under it
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
-  n=$#; _MENU_HASBACK=${#_mb[@]}
-  (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
-  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
-  if (( _MENU_HOME )); then
-    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
-    fi
-    _MENU_HOME=0; _MENU_HOPS=0
-  fi
+  n=$#
   _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
-  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  (( n <= ${#keys} && _MENU_HD <= 10 && (! _MENU_HD || ${#_mr[@]} - _MENU_HD < 26) )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
-    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
+    (( i != _MENU_HD )) || m=9   # letters from here
+    case "$o" in Back) _MENU_GL[i]=Esc ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
@@ -437,10 +481,13 @@ menu() {
   MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
-  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
-  (( cur || ! dflt )) || cur=1
-  # The range leaves out Back and More (shown as < and >)
-  if (( m == 0 )); then range="0"
+  # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
+  # The range leaves out Back and More (shown as Esc and >)
+  if (( _MENU_HD )); then
+    range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
+    range+=" or a"; (( m == 10 )) || range+="-${keys:m-1:1}"
+  elif (( m == 0 )); then range="0"
   elif (( m <= 9 )); then range="0-$m"
   elif (( m == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:m-1:1}"; fi
@@ -459,10 +506,9 @@ menu() {
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; _menu_quit ;;
-      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+      LEFT|"<"|ESC|RIGHT|">")               # Esc, Left and < pick Back, Right and > More
         o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
-        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
-        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
       KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -510,33 +556,159 @@ menu() {
   return 0
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
-# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+# banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
+# the list counts as 4 options, a list of letters without one as 1 (the space and the lines).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
-  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
   s=$(( s - 10 - ${1:-0} ))
-  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  if (( s < 5 )); then s=5; elif (( s > 26 )); then s=26; fi
   echo "$s"
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
-# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# choose_long <status> [<fixed option>... "--|<Heading>"] <option>...: like menu … "Back" for a list of any length,
+# keyed a, b, c: a page fits the terminal (menu_per), More for the next, Back to the previous page; the status line
+# shows the page. Fixed options come first, numbered, on every page.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
-  _cn=$(menu_per 2)
-  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=() _cf=() _ca=() _o; shift
+  for _o in "$@"; do if [[ "$_o" == "--|"* ]]; then _cf=("${_ca[@]}" "$_o"); _ca=(); else _ca+=("$_o"); fi; done
+  if (( ${#_cf[@]} > 1 )); then _cn=$(menu_per $(( ${#_cf[@]} + 5 ))); else _cf=("--|"); _cn=$(menu_per 3); fi
+  _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
     menu_back; banner "$_ct"
     if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
-    menu "${_co[@]}" "Back"
+    menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
-      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
       *)      return 0 ;;
     esac
   done
 }
 # <<< menu
+# >>> question
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols + 2 ))
+  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
+_q_key() {
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes back; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    # An Enter typed after Esc out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  echo 'busy_done() { :; }'
+}
+# <<< question
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-hermes.sh"
 # >>> root
 if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
@@ -571,7 +743,6 @@ HOST_DATA="${HERMES_HOST_DATA:-${APPS_DIR:-/mnt/sec/apps}/hermes}"
 DASH_PORT=9119
 GW_PORT=8642
 DASH_BIND="127.0.0.1"
-DASH_ENABLE=""
 DASH_USER=""
 DASH_PASS=""
 
@@ -628,7 +799,7 @@ preflight() {
     # Reinstall: the old container still runs and gives back the same amount.
     if [[ -z "$EXISTING_CTID" ]] && (( free_mb < MEMORY )); then
         warn "Only ${free_mb}MB RAM free; this container requests ${MEMORY}MB."
-        read -p "${_ASK}Continue anyway? [y/N]: " c </dev/tty
+        question c "Continue anyway? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 1; }
     fi
 
@@ -639,28 +810,31 @@ preflight() {
 }
 
 # --- Guided setup ------------------------------------------------------------
-choose_provider() {
-    banner "Step 1 of 4 - Choose your AI provider"
+# The steps of Install before anything changes. Back goes one step back: each returns 1 for it.
+STEPS_AT=""  # the title they are under: Install or Reinstall
+choose_provider() {  # 2: the choice is shown again
+    local where
+    banner "$STEPS_AT > Step 1 of 4: AI provider"
     echo ""
-    echo "  You need a paid API key from ONE of these providers."
+    echo "  Hermes needs a paid API key from ONE of these providers."
     echo "  A chat subscription (Claude Pro/Max, ChatGPT Plus, Gemini"
     echo "  Advanced) is NOT the same thing and will not work here."
     echo ""
-    menu "Anthropic|Claude    console.anthropic.com" "Google|Gemini    aistudio.google.com" \
-        "OpenAI|GPT       platform.openai.com" "OpenRouter|many      openrouter.ai" "Back"
+    menu "Anthropic" "Google" "OpenAI" "OpenRouter" "Back"
     case "$CHOICE" in
         Back)       return 1 ;;
-        Anthropic)  PROVIDER_LABEL="Anthropic";  PROVIDER_ENVVAR="ANTHROPIC_API_KEY";  PROVIDER_ID="anthropic";  PROVIDER_MODEL="claude-haiku-5-5" ;;
-        Google)     PROVIDER_LABEL="Gemini";     PROVIDER_ENVVAR="GEMINI_API_KEY";     PROVIDER_ID="gemini";     PROVIDER_MODEL="$GEMINI_MODEL" ;;
-        OpenAI)     PROVIDER_LABEL="OpenAI";     PROVIDER_ENVVAR="OPENAI_API_KEY";     PROVIDER_ID="openai-api"; PROVIDER_MODEL="$OPENAI_MODEL" ;;
-        OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="$BACKUP_MODEL" ;;
+        Anthropic)  PROVIDER_LABEL="Anthropic";  PROVIDER_ENVVAR="ANTHROPIC_API_KEY";  PROVIDER_ID="anthropic";  PROVIDER_MODEL="claude-haiku-5-5"; where="console.anthropic.com > API keys > Create key" ;;
+        Google)     PROVIDER_LABEL="Gemini";     PROVIDER_ENVVAR="GEMINI_API_KEY";     PROVIDER_ID="gemini";     PROVIDER_MODEL="$GEMINI_MODEL"; where="aistudio.google.com > Get API key > Create API key" ;;
+        OpenAI)     PROVIDER_LABEL="OpenAI";     PROVIDER_ENVVAR="OPENAI_API_KEY";     PROVIDER_ID="openai-api"; PROVIDER_MODEL="$OPENAI_MODEL"; where="platform.openai.com > API keys > Create new secret key" ;;
+        OpenRouter) PROVIDER_LABEL="OpenRouter"; PROVIDER_ENVVAR="OPENROUTER_API_KEY"; PROVIDER_ID="openrouter"; PROVIDER_MODEL="$BACKUP_MODEL"; where="openrouter.ai > Keys > New key (needs credits)" ;;
     esac
 
     echo ""
-    read -rsp "${_ASK}Paste your ${PROVIDER_LABEL} API key (typing is hidden): " PROVIDER_KEY </dev/tty
+    info "Get a key: ${where}"
+    question -s PROVIDER_KEY "Paste the ${PROVIDER_LABEL} API key (typing is hidden): " || PROVIDER_KEY=""
     echo ""
     PROVIDER_KEY="${PROVIDER_KEY//[[:space:]]/}"
-    [[ -n "$PROVIDER_KEY" ]] || { cancelled; return 1; }
+    [[ -n "$PROVIDER_KEY" ]] || { menu_back; return 2; }
 
     if [[ "$PROVIDER_ENVVAR" == "ANTHROPIC_API_KEY" ]]; then
         working "Checking the key with Anthropic..."
@@ -695,27 +869,31 @@ choose_provider() {
 tg_api() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$1" "$2" | curl -fsS --max-time "${3:-20}" -K - 2>/dev/null; }
 
 setup_telegram() {
-    banner "Step 2 of 4 - Connect Telegram"
-    echo ""
-    echo "  This is how you will talk to your assistant, from any device."
-    tg_steps
     local c
-    read -p "${_ASK}Set up Telegram now? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then
-        warn "Skipping. You can add it later: run this again and choose Telegram."
-        return
-    fi
-    tg_connect
+    while true; do
+        TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""
+        banner "$STEPS_AT > Step 2 of 4: Telegram"
+        echo ""
+        cont "Hermes answers in Telegram, on any device."
+        tg_steps
+        question c "Set up Telegram now? [Y/n]: " || { menu_back; return 1; }
+        if [[ "$c" =~ ^[Nn]$ ]]; then
+            warn "Skipped. To add it later, run this again: Connector > Telegram"
+            return 0
+        fi
+        tg_connect && return 0
+        menu_back
+    done
 }
 
 tg_steps() {
     echo ""
-    echo "  On your phone:"
-    echo "    1. Open Telegram, search for:  @BotFather"
-    echo "    2. Send:  /newbot"
-    echo "    3. Give it any display name, then a username ending in 'bot'"
-    echo "    4. BotFather replies with a token that looks like this:"
-    echo "         123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    cont "On the phone:"
+    cont "  1. Open Telegram, search for:  @BotFather"
+    cont "  2. Send:  /newbot"
+    cont "  3. Give it any display name, then a username ending in 'bot'"
+    cont "  4. BotFather replies with a token that looks like this:"
+    cont "       123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     echo ""
 }
 
@@ -734,28 +912,24 @@ tg_resume() {
 }
 
 # Asks for the bot token, checks it, then pairs the owner's Telegram account (sets TG_TOKEN, TG_BOTNAME, TG_USERID).
-# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env), and no token cancels.
+# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env). Returns 1, without a token, when the user went back.
 tg_connect() {
     local c
     while :; do
         echo ""
-        read -rp "${_ASK}Paste the bot token: " TG_TOKEN </dev/tty
+        question TG_TOKEN "Paste the bot token: " || return 1
         TG_TOKEN="${TG_TOKEN//[[:space:]]/}"
-        if [[ -z "$TG_TOKEN" ]]; then
-            [[ "${1:-}" != keep ]] || return 0
-            warn "Nothing entered."; continue
-        fi
 
         local resp
         resp=$(tg_api "$TG_TOKEN" getMe || echo '')
         if [[ -z "$resp" ]] || [[ "$(echo "$resp" | jq -r '.ok // false' 2>/dev/null)" != "true" ]]; then
             warn "Telegram did not accept that token."
-            read -p "${_ASK}Try again? [Y/n]: " c </dev/tty
-            if [[ "$c" =~ ^[Nn]$ ]]; then TG_TOKEN=""; return; fi
+            question c "Try again? [Y/n]: " || { TG_TOKEN=""; return 1; }
+            if [[ "$c" =~ ^[Nn]$ ]]; then TG_TOKEN=""; return 0; fi
             continue
         fi
         TG_BOTNAME=$(echo "$resp" | jq -r '.result.username')
-        ok "Connected to your bot: @${TG_BOTNAME}"
+        ok "Connected to the bot: @${TG_BOTNAME}"
         break
     done
 
@@ -767,11 +941,13 @@ tg_connect() {
         pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
     fi
     echo ""
-    echo -e "${CYAN}  Now open this link on your phone and press START:"
-    echo "      https://t.me/${TG_BOTNAME}"
-    echo -e "  Then send it any message, such as: hi${RESET}"
+    printf '%b' "$CYAN"
+    cont "Now open this link on the phone and press START:"
+    cont "    https://t.me/${TG_BOTNAME}"
+    cont "Then send it any message, such as: hi"
+    printf '%b' "$RESET"
     echo ""
-    working "Waiting for your message (up to 3 minutes)..."
+    working "Waiting for the message (up to 3 minutes)..."
 
     local waited=0 updates who others="[]"
     TG_USERID=""
@@ -779,17 +955,18 @@ tg_connect() {
         updates=$(tg_api "$TG_TOKEN" getUpdates 15 || echo '')
         IFS=$'\t' read -r TG_USERID who <<<"$(jq -r --argjson no "$others" '
             [.result[]?.message.from | select(.id != null) | select(.id as $i | $no | index($i) | not)] | last // empty
-            | [(.id | tostring), ((.first_name // "you") | gsub("[[:cntrl:]]"; "") | .[:20])] | @tsv' <<<"$updates" 2>/dev/null || true)"
+            | [(.id | tostring), ((.first_name // "this account") | gsub("[[:cntrl:]]"; "") | .[:20])] | @tsv' <<<"$updates" 2>/dev/null || true)"
         if [[ -n "$TG_USERID" ]]; then
             # Anyone can write to a bot, and whoever is paired controls Hermes.
             busy_done
-            read -rp "${_ASK}Pair with ${who} (ID ${TG_USERID})? [Y/n]: " c </dev/tty || c="n"
+            question c "Pair with ${who} (ID ${TG_USERID})? [Y/n]: " || c="n"
+            if (( _BACK )); then tg_resume; TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""; return 1; fi
             if [[ ! "$c" =~ ^[Nn] ]]; then
                 ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
                 break
             fi
             others="$(jq -c --argjson i "$TG_USERID" '. + [$i]' <<<"$others")"; TG_USERID=""
-            working "Waiting for your message (up to 3 minutes)..."
+            working "Waiting for the message (up to 3 minutes)..."
         fi
         sleep 5; waited=$((waited + 5))
     done
@@ -801,35 +978,29 @@ tg_connect() {
             return 0
         fi
         warn "No message arrived. Install continues, but the bot is locked to nobody."
-        warn "Run this again and choose Telegram to finish pairing."
+        warn "To finish pairing, run this again: Connector > Telegram"
     fi
 }
 
 setup_dashboard() {
-    banner "Step 3 of 4 - Dashboard (optional)"
+    banner "$STEPS_AT > Step 3 of 4: Webapp"
     echo ""
-    echo "  The dashboard is a web page on your home network where you can"
-    echo "  see logs, skills, memory and settings in a browser."
-    echo "  You can turn it on or off later (choose Settings > Dashboard)."
+    cont "The Webapp shows logs, skills, memory and settings in a browser."
+    cont "Choose its login; Settings > Webapp login changes it later."
     echo ""
-    local c
-    read -p "${_ASK}Enable the web dashboard? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then DASH_ENABLE=""; return; fi
-    DASH_ENABLE="1"
     dash_login
-    ok "Dashboard will be enabled for ${DASH_USER}."
 }
 
-dash_login() {  # dash_login [cancel]: with cancel, no password returns 1
+dash_login() {  # dash_login [user now]: 1 when the user went back
+    local now="${1:-admin}"
     while :; do
-        read -rp "${_ASK}Dashboard username [admin]: " DASH_USER </dev/tty
-        DASH_USER="${DASH_USER:-admin}"
+        question DASH_USER "Webapp username [${now}]: " || { menu_back; return 1; }
+        DASH_USER="${DASH_USER:-$now}"
         [[ "$DASH_USER" =~ ^[A-Za-z0-9._@-]+$ ]] && break
         warn "Use only letters, digits and . _ @ - in the username."
     done
     while :; do
-        IFS= read -rsp "${_ASK}Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
-        [[ -n "$DASH_PASS" || "${1:-}" != cancel ]] || return 1
+        question -sk DASH_PASS "Webapp password (8+ characters, typing is hidden): " || { menu_back; return 1; }
         if (( ${#DASH_PASS} < 8 )); then warn "Too short."
         elif [[ "$DASH_PASS" == *[\'\\]* ]]; then warn "Any character but ' and \\ works; choose another."
         else break; fi
@@ -837,34 +1008,30 @@ dash_login() {  # dash_login [cancel]: with cancel, no password returns 1
 }
 
 confirm_plan() {
-    banner "Step 4 of 4 - Review"
+    banner "$STEPS_AT > Step 4 of 4: Review"
     echo ""
-    echo "  Container   : LXC named '$HOSTNAME' on $STORAGE"
-    echo "  Resources   : ${CORES} cores, $((MEMORY/1024))GB RAM, ${DISK}GB disk"
-    echo "  Data        : ${HOST_DATA}${KEEP_DATA:+ (kept)}"
-    echo "  AI provider : ${PROVIDER_LABEL:-kept}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
+    cont "Container   : LXC named '$HOSTNAME' on $STORAGE"
+    cont "Resources   : ${CORES} cores, $((MEMORY/1024))GB RAM, ${DISK}GB disk"
+    cont "Data        : ${HOST_DATA}${KEEP_DATA:+ (kept)}"
+    cont "AI provider : ${PROVIDER_LABEL:-kept}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
     if [[ -n "$KEEP_DATA" ]]; then
-        echo "  Telegram    : kept"
+        cont "Telegram    : kept"
     elif [[ -n "$TG_TOKEN" ]]; then
-        echo "  Telegram    : @${TG_BOTNAME}${TG_USERID:+  locked to ID ${TG_USERID}}"
+        cont "Telegram    : @${TG_BOTNAME}${TG_USERID:+  locked to ID ${TG_USERID}}"
     else
-        echo "  Telegram    : not configured"
+        cont "Telegram    : not configured"
     fi
-    if [[ -n "$DASH_ENABLE" ]]; then
-        echo "  Dashboard   : on (home network only, user ${DASH_USER})"
-    else
-        echo "  Dashboard   : off"
-    fi
-    echo "  Timezone    : ${TIMEZONE}"
+    cont "Webapp      : on, user ${DASH_USER}"
+    cont "Timezone    : ${TIMEZONE}"
     echo ""
-    echo "  Nothing is opened to the internet. The assistant only makes"
-    echo "  outbound connections, so no ports or tunnels are needed."
+    cont "Nothing is opened to the internet. The assistant only makes"
+    cont "outbound connections, so no ports or tunnels are needed."
     echo ""
-    echo "  This takes 5-15 minutes, mostly downloading."
+    cont "This takes 5-15 minutes, mostly downloading."
     echo ""
     local c
-    read -p "${_ASK}Proceed? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then cancelled; return 1; fi
+    question c "Proceed? [Y/n]: " || { menu_back; return 1; }
+    if [[ "$c" =~ ^[Nn]$ ]]; then cancelled; return 2; fi
 }
 
 # --- Container helpers -------------------------------------------------------
@@ -901,7 +1068,7 @@ pin_ct_ip() {
         sleep 3; tries=$((tries + 1))
         (( tries > 20 )) && fail "Container lost its network after fixing the IP. Check CT $ctid."
     done
-    ok "Container IP fixed at ${ip}; reserve it in your router"
+    ok "Container IP fixed at ${ip}; reserve it in the router"
 }
 
 sandbox_vmid() { qm list 2>/dev/null | awk 'NR>1 && $2 == "hermes-sb" {print $1; exit}'; }
@@ -909,16 +1076,16 @@ SB_SRC=""  # hermes-sandbox.sh, downloaded once per run
 run_sandbox() {
     [[ -n "$SB_SRC" ]] || SB_SRC=$(wget -qLO- "${SANDBOX_URL}?$(date +%s)") || SB_SRC=""
     [[ -n "$SB_SRC" ]] || { warn "Could not download hermes-sandbox.sh."; return 1; }
-    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$SB_SRC") "$@"
+    MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE" bash <(printf '%s' "$SB_SRC") "$@"
 }
 
-# Models > Local and its switches (Settings, Status) live in hermes-llm.sh; downloaded once per run.
+# Models > Local, its switches included, lives in hermes-llm.sh; downloaded once per run.
 LLM_SRC=""; LLM_PRE=""
 # The GPU VM is read once, in the background as the script starts (hermes-llm.sh keeps the result in
 # HERMES_LLM_CACHE), so no screen checks it later; one that opens before it is done waits for it.
 llm_prefetch() {
     [[ -n "$EXISTING_CTID" ]] && command -v qm >/dev/null 2>&1 || return 0
-    ( LLM_PRE=""; run_llm summary; run_llm state ) >/dev/null 2>&1 </dev/null &
+    ( LLM_PRE=""; run_llm summary ) >/dev/null 2>&1 </dev/null &
     LLM_PRE=$!
 }
 llm_prefetch_wait() {
@@ -938,29 +1105,32 @@ run_llm() {
     [[ -n "$LLM_SRC" ]] || { warn "Could not download hermes-llm.sh."; return 0; }
     if (( $# )) && [[ "$1" != fallback && "$1" != main ]]; then
         HERMES_CTID="$EXISTING_CTID" bash <(printf '%s' "$LLM_SRC") "$@" || rc=$?
-        [[ "$1" != toggle ]] || menu_sub "$rc" || true  # 20: flipped, back to Settings at once
         return 0
     fi
-    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$LLM_SRC") "$@" || rc=$?
+    HERMES_CTID="$EXISTING_CTID" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE" bash <(printf '%s' "$LLM_SRC") "$@" || rc=$?
     menu_sub "$rc" || true
     return 0
 }
 
-# Backups and the host data folder live in hermes-data.sh; returns its exit code (20 = Back).
+# The host data folder lives in hermes-data.sh; returns its exit code (20 = Back).
 DATA_SRC=""
 run_data() {
     [[ -n "$DATA_SRC" ]] || DATA_SRC=$(wget -qLO- "${DATA_TOOL_URL}?$(date +%s)") || DATA_SRC=""
     [[ -n "$DATA_SRC" ]] || { warn "Could not download hermes-data.sh."; return 1; }
     local rc=0 mark="${HERMES_LLM_CACHE%/llm}/recreated"
     HERMES_CTID="$EXISTING_CTID" HERMES_HOST_DATA="$HOST_DATA" HERMES_RECREATED="$mark" \
-        MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" bash <(printf '%s' "$DATA_SRC") "$@" || rc=$?
+        MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE" bash <(printf '%s' "$DATA_SRC") "$@" || rc=$?
     # A move makes a new Hermes container, without the Google libraries.
     if [[ -e "$mark" ]]; then rm -f "$mark"; google_deps "$EXISTING_CTID" || true; fi
     return "$rc"
 }
 
-# Google, Outlook and GitHub live in hermes-accounts.sh (google|outlook|github menus, google-update).
+# Google, Outlook and GitHub live in hermes-accounts.sh (google|outlook|github menus, google-update, state).
 ACC_SRC=""; ACC_SKILL=0  # hermes-accounts.sh and the skill check below, once per run
+accounts_src() {
+    [[ -n "$ACC_SRC" ]] || ACC_SRC=$(wget -qLO- "${ACCOUNTS_TOOL_URL}?$(date +%s)") || ACC_SRC=""
+    [[ -n "$ACC_SRC" ]]
+}
 run_accounts() {  # run_accounts <command>
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     local rc=0 f="$SHARE_SKILL/SKILL.md"
@@ -969,9 +1139,8 @@ run_accounts() {  # run_accounts <command>
             sh -c "test -f $f && ! grep -q therepos/proxmox $f" 2>/dev/null; then
         share_skill "$EXISTING_CTID" || true
     fi
-    [[ -n "$ACC_SRC" ]] || ACC_SRC=$(wget -qLO- "${ACCOUNTS_TOOL_URL}?$(date +%s)") || ACC_SRC=""
-    [[ -n "$ACC_SRC" ]] || { warn "Could not download hermes-accounts.sh."; return 0; }
-    HERMES_CTID="$EXISTING_CTID" HERMES_LOG="$LOG_FILE" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" \
+    accounts_src || { warn "Could not download hermes-accounts.sh."; return 0; }
+    HERMES_CTID="$EXISTING_CTID" HERMES_LOG="$LOG_FILE" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE" \
         bash <(printf '%s' "$ACC_SRC") "$@" || rc=$?
     menu_sub "$rc" || true
     return 0
@@ -1032,35 +1201,25 @@ EOSH
 }
 
 write_dashboard_env() {
-    # Dashboard login lives in its own file so it survives updates and
+    # The Webapp login lives in its own file so it survives updates and
     # can be changed later without editing docker-compose.yml.
-    # The gateway serves the dashboard (Hermes Webapp); HERMES_DASHBOARD=1 would start the retired one.
+    # The gateway serves the Webapp; HERMES_DASHBOARD=1 would start the retired one.
     local ctid="$1" secret
     secret="$(openssl rand -hex 32)"
-    if [[ -n "$DASH_ENABLE" ]]; then
-        # On stdin, so the password is on no command line and no shell reads it; compose takes '...' as typed.
-        printf '%s\n' "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}" \
-            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='${DASH_PASS}'" "HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}" \
-            | pct exec "$ctid" -- bash -c "f=${DATA_DIR}/dashboard.env; umask 077; cat > \$f && chmod 600 \$f &&
+    # On stdin, so the password is on no command line and no shell reads it; compose takes '...' as typed.
+    printf '%s\n' "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}" \
+        "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='${DASH_PASS}'" "HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}" \
+        | pct exec "$ctid" -- bash -c "f=${DATA_DIR}/dashboard.env; umask 077; cat > \$f && chmod 600 \$f &&
 sed -i 's/127\.0\.0\.1:${DASH_PORT}:/0.0.0.0:${DASH_PORT}:/' ${DATA_DIR}/docker-compose.yml"
-    else
-        pct exec "$ctid" -- bash -c "umask 077; : > ${DATA_DIR}/dashboard.env
-sed -i 's/0\.0\.0\.0:${DASH_PORT}:/127.0.0.1:${DASH_PORT}:/' ${DATA_DIR}/docker-compose.yml"
-    fi
-    webapp_config "$ctid" "${DASH_ENABLE:+on}" || warn "Could not save the dashboard setting."
-    ok "Dashboard settings saved."
+    webapp_config "$ctid" || warn "Could not save the Webapp setting."
 }
 
-# Turns the gateway's Webapp on (at 0.0.0.0:DASH_PORT) or off in config.yaml.
+# Turns the gateway's Webapp on (at 0.0.0.0:DASH_PORT) in config.yaml.
 webapp_config() {
     local ctid="$1"
-    if [[ "$2" == on ]]; then
-        hx "$ctid" config set webapp.enabled true >/dev/null \
-            && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null \
-            && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null
-    else
-        hx "$ctid" config set webapp.enabled false >/dev/null
-    fi
+    hx "$ctid" config set webapp.enabled true >/dev/null 2>&1 \
+        && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null 2>&1 \
+        && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null 2>&1
 }
 
 # Older installs start the retired dashboard (HERMES_DASHBOARD=1): move its login to the Webapp.
@@ -1068,10 +1227,10 @@ dash_migrate() {
     local ctid="$1"
     pct exec "$ctid" -- grep -q '^HERMES_DASHBOARD=' "${DATA_DIR}/dashboard.env" 2>/dev/null || return 0
     if pct exec "$ctid" -- grep -q '^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=.' "${DATA_DIR}/dashboard.env" 2>/dev/null; then
-        webapp_config "$ctid" on || { warn "Dashboard not moved to the Webapp; Update again."; return 0; }
+        webapp_config "$ctid" || { warn "Older web page not moved to the Webapp; Update again."; return 0; }
     fi
     pct exec "$ctid" -- sed -i '/^HERMES_DASHBOARD=/d' "${DATA_DIR}/dashboard.env"
-    ok "Dashboard moved to the Hermes Webapp."
+    ok "Older web page replaced by the Webapp."
 }
 
 # Hermes reads the active model from model.default / model.provider.
@@ -1088,7 +1247,7 @@ set_model() {
             || warn "Could not set model.default to ${PROVIDER_MODEL}."
     else
         info "Pick a ${PROVIDER_LABEL} model:"
-        echo "       pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
     fi
 }
 
@@ -1140,16 +1299,16 @@ smoke_test() {
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
-        echo "$out" | tail -12 | sed 's/^/    /'
+        echo "$out" | tail -12 | cont
         warn "Fix the provider: run this again and choose Models > Main, or:"
-        warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
 
     if [[ -n "$TG_TOKEN" && -n "$TG_USERID" ]]; then
         if hx "$ctid" send --to telegram \
              "Hermes is online and ready." >/dev/null 2>&1; then
-            ok "Test message sent to your Telegram."
+            ok "Test message sent to Telegram."
         else
             warn "Telegram test message failed. Run this again and choose Logs."
         fi
@@ -1159,21 +1318,21 @@ smoke_test() {
 # --- Actions -----------------------------------------------------------------
 KEEP_DATA=""
 action_install() {
-    local keep_share="" rc=0 fresh=""
+    local keep_share="" rc=0 fresh="" out
     # Answers of an install cancelled earlier in this run
     TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""; PROVIDER_LABEL=""; PROVIDER_MODEL=""; PROVIDER_KEY=""
     if [[ -n "$EXISTING_CTID" ]]; then
         warn "Hermes is already installed at CTID $EXISTING_CTID."
         need_removable "$EXISTING_CTID"
         run_data reinstall || rc=$?
-        (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
+        (( rc == 0 || rc == 3 )) || { menu_sub "$rc" && return 0; fail "Reinstall stopped. Nothing was deleted."; }
         if (( rc == 3 )); then
-            echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now and choose Backups > Move to host first."
+            cont "Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
+            cont "To keep them, quit now: Settings > Move to host"
         fi
         echo ""
         local c
-        read -p "${_ASK}Type 'reinstall' to continue: " c </dev/tty
+        question c "Type 'reinstall' to continue: " || c=""
         [[ "$c" == "reinstall" ]] || { cancelled; return 0; }
         keep_share="$(share_path "$EXISTING_CTID")"
     fi
@@ -1185,9 +1344,18 @@ action_install() {
         11) KEEP_DATA="" ;;
         *)  menu_sub "$rc" && return 0; fail "Install stopped. Nothing was changed." ;;
     esac
-    [[ -n "$KEEP_DATA" ]] || { choose_provider || return 0; setup_telegram; }
-    setup_dashboard
-    confirm_plan || return 0
+    local at=1; [[ -z "$KEEP_DATA" ]] || at=3
+    STEPS_AT="$_MENU_TITLE"
+    while (( at <= 4 )); do
+        rc=0
+        case "$at" in
+            1) choose_provider || rc=$?; if (( rc == 2 )); then continue; fi; (( ! rc )) || return 0 ;;
+            2) setup_telegram || rc=$? ;;
+            3) setup_dashboard || rc=$?; (( ! rc )) || [[ -z "$KEEP_DATA" ]] || { cancelled; return 0; } ;;
+            4) confirm_plan || rc=$?; (( rc != 2 )) || return 0 ;;
+        esac
+        if (( rc )); then at=$((at - 1)); else at=$((at + 1)); fi
+    done
 
     local ctid pw
     pick_template
@@ -1213,7 +1381,7 @@ action_install() {
         --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
         --rootfs "${STORAGE}:${DISK}" \
         --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1 \
-        --password "$pw" >/dev/null || fail "Container creation failed. See $LOG_FILE"
+        --password "$pw" >/dev/null 2>>"$LOG_FILE" || fail "Container creation failed. See $LOG_FILE"
     ok "Container $ctid created"
 
     echo "$pw" > "/root/.hermes-lxc-${ctid}.pw"; chmod 600 "/root/.hermes-lxc-${ctid}.pw"
@@ -1226,7 +1394,7 @@ action_install() {
     local tries=0
     until pct exec "$ctid" -- getent hosts deb.debian.org >/dev/null 2>&1; do
         sleep 3; tries=$((tries + 1))
-        (( tries > 20 )) && fail "Container has no internet. Check bridge '$BRIDGE' and your DHCP server."
+        (( tries > 20 )) && fail "Container has no internet. Check bridge '$BRIDGE' and the DHCP server."
     done
     pin_ct_ip "$ctid"
 
@@ -1271,7 +1439,7 @@ YAML
     ok "Hermes is running."
 
     if [[ -n "$KEEP_DATA" ]]; then
-        # Its settings, model and sign-ins are in the kept data; only the dashboard is new.
+        # Its settings, model and sign-ins are in the kept data; only the Webapp login is new.
         write_dashboard_env "$ctid"
         pct exec "$ctid" -- touch "$CHAT_DEFAULTS_MARK" "$LINK_CARDS_MARK" "$QUICK_MARK" 2>/dev/null || true
         TG_BOTNAME="$(tg_bot_name "$ctid")"
@@ -1283,10 +1451,11 @@ YAML
         set_model "$ctid"
         chat_defaults "$ctid"
     fi
-    run_data fix "$ctid" quiet || warn "Could not fix permissions: Backups > Permissions"
+    run_data fix "$ctid" quiet || warn "Could not fix permissions. Choose Update to try again"
 
     working "Restarting to apply settings..."
-    pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
+    out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
+        || { busy_done; echo "$out" | tail -5 | cont; fail "Restart failed."; }
     sleep 15
 
     smoke_test "$ctid" || true
@@ -1301,37 +1470,36 @@ YAML
     hr
     echo ""
     if [[ -n "$TG_USERID" ]]; then
-        echo "  Open Telegram and message your bot:"
-        echo "      https://t.me/${TG_BOTNAME}"
+        cont "Open Telegram and message the bot:"
+        cont "    https://t.me/${TG_BOTNAME}"
         echo ""
-        echo "  Try asking:  what can you do?"
+        cont "Try asking:  what can Hermes do?"
     else
-        echo "  Telegram is not paired. Run this again and choose Telegram."
+        cont "Telegram is not paired. Run this again and choose Connector > Telegram."
     fi
     echo ""
-    echo "  Container : CTID ${ctid} at ${ip:-unknown}"
-    echo "  Password  : /root/.hermes-lxc-${ctid}.pw"
-    echo "  Data      : ${HOST_DATA}"
-    if [[ -n "$DASH_ENABLE" ]]; then
-        echo "  Dashboard : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
-        echo "              Home network only. Do NOT expose this through Cloudflare."
-    fi
-    echo "  Log file  : ${LOG_FILE}"
+    cont "Container : CTID ${ctid} at ${ip:-unknown}"
+    cont "Password  : /root/.hermes-lxc-${ctid}.pw"
+    cont "Data      : ${HOST_DATA}"
+    cont "Webapp    : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
+    cont "Log file  : ${LOG_FILE}"
     echo ""
-    echo "  Re-run this script anytime to check status, back up or update."
+    cont "Re-run this script anytime to check status, back up or update."
     echo ""
     if [[ -n "$(sandbox_vmid)" ]]; then
         # A reinstalled Hermes has a new key and maybe a new IP: reconnect the existing sandbox.
         info "Reconnecting Hermes to its sandbox"
+        _MENU_TITLE="$_TOP > Browser"
         run_sandbox install || warn "Sandbox reconnect stopped. To retry: Browser > Install"
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
-        echo "       cut off from your home network. Takes 5-10 minutes."
+        cont "cut off from the home network. Takes 5-10 minutes."
         local c
-        read -rp "${_ASK}Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
+        question c "Set up the sandbox now? [Y/n]: " || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
             info "Later: run this again and choose Browser."
         else
+            _MENU_TITLE="$_TOP > Browser"
             run_sandbox install || warn "Sandbox setup stopped; Hermes works without it. To retry: Browser"
         fi
     fi
@@ -1352,7 +1520,7 @@ telegram_menu() {
     ensure_host_deps
     while true; do
         local id="$EXISTING_CTID"
-        banner "Telegram"
+        banner "$_TOP > Connector > Telegram"
         if (( fresh )); then
             fresh=0; tok=0
             busy "Checking Telegram..."
@@ -1381,11 +1549,11 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     ensure_host_deps
     local c
     if [[ -n "${1:-}" ]]; then
-        read -rp "${_ASK}Connected to @${1}. Change bot or pair again? [y/N]: " c </dev/tty || c=""
+        question c "Connected to @${1}. Change bot or pair again? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
     tg_steps
-    tg_connect keep
+    tg_connect keep || true
     [[ -z "$TG_TOKEN" ]] && { cancelled; return; }
     PROVIDER_ENVVAR="_UNUSED_"; PROVIDER_KEY=""
     write_env "$EXISTING_CTID"
@@ -1400,10 +1568,11 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     fi
 }
 
-# True when a phone with the Hermes app is paired for alerts, read from Hermes' own status, never from the pairing.
-app_paired() {
+# The Hermes app's state as Hermes itself reports it, never read from the pairing: connected once a phone is paired for
+# alerts, retrying or fatal when it cannot connect, anything else (or nothing) without a paired phone.
+app_state() {
     pct exec "$1" -- cat "${DATA_DIR}/data/gateway_state.json" 2>/dev/null \
-        | jq -e '.platforms.push.state == "connected"' >/dev/null 2>&1
+        | jq -r '.platforms.push.state // ""' 2>/dev/null || true
 }
 
 # Scheduled jobs that report to Telegram, paused ones too, as "id<TAB>new target<TAB>new target for failures" with the
@@ -1411,7 +1580,7 @@ app_paired() {
 # Fails when the jobs cannot be read.
 tg_jobs() {
     local text
-    text="$(pct exec "$1" -- sh -c "[ ! -e ${DATA_DIR}/data/cron/jobs.json ] || cat ${DATA_DIR}/data/cron/jobs.json")" || return 1
+    text="$(pct exec "$1" -- sh -c "[ ! -e ${DATA_DIR}/data/cron/jobs.json ] || cat ${DATA_DIR}/data/cron/jobs.json" 2>/dev/null)" || return 1
     jq -r '
         def parts: if type == "array" then . elif type == "string" then split(",") else [] end
             | map(tostring | gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
@@ -1430,25 +1599,26 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
     if [[ -n "$rows" ]]; then
         n="$(wc -l <<<"$rows")"
         info "Alerts to move from Telegram to the Hermes app: ${n}"
-        working "Sending a test alert to your phone..."
+        working "Sending a test alert to the phone..."
         c=""
         if hx "$id" send --to push "Test alert: your scheduled jobs will report here." </dev/null >/dev/null 2>&1; then
             ok "Test alert sent"
-            read -rp "${_ASK}Did it arrive in the Hermes app on your phone? [y/N]: " c </dev/tty || c=""
+            question c "Did it arrive in the Hermes app on the phone? [y/N]: " || c=""
+            (( ! _BACK )) || { cancelled; return 0; }
         fi
         if [[ ! "$c" =~ ^[Yy] ]]; then
             warn "Nothing changed: alerts do not reach the Hermes app yet"
             echo ""
-            echo "  To fix:"
-            echo "    1. In the app: Settings > Notifications, tap your server, then"
-            echo "       Set up notifications. Allow them if the phone asks."
-            echo "    2. Tap Send Test. When it arrives, choose Disconnect again."
+            cont "To fix:"
+            cont "  1. In the app: Settings > Notifications, tap the server, then"
+            cont "     Set up notifications. Allow them if the phone asks."
+            cont "  2. Tap Send Test. When it arrives, choose Disconnect again."
             return 0
         fi
     else
         info "No scheduled job reports to Telegram"
     fi
-    read -rp "${_ASK}Disconnect Telegram from Hermes? [y/N]: " c </dev/tty || c=""
+    question c "Disconnect Telegram from Hermes? [y/N]: " || c=""
     [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
 
     if (( n )); then
@@ -1478,12 +1648,12 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
     if [[ -n "$up" ]]; then ok "Completed: Telegram disconnected, alerts moved: ${n}"
     else warn "Completed: Telegram disconnected, but Hermes did not start again"; fi
     echo ""
-    echo "  To fix:"
+    cont "To fix:"
     i=1
-    if [[ -z "$up" ]]; then echo "    1. Choose Update to start Hermes again."; i=2; fi
-    echo "    ${i}. In Telegram, message @BotFather, send /deletebot and choose"
-    echo "       ${1:+@}${1:-the bot you made for Hermes}. This cannot be undone. Until then its token works."
-    echo "    $((i + 1)). Delete the chat with the bot."
+    if [[ -z "$up" ]]; then cont "  1. Choose Update to start Hermes again."; i=2; fi
+    cont "  ${i}. In Telegram, message @BotFather, send /deletebot and choose"
+    cont "     ${1:+@}${1:-the bot made for Hermes}. This cannot be undone. Until then its token works."
+    cont "  $((i + 1)). Delete the chat with the bot."
 }
 
 # True when the container can resolve and reach Docker Hub.
@@ -1495,11 +1665,11 @@ report_offline_container() {
     local ctid="$1" gw
     gw="$(pct exec "$ctid" -- ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
     warn "CTID $ctid cannot reach Docker Hub; Hermes is offline until fixed"
-    echo "  Gateway seen by the container: ${gw:-none}"
-    echo "  Check from this host:"
-    echo "    pct exec $ctid -- ip -4 addr show eth0"
-    echo "    pct exec $ctid -- ip route"
-    echo "    pct exec $ctid -- cat /etc/resolv.conf"
+    cont "Gateway seen by the container: ${gw:-none}"
+    cont "Check from this host:"
+    cont "  pct exec $ctid -- ip -4 addr show eth0"
+    cont "  pct exec $ctid -- ip route"
+    cont "  pct exec $ctid -- cat /etc/resolv.conf"
 }
 
 # Offers a container reboot, which renews the DHCP lease, then waits for
@@ -1507,7 +1677,7 @@ report_offline_container() {
 recover_container_network() {
     local ctid="$1" c
     { true </dev/tty; } 2>/dev/null || return 1
-    read -p "${_ASK}Reboot CTID $ctid now to renew its network lease? [Y/n]: " c </dev/tty
+    question c "Reboot CTID $ctid now to renew its network lease? [Y/n]: " || return 1
     [[ "${c:-Y}" =~ ^[Yy]$ ]] || return 1
     working "Rebooting CTID $ctid..."
     pct reboot "$ctid" >/dev/null 2>&1 || { warn "pct reboot failed."; return 1; }
@@ -1548,7 +1718,7 @@ action_update() {
             || fail "Update stopped before any change was made."
     fi
     pct exec "$EXISTING_CTID" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null \
-        || warn "Data on the container's disk, not backed up: Backups > Move to host"
+        || warn "Data on the container's disk, not backed up: Settings > Move to host"
     ghb_remove "$EXISTING_CTID"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
@@ -1556,9 +1726,9 @@ action_update() {
     pct exec "$EXISTING_CTID" -- test -f "$QUICK_MARK" 2>/dev/null || quick_replies "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
     # Fixed counts, so the bar never goes back: Google takes 2 steps and hermes-llm.sh 3; one not needed says so.
-    local google=0 total=6
+    local google=0 total=7
     if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        google=1; total=8
+        google=1; total=9
     fi
     # Docker installs do not support `hermes update`; pull a new image instead. The one in use keeps a name of its
     # own until the new one has shown it stays up, so a broken release can be taken back.
@@ -1584,7 +1754,10 @@ action_update() {
     fi
     pct exec "$id" -- sh -c "docker rmi $keep; docker image prune -f" >/dev/null 2>&1 || true
     STEP_QUIET=2 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
-    (( ! google )) || STEPS_OF="$total" STEPS_DONE=3 run_accounts google-update
+    if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
+        STEP_QUIET=2 step "Checking file permissions" run_data fix "$id" quiet || warn "File permissions not repaired. Update tries again"
+    else step_skip "Checking file permissions"; fi
+    (( ! google )) || STEPS_OF="$total" STEPS_DONE=4 run_accounts google-update
     STEPS_OF="$total" STEPS_DONE=$(( total - 3 )) run_llm tools
     ok "Completed: updated in $(steps_time)"
 }
@@ -1623,32 +1796,12 @@ ghb_remove() {  # ghb_remove <ctid>: delete the old job, its settings and deploy
 }
 
 # --- Google (Gmail, Calendar) -------------------------------------------------
-# The Google, Outlook and GitHub screens live in hermes-accounts.sh; Install, Update and Status need these.
+# The Google, Outlook and GitHub screens live in hermes-accounts.sh; Install and Update need this.
 # Hermes' google-workspace skill signs in with OAuth. The browser lands on an
 # unreachable http://localhost:1/?code=... page; the user pastes that address
 # back and setup.py exchanges it for a token. Everything runs as the Hermes
 # user so the token stays writable for the hourly refresh.
 GSETUP="/opt/data/skills/productivity/google-workspace/scripts/setup.py"
-
-gsetup() {  # gsetup <ctid> <setup.py args...>
-    local id="$1"; shift
-    pct exec "$id" -- docker exec -u "$(hermes_uid "$id")" hermes python "$GSETUP" "$@"
-}
-
-google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavailable
-    local o; o="$(gsetup "$1" --check 2>&1 || true)"
-    grep -m1 -E '^(NOT_)?AUTHENTICATED' <<<"$o" || head -n 1 <<<"$o"
-}
-
-# Other people's Gmail (apps/hermes-google.py in the container); Status reads its app-check.
-GO_HELPER="/opt/data/bin/hermes-google"
-hgo() {  # hgo <ctid> <hermes-google args...>
-    local id="$1"; shift
-    pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python "$GO_HELPER" "$@"
-}
-
-# Every sign-in and its state, one per line: "<name> CONNECTED|EXPIRED|APP_DEAD|NOT_CONNECTED|ERROR ...".
-google_app_check() { hgo "$1" app-check 2>/dev/null || true; }
 
 # The image's venv has no pip. Some Hermes versions pin exact Google library
 # versions and install them with pip, so --check fails even when (newer)
@@ -1704,7 +1857,7 @@ action_uninstall_silent() {
         [[ -z "$n" || -n "$(data_mount "$id")" ]] || pct set "$id" "-$n" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null 2>&1 || true
         pct start "$id" >/dev/null 2>&1 || true
         busy_done
-        [[ -z "$out" ]] || tail -n 2 <<<"$out" | sed 's/^/       /'
+        [[ -z "$out" ]] || tail -n 2 <<<"$out" | cont
         fail "CT $id was not deleted and starts again."
     fi
     rm -f "/root/.hermes-lxc-${id}.pw"
@@ -1733,20 +1886,24 @@ action_uninstall() {
     if [[ -n "$sb" ]]; then
         warn "Hermes has a sandbox VM ($sb). It is useless without Hermes."
         local c=""
-        read -rp "${_ASK}Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
+        question c "Remove the sandbox first? [Y/n]: " || c="n"
+        (( ! _BACK )) || { cancelled; return 0; }
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
     if data_on_host "$EXISTING_CTID"; then
-        echo "  This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
-        echo "  sessions, jobs and API keys stay in ${HOST_DATA}."
+        cont "This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
+        cont "sessions, jobs and API keys stay in ${HOST_DATA}."
     else
-        echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
-        echo "  memory, skills, sessions, scheduled jobs and saved API keys."
+        cont "This permanently deletes container $EXISTING_CTID and everything inside:"
+        cont "memory, skills, sessions, scheduled jobs and saved API keys."
     fi
     echo ""
     local c
-    read -p "${_ASK}Type 'yes' to confirm: " c </dev/tty
-    [[ "$c" == "yes" ]] || { cancelled; return 0; }
+    question c "Type 'yes' to confirm: " || c=""
+    if [[ "$c" != "yes" ]]; then
+        if [[ -n "$sb" && -z "$(sandbox_vmid)" ]]; then info "Hermes stays. Its sandbox is removed"; else cancelled; fi
+        return 0
+    fi
 
     local sp; sp="$(share_path "$EXISTING_CTID")"
     [[ -z "$sp" ]] || share_acl "$EXISTING_CTID" "$sp" off || true
@@ -1758,16 +1915,16 @@ action_uninstall() {
     backups=$(find /root -maxdepth 1 -name 'hermes-backup-*.tar.gz' 2>/dev/null | sort || true)
     if [[ -n "$backups" ]]; then
         echo ""
-        warn "Backup files were found. These contain your API keys in plain text:"
-        echo "$backups" | sed 's/^/    /'
+        warn "Backup files were found. These contain API keys in plain text:"
+        echo "$backups" | cont
         echo ""
-        echo "  Keep them only if you plan to restore Hermes later."
-        read -p "${_ASK}Delete these backups? [y/N]: " c </dev/tty
+        cont "Keep them only to restore Hermes later."
+        question c "Delete these backups? [y/N]: " || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then
             echo "$backups" | xargs -r rm -f
             ok "Backups deleted."
         else
-            warn "Backups kept. Store them somewhere safe or delete them yourself."
+            warn "Backups kept. Store them somewhere safe or delete them by hand."
         fi
     fi
 
@@ -1775,7 +1932,7 @@ action_uninstall() {
     logs=$(find /var/log -maxdepth 1 -name 'hermes-install-*.log*' 2>/dev/null || true)
     if [[ -n "$logs" ]]; then
         echo ""
-        read -p "${_ASK}Delete installer log files too? [y/N]: " c </dev/tty
+        question c "Delete installer log files too? [y/N]: " || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then
             # Keep today's log: this script is still writing to it.
             { grep -v -F "$LOG_FILE" <<<"$logs" || true; } | xargs -r rm -f
@@ -1790,23 +1947,23 @@ action_uninstall() {
     [[ -z "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
     hr
     echo ""
-    echo "  One last step, on your phone:"
+    cont "One last step, on the phone:"
     if [[ -n "$botname" ]]; then
-        echo "    Open Telegram, message @BotFather, send /deletebot"
-        echo "    and choose @${botname}."
+        cont "  Open Telegram, message @BotFather, send /deletebot"
+        cont "  and choose @${botname}."
     else
-        echo "    Open Telegram, message @BotFather, send /deletebot"
-        echo "    and choose the bot you created for Hermes."
+        cont "  Open Telegram, message @BotFather, send /deletebot"
+        cont "  and choose the bot created for Hermes."
     fi
     echo ""
-    echo "  Until you do, that bot token stays valid."
+    cont "Until then, that bot token stays valid."
     echo ""
-    echo "  Also consider revoking the API key you used, at your"
-    echo "  provider's website."
+    cont "Also consider revoking the API key that Hermes used, at the"
+    cont "provider's website."
     if [[ -n "$ghb_repo" ]]; then
         echo ""
-        echo "  GitHub backup: delete the 'hermes-backup' (or older 'backup-hermes') key at"
-        echo "    https://github.com/${ghb_repo}/settings/keys"
+        cont "GitHub backup: delete the 'hermes-backup' or older 'backup-hermes' key:"
+        cont --whole "  https://github.com/${ghb_repo}/settings/keys"
     fi
     echo ""
 }
@@ -1880,7 +2037,7 @@ share_on() {
         sed -i 's|^\(\( *\)- [^ ]*:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
     working "Restarting Hermes with the folder..."
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; return 1; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | cont; return 1; }
     sleep 10
     google_deps "$id" >/dev/null 2>&1 || true
     share_skill "$id" || warn "Could not write the shared-folder skill."
@@ -1903,7 +2060,7 @@ share_off() {
     working "Turning off the shared folder; Hermes restarts..."
     pct exec "$id" -- sed -i "\|- ${SHARE_CT}:${SHARE_CT}\$|d" "${DATA_DIR}/docker-compose.yml" 2>/dev/null || true
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | cont; }
     google_deps "$id" >/dev/null 2>&1 || true
     pct exec "$id" -- docker exec hermes rm -rf "$SHARE_SKILL" 2>/dev/null || true
     share_acl "$id" "$path" off || true
@@ -1917,106 +2074,94 @@ share_toggle() {
     local id="$1" path c
     path="$(share_path "$id")"
     if [[ -n "$path" ]]; then
-        read -rp "${_ASK}Stop sharing ${path} with Hermes? [y/N]: " c </dev/tty || c=""
+        question c "Stop sharing ${path} with Hermes? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
         share_off "$id"
         return 0
     fi
     if [[ -d "$SHARE_HOST" ]]; then
         info "Recommended folder: ${SHARE_HOST}"
-        read -rp "${_ASK}Use this? [Y/n]: " c </dev/tty || c=""
+        question c "Use this? [Y/n]: " || { (( ! _BACK )) || { cancelled; return 0; }; c=""; }
         [[ "$c" =~ ^[Nn] ]] || path="$SHARE_HOST"
     fi
     if [[ -z "$path" ]]; then
-        read -rp "${_ASK}Folder on this host to share: " path </dev/tty || path=""
+        question path "Folder on this host to share: " || path=""
         path="${path%/}"
         [[ -n "$path" ]] || { cancelled; return 0; }
     fi
     share_on "$id" "$path" || true
 }
 
-# Dashboard login user, empty when the dashboard is off.
+# The Webapp's login user; empty on an older install that has the Webapp off.
 dash_user() {
     pct exec "$1" -- sed -n 's/^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=//p' "${DATA_DIR}/dashboard.env" 2>/dev/null | head -1 || true
 }
 
-# Writes the dashboard settings and restarts Hermes with them.
-dash_apply() {
-    local ctid="$1" out ip
+# Settings > Webapp login: no password keeps everything as it is. On an older install that has the Webapp off, the
+# first login turns it on.
+dash_change() {  # dash_change <ctid> [user now]
+    local ctid="$1" user="${2:-}" out ip
+    [[ -n "$user" ]] || info "The Webapp is off. A login turns it on."
+    dash_login "$user" || { cancelled; return 0; }
     write_dashboard_env "$ctid"
     working "Restarting Hermes..."
     out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { busy_done; echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
+        || { busy_done; echo "$out" | tail -5 | cont; fail "Restart failed."; }
     sleep 10
     google_deps "$ctid" >/dev/null 2>&1 || true
-    if [[ -n "$DASH_ENABLE" ]]; then
-        ip="$(ct_ip "$ctid")"; ip="${ip:-<container-ip>}"
-        ok "Dashboard is on: http://${ip}:${DASH_PORT}  (user ${DASH_USER})"
-        echo "       Home network only. Do NOT expose this through Cloudflare."
-    else
-        ok "Dashboard is off."
-    fi
-}
-
-# Asks for a login and applies it; no password keeps everything as it is.
-dash_change() {
-    dash_login cancel || { cancelled; return 0; }
-    DASH_ENABLE="1"; dash_apply "$1"
-}
-
-# Settings > Dashboard: on asks for a login, off asks first.
-dash_toggle() {
-    local id="$1" c
-    if [[ -n "$(dash_user "$id")" ]]; then
-        read -rp "${_ASK}Turn the dashboard off? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then DASH_ENABLE=""; dash_apply "$id"; fi
-        menu_stay
-    else
-        dash_change "$id"  # shows the address, so the result stays on screen
-    fi
+    if [[ -n "$user" ]]; then ok "Webapp login changed"; return 0; fi
+    ip="$(ct_ip "$ctid")"
+    ok "Webapp is on: http://${ip:-<container-ip>}:${DASH_PORT}"
 }
 
 # --- Settings ----------------------------------------------------------------
-# Every on/off switch of this install, each read live. The local model's switches (hermes-llm.sh)
-# show only when a GPU VM has one.
+# What an older install still has to do with its data: DATA_MOVE is 1 while it is on the container's disk, DATA_OLD
+# the size of the copy a move left there.
+DATA_MOVE=0; DATA_OLD=""
+data_left() {
+    local out
+    DATA_MOVE=0; DATA_OLD=""
+    out="$(pct exec "$1" -- sh -c "grep -qF -- '- ${HOST_DATA}:/opt/data' ${DATA_DIR}/docker-compose.yml || echo move
+        set -- ${DATA_DIR}/data.pre-host-*; [ ! -e \"\$1\" ] || du -sch \"\$@\" | tail -n 1" 2>/dev/null || true)"
+    if grep -qx move <<<"$out"; then DATA_MOVE=1; else DATA_OLD="$(awk '$2 == "total" {print $1}' <<<"$out")"; fi
+}
+
+# Read live each time. The local model's switches are in Models > Local; the data rows (hermes-data.sh) show only
+# when there is something to do.
 action_settings() {
     while true; do
         [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-        local id="$EXISTING_CTID" vm think share=off dash=off opts=() on=0 o
-        banner "Settings"
-        busy "Checking switches..."
-        llm_prefetch_wait
-        # hermes-llm.sh keeps the local model's switches for this run ("none": no local model)
-        if [[ -s "${HERMES_LLM_CACHE}.state" ]]; then read -r vm think _ <<<"$(grep -vx none "${HERMES_LLM_CACHE}.state" || true)"
-        else read -r vm think _ <<<"$(run_llm state 2>/dev/null)"; fi
-        [[ -n "$(share_path "$id")" ]] && share=on
-        [[ -n "$(dash_user "$id")" ]] && dash=on
-        if [[ -n "$vm" && "$think" != unreachable ]]; then
-            opts+=("Thinking|[${think}]")
-        fi
-        opts+=("Shared folder|[${share}]" "Dashboard|[${dash}]")
-        for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
+        local id="$EXISTING_CTID" path user opts
+        banner "$_TOP > Settings"
+        busy "Checking settings..."
+        path="$(share_path "$id")"
+        user="$(dash_user "$id")"
+        data_left "$id"
         busy_done
-        if [[ "$think" == unreachable ]]; then info "VM ${vm} not answering, so Thinking is hidden"
-        else info "${on} of ${#opts[@]} switches on"; fi
-        [[ "$dash" == on ]] && opts+=("Dashboard login")
+        if (( DATA_MOVE )); then warn "Data on the container's disk, not backed up: Move to host"
+        elif [[ -n "$path" ]]; then ok "Shared folder: ${path}"
+        else info "Shared folder off"; fi
+        if [[ -n "$path" ]]; then opts=("Shared folder|[on]"); else opts=("Shared folder|[off]"); fi
+        opts+=("Webapp login|${user:-not set}")
+        (( ! DATA_MOVE )) || opts+=("Move to host")
+        [[ -z "$DATA_OLD" ]] || opts+=("Delete old|data copy, ${DATA_OLD}B")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
-            Thinking)             run_llm toggle thinking ;;
             "Shared folder")      share_toggle "$id"; menu_stay ;;
-            Dashboard)            dash_toggle "$id" ;;
-            "Dashboard login")    dash_change "$id" ;;
+            "Webapp login")       dash_change "$id" "$user" ;;
+            "Move to host")       run_data move || { menu_sub $? || true; } ;;
+            "Delete old")         run_data delete-old || { menu_sub $? || true; } ;;
             Back)                 return ;;
         esac
     done
 }
 
-# Status: one check per line (status only), a count, then "To fix:" steps and "Notes:" for switches left off.
-ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=(); ST_NOTE=()
+# Status: one check per line for what is set up (status only), a count, then "To fix:" with one line per problem: what is
+# wrong, then what to do. What was never set up, or is switched off, gets no line.
+ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
 st_ok()   { ok "$1"; ST_PASS=$((ST_PASS + 1)); }
-st_warn() { warn "$1"; ST_WARN=$((ST_WARN + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
-st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
-st_note() { info "$1"; [[ -z "${2:-}" ]] || ST_NOTE+=("$2"); }  # a switch left off: not a problem, not counted
+st_warn() { warn "$1"; ST_WARN=$((ST_WARN + 1)); ST_FIX+=("${@:2}"); }
+st_fail() { _put "$_CE" FAIL "$1"; ST_FAIL=$((ST_FAIL + 1)); ST_FIX+=("${@:2}"); }
 
 # Prints "provider<TAB>model<TAB>base_url" from config.yaml; base_url comes from providers.<provider> when model: has none.
 # Runs an awk program on config.yaml; uses CFG_TEXT when the caller has read the file already.
@@ -2055,184 +2200,286 @@ doctor_lines() {  # doctor_lines <doctor output>
 }
 
 action_status() {
-    local raw=""  # hermes doctor's output: run once per visit, Report shows the same text
-    while true; do
-        [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
-        local id="$EXISTING_CTID" ip up doc line prov model base host pname fb fbname api mark text n f
-        local -A apis=()
-        ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=(); ST_NOTE=()
-        banner "Hermes Status"
-        ip="$(ct_ip "$id")"
+    [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
+    local id="$EXISTING_CTID" ip up doc raw names accounts llm guard dir pids=()
+    ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
+    banner "$_TOP > Status"
+    ip="$(ct_ip "$id")"
 
-        if [[ "$(pct status "$id" 2>/dev/null)" != "status: running" ]]; then
-            st_fail "Container stopped (CT ${id})" "Container: start it with: pct start ${id}"
-            status_summary; return
-        fi
-        st_ok "Container running (CT ${id}${ip:+, ${ip}})"
+    if [[ "$(pct status "$id" 2>/dev/null)" != "status: running" ]]; then
+        st_fail "Container stopped (CT ${id})" "Container: stopped. Start it with: pct start ${id}"
+        status_summary; return
+    fi
+    st_ok "Container running (CT ${id}${ip:+, ${ip}})"
 
-        up="$(pct exec "$id" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | head -n 1 || true)"
-        if [[ "$up" == Up* ]]; then st_ok "Hermes running (${up/Up /up })"
-        else st_fail "Hermes not running" "Hermes: choose Logs to see why, then Update to restart it."; status_summary; return; fi
+    up="$(pct exec "$id" -- docker ps --filter name=hermes --format '{{.Status}}' 2>/dev/null | head -n 1 || true)"
+    if [[ "$up" == Up* ]]; then st_ok "Hermes running (${up/Up /up })"
+    else st_fail "Hermes not running" "Hermes: not running. Choose Logs to see why, then Update."; status_summary; return; fi
 
-        if [[ -z "$raw" ]]; then busy "Checking (about 20 seconds)..."; raw="$(hx "$id" doctor 2>&1 || true)"; busy_done; fi
-        doc="$(doctor_lines "$raw")"
-        while IFS=$'\t' read -r _ mark text; do
-            api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
-        done < <(grep -P '^API Connectivity\t' <<<"$doc" | grep -v 'IPv6' || true)
+    # The slow reads run side by side with the doctor, so they add little to its 20 seconds
+    llm_prefetch_wait  # it downloads hermes-llm.sh
+    busy "Checking (about 20 seconds)..."
+    dir="$(mktemp -d)"
+    if accounts_src; then
+        HERMES_CTID="$id" HERMES_LOG="$LOG_FILE" bash <(printf '%s' "$ACC_SRC") state >"$dir/accounts" 2>/dev/null </dev/null &
+        pids+=($!)
+    fi
+    run_llm state >"$dir/llm" 2>/dev/null </dev/null & pids+=($!)
+    run_llm guard >"$dir/guard" 2>/dev/null </dev/null & pids+=($!)
+    raw="$(hx "$id" doctor 2>&1 </dev/null || true)"
+    wait "${pids[@]}" || true
+    accounts="$(cat "$dir/accounts" 2>/dev/null || true)"; llm="$(tail -n 1 "$dir/llm")"; guard="$(tail -n 1 "$dir/guard")"
+    rm -rf "$dir"
+    names="$(pct exec "$id" -- sed -nE 's/^([A-Z_]+)=.+/\1/p' "${DATA_DIR}/data/.env" 2>/dev/null || true)"
+    busy_done
+    doc="$(doctor_lines "$raw")"
 
-        if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            if app_paired "$id"; then st_ok "Hermes app connected, Telegram off"
-            else st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."; fi
-        elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            st_warn "Telegram not paired" "Telegram: choose Telegram to finish pairing."
-        elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then
+    status_chat "$id" "${ip:-<container-ip>}" "$names"
+    status_browser "$id"
+    status_accounts "$accounts"
+    status_models "$id" "$doc" "$llm" "$guard" "$names"
+    status_data "$id" "$doc"
+    status_summary
+}
+
+# The ways to chat. With none at all nobody can reach Hermes, so that is a problem of its own.
+status_chat() {  # status_chat <ctid> <ip> <names in .env>
+    local id="$1" url="http://${2}:${DASH_PORT}" code app any=0
+    if [[ -n "$(dash_user "$id")" ]]; then
+        any=1
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || true)"
+        if [[ -n "$code" && "$code" != 000 ]]; then st_ok "Webapp: ${url}"
+        else st_fail "Webapp not answering (${url})" "Webapp: not answering. Choose Logs to see why, then Update."; fi
+    fi
+    app="$(app_state "$id")"
+    case "$app" in
+        connected)      any=1; st_ok "Hermes app connected" ;;
+        retrying|fatal) any=1; st_warn "Hermes app not connected" "Hermes app: not connected. Set up notifications again in the app." ;;
+    esac
+    if grep -qx TELEGRAM_BOT_TOKEN <<<"$3"; then
+        any=1
+        if ! grep -qx TELEGRAM_ALLOWED_USERS <<<"$3"; then
+            st_warn "Telegram not paired" "Telegram: not paired. Finish it in Connector > Telegram."
+        elif [[ "$(hx "$id" gateway status 2>&1 </dev/null || true)" == *"ateway is running"* ]]; then
             st_ok "Telegram connected"
         else
-            st_fail "Telegram gateway not running" "Telegram: choose Logs to see why, then Update to restart Hermes."
+            st_fail "Telegram gateway not running" "Telegram: gateway not running. Choose Logs to see why, then Update."
         fi
+    fi
+    (( any )) || st_warn "Nothing set up to chat with" "Chat: nothing set up. Set a login in Settings > Webapp login."
+}
 
-        IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
-        fb="$(backup_model_get "$id")"
-        if [[ -n "$base" ]]; then
-            if curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
-                host="${base#*://}"; st_ok "Main model answers (${model}, local at ${host%%[:/]*})"
-            elif [[ -n "$fb" ]]; then
-                st_warn "Main model not answering (${model}, local); replies use the fallback" \
-                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local."
-            else
-                st_fail "Main model not answering (${model}, local)" \
-                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local."
-            fi
-        else
-            pname="$(provider_name "$prov")"
-            line=""; [[ -z "$pname" ]] || line="${apis[${pname,,}]:-}"  # an empty key ends the script
-            if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
-            elif [[ "$line" == x\|* ]]; then
-                st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main."
-            else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
-            [[ -n "$pname" ]] && unset "apis[${pname,,}]"
-        fi
+# The browser is the sandbox VM; Browser > Status has the full test.
+status_browser() {
+    local vm url out
+    vm="$(sandbox_vmid || true)"
+    [[ -n "$vm" ]] || return 0
+    url="$(pct exec "$1" -- sed -nE 's|^[[:space:]]+cdp_url:[^h]*(https?://[0-9A-Za-z.:-]+).*|\1|p' "${DATA_DIR}/data/config.yaml" 2>/dev/null \
+        | head -n 1 || true)"
+    if [[ -z "$url" ]]; then
+        st_warn "Browser not set up in Hermes (sandbox VM ${vm})" "Browser: not set up in Hermes. Choose Install in Browser."; return 0
+    fi
+    out="$(pct exec "$1" -- docker exec hermes curl -fs --max-time 5 "${url}/json/version" 2>/dev/null </dev/null || true)"
+    if [[ "$out" == *Browser* ]]; then st_ok "Browser reachable (sandbox VM ${vm})"
+    elif [[ "$(qm status "$vm" 2>/dev/null)" != *running* ]]; then
+        st_fail "Browser not reachable (sandbox VM ${vm} is stopped)" "Browser: VM ${vm} is stopped. Start it with: qm start ${vm}"
+    else st_fail "Browser not reachable (sandbox VM ${vm})" "Browser: not reachable. Choose Install in Browser to repair it."; fi
+}
 
-        if [[ -n "$fb" ]]; then
-            fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
-            line=""; [[ -z "$fbname" ]] || line="${apis[${fbname,,}]:-}"
-            if [[ "$line" == x\|* ]]; then
-                st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback."
-            else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
-            [[ -z "$fbname" ]] || unset "apis[${fbname,,}]"
-        elif [[ -n "$base" ]]; then
-            st_warn "No fallback model" "Fallback model: add one in Models > Fallback, so replies work while the local model is off."
-        fi
-
-        for api in "${!apis[@]}"; do
-            line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
-            text="${line#x|}"; pname="${text%% API*}"
-            st_fail "${pname} API key rejected" \
-                "${pname} API key: replace it in Models > Main"$'\n'"(skip if you no longer use ${pname} directly)."
-        done
-
-        line="$(google_status "$id")"
-        if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
-        elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-            if grep -q ' APP_DEAD' <<<"$(google_app_check "$id")"; then
-                st_fail "Google app deleted or secret changed" "Google: choose Connect and give it the new JSON."
-            else
-                st_fail "Google sign-in expired" "Google: sign in again in Google > Connect."
-            fi
-        fi
-
-        local jobs=0 bad=()
-        while IFS=$'\t' read -r n f; do
-            jobs=$((jobs + 1))
-            [[ -z "$f" || "${f,,}" == ok* || "${f,,}" == never* ]] || bad+=("$n")
-        done < <(hx "$id" cron list 2>/dev/null | awk '
-            /Name:/     { sub(/^.*Name: */, ""); name = $0 }
-            /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  "); print name "\t" a[2] }' || true)
-        if (( ${#bad[@]} )); then
-            st_warn "Scheduled jobs: ${jobs}, ${#bad[@]} failed (${bad[*]})" "Scheduled jobs: choose Logs to see why they failed."
-        elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
-
-        local size cfgbad
-        size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data/" 2>/dev/null | awk '{print $1}' || true)"
-        cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$doc" | cut -f3 | head -n 1 || true)"
-        if [[ -n "$cfgbad" ]]; then
-            st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Report; Update often repairs it."
-        else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
-        if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
-            st_ok "Data in ${HOST_DATA}"
-        else st_warn "Data on the container's disk" "Data: Backups > Move to host, so setup-recovery has it."; fi
-
-        ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
-
-        status_switches "$id" "$ip" "$fb" "$base"
-        status_summary
-
-        menu "Report" "Back"
-        case "$CHOICE" in
-            Report) sed 's/^/  /' <<<"$raw" ;;
-            Back)                 return ;;
+# Google, Outlook and GitHub, from the lines of hermes-accounts.sh state: nothing for one without an account.
+status_accounts() {
+    local line name state repos
+    status_sign_ins Google "$1"
+    status_sign_ins Outlook "$1"
+    line="$(grep -m1 '^github|' <<<"$1" || true)"
+    if [[ -n "$line" ]]; then
+        IFS='|' read -r _ name state repos <<<"$line"
+        case "$state" in
+            CONNECTED)     st_ok "GitHub connected: ${repos}" ;;
+            NOT_INSTALLED) st_warn "GitHub app on no repository yet${name:+: ${name}}" "GitHub: app on no repository. Choose Connect in Connector > GitHub." ;;
+            REFUSED)       st_fail "GitHub sign-in refused${name:+: ${name}}" "GitHub: sign-in refused. Connect it again in Connector > GitHub." ;;
+            *)             st_fail "GitHub not answering${name:+: ${name}}" "GitHub: not answering. Check the internet, then try again." ;;
         esac
+    fi
+    grep -qx "done" <<<"$1" \
+        || st_warn "Google, Outlook and GitHub not checked" "Accounts: not checked. Check the internet, then try again."
+}
+
+status_sign_ins() {  # status_sign_ins Google|Outlook <lines>
+    local svc="$1" name state n=0 good=0 app=0 old=() silent=() s="s"
+    while IFS='|' read -r _ name state; do
+        n=$((n + 1))
+        case "$state" in
+            CONNECTED)                 good=$((good + 1)) ;;
+            APP_DEAD|NO_CLIENT|NO_APP) app=1 ;;
+            EXPIRED|NOT_CONNECTED)     old+=("$name") ;;
+            *)                         silent+=("$name") ;;
+        esac
+    done < <(grep "^${svc,,}|" <<<"$2" || true)
+    (( good != 1 )) || s=""
+    (( ! good )) || st_ok "${svc} connected: ${good} account${s}"
+    if (( app )) && [[ "$svc" == Google ]]; then
+        st_fail "Google app deleted or secret changed" "Google: app no longer valid. Choose Connect in Connector > Google."
+    elif (( app )); then
+        st_fail "Outlook app missing" "Outlook: app missing. Choose Connect in Connector > Outlook."
+    fi
+    if (( ${#old[@]} )); then
+        st_fail "${svc} sign-in expired$(st_names "$n" "${old[@]}")" "${svc}: sign-in expired. Choose Connect in Connector > ${svc}."
+    fi
+    if (( ${#silent[@]} )); then
+        st_fail "${svc} not answering$(st_names "$n" "${silent[@]}")" \
+            "${svc}: not answering. Check the internet, then try again."
+    fi
+}
+
+# Which accounts failed: nothing for the only one, a count when it is all of them, else their names.
+st_names() {  # st_names <accounts in all> <failed>...
+    local all="$1" list; shift
+    (( all > 1 )) || return 0
+    if (( $# == all )); then echo ": all ${all} accounts"; return 0; fi
+    printf -v list '%s, ' "$@"
+    echo ": ${list%, }"
+}
+
+# Main, fallback and local model. The local one has a line of its own only when it is neither of the other two.
+status_models() {  # status_models <ctid> <doctor lines> <hermes-llm.sh state> <guard> <names in .env>
+    local id="$1" vm srv label demand think chat addr prov model base host pname line fb fbname api mark text shown=0
+    local -A apis=()
+    IFS='|' read -r vm srv label demand think chat addr <<<"$3"
+    while IFS=$'\t' read -r _ mark text; do
+        api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
+    done < <(grep -P '^API Connectivity\t' <<<"$2" | grep -v 'IPv6' || true)
+
+    IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
+    fb="$(backup_model_get "$id")"; fbname="${fb##*(}"; fbname="${fbname%)}"
+    if [[ -n "$base" ]]; then
+        host="${base#*://}"; host="${host%%[:/]*}"
+        if [[ -n "$vm" && ( "$prov" == local || "$host" == "$addr" ) ]]; then
+            shown=1; st_local "Main model" "$fb" "$vm" "$srv" "$label" "$demand"
+        elif curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
+            st_ok "Main model reachable (${model}, local at ${host})"
+        elif [[ -n "$fb" ]]; then
+            st_warn "Main model not reachable (${model}, local); replies use the fallback" \
+                "Main model: not reachable. Repair it in Models > Local."
+        else
+            st_fail "Main model not reachable (${model}, local)" \
+                "Main model: not reachable. Repair it in Models > Local."
+        fi
+    else
+        pname="$(provider_name "$prov")"
+        line=""; [[ -z "$pname" ]] || line="${apis[${pname,,}]:-}"  # an empty key ends the script
+        if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
+        elif [[ "$line" == x\|* ]]; then
+            st_fail "Main model: ${pname} API key rejected" "${pname}: API key rejected. Replace it in Models > Main."
+        else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
+        [[ -n "$pname" ]] && unset "apis[${pname,,}]"
+    fi
+
+    if [[ "$fbname" == local && -n "$vm" ]]; then
+        shown=1; st_local "Fallback model" "" "$vm" "$srv" "$label" "$demand"
+    elif [[ "$fbname" == local ]]; then
+        st_fail "Fallback model: no local model found" "Fallback model: not found. Choose another in Models > Fallback."
+    elif [[ -n "$fb" ]]; then
+        fbname="$(provider_name "$fbname")"
+        line=""; [[ -z "$fbname" ]] || line="${apis[${fbname,,}]:-}"
+        if [[ "$line" == x\|* ]]; then
+            st_fail "Fallback model: ${fbname} API key rejected" "${fbname}: API key rejected. Replace it in Models > Fallback."
+        else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
+        [[ -z "$fbname" ]] || unset "apis[${fbname,,}]"
+    fi
+
+    if [[ -n "$vm" ]] && (( ! shown )); then st_local "Local model" "" "$vm" "$srv" "$label" "$demand"
+    elif [[ -z "$vm$LLM_SRC" && ! -s "${HERMES_LLM_CACHE%/llm}/hermes-llm.sh" && -n "$(local_model_get "$id")" ]]; then
+        st_warn "Local model not checked" "Local model: not checked. Check the internet, then try again."
+    fi
+    [[ "$think" != on || ( "$srv" != on && "$srv" != loading ) ]] || info "Local thinking on"
+    # /local and the uncensored rules come with the models: a line only when something is wrong
+    if [[ "$srv" == on && "$chat" == down ]]; then
+        st_fail "/local: Hermes cannot reach VM ${vm}" "/local: VM ${vm} not reachable. Check its firewall, then Update."
+    elif [[ -n "$vm" && "$chat" == off ]] && grep -qx TELEGRAM_BOT_TOKEN <<<"$5"; then
+        st_warn "/local not set up" "/local: not set up. Choose Update to add it."
+    fi
+    if [[ -n "$vm$base" ]] || grep -qx VENICE_API_KEY <<<"$5"; then
+        case "$4" in
+            on)      ;;
+            waiting) st_warn "Uncensored rules not loaded by Hermes yet" "Uncensored rules: not loaded. Choose Update, then try again." ;;
+            *)       st_warn "Uncensored rules missing or outdated" "Uncensored rules: missing or outdated. Choose Update to add them." ;;
+        esac
+    fi
+
+    for api in "${!apis[@]}"; do
+        line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
+        text="${line#x|}"; pname="${text%% API*}"
+        st_fail "${pname} API key rejected" \
+            "${pname}: API key rejected. Replace it in Models > Main if in use."
     done
 }
 
-# One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
-status_switches() {
-    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat guard path code url u prefs=()
-    busy "Checking switches..."
-    read -r vm think chat <<<"$(run_llm state fresh 2>/dev/null)"
-    guard="$(run_llm guard 2>/dev/null)"
-    busy_done
-    case "$guard" in
-        on)      st_ok "Uncensored models: the web and one folder only" ;;
-        waiting) st_warn "Uncensored rules not loaded by Hermes yet" "Uncensored rules: choose Update, then check Status again." ;;
-        *)       st_warn "Uncensored rules missing or outdated" "Uncensored rules: choose Update to add them." ;;
+# The line of the model in the GPU VM, in the role it has. Switched off is a choice, so no fault unless nothing answers.
+st_local() {  # st_local <role> <fallback, for the main model> <vm> <server> <model> <on demand>
+    local role="$1" fb="$2" vm="$3" what="$5" fix bad=st_fail more="" how="always on the GPU"
+    [[ "$role" == "Local model" ]] || what+=", local"
+    [[ "$6" != on ]] || how="on demand"
+    if [[ "$role" == "Main model" && -n "$fb" ]]; then bad=st_warn; more="; replies use the fallback"; fi
+    case "$4" in
+        on)      st_ok "${role} reachable (${what}, ${how})"; return 0 ;;
+        loading) info "${role} loading (${what})"; return 0 ;;
+        off)
+            if [[ "$role" == "Local model" ]]; then info "Local model off"; return 0; fi
+            if [[ "$role" != "Main model" || -n "$fb" ]]; then info "${role} off (${what})${more}"; return 0; fi
+            st_fail "Main model off (${what})" "Main model: off. Turn it on in Models > Local > Configure llama.cpp."; return 0 ;;
+        failed)  fix="did not start. Repair it in Models > Local > Configure llama.cpp." ;;
+        down)    fix="VM ${vm} not running. Start it, then try again." ;;
+        *)       fix="not reachable. Check VM ${vm}'s firewall, then try again." ;;
     esac
-    if [[ "$think" == unreachable ]]; then
-        st_note "Local model not checked: VM ${vm} not answering" \
-            "Local model: start VM ${vm} to check Thinking and /local."
-    elif [[ -n "$vm" ]]; then
-        prefs+=("Thinking ${think}")
-        case "$chat" in
-            on)   st_ok "/local reaches the local model" ;;
-            down) st_fail "/local: Hermes cannot reach VM ${vm}" "/local: check VM ${vm}'s firewall, then choose Update." ;;
-            *)    if pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-                      st_warn "/local not set up" "/local: choose Update to add it."
-                  fi ;;
+    "$bad" "${role} not reachable (${what})${more}" "${role}: ${fix}"
+}
+
+# Jobs, Hermes' own files and the folders it uses.
+status_data() {  # status_data <ctid> <doctor lines>
+    local id="$1" n f u path size jobs=0 bad=()
+    while IFS=$'\t' read -r n f; do
+        jobs=$((jobs + 1))
+        [[ -z "$f" || "${f,,}" == ok* || "${f,,}" == never* ]] || bad+=("Scheduled jobs: \"${n}\" failed. Choose Logs to see why.")
+    done < <(hx "$id" cron list 2>/dev/null </dev/null | awk '
+        /Name:/     { sub(/^.*Name: */, ""); name = $0 }
+        /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  "); print name "\t" a[2] }' || true)
+    if (( ${#bad[@]} )); then
+        st_warn "Scheduled jobs: ${#bad[@]} of ${jobs} failed" "${bad[@]}"
+    elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
+
+    # Each error Hermes' own check finds in its files has a line of its own under To fix
+    bad=()
+    while IFS=$'\t' read -r f _ n; do
+        case "$f" in
+            "Configuration Files") f=Config ;; "Directory Structure") f=Folders ;; "Python Environment") f=Python ;; *) f=Packages ;;
         esac
-        # Without a fallback model a failed /local says only what to check (a local main model warns already).
-        if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
-            st_note "No fallback model to explain failed loads" \
-                "Fallback model: add one in Models > Fallback, so a failed /local is explained."
-        fi
+        bad+=("${f}: ${n%.}. Choose Update to repair it.")
+    done < <(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$2" || true)
+    if (( ${#bad[@]} )); then
+        n=errors; (( ${#bad[@]} > 1 )) || n=error
+        st_fail "Config, memory and sessions: ${#bad[@]} ${n}" "${bad[@]}"
+    else st_ok "Config, memory and sessions: no errors"; fi
+
+    size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data/" 2>/dev/null | awk '{print $1}' || true)"
+    if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
+        st_ok "Data folder: ${HOST_DATA}${size:+, ${size}B}"
+    else
+        st_warn "Data folder: on the container's disk${size:+, ${size}B}" \
+            "Data folder: not backed up. Choose Move to host in Settings."
     fi
+    ghb_on "$id" && st_warn "Old GitHub backup still set up" "GitHub backup: the old one is still on. Choose Update to remove it."
 
     path="$(share_path "$id")"
-    if [[ -z "$path" ]]; then
-        st_note "Shared folder off" "Shared folder: off. Turn on in Settings to pass files to and from Hermes."
+    [[ -n "$path" ]] || return 0
+    u="$(hermes_uid "$id")"
+    if pct exec "$id" -- docker exec -u "$u" hermes test -w "$SHARE_CT" 2>/dev/null; then
+        st_ok "Shared folder: ${path}, read and write"
+    elif pct exec "$id" -- docker exec -u "$u" hermes test -r "$SHARE_CT" 2>/dev/null; then
+        st_warn "Shared folder: ${path}, read only" "Shared folder: read only. Turn it off and on in Settings."
     else
-        u="$(hermes_uid "$id")"
-        if pct exec "$id" -- docker exec -u "$u" hermes test -w "$SHARE_CT" 2>/dev/null; then
-            st_ok "Shared folder: ${path}, read and write"
-        elif pct exec "$id" -- docker exec -u "$u" hermes test -r "$SHARE_CT" 2>/dev/null; then
-            st_warn "Shared folder read only (${path})" "Shared folder: turn it off and on in Settings to repair access."
-        else
-            st_fail "Shared folder not mounted in Hermes" "Shared folder: turn it off and on in Settings."
-        fi
+        st_fail "Shared folder: not mounted in Hermes" "Shared folder: not mounted. Turn it off and on in Settings."
     fi
-
-    if [[ -n "$(dash_user "$id")" ]]; then
-        url="http://${ip}:${DASH_PORT}"
-        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || true)"
-        if [[ -n "$code" && "$code" != 000 ]]; then st_ok "Dashboard answers (${url})"
-        else st_fail "Dashboard not answering (${url})" "Dashboard: choose Logs to see why, then Update to restart Hermes."; fi
-    else
-        prefs+=("Dashboard off")
-    fi
-
-    local sb; sb="$(sandbox_vmid)"
-    prefs+=("Sandbox ${sb:+VM }${sb:-none}")
-    local line; line="$(printf '%s · ' "${prefs[@]}")"
-    info "${line% · }"
 }
 
 status_summary() {
@@ -2242,20 +2489,14 @@ status_summary() {
     (( ST_WARN )) && parts+=("${ST_WARN} warning${pl}")
     (( ST_FAIL )) && parts+=("${ST_FAIL} failed")
     echo ""
-    local IFS=','; echo "  ${parts[*]}" | sed 's/,/, /g'
-    if (( ${#ST_FIX[@]} )); then
-        echo ""
-        echo "  To fix:"
-        for fx in "${ST_FIX[@]}"; do
-            printf '    %d. %s\n' "$i" "${fx%%$'\n'*}"
-            [[ "$fx" == *$'\n'* ]] && printf '       %s\n' "${fx#*$'\n'}"
-            i=$((i + 1))
-        done
-    fi
-    (( ${#ST_NOTE[@]} )) || return 0
+    local IFS=','; echo "${parts[*]}" | sed 's/,/, /g' | cont
+    (( ${#ST_FIX[@]} )) || return 0
     echo ""
-    echo "  Notes:"
-    for fx in "${ST_NOTE[@]}"; do printf '    %s\n' "$fx"; done
+    cont "To fix:"
+    for fx in "${ST_FIX[@]}"; do
+        cont "  $i. ${fx}"
+        i=$((i + 1))
+    done
 }
 
 # --- Fallback model ----------------------------------------------------------
@@ -2293,7 +2534,7 @@ local_model_get() {
 models_menu() {
     local prov main loc fb vloc n CFG_TEXT S_VM S_LABEL S_N
     while true; do
-        banner "Models"
+        banner "$_TOP > Models"
         llm_prefetch_wait
         # hermes-llm.sh keeps the GPU VM read for this run and updates it after its own actions.
         if [[ -s "$HERMES_LLM_CACHE" ]]; then
@@ -2326,14 +2567,30 @@ models_menu() {
     done
 }
 
+# The accounts and apps Hermes works with. Each screen checks its own, so this one reads nothing.
+connector_menu() {
+    while true; do
+        banner "$_TOP > Connector"
+        info "Apps and accounts Hermes can use"
+        menu "Telegram" "Google" "Outlook" "GitHub" "Back"
+        case "$CHOICE" in
+            Telegram) telegram_menu ;;
+            Google)   run_accounts google ;;
+            Outlook)  run_accounts outlook ;;
+            GitHub)   run_accounts github ;;
+            Back)     return ;;
+        esac
+    done
+}
+
 main_menu() {
     EXISTING_CTID="$(find_ctid || true)"
-    banner "Hermes Agent"
+    banner "$_TOP"
     if [[ -z "$EXISTING_CTID" ]]; then
         info "Not installed"
         echo ""
-        echo "  Hermes is a personal AI assistant you message on Telegram."
-        echo "  Have ready: an AI provider API key, and Telegram on your phone."
+        cont "Hermes is a personal AI assistant that answers on Telegram."
+        cont "Have ready: an AI provider API key, and Telegram on the phone."
         # Main menu
         menu "Install"
         case "$CHOICE" in
@@ -2347,20 +2604,15 @@ main_menu() {
         warn "Stopped (CT $EXISTING_CTID). Start it with: pct start $EXISTING_CTID"
     fi
     # Main menu
-    menu "Status" "Logs" "Update" "Models" "Telegram" "Google" "Outlook" "GitHub" \
-        "Browser" "Backups" "Settings" "Reinstall" "Uninstall"
+    menu "Status" "Logs" "Update" "Models" "Connector" "Browser" "Settings" "Reinstall" "Uninstall"
     case "$CHOICE" in
         Status)             action_status ;;
         Logs)               action_logs ;;
         Update)             action_update ;;
         Models)             models_menu ;;
-        Telegram)           telegram_menu ;;
-        Google)             run_accounts google ;;
-        Outlook)            run_accounts outlook ;;
-        GitHub)             run_accounts github ;;
+        Connector)          connector_menu ;;
         Browser)            run_sandbox || { menu_sub $? || true; } ;;
         Settings)           action_settings ;;
-        Backups)            run_data || { menu_sub $? || true; } ;;
         Reinstall)          action_install ;;
         Uninstall)          action_uninstall ;;
     esac
@@ -2368,7 +2620,7 @@ main_menu() {
 
 # The GPU VM is read once per run; hermes-llm.sh keeps what it found here.
 HERMES_LLM_CACHE="$(mktemp -d /tmp/setup-hermes.XXXXXX)/llm"; export HERMES_LLM_CACHE
-trap 'tg_resume; busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
+trap 'tg_resume; busy_done; [[ -z "$LLM_PRE" ]] || kill "$LLM_PRE" 2>/dev/null || true; rm -rf "${HERMES_LLM_CACHE%/llm}"' EXIT
 if [[ "${1:-}" == update ]]; then
     [[ -n "$EXISTING_CTID" ]] || fail "Hermes is not installed yet."
     action_update

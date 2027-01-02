@@ -10,19 +10,19 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.4"
+SCRIPT_VERSION="2027.01.02.8"
 
 set -euo pipefail
 
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -63,7 +63,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -114,28 +116,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -147,22 +189,22 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+: "${_TOP:=Hermes > Browser}"
 # >>> menu
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 _MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
-# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
-_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
-# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
-# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
-if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
-[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
+_MENU_CHILD=0
+# A script run right after a menu choice continues that screen: the caller passes MENU_ROW="$_MENU_ROW" and
+# MENU_FROM="$_MENU_TITLE", so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; _MENU_FROM="${_MENU_FROM% > *}"; fi
+if [[ -n "${MENU_FROM+x}" ]]; then _MENU_CHILD=1; _MENU_TITLE="$MENU_FROM"; fi
 unset MENU_ROW MENU_FROM
 # 0: leave the script, and the caller too when it started this one from a menu
 _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
-# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
-menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
-# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+# A supporting script's Back from its own first menu
+menu_leave() { exit 20; }
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no stop first.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
@@ -170,17 +212,17 @@ menu_stay() { (( _WARNED )) || menu_back; }
 _CANCELLED=0
 # shellcheck disable=SC2120  # the text is optional
 cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
-# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
-# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 22 the 0 key and 130 Ctrl+C (exit here
+# too); returns 1 for any other code, which the caller handles.
 menu_sub() {
   case "$1" in
     20) menu_back ;;
-    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
     22) _menu_quit ;;
+    130) exit 130 ;;          # Ctrl+C there ends this script too
     *)  return 1 ;;
   esac
 }
-# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+# After an action's output, when the next screen has another title: Back/Exit first, then a clean screen.
 menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
@@ -222,16 +264,19 @@ _menu_echo_on() {
 # Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
 _menu_read() {
   local -n _k="$1"; local _r _s
-  local _rc
+  local _rc _bad=0
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
-  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap.
+  # A read that fails is tried again, for 2 seconds; then the terminal is gone.
   while true; do
     _k=""                     # the last key stays in it when the terminal is gone and nothing is read
-    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    { IFS= read -rsn1 -t 0.2 _k </dev/tty; } 2>/dev/null && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
     [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
-    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+    if (( _rc > 128 )); then _bad=0; continue; fi
+    _bad=$((_bad + 1)); (( _bad < 20 )) || { _menu_echo_on; exit 0; }
+    sleep 0.1
   done
   [[ "$_k" == $'\033' ]] || return 0
   _k=ESC
@@ -243,9 +288,10 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
+# Key shown for row <i> (set by menu in _MENU_GL): Esc for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
-_MENU_GL=(); _MENU_HASBACK=0
+# _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
+_MENU_GL=(); _MENU_HD=0; _MENU_HT=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -255,47 +301,45 @@ _menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t;
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
-  (( ! _MENU_HOME )) || return 0
   _menu_echo_off
   _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  # The same rows as every result: Back (picked by Enter), Main menu, Exit
+  # The same rows as every result: Back (picked by Enter), Exit
   if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
-  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
-  printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key Esc)" "$_CD" "$_C0"
   printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
+  printf '  %sChoose 0 [Esc]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
-      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
+      1|""|ESC|LEFT|"<") echo Esc; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
     esac
   done
 }
-# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# Banner of a menu screen: after a choice's output, wait for Back/Exit before the clean screen.
 # An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
 # came after it, so a screen never shows two titles; later banners in an action are headings.
 _menu_banner() {
-  local printed=1 first="$_MENU_FIRST"
+  local printed=1 first="$_MENU_FIRST" old="$_MENU_TITLE"
   _MENU_FIRST=0
   if (( _MENU_PENDING )); then
     _menu_row
     [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
     if [[ "$1" == "$_MENU_FROM" ]]; then
       (( printed )) && _menu_footer
-      _MENU_PENDING=0; _menu_clear
+      _MENU_PENDING=0; old=""; _menu_clear
     elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
-      printed=0; _menu_clear
+      printed=0; old=""; _menu_clear
     fi
   elif (( _MENU_BACK )); then
-    _MENU_BACK=0; _menu_clear
+    _MENU_BACK=0; old=""; _menu_clear
   fi
-  _banner "$1"
+  # The same title again with lines under it that stay (a check before it): one is enough
+  [[ -n "$old" && "$1" == "$old" ]] || _banner "$1"
   _MENU_TITLE="$1"
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
@@ -313,7 +357,7 @@ _menu_enter() {
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi gap=$_MENU_HD
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) && pk=" [$(_menu_glyph "$p")]"
@@ -321,7 +365,14 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+      printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
+      _MENU_LINES=$((_MENU_LINES + 3))
+    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a line, so they are not part of that list
+      printf '%s%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
+    fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    [[ "$name" != Back || -n "$_MK" ]] || lead=''   # [Esc] is as wide as the others with their indent
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
@@ -332,9 +383,6 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
-  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
-    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
-  fi
   printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
@@ -347,26 +395,22 @@ menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
-  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  _MENU_HD=0
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;;
+    --) _MENU_HT="${o#*|}"; _MENU_HD=$((${#_mr[@]} + 1)) ;; *) _mr+=("$o") ;; esac; done
+  (( _MENU_HD <= ${#_mr[@]} )) || _MENU_HD=0   # a heading with nothing under it
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
-  n=$#; _MENU_HASBACK=${#_mb[@]}
-  (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
-  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
-  if (( _MENU_HOME )); then
-    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
-    fi
-    _MENU_HOME=0; _MENU_HOPS=0
-  fi
+  n=$#
   _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
-  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  (( n <= ${#keys} && _MENU_HD <= 10 && (! _MENU_HD || ${#_mr[@]} - _MENU_HD < 26) )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
-    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
+    (( i != _MENU_HD )) || m=9   # letters from here
+    case "$o" in Back) _MENU_GL[i]=Esc ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
@@ -374,10 +418,13 @@ menu() {
   MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
-  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
-  (( cur || ! dflt )) || cur=1
-  # The range leaves out Back and More (shown as < and >)
-  if (( m == 0 )); then range="0"
+  # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
+  # The range leaves out Back and More (shown as Esc and >)
+  if (( _MENU_HD )); then
+    range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
+    range+=" or a"; (( m == 10 )) || range+="-${keys:m-1:1}"
+  elif (( m == 0 )); then range="0"
   elif (( m <= 9 )); then range="0-$m"
   elif (( m == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:m-1:1}"; fi
@@ -396,10 +443,9 @@ menu() {
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; _menu_quit ;;
-      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+      LEFT|"<"|ESC|RIGHT|">")               # Esc, Left and < pick Back, Right and > More
         o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
-        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
-        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
       KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -447,33 +493,159 @@ menu() {
   return 0
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
-# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+# banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
+# the list counts as 4 options, a list of letters without one as 1 (the space and the lines).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
-  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
   s=$(( s - 10 - ${1:-0} ))
-  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  if (( s < 5 )); then s=5; elif (( s > 26 )); then s=26; fi
   echo "$s"
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
-# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# choose_long <status> [<fixed option>... "--|<Heading>"] <option>...: like menu … "Back" for a list of any length,
+# keyed a, b, c: a page fits the terminal (menu_per), More for the next, Back to the previous page; the status line
+# shows the page. Fixed options come first, numbered, on every page.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
-  _cn=$(menu_per 2)
-  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=() _cf=() _ca=() _o; shift
+  for _o in "$@"; do if [[ "$_o" == "--|"* ]]; then _cf=("${_ca[@]}" "$_o"); _ca=(); else _ca+=("$_o"); fi; done
+  if (( ${#_cf[@]} > 1 )); then _cn=$(menu_per $(( ${#_cf[@]} + 5 ))); else _cf=("--|"); _cn=$(menu_per 3); fi
+  _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
     menu_back; banner "$_ct"
     if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
-    menu "${_co[@]}" "Back"
+    menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
-      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
       *)      return 0 ;;
     esac
   done
 }
 # <<< menu
+# >>> question
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols + 2 ))
+  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
+_q_key() {
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes back; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    # An Enter typed after Esc out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -565,21 +737,21 @@ VMID=""; SB_IP=""; VM_USER=""; CORES=""; MEMORY_GB=""; DISK_GB=""; STORAGE=""
 
 # --- Helpers -----------------------------------------------------------------
 has_tty() { { true </dev/tty; } 2>/dev/null; }
-ask() { # ask "prompt" default -> answer on stdout; Enter or no tty keeps the default
+ask() { # ask "prompt" default -> answer on stdout; Enter, Back or no tty keeps the default
     local a=""
-    has_tty && { read -rp "${_ASK}$1 [$2]: " a </dev/tty || a=""; }
+    has_tty && { question a "$1 [$2]: " || a=""; }
     printf '%s' "${a:-$2}"
 }
-yes_no() { # yes_no "question" -> true on Enter/y; false on n or no tty
-    local a=""
+yes_no() { # yes_no "question" -> true on Enter/y; false on n, Back (_BACK=1) or no tty
+    local a=""; _BACK=0
     has_tty || return 1
-    read -rp "${_ASK}$1 [Y/n]: " a </dev/tty || return 1
+    question a "$1 [Y/n]: " || return 1
     [[ ! "$a" =~ ^[Nn] ]]
 }
 no_yes() { # no_yes "question" -> true on y only; for what cannot be undone or can cut off access
-    local a=""
+    local a=""; _BACK=0
     has_tty || return 1
-    read -rp "${_ASK}$1 [y/N]: " a </dev/tty || return 1
+    question a "$1 [y/N]: " || return 1
     [[ "$a" =~ ^[Yy] ]]
 }
 
@@ -684,6 +856,7 @@ detect_hermes() {
             src=$(wget -qLO- "${SETUP_HERMES_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-hermes.sh."
             bash <(printf '%s' "$src")
         fi
+        (( ! _BACK || ! _MENU_CHILD )) || menu_leave
         exit 0
     fi
     [[ "$(pct status "$CTID" | awk '{print $2}')" == "running" ]] || pct start "$CTID" >/dev/null
@@ -749,7 +922,7 @@ pin_hermes_ip() {
     [[ "$net0" == *"ip=dhcp"* ]] || { ok "Hermes keeps its fixed IP ${HERMES_IP}."; return 0; }
     if [[ "$net0" != *"bridge=${BRIDGE}"* || "$net0" == *"tag="* ]] || ! in_subnet "$HERMES_IP"; then
         warn "Hermes is off this host's LAN (${BRIDGE}, ${NET_CIDR}); IP left on DHCP"
-        warn "Reserve ${HERMES_IP} in your router, or the sandbox loses Hermes"
+        warn "Reserve ${HERMES_IP} in the router, or the sandbox loses Hermes"
         return 0
     fi
     new="${net0/ip=dhcp/ip=${HERMES_IP}/${PREFIX},gw=${GW}}"
@@ -770,11 +943,11 @@ ensure_hermes_key() {
     if ! pct exec "$CTID" -- test -f "$HERMES_KEY"; then
         pct exec "$CTID" -- sh -c 'command -v ssh-keygen >/dev/null || { apt-get update -qq && apt-get install -y -qq openssh-client; } >/dev/null 2>&1' \
             || fail "Could not install ssh-keygen in CT $CTID."
-        pct exec "$CTID" -- sh -c "mkdir -p '${HERMES_DATA}/.ssh' && ssh-keygen -q -t ed25519 -N '' -C hermes-to-sb -f '$HERMES_KEY'" \
+        pct exec "$CTID" -- sh -c "mkdir -p '${HERMES_DATA}/.ssh' && ssh-keygen -q -t ed25519 -N '' -C hermes-to-sb -f '$HERMES_KEY'" 2>>"$LOG_FILE" \
             || fail "Could not create the Hermes SSH key."
         ok "Hermes SSH key created."
     fi
-    pct exec "$CTID" -- sh -c "chown -R ${HERMES_UID}:${HERMES_UID} '${HERMES_DATA}/.ssh' && chmod 700 '${HERMES_DATA}/.ssh' && chmod 600 '$HERMES_KEY'" \
+    pct exec "$CTID" -- sh -c "chown -R ${HERMES_UID}:${HERMES_UID} '${HERMES_DATA}/.ssh' && chmod 700 '${HERMES_DATA}/.ssh' && chmod 600 '$HERMES_KEY'" 2>>"$LOG_FILE" \
         || fail "Could not set permissions on the Hermes SSH key."
 }
 
@@ -822,16 +995,16 @@ ensure_vm_firewall_nic() {
     local net0; net0=$(qm config "$VMID" | sed -n 's/^net0: //p')
     [[ -n "$net0" ]] || fail "VM $VMID has no network card."
     [[ "$net0" == *"firewall=1"* ]] && return 0
-    qm set "$VMID" --net0 "${net0/firewall=0/},firewall=1" >/dev/null || fail "Could not turn on the firewall for VM $VMID's network card."
+    qm set "$VMID" --net0 "${net0/firewall=0/},firewall=1" >/dev/null 2>>"$LOG_FILE" || fail "Could not turn on the firewall for VM $VMID's network card."
     ok "Firewall turned on for VM $VMID's network card."
 }
 
 # Hermes' key reaches the VM only through cloud-init at creation; add it again after a Hermes reinstall.
 authorize_hermes_key() {
     local pub keys
-    pub=$(pct exec "$CTID" -- cat "${HERMES_KEY}.pub") || fail "Could not read Hermes' SSH key."
+    pub=$(pct exec "$CTID" -- cat "${HERMES_KEY}.pub" 2>>"$LOG_FILE") || fail "Could not read Hermes' SSH key."
     if ! sb_ssh "grep -qxF '$pub' ~/.ssh/authorized_keys" 2>/dev/null; then
-        sb_ssh "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" \
+        sb_ssh "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" 2>>"$LOG_FILE" \
             || fail "Could not add Hermes' key to the sandbox."
         ok "Hermes' current SSH key added to the sandbox."
     fi
@@ -849,12 +1022,12 @@ firewall_precheck() {
         | grep -vF "/firewall/${VMID}.fw" | tr '\n' ' ' || true)
     [[ -f "$cfw" || -n "$active" ]] || return 0
     warn "The Proxmox firewall is set up on this host but switched off."
-    echo "       The sandbox needs it on. That also activates your existing settings:"
-    echo "       incoming policy: ${pin:-ACCEPT (will be added)}"
-    echo "       files with rules switched on: ${active:-none}"
+    cont "The sandbox needs it on. That also activates the existing settings:"
+    cont "incoming policy: ${pin:-ACCEPT (will be added)}"
+    cont "files with rules switched on: ${active:-none}"
     [[ "${pin^^}" == DROP ]] && warn "Incoming DROP can cut off web UI access over Tailscale or VPN."
     no_yes "Switch the Proxmox firewall on?" && return 0
-    (( IN_MENU )) || fail "Cancelled. Nothing changed."
+    (( IN_MENU || _BACK )) || fail "Cancelled. Nothing changed."
     cancelled; return 1
 }
 
@@ -865,7 +1038,7 @@ write_firewall() {
     mkdir -p /etc/pve/firewall
     if [[ ! -f "$cfw" ]]; then
         printf '[OPTIONS]\nenable: 1\npolicy_in: ACCEPT\npolicy_out: ACCEPT\n' > "$cfw"
-        ok "Proxmox firewall on; only rules you already had and the sandbox's apply"; changed=1
+        ok "Proxmox firewall on; only the existing rules and the sandbox's apply"; changed=1
     elif ! grep -qx 'enable: 1' "$cfw"; then
         # The datacenter default for incoming is DROP; keep the host open unless a policy is set.
         local tmp; tmp=$(mktemp)
@@ -1007,7 +1180,7 @@ hermes_conf_md5() { pct exec "$CTID" -- sh -c "cat '${HERMES_DATA}/config.yaml' 
 
 restart_hermes() {
     working "Restarting Hermes to apply..."
-    pct exec "$CTID" -- docker restart hermes >/dev/null || fail "Could not restart Hermes (CT $CTID)."
+    pct exec "$CTID" -- docker restart hermes >/dev/null 2>>"$LOG_FILE" || fail "Could not restart Hermes (CT $CTID)."
     local t=0
     until hermes_running; do sleep 3; t=$((t + 3)); (( t > 90 )) && fail "Hermes did not restart."; done
     sleep 10
@@ -1035,7 +1208,7 @@ wire_hermes() {
         || fail "Hermes cannot log in to the sandbox. See $LOG_FILE"
 
     before=$(hermes_conf_md5)
-    hx config set browser.cdp_url "http://${SB_IP}:${CDP_PORT}" >/dev/null \
+    hx config set browser.cdp_url "http://${SB_IP}:${CDP_PORT}" >/dev/null 2>>"$LOG_FILE" \
         || fail "Could not change Hermes' settings. See $LOG_FILE"
     # An earlier version ran the terminal in the sandbox, which broke Google and scripts.
     if terminal_in_sandbox; then
@@ -1056,15 +1229,15 @@ hermes_wired() {
 
 # Terminal back in Hermes' container; a cwd inside the sandbox would break every command there.
 terminal_to_hermes_settings() {
-    hx config set terminal.backend local >/dev/null || return 1
-    [[ "$(hermes_terminal cwd)" == "/home/${VM_USER}" ]] && { hx config set terminal.cwd . >/dev/null || return 1; }
+    hx config set terminal.backend local >/dev/null 2>>"$LOG_FILE" || return 1
+    [[ "$(hermes_terminal cwd)" == "/home/${VM_USER}" ]] && { hx config set terminal.cwd . >/dev/null 2>>"$LOG_FILE" || return 1; }
     pct exec "$CTID" -- sed -i 's/^TERMINAL_ENV=ssh$/TERMINAL_ENV=local/' "${HERMES_DATA}/.env"
 }
 
 # Returns the number of failed checks.
-self_test() {
+self_test() {  # self_test <title of the screen it is on>
     local bad=0 code
-    banner "Self-test"
+    banner "$1 > Self-test"
     if sb_ssh true 2>/dev/null; then ok "Sandbox answers on SSH (${VM_USER}@${SB_IP})."
     else warn "Sandbox does not answer on SSH."; bad=$((bad + 1)); fi
 
@@ -1073,8 +1246,8 @@ self_test() {
     else warn "Sandbox cannot reach the internet (HTTP ${code:-none})."; bad=$((bad + 1)); fi
 
     if sb_ssh "curl -sk -m 5 -o /dev/null https://${HOST_IP}:8006" 2>/dev/null; then
-        warn "Sandbox can reach your Proxmox host. The LAN block is not working."; bad=$((bad + 1))
-    else ok "Sandbox is blocked from your LAN."; fi
+        warn "Sandbox can reach the Proxmox host. The LAN block is not working."; bad=$((bad + 1))
+    else ok "Sandbox is blocked from the LAN."; fi
 
     if pct exec "$CTID" -- docker exec -u "$HERMES_UID" hermes ssh -i "$HERMES_KEY_IN" -o BatchMode=yes \
          -o ConnectTimeout=8 -o UserKnownHostsFile=/opt/data/.ssh/known_hosts "${VM_USER}@${SB_IP}" true >/dev/null 2>&1; then ok "Hermes can log in to the sandbox."
@@ -1092,8 +1265,8 @@ self_test() {
     local ll; ll=$(ip -6 -o addr show dev "$BRIDGE" scope link 2>/dev/null | awk '{print $4; exit}' || true); ll="${ll%/*}"
     if [[ -n "$ll" ]]; then
         if sb_ssh "curl -sk -m 5 -o /dev/null 'https://[${ll}%25eth0]:8006' || curl -sk -m 5 -o /dev/null 'https://[${ll}%25ens18]:8006'" 2>/dev/null; then
-            warn "Sandbox can reach your Proxmox host over IPv6."; bad=$((bad + 1))
-        else ok "Sandbox is blocked from your LAN over IPv6 too."; fi
+            warn "Sandbox can reach the Proxmox host over IPv6."; bad=$((bad + 1))
+        else ok "Sandbox is blocked from the LAN over IPv6 too."; fi
     fi
 
     if hermes_wired; then ok "Hermes opens web pages in the sandbox."
@@ -1103,8 +1276,8 @@ self_test() {
 }
 
 snapshot_clean() {
-    qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null && qm delsnapshot "$VMID" clean >/dev/null
-    qm snapshot "$VMID" clean --description "Fresh sandbox, made by hermes-sandbox" >/dev/null \
+    qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null && qm delsnapshot "$VMID" clean >/dev/null 2>>"$LOG_FILE"
+    qm snapshot "$VMID" clean --description "Fresh sandbox, made by hermes-sandbox" >/dev/null 2>>"$LOG_FILE" \
         && ok "Saved restore point 'clean' (used by Reset)." \
         || warn "No restore point saved, so Reset will not work. Can $STORAGE snapshot?"
 }
@@ -1119,13 +1292,13 @@ snapshot_hermes() {
 }
 
 summary() {
-    banner "Sandbox ready"
+    banner "$_TOP > Install > Completed"
     ok "Hermes now opens web pages in the sandbox; its terminal stays in its own"
-    echo "       container, so Gmail, Calendar, Contacts and your scripts keep working."
-    echo "       Hermes   : CT $CTID at $HERMES_IP"
-    echo "       Sandbox  : VM $VMID ($VM_NAME) at $SB_IP, user $VM_USER"
-    echo "       Log      : $LOG_FILE"
-    warn "Reserve $HERMES_IP and $SB_IP in your router for these two machines"
+    cont "container, so Gmail, Calendar, Contacts and scripts keep working."
+    cont "Hermes   : CT $CTID at $HERMES_IP"
+    cont "Sandbox  : VM $VMID ($VM_NAME) at $SB_IP, user $VM_USER"
+    cont "Log      : $LOG_FILE"
+    warn "Reserve $HERMES_IP and $SB_IP in the router for these two machines"
     info "To test it from Telegram, run this again and choose Guide."
 }
 
@@ -1138,24 +1311,27 @@ choose_settings() {
     while vmid_used "$VMID"; do VMID=$((VMID + 1)); done
     working "Looking for a free IP address..."
     SB_IP="$(pick_ip || true)"
-    [[ -n "$SB_IP" ]] || warn "No free IP found automatically; you will be asked for one."
+    [[ -n "$SB_IP" ]] || warn "No free IP found automatically; type one when asked."
     VM_USER=$VM_USER_DEFAULT; CORES=$CORES_DEFAULT; MEMORY_GB=$MEMORY_GB_DEFAULT; DISK_GB=$DISK_GB_DEFAULT
     STORAGE="$(pick_storage)"
     [[ -n "$STORAGE" ]] || fail "No storage for VM disks found."
 
-    banner "Step 1 of 2 - Sandbox settings"
-    echo "       VM ID     : $VMID"
-    echo "       IP        : ${SB_IP:-(none found)}"
-    echo "       User      : $VM_USER"
-    echo "       CPU / RAM : $CORES cores / ${MEMORY_GB} GB"
-    echo "       Disk      : ${DISK_GB} GB on $STORAGE"
+    banner "$_TOP > Install > Step 1 of 2: Settings"
+    cont "VM ID     : $VMID"
+    cont "IP        : ${SB_IP:-(none found)}"
+    cont "User      : $VM_USER"
+    cont "CPU / RAM : $CORES cores / ${MEMORY_GB} GB"
+    cont "Disk      : ${DISK_GB} GB on $STORAGE"
     echo ""
-    [[ -n "$SB_IP" ]] && yes_no "Use these recommended settings?" && return 0
+    if [[ -n "$SB_IP" ]]; then
+        yes_no "Use these recommended settings?" && return 0
+        if (( _BACK )); then cancelled; SETTINGS_BACK=1; return 0; fi
+    fi
 
     # One setting at a time; a wrong entry warns and comes back here.
     local v
     while true; do
-        banner "Sandbox settings"
+        banner "$_TOP > Install > Settings"
         info "Choose a setting to change it. Enter continues"
         MENU_DEFAULT=Continue
         menu "Continue" "VM ID|${VMID}" "IP address|${SB_IP:-none}" "User name|${VM_USER}" \
@@ -1199,7 +1375,7 @@ action_install() {
     if [[ -n "$existing" ]]; then
         load_existing "$existing" || fail "Unknown IP or user of VM $existing ($VM_NAME). Uninstall, then Install."
         STORAGE="$(pick_storage)"
-        banner "Repair sandbox"
+        banner "$_TOP > Install"
         info "Sandbox at VM $VMID ($SB_IP). Each part is checked; nothing is deleted."
         has_tty && { yes_no "Check and repair it now?" || { cancelled; return 0; }; }
         firewall_precheck || return 0
@@ -1209,12 +1385,12 @@ action_install() {
         (( SETTINGS_BACK )) && return 0
         local free_mb; free_mb=$(free -m | awk '/^Mem:/ {print $7}')
         (( free_mb < MEMORY_GB * 1024 )) && warn "Only ${free_mb} MB RAM free; the sandbox asks for ${MEMORY_GB} GB."
-        banner "Step 2 of 2 - Review"
-        echo "       Create VM $VMID ($VM_NAME) at $SB_IP with Ubuntu, Docker and Chrome."
-        echo "       Firewall: the sandbox reaches the internet but not your LAN."
-        echo "       Hermes (CT $CTID) keeps IP $HERMES_IP permanently and restarts once."
-        echo "       Hermes' browser moves into the sandbox; its terminal stays (Gmail and scripts keep working)."
-        echo "       Takes 5-10 minutes. No more questions after this."
+        banner "$_TOP > Install > Step 2 of 2: Review"
+        cont "Create VM $VMID ($VM_NAME) at $SB_IP with Ubuntu, Docker and Chrome."
+        cont "Firewall: the sandbox reaches the internet but not the LAN."
+        cont "Hermes (CT $CTID) keeps IP $HERMES_IP permanently and restarts once."
+        cont "Hermes' browser moves into the sandbox; its terminal stays (Gmail and scripts keep working)."
+        cont "Takes 5-10 minutes. No more questions after this."
         echo ""
         firewall_precheck || return 0
         yes_no "Proceed?" || { cancelled; return 0; }
@@ -1237,7 +1413,7 @@ action_install() {
     snapshot_hermes
     wire_hermes
     local bad=0
-    self_test || bad=$?
+    self_test "$_TOP > Install" || bad=$?
     if (( bad )); then
         fail "$bad check(s) failed. Fix the cause, then Install repairs in place"
     fi
@@ -1258,12 +1434,12 @@ need_sandbox() {
 
 action_status() {
     need_sandbox
-    banner "Status"
+    banner "$_TOP > Status"
     info "Sandbox VM $VMID ($VM_NAME) at $SB_IP: $(qm status "$VMID" | awk '{print $2}')"
     info "Hermes CT $CTID at $HERMES_IP"
     local snap; snap=$(qm listsnapshot "$VMID" 2>/dev/null | grep -w clean | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+' | head -1 || true)
     info "Restore point 'clean': ${snap:-missing (choose Install to recreate)}"
-    self_test || warn "Some checks failed. Install repairs it; Reset starts the sandbox fresh."
+    self_test "$_TOP > Status" || warn "Some checks failed. Install repairs it; Reset starts the sandbox fresh."
 }
 
 action_guide() {
@@ -1272,40 +1448,43 @@ action_guide() {
     [[ -n "$CTID" ]] && HERMES_IP="$(ct_ip "$CTID")"
     local id; id="$(find_vmid)"
     [[ -n "$id" ]] && { load_existing "$id" || true; }
-    banner "Guide"
+    banner "$_TOP > Guide"
     info "Addresses"
-    echo "       Proxmox host : ${HOST_IP}"
-    echo "       Hermes       : ${CTID:+CT $CTID at }${HERMES_IP:-not installed}"
-    echo "       Sandbox      : ${id:+VM $id at }${SB_IP:-not installed}"
-    echo "       Reserve the Hermes and sandbox IPs in your router so they never change hands."
+    cont "Proxmox host : ${HOST_IP}"
+    cont "Hermes       : ${CTID:+CT $CTID at }${HERMES_IP:-not installed}"
+    cont "Sandbox      : ${id:+VM $id at }${SB_IP:-not installed}"
+    cont "Reserve the Hermes and sandbox IPs in the router so they never change hands."
     echo ""
     info "Log in to the sandbox"
-    echo "       Proxmox web UI > your node > Shell, then:  ssh ${VM_USER:-toor}@${SB_IP:-<sandbox-ip>}"
-    echo "       No password: it uses this host's key. The VM console has no password on purpose."
+    cont "Proxmox web UI > the node > Shell, then:"
+    cont --whole "  ssh ${VM_USER:-toor}@${SB_IP:-<sandbox-ip>}"
+    cont "No password: it uses this host's key. The VM console has no password on purpose."
     echo ""
     info "Test from Telegram (send /new first)"
-    echo "       1. Use your browser tool to open https://www.whatismybrowser.com and tell me the user agent."
-    echo "          Expect: HeadlessChrome"
-    echo "       2. List my 3 latest unread emails."
-    echo "          Expect: your emails (Google works because the terminal stays with Hermes)"
+    cont "1. Use the browser tool to open https://www.whatismybrowser.com and"
+    cont "   tell me the user agent."
+    cont "   Expect: HeadlessChrome"
+    cont "2. List my 3 latest unread emails."
+    cont "   Expect: the emails"
+    cont "   (Google works because the terminal stays with Hermes)"
     echo ""
     info "Why only the browser"
-    echo "       Web pages are where most attacks on agents come from, so they open in the sandbox."
-    echo "       The terminal stays with Hermes: Google Workspace (Gmail, Calendar, Contacts), scripts"
-    echo "       in its data folder and the cron jobs that run them need Hermes' own files."
+    cont "Web pages are where most attacks on agents come from, so they open in the sandbox." \
+        "The terminal stays with Hermes: Google Workspace (Gmail, Calendar, Contacts), scripts" \
+        "in its data folder and the cron jobs that run them need Hermes' own files."
     echo ""
     info "Reset"
-    echo "       Hermes can install or break anything in the sandbox. Choose Reset to roll it back"
-    echo "       to the fresh state in about a minute. Hermes' memory and settings are not touched."
+    cont "Hermes can install or break anything in the sandbox. Choose Reset to roll it back" \
+        "to the fresh state in about a minute. Hermes' memory and settings are not touched."
     echo ""
     info "User name"
-    echo "       The sandbox user is ${VM_USER:-toor}. Renaming it touches six places (sudo, home folder,"
-    echo "       browser service, browser profile, Hermes config, SSH key), so the clean way is"
-    echo "       Uninstall, then Install and answer n to the recommended settings to pick a new name."
-    echo "       It takes about 5 minutes; the sandbox holds nothing worth keeping."
+    cont "The sandbox user is ${VM_USER:-toor}. Renaming it touches six places (sudo, home folder," \
+        "browser service, browser profile, Hermes config, SSH key), so the clean way is" \
+        "Uninstall, then Install and answer n to the recommended settings to pick a new name." \
+        "It takes about 5 minutes; the sandbox holds nothing worth keeping."
     echo ""
-    info "Hermes dashboard password"
-    echo "       Run setup-hermes.sh and choose Settings > Dashboard login."
+    info "Hermes Webapp password"
+    cont "Run setup-hermes.sh and choose Settings > Webapp login."
     echo ""
 }
 
@@ -1314,10 +1493,10 @@ action_reset() {
     qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null || fail "No restore point 'clean'. Choose Install to recreate it."
     warn "This erases everything Hermes did in the sandbox since it was set up"
     no_yes "Reset the sandbox?" || { cancelled "Cancelled"; return 0; }
-    qm rollback "$VMID" clean >/dev/null || fail "Rollback failed. See $LOG_FILE"
+    qm rollback "$VMID" clean >/dev/null 2>>"$LOG_FILE" || fail "Rollback failed. See $LOG_FILE"
     start_and_wait
     ok "Sandbox reset."
-    self_test || warn "Some checks failed. Choose Install to repair."
+    self_test "$_TOP > Status" || warn "Some checks failed. Choose Install to repair."
 }
 
 hermes_local() {
@@ -1351,20 +1530,20 @@ action_uninstall() {
     detect_hermes_soft
     load_existing "$VMID" || true
     warn "This deletes VM $VMID ($VM_NAME), its firewall rules and restore point"
-    echo "       Hermes goes back to browsing in its own container."
-    echo "       Hermes' memory, skills and settings are kept."
+    cont "Hermes goes back to browsing in its own container."
+    cont "Hermes' memory, skills and settings are kept."
     if [[ -n "$CTID" ]] && pct listsnapshot "$CTID" 2>/dev/null | grep -w pre-sandbox >/dev/null; then
-        echo "       Its 'pre-sandbox' restore point is removed."
+        cont "Its 'pre-sandbox' restore point is removed."
     fi
     local c=""
-    has_tty && { read -rp "${_ASK}Type 'yes' to confirm: " c </dev/tty || c=""; }
+    has_tty && { question c "Type 'yes' to confirm: " || c=""; }
     [[ "$c" == "yes" ]] || { cancelled "Cancelled"; return 0; }
     if [[ -z "$CTID" ]] && CTID="$(find_ctid)"; then
         # Hermes is there but stopped. Its settings must let go of the sandbox first, or it opens no page again.
         working "Starting Hermes to change its settings..."
-        [[ "$(pct status "$CTID" | awk '{print $2}')" == "running" ]] || pct start "$CTID" >/dev/null \
+        [[ "$(pct status "$CTID" | awk '{print $2}')" == "running" ]] || pct start "$CTID" >/dev/null 2>>"$LOG_FILE" \
             || fail "Could not start Hermes (CT $CTID); the sandbox is kept."
-        pct exec "$CTID" -- true || fail "Could not reach Hermes (CT $CTID); the sandbox is kept."
+        pct exec "$CTID" -- true 2>>"$LOG_FILE" || fail "Could not reach Hermes (CT $CTID); the sandbox is kept."
         load_existing "$VMID" || true
         if hermes_wired || terminal_in_sandbox; then
             pct exec "$CTID" -- docker start hermes >/dev/null 2>&1 || true
@@ -1377,7 +1556,7 @@ action_uninstall() {
         ok "Hermes disconnected."
     fi
     qm stop "$VMID" >/dev/null 2>&1 || true
-    qm destroy "$VMID" --purge >/dev/null || fail "Could not delete VM $VMID."
+    qm destroy "$VMID" --purge >/dev/null 2>>"$LOG_FILE" || fail "Could not delete VM $VMID."
     rm -f "/etc/pve/firewall/${VMID}.fw"
     pve-firewall restart >/dev/null 2>&1 || true
     [[ -n "$SB_IP" ]] && { ssh-keygen -q -R "$SB_IP" -f /root/.ssh/known_hosts >/dev/null 2>&1 || true; }
@@ -1401,10 +1580,10 @@ esac
 detect_hermes_soft
 IN_MENU=1; fresh=1; id=""; ip=""
 while true; do
-    banner "Hermes Sandbox"
+    banner "$_TOP"
     if (( fresh )); then fresh=0; ip=""; id="$(find_vmid)"; [[ -z "$id" ]] || ip="$(sb_addr "$id")"; fi
     if [[ -n "$id" ]]; then ok "Installed: VM ${id}${ip:+ at $ip}"
-    else info "Not installed. Gives Hermes a browsing computer, cut off from your LAN"; fi
+    else info "Not installed. Gives Hermes a browsing computer, cut off from the LAN"; fi
     menu "Install" "Status" "Guide" "Reset" "Disconnect" "Uninstall" "Back"
     case "$CHOICE" in
         Install)    fresh=1; action_install; (( SETTINGS_BACK || _CANCELLED )) || exit 0 ;;  # Back or n shows this menu

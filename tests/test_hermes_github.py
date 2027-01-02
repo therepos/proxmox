@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Purpose: hermes-github: disconnect, git and gh setup, and the saved token
+# Purpose: hermes-github: several accounts with one on, disconnect, git and gh setup, and the saved token
 # =============================================================================
 # Usage:
 #   python3 -m unittest discover -s tests -p test_hermes_github.py
@@ -31,7 +31,8 @@ class GitHub(TempCase):
         env = {"HERMES_SECRETS": str(self.tmp / "secrets"), "HERMES_BIN": str(self.tmp / "bin")}
         with mock.patch.dict(os.environ, env):
             self.gh = load_py("apps/hermes-github.py")
-        self.gh.app_jwt = lambda: "jwt"
+        self.gh.app_jwt = lambda a: "jwt"
+        self.first = self.gh.Account("github_app")
         self.calls, self.answers = [], {}
         self.gh.api = self.api
         self.git = []
@@ -46,8 +47,20 @@ class GitHub(TempCase):
         return got[0] if isinstance(got, tuple) else got
 
     def connect(self, **more):
-        self.gh._write_private(self.gh.KEY, "key")
-        self.gh._write_private(self.gh.CONF, json.dumps({"app_id": 7, "app_slug": "me-hermes", **more}))
+        """The first account, saved as versions with one account did."""
+        self.gh._write_private(self.first.key, "key")
+        self.gh._write_private(self.first.conf_file, json.dumps({"app_id": 7, "app_slug": "me-hermes", **more}))
+
+    def add(self, slug="me-hermes-02", iid=2, added=1):
+        """Another account, made by the helper itself and installed."""
+        self.answers["POST /app-manifests/code/conversions"] = {"id": 8, "slug": slug, "pem": "key2", "owner": {"login": "me"}}
+        self.out(self.gh.cmd_manifest, "code")
+        a = self.gh.find(slug)
+        a.save(installation_id=iid, added=added, bot_id=40 + added)
+        return a
+
+    def rows(self):
+        return self.out(self.gh.cmd_accounts).splitlines()
 
     def out(self, fn, *args):
         buf = io.StringIO()
@@ -56,7 +69,7 @@ class GitHub(TempCase):
         return buf.getvalue()
 
     def cache(self, minutes, iid=1):
-        self.gh._write_private(self.gh.CACHE, json.dumps(
+        self.gh._write_private(self.first.cache, json.dumps(
             {"token": "old", "exp": time.time() + minutes * 60, "installation_id": iid}))
 
     def fresh(self, iid, token="new"):
@@ -66,7 +79,7 @@ class GitHub(TempCase):
 
 class Disconnect(GitHub):
     def files(self):
-        return [p.name for p in (self.gh.KEY, self.gh.CONF, self.gh.CACHE) if p.exists()]
+        return [p.name for p in (self.first.key, self.first.conf_file, self.first.cache) if p.exists()]
 
     def test_uninstalls_the_app_and_deletes_the_key(self):
         self.connect()
@@ -84,8 +97,8 @@ class Disconnect(GitHub):
 
     def test_a_damaged_settings_file_still_deletes_the_key(self):
         self.connect()
-        self.gh.CONF.write_text("{")
-        self.assertEqual(self.out(self.gh.cmd_disconnect), "\nSTILL_INSTALLED\n")
+        self.first.conf_file.write_text("{")
+        self.assertEqual(self.out(self.gh.cmd_disconnect), "unnamed\nSTILL_INSTALLED\n")
         self.assertEqual(self.files(), [])
 
     def test_an_app_deleted_on_github_is_simply_gone(self):
@@ -116,6 +129,16 @@ class Setup(GitHub):
         self.assertIn(("user.email", "42+me-hermes[bot]@users.noreply.github.com"), self.git)
         self.assertIn(("credential.https://github.com.helper", f"!{self.gh.SELF}"), self.git)
 
+    def test_a_failed_reinstall_keeps_the_gh_that_is_there(self):
+        real = self.write("bin/gh-real", "old", 0o755)
+        self.answers = {"GET /repos/cli/cli/releases/latest": {"tag_name": "v9"}}
+        for got in (urllib.error.URLError("down"), io.BytesIO(b"not an archive")):
+            effect = {"side_effect": got} if isinstance(got, Exception) else {"return_value": got}
+            with mock.patch.object(self.gh.urllib.request, "urlopen", **effect), \
+                    self.assertRaises((OSError, tarfile.TarError)):
+                self.out(self.gh.cmd_install_gh, True)
+            self.assertEqual(real.read_text(), "old")
+
     def test_install_gh_puts_the_token_wrapper_in_front(self):
         tar = io.BytesIO()
         with tarfile.open(fileobj=tar, mode="w:gz") as t:
@@ -131,32 +154,134 @@ class Setup(GitHub):
         self.assertEqual(r.stdout, "gh version 9 tok pr list\n")
 
 
+class Accounts(GitHub):
+    def identity(self):
+        return [a[1] for a in self.git if a[0] in ("user.name", "user.email")][-2:]
+
+    def test_an_account_from_before_is_first_and_on(self):
+        self.connect(installation_id=1, owner="me")
+        self.assertEqual(self.rows(), ["me-hermes on ready me"])
+        self.add()
+        self.assertEqual(self.rows(), ["me-hermes on ready me", "me-hermes-02 off ready me"])
+        self.assertEqual(self.git, [])
+
+    def test_an_app_that_reaches_no_repos_yet_is_marked(self):
+        self.connect(installation_id=1)
+        self.add(iid=None)
+        self.assertEqual(self.rows()[1], "me-hermes-02 off empty me")
+
+    def test_the_others_are_listed_oldest_first(self):
+        self.add("me-b", added=1)
+        self.add("me-a", added=2)
+        self.assertEqual([r.split()[0] for r in self.rows()], ["me-b", "me-a"])
+
+    def test_a_switch_changes_the_token_and_the_name_on_commits(self):
+        self.connect(installation_id=1, bot_id=41)
+        self.cache(50)
+        self.add(added=2)
+        self.fresh(2, "second")
+        self.answers["GET /app/installations"] = [{"id": 2}]
+        self.assertEqual(self.gh.token(self.gh.active()), "old")
+        self.assertEqual(self.out(self.gh.cmd_use, "me-hermes-02"), "me-hermes-02[bot]\n")
+        self.assertEqual(self.gh.token(self.gh.active()), "second")
+        self.assertEqual(self.identity(), ["me-hermes-02[bot]", "42+me-hermes-02[bot]@users.noreply.github.com"])
+        self.answers["GET /app/installations"] = [{"id": 1}]
+        self.out(self.gh.cmd_use, "me-hermes")
+        self.assertEqual(self.gh.token(self.gh.active()), "old")
+        self.assertEqual(self.identity(), ["me-hermes[bot]", "41+me-hermes[bot]@users.noreply.github.com"])
+
+    def test_a_switch_that_fails_changes_nothing(self):
+        self.connect(installation_id=1)
+        self.add()
+        for answer, error in (([], SystemExit), (http_error(401), urllib.error.HTTPError),
+                              (urllib.error.URLError("down"), urllib.error.URLError)):
+            self.answers["GET /app/installations"] = answer
+            with self.subTest(answer), self.assertRaises(error):
+                self.gh.cmd_use("me-hermes-02")
+            self.assertEqual((self.gh.active().slug, self.git), ("me-hermes", []))
+
+    def test_a_refused_code_changes_nothing(self):
+        self.connect(installation_id=1)
+        before = sorted(p.name for p in self.gh.SECRETS.iterdir())
+        self.answers["POST /app-manifests/bad/conversions"] = http_error(404)
+        with self.assertRaises(SystemExit):
+            self.gh.cmd_manifest("bad")
+        self.assertEqual(sorted(p.name for p in self.gh.SECRETS.iterdir()), before)
+
+    def test_an_app_made_again_under_its_old_name_replaces_it(self):
+        self.connect(installation_id=1)
+        self.cache(50)
+        self.add("me-hermes", iid=3)
+        self.assertEqual(self.rows(), ["me-hermes on ready me"])
+        self.assertEqual((self.first.key.read_text(), self.first.cache.exists()), ("key2", False))
+
+    def test_removing_the_one_that_is_on_turns_another_on(self):
+        self.connect(installation_id=1, bot_id=41)
+        empty = self.add("me-empty", iid=None, added=1)
+        self.add(added=2)
+        self.answers.update({"GET /app/installations": [{"id": 1}], "DELETE /app/installations/1": {}})
+        self.assertEqual(self.out(self.gh.cmd_disconnect), "me-hermes\nNOW me-hermes-02\n")
+        self.assertEqual(self.rows(), ["me-empty off empty me", "me-hermes-02 on ready me"])
+        self.assertEqual(self.identity()[0], "me-hermes-02[bot]")
+        self.assertTrue(empty.key.exists())
+
+    def test_removing_another_leaves_the_one_that_is_on(self):
+        self.connect(installation_id=1)
+        second = self.add()
+        self.answers.update({"GET /app/installations": [{"id": 2}], "DELETE /app/installations/2": {}})
+        self.assertEqual(self.out(self.gh.cmd_disconnect, "me-hermes-02"), "me-hermes-02\n")
+        self.assertEqual((self.rows(), self.git), (["me-hermes on ready -"], []))
+        self.assertFalse(second.key.exists())
+
+    def test_removing_the_last_one_takes_the_git_setup_away(self):
+        self.add()
+        self.answers.update({"GET /app/installations": [{"id": 2}], "DELETE /app/installations/2": {}})
+        self.out(self.gh.cmd_disconnect)
+        self.assertIn(("--unset-all", "user.name"), self.git)
+        self.assertEqual(list(self.gh.SECRETS.iterdir()), [])
+
+    def test_the_next_name_is_one_that_is_free(self):
+        self.connect()
+        self.answers.update({"GET /users/me-hermes-02%5Bbot%5D": {"id": 1}, "GET /users/me-hermes-03%5Bbot%5D": http_error(404)})
+        self.assertEqual(self.out(self.gh.cmd_new_name, "me"), "me-hermes-03\n")
+        self.answers["GET /users/new-hermes%5Bbot%5D"] = urllib.error.URLError("down")
+        self.assertEqual(self.out(self.gh.cmd_new_name, "new"), "new-hermes\n")
+
+    def test_no_account_says_so(self):
+        self.assertEqual(self.out(self.gh.cmd_status), "NO_APP: no GitHub App connected\n")
+        with self.assertRaises(SystemExit):
+            self.gh.find()
+
+
 class Token(GitHub):
+    def token(self):
+        return self.gh.token(self.gh.active())
+
     def test_a_saved_token_is_used_until_its_last_minutes(self):
         self.connect(installation_id=1)
         self.cache(10)
-        self.assertEqual((self.gh.token(), self.calls), ("old", []))
+        self.assertEqual((self.token(), self.calls), ("old", []))
         self.cache(4)
         self.fresh(1)
-        self.assertEqual(self.gh.token(), "new")
+        self.assertEqual(self.token(), "new")
 
     def test_a_token_of_a_removed_installation_is_not_used(self):
         self.connect(installation_id=1)
         self.cache(50)
         self.answers = {"GET /app/installations": [{"id": 2}]}
-        self.gh.installation_id("jwt", refresh=True)
+        self.gh.installation_id(self.gh.active(), "jwt", refresh=True)
         self.fresh(2)
-        self.assertEqual(self.gh.token(), "new")
+        self.assertEqual(self.token(), "new")
         self.calls.clear()
-        self.assertEqual((self.gh.token(), self.calls), ("new", []))
+        self.assertEqual((self.token(), self.calls), ("new", []))
 
     def test_a_reinstalled_app_is_found_again(self):
         self.connect(installation_id=1)
         self.fresh(2)
         self.answers.update({"POST /app/installations/1/access_tokens": http_error(404),
                              "GET /app/installations": [{"id": 2}]})
-        self.assertEqual(self.gh.token(), "new")
-        self.assertEqual(self.gh.conf()["installation_id"], 2)
+        self.assertEqual(self.token(), "new")
+        self.assertEqual(self.first.conf()["installation_id"], 2)
 
     def test_summer_time_does_not_shorten_the_token(self):
         self.connect(installation_id=1)
@@ -164,11 +289,11 @@ class Token(GitHub):
         for zone in ("Asia/Singapore", "Europe/London", "America/New_York"):
             with self.subTest(zone), mock.patch.dict(os.environ, {"TZ": zone}):
                 time.tzset()
-                self.gh.CACHE.unlink(missing_ok=True)
+                self.first.cache.unlink(missing_ok=True)
                 self.answers["POST /app/installations/1/access_tokens"] = {
                     "token": "t", "expires_at": "2026-07-01T12:00:00Z"}
-                self.gh.token()
-                self.assertEqual(json.loads(self.gh.CACHE.read_text())["exp"], 1782907200)
+                self.token()
+                self.assertEqual(json.loads(self.first.cache.read_text())["exp"], 1782907200)
 
     def test_calls_at_the_same_moment_do_not_break_each_other(self):
         path, problems = self.gh.SECRETS / "x.json", []

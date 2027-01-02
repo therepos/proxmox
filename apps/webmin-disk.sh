@@ -7,7 +7,7 @@
 #   webmin-disk.sh report   largest folders, Docker images and media folders, then the checks
 #   webmin-disk.sh clean    unused Docker images and build cache, old logs, crash dumps, package cache
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -15,12 +15,12 @@ set -euo pipefail
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -61,7 +61,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -112,28 +114,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -192,10 +234,10 @@ summary() {
     local s="$PASS passed"
     if ((WARNS == 1)); then s+=", 1 warning"; elif ((WARNS > 1)); then s+=", $WARNS warnings"; fi
     if ((FAILS)); then s+=", $FAILS failed"; fi
-    echo; info "$s"
+    echo; cont "$s"
     ((${#FIX[@]})) || return 0
-    echo; echo "To fix:"
-    local i; for i in "${!FIX[@]}"; do echo "  $((i + 1)). ${FIX[$i]}"; done
+    echo; cont "To fix:"
+    local i; for i in "${!FIX[@]}"; do cont "  $((i + 1)). ${FIX[$i]}"; done
 }
 
 # --- Report ------------------------------------------------------------------
@@ -204,37 +246,37 @@ do_report() {
     if has_docker; then n=$((n + 1)); fi
     if [[ -d "$MEDIA" ]]; then n=$((n + 1)); fi
     busy "1 of $n  Measuring the system disk..."
-    out="$(du -xh --max-depth=2 / 2>/dev/null | sort -rh | sed -n '2,16p' | sed 's/^/  /' || true)"
+    out="$(du -xh --max-depth=2 / 2>/dev/null | sort -rh | sed -n '2,16p' | sed 's/.*/  &/' || true)"
     busy_done
-    printf 'Largest folders on the system disk:\n%s\n' "$out"
+    cont "Largest folders on the system disk:"; cont "$out"
     if has_docker; then
         busy "2 of $n  Measuring Docker..."
-        out="$(docker system df 2>/dev/null | sed 's/^/  /' || true)"
+        out="$(docker system df 2>/dev/null | sed 's/.*/  &/' || true)"
         busy_done
-        printf '\nDocker:\n%s\n' "$out"
-        echo; echo "Largest Docker images:"
+        echo; cont "Docker:"; cont "$out"
+        echo; cont "Largest Docker images:"
         local used
         used=$(docker ps -aq 2>/dev/null | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null | sed 's/^sha256://' | sort -u || true)
         docker image ls --format '{{.Size}}\t{{.ID}}\t{{.Repository}}:{{.Tag}}' 2>/dev/null | sort -rh | head -15 \
             | while IFS=$'\t' read -r sz id name; do
                 id="${id#sha256:}"
-                if grep -q "^${id}" <<<"$used"; then printf '  %-9s %-7s %s\n' "$sz" "in use" "$name"
-                else printf '  %-9s %-7s %s\n' "$sz" "unused" "$name"; fi
+                if grep -q "^${id}" <<<"$used"; then cont --whole "  $(printf '%-9s %-7s %s' "$sz" "in use" "$name")"
+                else cont --whole "  $(printf '%-9s %-7s %s' "$sz" "unused" "$name")"; fi
             done || true
     fi
     if [[ -d "$MEDIA" ]]; then
         busy "$n of $n  Measuring the media folders..."
-        out="$(du -sh "$MEDIA"/* 2>/dev/null | sort -rh | sed 's/^/  /' || true)"
+        out="$(du -sh "$MEDIA"/* 2>/dev/null | sort -rh | sed 's/.*/  &/' || true)"
         busy_done
-        printf '\nMedia folders (%s):\n%s\n' "$MEDIA" "$out"
+        echo; cont "Media folders ($MEDIA):"; cont "$out"
     fi
     echo
 
     pct=$(disk_pct); free=$(human "$(disk_free)"); size=$(human "$(disk_size)")
     if ((pct >= 90)); then broken "System disk: ${pct}% used, ${free} free of ${size}" \
-        "Click Disk Cleanup, then remove apps you no longer use (largest images above)"
+        "Click Disk Cleanup, then remove apps no longer needed (largest images above)"
     elif ((pct >= 80)); then bad "System disk: ${pct}% used, ${free} free of ${size}" \
-        "Click Disk Cleanup, then remove apps you no longer use (largest images above)"
+        "Click Disk Cleanup, then remove apps no longer needed (largest images above)"
     else pass "System disk: ${pct}% used, ${free} free of ${size}"; fi
     if has_docker; then
         spare=$(docker_spare)

@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 # Run by setup-llama.sh, command "remote on" (setup-hermes.sh adds it with /local). Not run directly.
 # Name: Llama Remote
-# Purpose: Small web service in the GPU VM that lets Hermes list the local models and switch between them.
+# Purpose: Small web service in the GPU VM that lets Hermes list the local models, switch between them and turn them off.
 # =============================================================================
 # Usage:
 #   GET  /health           ok (no key)
 #   GET  /models           [{name, label, state}]: setup-llama.sh presets, state running, downloaded or ""
 #   GET  /status           the switch in progress (busy, step, progress, rc, last) and the loaded model with its
-#                          GPU/RAM split (n_cpu_moe of layers, pinned), speed (tokens_per_sec) and context
+#                          GPU/RAM split (n_cpu_moe of layers, pinned), speed (tokens_per_sec), context, on_demand
+#                          and asleep (not on the GPU until the next request); state: on, loading, off (stopped on
+#                          purpose) or failed (it stops while loading)
 #   GET  /fits?repo=o/n    GGUF files of a Hugging Face repo that fit this VM (setup-llama.sh fits)
 #   POST /switch           {"model": "<name from /models>"}: runs setup-llama.sh switch <name> in the background
 #   POST /switch           {"repo": "o/n", "file": "<file from /fits>"}: adds that model (download, tune), then switches
 #                          either may add "extra": "<llama-server flags>" (setup-llama.sh checks them), to try a fix
+#                          a switch that starts turns the server on again (was_off in the answer)
+#   POST /server           {"on": true|false}: starts or stops the model server; 409 "answering" while a reply may be
+#                          running (sure: it is), unless "now": true
 #   GET  /diag             what the last switch printed and what llama-server said, for a diagnosis
 # Note:
 #   Every call but /health needs "Authorization: Bearer <LLAMA_API_KEY>" from /etc/llama/env.
@@ -24,6 +29,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -254,6 +260,92 @@ def _layers(path):
     return found
 
 
+SERVICE = "llama"  # the model server; its state is the switch, here and in the menus of setup-hermes and setup-llama
+
+
+def _unit():
+    """What systemd says of the model server: (state, times it was started again by itself)."""
+    out = subprocess.run(["systemctl", "show", SERVICE, "-p", "ActiveState", "-p", "NRestarts"],
+                         capture_output=True, text=True, timeout=20).stdout
+    vals = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    n = vals.get("NRestarts", "")
+    return vals.get("ActiveState", ""), int(n) if n.isdigit() else 0
+
+
+def server_state():
+    """on, loading, off (stopped on purpose, or a VM without the service) or failed (it stops while loading)."""
+    active, restarts = _unit()
+    if active in ("inactive", "deactivating", ""):
+        return "off"
+    if active not in ("active", "reloading"):
+        return "failed"  # failed, or waiting to be started again
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{env().get('PORT') or 8080}/health", timeout=3):
+            return "on"
+    except OSError:  # 503 while it loads, or not listening yet
+        return "failed" if restarts else "loading"
+
+
+def _get(e, path, timeout):
+    return urllib.request.urlopen(urllib.request.Request(
+        f"http://127.0.0.1:{e.get('PORT') or 8080}{path}",
+        headers={"Authorization": f"Bearer {e.get('LLAMA_API_KEY', '')}"}), timeout=timeout)
+
+
+def _answering():
+    """"yes" while the server writes a reply, "maybe" when it does not say, else ""."""
+    e = env()
+    if e.get("ON_DEMAND") == "on" and _asleep(e):
+        return ""  # /slots would load the model
+    try:
+        with _get(e, "/slots", 5) as r:
+            return "yes" if any(s.get("is_processing") for s in json.loads(r.read() or b"[]")) else ""
+    except urllib.error.HTTPError as exc:
+        return "" if exc.code == 503 else "maybe"  # 503: the model is loading, so there is no reply to cut
+    except urllib.error.URLError as exc:
+        return "" if isinstance(exc.reason, ConnectionRefusedError) else "maybe"
+    except (OSError, ValueError, AttributeError, TypeError):  # no answer in time: loading it for a request, or busy
+        return "maybe"
+
+
+def turn(on, now=False):
+    """Starts or stops the model server: (HTTP code, answer)."""
+    e = env()
+    out = {"label": e.get("MODEL_LABEL") or e.get("MODEL_ALIAS") or ""}
+    with _STARTING:  # no switch starts meanwhile, and a running one starts the server itself
+        if busy():
+            return 409, {"error": "busy"}
+        active = _unit()[0]
+        if on:
+            changed = active not in ("active", "reloading")
+            if changed:
+                subprocess.run(["systemctl", "start", SERVICE], capture_output=True, timeout=60)
+                if _unit()[0] not in ("active", "reloading"):
+                    return 500, {"error": "did not start"}
+            return 200, {**out, "on": True, "changed": changed, "state": "loading" if changed else server_state()}
+        if active == "inactive":
+            return 200, {**out, "on": False, "changed": False, "state": "off"}
+        reply = "" if now or active not in ("active", "reloading") else _answering()
+        if reply:
+            return 409, {"error": "answering", "sure": reply == "yes"}
+        subprocess.run(["systemctl", "stop", SERVICE], capture_output=True, timeout=110)  # back once it has ended
+        active = _unit()[0]
+        if active == "failed":  # it had to be killed: still off, and the menus read it so
+            subprocess.run(["systemctl", "reset-failed", SERVICE], capture_output=True, timeout=20)
+        elif active != "inactive":
+            return 500, {"error": "did not stop"}
+        return 200, {**out, "on": False, "changed": True, "state": "off"}
+
+
+def _asleep(e):
+    """True when the server runs but the model has left the GPU (setup-llama.sh on-demand); asking does not load it."""
+    try:
+        with _get(e, "/props", 3) as r:
+            return json.loads(r.read() or b"{}").get("is_sleeping") is True
+    except (OSError, ValueError, AttributeError):  # also while it loads: no answer until it has
+        return False
+
+
 def status():
     e = env()
     try:
@@ -275,12 +367,16 @@ def status():
     except (OSError, ValueError):
         rc = None
     run = busy()
-    up = subprocess.run(["systemctl", "is-active", "-q", "llama"]).returncode == 0
+    state = server_state()
+    up = state in ("on", "loading")
+    demand = e.get("ON_DEMAND") == "on"
     return {
         "busy": run, "step": step if run else "", "progress": (pct[-1] + "%") if run and pct else "",
         "rc": None if run else rc, "last": last[7:].strip() if last else "", "server": "running" if up else "stopped",
+        "state": state,
         "model": {**{k.lower(): e.get(k, "") for k in ("MODEL_ALIAS", "MODEL_LABEL", "CTX", "THINKING", "VISION",
                                                        "N_CPU_MOE", "TOKENS_PER_SEC")},
+                  "on_demand": demand, "asleep": demand and state == "on" and _asleep(e),
                   "pinned": _pinned(e.get("TUNED_FOR", "")), "layers": _layers(e.get("MODEL_PATH", ""))},
     }
 
@@ -309,10 +405,11 @@ class Handler(BaseHTTPRequestHandler):
         with _STARTING:
             if busy():
                 return self._send(409, {"error": "busy"})
+            was_off = _unit()[0] == "inactive"
             started = start_switch(args, extra)
         if not started:
             return self._send(500, {"error": "could not start"})
-        return self._send(202, {"started": True, "downloaded": downloaded})
+        return self._send(202, {"started": True, "downloaded": downloaded, "was_off": was_off})
 
     def do_GET(self):
         if self.path == "/health":
@@ -340,14 +437,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._authorized():
             return self._send(401, {"error": "wrong key"})
-        if self.path != "/switch":
+        if self.path not in ("/switch", "/server"):
             return self._send(404, {"error": "not found"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(max(0, min(size, 4096))) or b"{}")
+            if self.path == "/server":
+                if not isinstance(body.get("on"), bool):
+                    return self._send(400, {"error": "bad request"})
+                return self._send(*turn(body["on"], body.get("now") is True))
             name, repo, file, extra = (str(body.get(k, "")) for k in ("model", "repo", "file", "extra"))
         except (ValueError, AttributeError):
             return self._send(400, {"error": "bad request"})
+        except (OSError, subprocess.SubprocessError) as exc:
+            return self._send(502, {"error": type(exc).__name__})
         if busy():
             return self._send(409, {"error": "busy"})
         if extra and not EXTRA_RE.match(extra):
@@ -368,8 +471,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(502, {"error": type(exc).__name__})
         if not found:
             return self._send(404, {"error": "unknown model"})
-        if found["state"] == "running" and not extra:
-            return self._send(200, {"started": False, "running": True})
+        if found["state"] == "running" and not extra:  # the one in use; it may be off
+            code, out = turn(True)
+            return self._send(code, {"started": False, "running": True, **out})
         return self._start(found["name"], extra, found["state"] == "downloaded")
 
 

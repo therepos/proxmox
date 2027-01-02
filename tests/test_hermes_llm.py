@@ -43,7 +43,7 @@ class LlmCase(TempCase):
         paths = {"/opt/hermes": self.tmp, **(paths or {})}
         if answer is not None:
             paths["/dev/tty"] = self.write("tty", answer + "\n")
-        code = 'EXISTING_CTID=100; S_VM=""; LLM_CACHE=""\n' + code
+        code = 'EXISTING_CTID=100; S_VM=""; LLM_CACHE=""; S_THINK=off; S_DEMAND=off\n' + code
         return Script(PATH).run(code, vars=("DATA_DIR", "CHAT_PLUGINS", *vars), strict=strict, env=env,
                                 stubs={"pct": PCT, "docker": DOCKER, **(stubs or {})},
                                 paths=paths, timeout=15)
@@ -59,6 +59,44 @@ class LocalCommand(LlmCase):
                 if there:
                     self.write("data/plugins/local/plugin.yaml", "name: local\n")
                 self.assertEqual(self.sh("local_wanted", dotenv=dotenv).rc, want)
+
+
+class StateLine(LlmCase):
+    """hermes-llm.sh state: what Status shows of the local model."""
+    ENV = "MODEL_LABEL='Qwen (official)'\nMODEL_ALIAS=q\nLAN_IP=10.0.0.8\nPORT=8080\nON_DEMAND=on\n"
+
+    def line(self, rc, server="", reached=True):
+        env = self.write("llama.env", self.ENV)
+        return self.sh(f'''llm_state() {{ LLM_VM=130; LLM_DATA="$(cat "$LLM_ENV")"; L_THINK=on; L_CHAT=on; return {rc}; }}
+llm_server_state() {{ echo "{server}"; }}; LLM_ENV="{env}"; llm_state_line''',
+                       stubs={"docker": f"[[ \"$*\" == *curl*10.0.0.8:8080/health ]] && exit {0 if reached else 22}"}).out.strip()
+
+    def test_each_state(self):
+        for rc, server, reached, want in ((0, "on", True, "130|on|Qwen (official)|on|on|on|10.0.0.8"),
+                                          (0, "on", False, "130|unreachable|Qwen (official)|on|on|on|10.0.0.8"),
+                                          (0, "off", False, "130|off|Qwen (official)|on|on|on|10.0.0.8"),
+                                          (0, "", False, ""), (3, "", False, ""),
+                                          (4, "", False, "130|down|Qwen (official)|on|||10.0.0.8"),
+                                          (4, "", True, "130|on|Qwen (official)|on|||10.0.0.8")):
+            with self.subTest(rc=rc, server=server, reached=reached):
+                self.assertEqual(self.line(rc, server, reached), want)
+
+    def test_the_server_is_judged_by_health_alone(self):
+        unit = self.write("llama.service", "")
+        env = self.write("env", "PORT=8080\n")
+        for active, restarts, health, busy, want in (("active", 0, 0, 3, "on"), ("active", 0, 22, 3, "loading"),
+                                                     ("active", 2, 22, 3, "failed"), ("activating", 1, 22, 3, "failed"),
+                                                     ("inactive", 0, 22, 3, "off"), ("inactive", 0, 22, 0, "loading"),
+                                                     ("failed", 0, 22, 3, "failed")):
+            with self.subTest(active=active, restarts=restarts, busy=busy):
+                r = self.sh('vm_exec() { shift; "$@"; }; llm_server_state 5',
+                            paths={"/etc/llama/env": env, "/etc/systemd/system/llama.service": unit},
+                            stubs={"curl": f"exit {health}", "systemctl": f"""case "$1" in is-active) exit {busy} ;;
+show) printf 'ActiveState={active}\\nNRestarts={restarts}\\n' ;; esac"""})
+                self.assertEqual(r.out.strip(), want, r)
+                self.assertTrue(all("/health" in c for c in r.calls if c.startswith("curl")), r)
+        self.assertEqual(self.sh('vm_exec() { shift; "$@"; }; llm_server_state 5',
+                                 paths={"/etc/systemd/system/llama.service": self.tmp / "none"}).out, "")
 
 
 class MainModel(LlmCase):
@@ -207,6 +245,99 @@ provider_screen fallback anthropic Anthropic ANTHROPIC_API_KEY "x > y"; echo "le
         self.assertNotIn("apply", self.screen("Model", "m1", "Back").out)
 
 
+class MainScreen(LlmCase):
+    """Models > Main > a provider: the model chosen is the main one at once."""
+    CODE = MENUS + '''
+CFG_FRESH=1; LISTRC="${LISTRC:-0}"
+fb_list_models() { [[ "$LISTRC" == 0 ]] || return "$LISTRC"; echo "m1|M1"; echo "m2|M2"; }
+fallback_models() { echo m1; }
+openrouter_check() { echo "check $2"; return "${ORRC:-0}"; }
+role_apply() { echo "apply $1 $2 $3"; printf 'model:\\n  provider: %s\\n  default: %s\\n' "$2" "$3" > "$CFG"; }
+IFS='|' read -r p label var <<<"$WHO"
+provider_screen main "$p" "$label" "$var" "x > y"; echo "left"'''
+    LOCAL = "model:\n  provider: local\n  default: qwen\n"
+    IN_USE = "model:\n  provider: anthropic\n  default: m1\n"
+
+    def screen(self, *picks, config=LOCAL, who="anthropic|Anthropic|ANTHROPIC_API_KEY", key="k123", **kw):
+        return self.sh(self.CODE, config=config, dotenv=f"{who.split('|')[2]}={key}\n" if key else "", strict=True,
+                       env={"PICKS": "\n".join(picks), "CFG": str(self.cfg), "WHO": who, **kw.pop("env", {})}, **kw)
+
+    def test_the_chosen_model_becomes_main_at_once(self):
+        r = self.screen("Model", "m2", "Back")
+        self.assertEqual(r.out.count("apply main anthropic m2\n"), 1, r)
+        before, after = r.out.split("apply main anthropic m2\n")
+        self.assertIn("[INFO] Main now: qwen (Local)\nrow: Model\n", before)
+        self.assertIn("[ OK ] Main now: m2 (Anthropic)\nrow: Model|m2\n", after)
+        self.assertNotIn("Set as main", r.out)
+
+    def test_back_or_the_model_in_use_changes_nothing(self):
+        for pick, config in (("Back", self.LOCAL), ("Back", self.IN_USE), ("m1", self.IN_USE)):
+            with self.subTest(pick, config=config):
+                r = self.screen("Model", pick, "Back", config=config)
+                self.assertTrue(r.out.endswith("left\n"), r)
+                self.assertNotIn("apply", r.out)
+                self.assertEqual(self.cfg.read_text(), config)
+
+    def test_a_rejected_key_switches_nothing(self):
+        r = self.screen("Model", "m1", "Back", env={"LISTRC": "1"})
+        self.assertIn("rejected the key", r.err, r)
+        self.assertNotIn("row: m1", r.out)
+        self.assertNotIn("apply", r.out)
+
+    def test_an_unreachable_provider_still_offers_the_recommended_model(self):
+        r = self.screen("Model", "m1", "Back", env={"LISTRC": "2"})
+        self.assertIn("apply main anthropic m1\n", r.out, r)
+
+    def test_openrouter_is_tried_first(self):
+        for rc, applied in (("0", True), ("1", False), ("2", True)):
+            with self.subTest(rc):
+                r = self.screen("Model", "m2", "Back", who="openrouter|OpenRouter|OPENROUTER_API_KEY", env={"ORRC": rc})
+                self.assertIn("check m2\n", r.out, r)
+                self.assertEqual("apply main openrouter m2" in r.out, applied, r)
+
+    def test_without_a_key_it_is_asked_for_once(self):
+        r = self.screen("Model", "m2", "Back", key="", answer="k999")
+        self.assertIn("row: API key|none\n", r.out, r)
+        self.assertEqual(r.out.count("Key accepted"), 1, r)
+        self.assertIn("apply main anthropic m2\n", r.out)
+
+
+class MainLocalScreen(LlmCase):
+    """Models > Main > Local: a downloaded model chosen under Model becomes main."""
+    LIST = "q|Qwen|running|20\ng|Gemma|downloaded|9"
+    CLOUD = "model:\n  provider: anthropic\n  default: c\n"
+    LOCAL = "model:\n  provider: local\n  default: q\n"
+
+    def screen(self, *picks, config=CLOUD, vm="5", list_=LIST):
+        return self.sh(MENUS + f'''llm_summary() {{ S_VM="{vm}"; S_LABEL=Qwen; S_ACTIVE=1; S_LIST="$LIST"; }}; CFG_FRESH=1
+action_local_llm() {{ echo "point main=$LLM_MAIN"; printf 'model:\\n  provider: local\\n  default: q\\n' > "$CFG"; }}
+llm_switch_to() {{ echo "$1 $2 main=$LLM_MAIN"; }}
+local_main_screen; echo left''', config=config, env={"PICKS": "\n".join(picks), "CFG": str(self.cfg), "LIST": list_})
+
+    def test_the_running_model_becomes_main_without_a_switch(self):
+        r = self.screen("Model", "Qwen", "Back")
+        self.assertIn("[INFO] Main now: c (Anthropic)\nrow: Model\n", r.out, r)
+        self.assertEqual(r.out.count("point main=1\n"), 1)
+        self.assertNotIn("switch q", r.out)
+        self.assertIn("[ OK ] Main now: q (Local)\nrow: Model|q\n", r.out)
+
+    def test_another_model_is_switched_to_first(self):
+        r = self.screen("Model", "Gemma", "Back")
+        self.assertIn("5 switch g main=1\n", r.out, r)
+        self.assertNotIn("point", r.out)
+
+    def test_back_or_the_model_in_use_changes_nothing(self):
+        for picks, config in ((("Model", "Back", "Back"), self.CLOUD), (("Model", "Qwen", "Back"), self.LOCAL)):
+            with self.subTest(picks):
+                r = self.screen(*picks, config=config)
+                self.assertTrue(r.out.endswith("left\n"), r)
+                self.assertNotRegex(r.out, "point|switch g")
+
+    def test_without_a_list_the_local_model_is_looked_for(self):
+        r = self.screen("Model", "Back", vm="", list_="")
+        self.assertIn("point main=1\n", r.out, r)
+
+
 class ModelChoice(LlmCase):
     # setup-llama.sh presets as it behaves on the host: the models folder adds its own names
     PRESETS = '''echo 'Good|Good (official)|'; echo 'Small|Small one|'
@@ -224,7 +355,7 @@ class ModelChoice(LlmCase):
         self.assertIn("preset=Small\n", r.out)
 
     def test_the_state_is_not_part_of_the_name(self):
-        r = self.sh('read() { [[ "$1" != -rp ]] || echo "$2"; builtin read "$@"; }; LLAMA_URL=x; llm_choose_model', answer="", env={
+        r = self.sh('question() { echo "$2"; }; LLAMA_URL=x; llm_choose_model', answer="", env={
             "SRC": "echo 'Good|Good (official)|downloaded'"}, stubs={"curl": 'printf %s "$SRC"'})
         self.assertIn("Recommended model: Good (official). Use it?", r.out, r)
 
@@ -263,6 +394,11 @@ vm_exec() {{ return {launch}; }}
 llm_follow() {{ echo followed; LLM_RC={rc}; }}
 llm_wait_agent() {{ :; }}; sleep() {{ :; }}
 rc=0; llm_run 5 "switch A" || rc=$?; echo "rc=$rc"''', stubs={"qm": ""})
+
+    def test_a_cloud_main_model_keeps_answering_during_a_switch(self):
+        for provider, want in (("anthropic", "Anthropic keeps answering"), ("local", "Hermes cannot reply")):
+            r = self.sh('llm_switch_to 5 "switch A" A', answer="n", config=f"model:\n  provider: {provider}\n")
+            self.assertIn(want, r.out + r.err, r)
 
     def test_busy_is_no_success(self):
         r = self.run_job(3)
@@ -371,11 +507,11 @@ S_PRESETS="a|A|running"; llm_download 5''', answer="o/repo-GGUF", env={"FITS": "
         self.assertNotIn("switch:", r.out)
 
     def test_a_long_list_uses_pages(self):
-        code = MENUS.replace("menu \"$@\" Back; }", '(( $# == 40 )) && echo paged; CHOICE=f40.gguf; }')
+        code = MENUS.replace("menu \"$@\" Back; }", 'if (( $# == 40 )); then echo paged; fi; menu "$@" Back; }')
         r = self.sh(code + '''
 llm_vm_cmd() { [[ "$2" != fits ]] || { echo "@@fit 24 64"; for i in {1..40}; do echo "f$i.gguf|$i|"; done; }; }
 llm_switch_to() { echo "switch: $2"; }
-S_PRESETS="a|A|running"; llm_download 5''', answer="o/r", env={"PICKS": "Other model"})
+S_PRESETS="a|A|running"; llm_download 5''', answer="o/r", env={"PICKS": "Other model\nf40.gguf"})
         self.assertIn("paged\n", r.out, r)
         self.assertIn("switch: switch o/r f40.gguf\n", r.out)
 
@@ -410,6 +546,144 @@ main_menu''', config="model:\n  provider: local\n  default: q\n", env={"PICKS": 
         r = self.main_screen(1)
         self.assertIn("row: Local|[on]   running in VM 5\n", r.out, r)
         self.assertIn("Qwen running in VM 5", r.out)
+
+
+class GpuLine(LlmCase):
+    """The status line of Models > Local: is the model on the GPU right now."""
+
+    def gpu(self, props, active=True):
+        """llm_gpu with the VM's commands as stubs; its question runs here as it would in the VM."""
+        env = self.write("env", "LLAMA_API_KEY=k\nPORT=1\n")
+        return self.sh('vm_exec() { shift; "$@"; }; llm_gpu 5', paths={"/etc/llama/env": env}, stubs={
+            "systemctl": "exit 0" if active else "exit 3",
+            "curl": f"cat >/dev/null; echo \"$*\" >&2; echo '{props}'" if props is not None else "cat >/dev/null; exit 28"})
+
+    def test_what_the_server_says(self):
+        for props, want in (('{"is_sleeping": true}', "free"), ('{"is_sleeping": false}', "loaded"), ("{}", "loaded"),
+                            (None, "silent"), ("<html>", "silent"), ("", "silent")):
+            with self.subTest(props):
+                self.assertEqual(self.gpu(props).out, want + "\n")
+        self.assertEqual(self.gpu("{}", active=False).out, "stopped\n")
+        self.assertEqual(self.sh("vm_exec() { return 125; }; llm_gpu 5").out, "down\n")
+
+    def screen(self, *states, demand="on"):
+        return self.sh(MENUS + f"""ensure_host_deps() {{ :; }}; llm_summary() {{ :; }}; llm_server() {{ :; }}
+S_VM=5; S_LABEL=Qwen; S_ACTIVE=1; S_LIST="q|Qwen|running|20"; S_DEMAND={demand}
+llm_gpu() {{ sed -n 1p "{self.tmp}/gpu"; sed -i 1d "{self.tmp}/gpu"; }}; printf '%s\\n' {" ".join(states)} >"{self.tmp}/gpu"
+local_model_menu""", env={"PICKS": "Configure llama.cpp\nBack"})
+
+    def test_it_is_asked_again_each_time_the_screen_shows(self):
+        r = self.screen("loaded", "free")
+        self.assertRegex(r.out, r"(?s)On the GPU: Local model on llama.cpp in VM 5\n.*GPU free: Local model loads at the next message\n")
+
+    def test_no_answer_never_reads_as_free(self):
+        r = self.screen("silent", "down")
+        self.assertIn("Not answering yet: Local model on llama.cpp in VM 5\n", r.out, r)
+        self.assertIn("VM 5 is not answering\n", r.err)
+        self.assertNotIn("GPU free", r.out)
+        self.assertIn("On the GPU", self.screen("silent", "loaded", demand="off").out)
+
+    def test_a_server_stopped_elsewhere_shows_as_stopped(self):
+        r = self.screen("stopped", "stopped")
+        self.assertIn("[INFO] Server llama.cpp is off\n", r.out, r)
+        self.assertNotIn("Qwen in VM", r.text)
+
+
+class Server(LlmCase):
+    """Models > Local > Configure llama.cpp: the switch of the llama.cpp server."""
+
+    def server(self, active, answer):
+        return self.sh(MENUS + f"""roles_read() {{ R_MAIN_P=anthropic; R_FB_P=""; }}; S_SERVER="b1 in VM 5"; S_ACTIVE={active}
+vm_exec() {{ echo "vm: $*" >&2; }}; llm_server 5""", env={"PICKS": "Server\nBack"}, answer=answer)
+
+    def test_off_asks_and_on_does_not(self):
+        r = self.server(1, "y")
+        self.assertIn("vm: 5 systemctl stop llama\n", r.err, r)
+        self.assertRegex(r.out, r"(?s)row: Server\|\[on\]\n.*row: Server\|\[off\]\n")
+        r = self.server(1, "n")
+        self.assertNotIn("stop llama", r.err, r)
+        r = self.server(0, "")
+        self.assertIn("vm: 5 systemctl start llama\n", r.err, r)
+        self.assertRegex(r.out, r"(?s)row: Server\|\[off\]\n.*row: Server\|\[on\]\n")
+
+
+class Switches(LlmCase):
+    """Load on demand and Thinking mode, in Models > Local and Models > Main > Local."""
+
+    def menu(self, menu, *picks, demand="off", think="on", rc=0, answer=None):
+        return self.sh(MENUS + f'''ensure_host_deps() {{ :; }}; llm_summary() {{ :; }}; cfg_load() {{ :; }}; main_now() {{ :; }}
+S_VM=5; S_LABEL=Qwen; S_ACTIVE=0; S_LIST="q|Qwen|running|20"; S_DEMAND={demand}; S_THINK={think}; R_MAIN_P=anthropic
+llm_run() {{ echo "ran: $2"; return {rc}; }}; llm_refresh() {{ echo refreshed; }}
+llm_vm_cmd() {{ echo "ran: $2 $3"; }}; step() {{ shift; "$@"; }}; llm_wait_model() {{ :; }}; llm_effort() {{ echo "effort: $5"; }}
+vm_exec() {{ echo "LAN_IP=x"; }}; llm_gpu() {{ if (( S_ACTIVE )); then echo loaded; else echo stopped; fi; }}
+{menu}''', vars=("STEPS_LOG",), env={"PICKS": "\n".join(picks)}, answer=answer)
+
+    def test_both_screens_switch_it_on_without_a_question(self):
+        for menu in ("local_model_menu", "local_main_screen"):
+            with self.subTest(menu):
+                r = self.menu(menu, "Load on demand", "Back")
+                self.assertIn("row: Load on demand|[off]  always on the GPU\n", r.out, r)
+                self.assertIn("ran: on-demand on\n", r.out)
+                self.assertIn("row: Load on demand|[on]   off GPU after 15 min idle\n", r.out)
+                self.assertRegex(r.out, "On the GPU: Local model on llama.cpp in VM 5|Qwen on demand in VM 5")  # a stopped server runs again
+
+    def test_off_asks_first(self):
+        r = self.menu("local_model_menu", "Load on demand", "Back", demand="on", answer="n")
+        self.assertNotIn("ran:", r.out, r)
+        r = self.menu("local_model_menu", "Load on demand", "Back", demand="on", answer="y")
+        self.assertIn("ran: on-demand off\n", r.out, r)
+
+    def test_a_failure_reads_the_vm_again(self):
+        r = self.menu("local_model_menu", "Load on demand", "Back", rc=1)
+        self.assertIn("refreshed\n", r.out, r)
+        self.assertNotIn("Load on demand|[on]", r.out)
+
+    def test_a_busy_vm_changes_nothing(self):
+        r = self.menu("local_model_menu", "Load on demand", "Back", rc=2)
+        self.assertNotRegex(r.out, r"refreshed|Load on demand\|\[on\]")
+
+    def test_thinking(self):
+        r = self.menu("local_model_menu", "Thinking mode", "Back", answer="y")
+        self.assertIn("ran: thinking off\n", r.out, r)
+        self.assertIn("effort: off\n", r.out)
+        self.assertIn("row: Thinking mode|[off]\n", r.out)
+        r = self.menu("local_model_menu", "Thinking mode", "Back", answer="n")
+        self.assertNotIn("ran:", r.out, r)
+
+    def test_fixed_options_come_before_the_models(self):
+        r = self.menu("local_model_menu", "Remove a model", "Back")
+        self.assertEqual(r.out.split("row: Back")[0], """[INFO] Server llama.cpp is off
+row: Download a model
+row: Remove a model
+row: Load on demand|[off]  always on the GPU
+row: Thinking mode|[on]
+row: Configure llama.cpp
+row: --|Models
+row: Qwen|[on]   20 GB
+""", r)
+        self.assertIn("Nothing to remove", r.out)          # only the running model is there
+
+    def test_many_models_use_pages(self):
+        code = MENUS + """ensure_host_deps() { :; }; llm_summary() { :; }; llm_switch_to() { echo "switch: $2"; }
+S_VM=5; S_LABEL=m1; S_ACTIVE=1; S_LIST="$(for i in {1..30}; do echo "n$i|m$i|$( ((i > 1)) && echo downloaded || echo running)|$i"; done)"
+llm_gpu() { echo asked >&2; echo loaded; }; menu_per() { echo 26; }; local_model_menu"""
+        r = self.sh(code, env={"PICKS": "More\nm30\nBack\nBack"})
+        self.assertEqual(r.rc, 20, r)                      # Back on page 2 shows page 1, there it leaves
+        self.assertEqual(r.out.count("row: --|Models, page 1 of 2\n"), 2, r)
+        self.assertEqual(r.out.count("row: --|Models, page 2 of 2\n"), 2)
+        self.assertIn("switch: switch n30\n", r.out)
+        self.assertEqual(r.out.count("row: More\n"), 2)
+        self.assertEqual(r.err.count("asked"), 2)          # as it opens and after the switch, not for a page
+
+    def test_the_vm_says_how_they_are(self):
+        r = self.sh('''vm_exec() { [[ "$*" != *MODEL_LABEL* ]] || echo "Qwen (official)|on|on"; }; llm_vm_cmd() { :; }
+llm_scan 5; echo "$S_LABEL/$S_THINK/$S_DEMAND"''')
+        self.assertIn("Qwen (official)/on/on\n", r.out, r)
+
+    def test_main_names_it(self):
+        r = self.sh(MENUS + '''provider_rows() { :; }; S_VM=5; S_LABEL=Qwen; S_ACTIVE=1; S_DEMAND=on; llm_summary() { :; }
+CFG_FRESH=1; FB_PROVIDERS=(); main_menu''', config="model:\n  provider: anthropic\n  default: c\n")
+        self.assertIn("row: Local|[off]  on demand in VM 5\n", r.out, r)
 
 
 class PointHermes(LlmCase):

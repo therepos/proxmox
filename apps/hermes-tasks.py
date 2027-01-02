@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "Google". Not run directly.
+# Run by setup-hermes.sh, menu option "Connector > Google". Not run directly.
 # Name: Hermes Tasks
 # Purpose: The owner's default Google Tasks list for Hermes, plus the /gt command and its skill.
 # =============================================================================
@@ -44,7 +44,7 @@ TASKS_SCOPES = ("https://www.googleapis.com/auth/tasks",)
 TRIES, TIMEOUT = 2, 10  # the /gt plugin gives up after 25 s
 NETWORK = (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout, http.client.HTTPException)
 
-FIX = "on the Proxmox host run setup-hermes.sh > Google."
+FIX = "on the Proxmox host run setup-hermes.sh > Connector > Google."
 MSG_SIGNIN = f"Google sign-in needs renewing: {FIX}"
 MSG_NOT_CONNECTED = f"Google isn't connected to Hermes: {FIX}"
 MSG_SCOPE = f"Hermes' Google sign-in has no permission for Google Tasks: {FIX}"
@@ -619,7 +619,7 @@ def _help_usage():
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
             return mod.usage("gt", "<action> <item>", ["add", "list", "done"])
-    raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.", 2)
+    raise Fail("hermes-help is missing; run setup-hermes > Connector > Google to reinstall.", 2)
 
 
 def _drop_old_plugin(cli, home, env):

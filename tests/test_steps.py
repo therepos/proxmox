@@ -204,8 +204,8 @@ class WebminButton(TempCase):
         llm = self.write("llm.sh", "\n".join(["set -euo pipefail", HERMES.block("admonition"), HERMES.block("steps"),
                                              f'steps 3 "{self.tmp}/x.steps"; step "Adding rules" sleep 1.2']))
         out = self.click(text, "update", {"pct": pct, "pveversion": "", "wget": f"cat {llm}", "sleep": 'command -p sleep "$(( ${1%.*} > 2 ? 0 : 1 ))"'})
-        self.assertRegex(out, r"<s>\[ .  \] 1 of 6  Downloading the latest version  0:0\d</s>")
-        self.assertRegex(out, r"<s>\[ .  \] 4 of 6  Adding rules  0:0\d</s>")
+        self.assertRegex(out, r"<s>\[ .  \] 1 of 7  Downloading the latest version  0:0\d</s>")
+        self.assertRegex(out, r"<s>\[ .  \] 5 of 7  Adding rules  0:0\d</s>")
         self.assertRegex(out, r"\[ OK \]</b> Completed: updated in \d+:\d\d\n")
         self.assertNotIn("still working", out)
         self.assertNotIn("Image pulled", out)
@@ -224,7 +224,7 @@ class HermesUpdate(TempCase):
         sums = self.tmp / "installed"
         code = f"""
             EXISTING_CTID=120; DATA_DIR=/opt/hermes; HOST_DATA=/x; LOG_FILE={self.tmp}/log; CHAT_DEFAULTS_MARK=m; LINK_CARDS_MARK=m; QUICK_MARK=m
-            ghb_remove() {{ :; }}; dash_migrate() {{ :; }}; google_deps() {{ echo pip; }}
+            ghb_remove() {{ :; }}; dash_migrate() {{ :; }}; google_deps() {{ echo pip; }}; run_data() {{ echo quiet; }}
             run_accounts() {{ bash {self.part("hermes-accounts", "google_update_tools 120")}; }}
             run_llm() {{ bash {self.part("hermes-llm", 'steps 3 "$LOG_FILE.steps"; step "Adding rules" true; step_skip "Restarting Hermes"; step "Rules ready" true')}; }}
             action_update"""
@@ -255,13 +255,13 @@ class HermesUpdate(TempCase):
         r = self.update(google=True)
         self.assertEqual(r.rc, 0, r)
         self.assertEqual(self.counts(r.out), [
-            (1, 8, "Downloading the latest version"), (2, 8, "Starting Hermes"), (3, 8, "Checking the Google libraries"),
-            (4, 8, "Updating commands and skills"), (5, 8, "Restarting Hermes"),
-            (6, 8, "Adding rules"), (8, 8, "Rules ready")], r)
+            (1, 9, "Downloading the latest version"), (2, 9, "Starting Hermes"), (3, 9, "Checking the Google libraries"),
+            (4, 9, "Checking file permissions"), (5, 9, "Updating commands and skills"), (6, 9, "Restarting Hermes"),
+            (7, 9, "Adding rules"), (9, 9, "Rules ready")], r)
         self.assertRegex(r.out.strip().splitlines()[-1], r"^\[ OK \] Completed: updated in \d+:\d\d$")
 
     def test_the_lines_add_up_to_the_total(self):
-        for google, changed, total in ((True, True, 8), (True, False, 8), (False, True, 6)):
+        for google, changed, total in ((True, True, 9), (True, False, 9), (False, True, 7)):
             with self.subTest(google=google, changed=changed):
                 r = self.update(google, changed=changed)
                 done = re.findall(r"^\[ OK \] (.*?)  +(?:\d+:\d\d|not needed)$", r.out, re.M)
@@ -271,7 +271,7 @@ class HermesUpdate(TempCase):
 
     def test_without_google(self):
         r = self.update(google=False)
-        self.assertEqual([c[:2] for c in self.counts(r.out)], [(1, 6), (2, 6), (3, 6), (4, 6), (6, 6)], r)
+        self.assertEqual([c[:2] for c in self.counts(r.out)], [(1, 7), (2, 7), (3, 7), (4, 7), (5, 7), (7, 7)], r)
 
     def test_failed_download_starts_the_old_version_again(self):
         r = self.update(google=True, pull="exit 1")
@@ -470,6 +470,21 @@ class Screen(unittest.TestCase):
 
     def test_a_word_wider_than_the_screen_is_cut(self):
         self.assertEqual(CLAUDE.run(f'info "{"y" * 100}"').out, "[INFO] " + "y" * 72 + "\n       " + "y" * 28 + "\n")
+
+    def test_a_line_that_goes_on_sits_under_the_message(self):
+        r = CLAUDE.run(f'ok "3 disks found"; cont "Largest: sda"; cont "  - {self.LONG}"; cont "1. {self.LONG}"; '
+                       f'cont --whole "{self.LONG}"; printf "a\\n  b\\n" | cont; info "Log:\n  one"')
+        self.assertEqual(r.out.splitlines(), [
+            "[ OK ] 3 disks found",
+            "       Largest: sda",
+            "         - Claude Code 2.1.358, Claude Desktop 20.12914.0, Brave 1.101.68,",
+            "           Selkies 2.3.2-1",
+            "       1. Claude Code 2.1.358, Claude Desktop 20.12914.0, Brave 1.101.68,",
+            "          Selkies 2.3.2-1",
+            "       " + self.LONG, "       a", "         b", "[INFO] Log:", "         one"], r)
+
+    def test_text_of_spaces_only_ends(self):
+        self.assertEqual(CLAUDE.run('cont "$(printf "%200s" "")x"; echo end', timeout=20).out.splitlines()[-1], "end")
 
     def test_the_title_is_as_wide_as_a_full_message(self):
         lines = CLAUDE.run('_banner "Title"').out.splitlines()

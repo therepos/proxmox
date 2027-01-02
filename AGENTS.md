@@ -106,7 +106,7 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   without the bootstrap: line 2 `# Purpose:`, a `# ===` fence, a terse `# Usage:` block, a closing fence.
 - `tests/`  `test_<script without its dash>.py`, Python standard library only, header like `scripts/`. `harness.py` runs
   one function of a script (`Script("apps/x.sh").run("code", stubs={"qm": "echo ok"}, paths={"/etc/pve": tmp})`) or the
-  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal and temp paths, and imports a Python helper
+  whole of it (`.main("arg")`) with stub commands first on `PATH`, no terminal (or with `keys=[("Port", "81\r")]` on one, pressing each once its text shows) and temp paths, and imports a Python helper
   (`load_py`). A test never reaches the network or a real path: stub every command that would. `ci-test.yml` runs them on
   every PR and push. A bug fix comes with a test that fails without it.
 - `sites/<project>/`: public pages Cloudflare publishes from `main` (`wrangler.jsonc` and `public/`), the same setup as
@@ -138,13 +138,18 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
+  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `question` = below, `shortcut` = below,
   `steps` = the steps of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-codes.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
   `A key opens an item. Space marks several`).
-- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
+- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). On a screen with messages all other text (a line that
+  goes on, a list, a summary before a question, log lines) starts under the message text, 7 in, through `cont`
+  (admonition block), never typed spaces (lint checks, `--fix` turns plain lines into it): `cont "  - item"` for a list,
+  `cont --whole "<command or address>"` for what is copied, `<command> | cont` for output of a program. Only a page that is
+  a title and plain text (Guide, `--help`) keeps its 2 in. A command that has a fallback or a message for its failure
+  prints no error of its own (`curl -fsL`, without `-S`), and a message names what was done, not what was tried first. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
 - A screen is 79 wide: the 7 of the tag and the 72 of a message. The rules of a title and of a menu are that wide, so
@@ -156,16 +161,24 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   status line already says (where the commands show). No closing lines that repeat the steps above them: a last
   `... ready` line is itself a step that checks it. Before adding a message, ask what the user would do differently
   after reading it; if nothing, drop it.
-- Colours are the 16 standard terminal colours, the same as therepos/windows: banner Cyan, `[INFO]` Gray, `[WARN]`
-  Yellow, `[FAIL]` Red, `[ OK ]` Green, `[ASK?]` Cyan, rules and dimmed options DarkGray.
-- Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
-  `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
-  column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
+- Colours are the 16 standard terminal colours, the same as therepos/windows except `[ASK?]`: banner Cyan, `[INFO]` Gray, `[WARN]`
+  Yellow, `[FAIL]` Red, `[ OK ]` Green, `[ASK?]` Magenta (bright, so a question stands out; never
+  the amber of `[WARN]`), rules and dimmed options DarkGray.
+- Every screen's title is the whole path from the main menu of its script: `Hermes > Connector > Google > Status`, a step
+  of a wizard and the end of an install too (`Hermes > Install > Step 2 of 4: Telegram`, `Immich > Install > Completed`).
+  The main menu's title is the script's name alone, with its version. The path starts at `$_TOP`: set once under the
+  shared blocks (`: "${_TOP:=Hermes}"`), or, in a script started from a menu, the path of that screen. So every title is
+  `banner "$_TOP > Settings"` (lint checks). One wider than the screen loses its middle steps
+  (`Recovery > ... > Browse > immich`); the helper does that, and `_MENU_TITLE` keeps the whole path.
+- Screen titles use `banner "$_TOP > Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
+  `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory.
+  A note beside an option stays only when it helps the user decide. A current value (`"Port|8080"`) or what a choice costs
+  (`always on the GPU`) does; what an option is or does (`smarter, slower`) does not. Group related options in a submenu instead. An option that
   turns something on or off shows its state beside its name (`"Shortcut|[on]"`, the helper draws `[on]` green and
   `[off]` dimmed); choosing it flips it on the same screen: the
   row shows the result, so its branch ends with `menu_stay` (menu block; lint checks), which shows the menu again at once
-  with no `< Back` stop, a cancelled question too. Only a warning (`warn`), or a result to read that the screen does not
-  show (the Dashboard's address), keeps the stop. A cancelled question, an empty answer or a kept value
+  with no stop, a cancelled question too. Only a warning (`warn`), or a result to read that the screen does not
+  show, keeps the stop. A cancelled question, an empty answer or a kept value
   ends with `cancelled` (`cancelled "Batch size unchanged"`; lint checks), never `info "Cancelled."`, and a new value the
   screen's status line shows ends with `menu_stay`: both show the menu again at once. Turning off asks `[y/N]` first only when the same key does not bring it
   straight back (a token or folder to enter again, a restart, a service that stops); never for a Webmin button or No sudo.
@@ -174,29 +187,47 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   shows the menu it came from again, never ends the script or falls back to a menu higher up. A list where one item is in use (models,
   providers) marks it the same way: `[on]` for that item, `[off]` for the rest, never words such as `running`.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
-  (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
-  `Full health report` option. Settings that are neither right nor wrong share one `info` line.
+  (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered line per problem: its name, what is wrong, what to
+  do (`2. Config: config.yaml cannot be read. Choose Update to repair it.`). Several things wrong in one check are as many
+  lines. There is no report behind it: what the user needs is on the screen, the rest is in the log.
+  Settings that are neither right nor wrong share one `info` line.
+  It shows only what is set up: a part that was never set up, or is switched off, gets no line, warning or note (never
+  `Telegram off` or `Sandbox none`). Half set up, expired or not reachable is a problem, with its step under `To fix:`.
+  Advice goes in the guide. A check whose result is a value names it first: `Shared folder: /mnt/x, read and write`.
   A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
-- Menus use the helper: `menu "Install" "Status|what it shows" "Back"`, then
+- A status line whose result is a list shows one item a line, never commas: the first item beside its heading, the rest
+  under it, and the items of every list on that screen in one column. `listed ok "Commands:" 9 "${names[@]}"`
+  (admonition block; lint checks) does it, 9 being the longest heading of the screen. An item may have a second column
+  (an address, or what is wrong: `sign-in expired`, `missing`, which makes the line `[FAIL]`):
+
+  ```
+  [ OK ] Commands: /gc
+                   /gcal
+  [ OK ] Skills:   gmail-accounts
+  [ OK ] Accounts: owner      name@example.com
+                   secondary  other@example.com
+  ```
+
+- Menus use the helper: `menu "Install" "Status" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
-  Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
-  is `More`, `0` exits the script (from a supporting script too) and Esc goes to the main menu. Every screen but the
+  Three keys are the same on every screen, so users learn them once: Esc is `Back`, one screen at a time, `>` or Right
+  arrow is `More`, and `0` exits the script (from a supporting script too). `<` and Left arrow go back as well, which no
+  screen shows. Nothing jumps to the main menu. Every screen but the
   main menu has `Back`, a picker inside an action too (Back cancels it); the main menu is the one menu without
-  `Back`, marked by a `# Main menu` line above the call (lint checks). The helper draws `More` and `Back` last, More
-  above Back, whatever order the caller gives, then `0 Exit`, with an `Esc Main menu` row above it on a screen with Back.
+  `Back`, marked by a `# Main menu` line above the call (lint checks), and holds at most 9 options, so every key is a
+  number (lint checks): group related ones in a submenu, as Connector in `setup-hermes.sh`. On it Esc does nothing. The
+  helper draws `More` (`>`) and `Back` (`Esc`) last, More above Back, whatever order the caller gives, then `0 Exit`.
   It shows each key as a DarkGray block 5 wide with the key centred, so `Esc` fits the same column (keys 1-9, then a-z) with `0 Exit` last, dims the labels of
   `Back`, `More` and `Exit`, and shows `Choose 0-N [x]:`, x being the key Enter picks; one keypress picks. Up/Down move
   a highlight (the row's key a White block, `>` without colours; the same in therepos/windows) that starts on the last
   choice and is redrawn in place; Space picks the highlighted row and
   Enter picks it too, so Enter repeats the last choice; with no last choice nothing is highlighted, so a stray Enter
   does nothing. Left arrow picks `Back` and Right arrow `More` (nothing on a menu without them; the same in
-  therepos/windows). Esc picks `Back` and sets `_MENU_HOME`: every menu with Back then picks Back at once, without
-  drawing, until a menu without Back (the main menu) shows; so a submenu's Back must leave its loop. On the main menu
-  Esc does nothing. `Back` and `More` show `<` and `>` in their key block, not a key; the other rows are keyed
+  therepos/windows). `Back` and `More` show `Esc` and `>` in their key block; the other rows are keyed
   1, 2, 3 ... skipping them, so the range leaves them out (`Choose 0-2`). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
-  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on row 1 when there is
+  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on the first item when there is
   no last choice, so Space works at once. After a pick the helper waits 0.3 s to drop an
   Enter typed out of habit, so it never answers a prompt; `Back`, `More`, Space and the on/off rows of a checklist go on
   at once and the next menu ignores that Enter instead (`MENU_QUICK=1` on the line before `menu` does the same for a list
@@ -206,14 +237,25 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   a plain arrow or a key ends it. The cursor is hidden while the rows are redrawn in place (some terminals leave a
   block where it passed). Without `MENU_MULTI`, or where the terminal sends plain arrows for Shift, Shift+arrow
   moves like an arrow.
-  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
+  Fixed options come first, in numbers (1, 2, 3). Items in a list that grows come after, in letters (a, b, c).
+  The option `"--|Models"` does that: it draws a space, the heading and a line, and the rows after it are keyed a, b, c
+  (at most 26, with at most 9 before it: one key each). Under the last letter stands a dashed line, then `More` and
+  `Back`, so those two are not part of the list; a menu with only numbers has no line or gap there. The prompt follows what is
+  shown (`Choose 0-5 or a-b`). A fixed option keeps its number: it always shows, and says so when it has nothing to do.
+  First of all, with no fixed option before it, it gives the letters alone and no heading is drawn. `choose_long` gives
+  letters by itself and takes fixed options and a heading too (`choose_long "<status>" "New account" "--|Accounts"
+  "${opts[@]}"`). Lint refuses a list picked from without it (`# Fixed options` above the menu for one that cannot grow,
+  such as the cloud providers). What follows a switch (`always on the GPU`) and a size in
+  the same menu start in one column: no padding in front of the size.
+  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options (26 as letters):
   a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
-  instead, which pages it to fit the terminal (`menu_per`, at most 30 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
+  instead, which pages it to fit the terminal (`menu_per`, at most 26 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
   the status line; never split a list into ranges. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
   states: its key, or Space on the highlighted row, turns one item on or off (`"name|[on]  size"`) and redraws the
-  list with the highlight kept on it, `All` and `None` change every item (the standard names, the same in therepos/windows; never `All on`/`All off` or `Add all`/`Remove all`), the status line counts what is on (with
+  list with the highlight kept on it; `All`, `None` and `Done` come first as 1, 2 and 3 and the items after them as
+  letters. `All` and `None` change every item (the standard names, the same in therepos/windows; never `All on`/`All off` or `Add all`/`Remove all`), the status line counts what is on (with
   nothing on, it says Space or a key turns an item on or off and Enter is done), and `MENU_DEFAULT=Done` on the line
   before `menu` makes Enter finish. With `MENU_MULTI=1` too, Shift+Up/Down marks a range and Space turns all of it on,
   or off when all of it was on.
@@ -221,29 +263,39 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - Menus loop: the main menu until `0 Exit`, a submenu until `Back` (or Esc), so changing several things never needs another
   run. What users change often (each backup destination and what it backs up) sits one step from the main menu
   (Backup > USB), not under Settings.
-- One title per screen. A choice other than Back clears the screen under `banner "Title > Choice"`; an action's own
-  first banner replaces it (only blank lines may come before it), so an action has at most that one title banner.
+- One title per screen. A choice other than Back clears the screen under `banner "<title> > <choice>"`, so an action needs
+  no banner of its own for that path; its own first banner replaces it (only blank lines may come before it).
   Never draw a title by hand (`echo` plus a `====` line; lint checks).
-  A supporting script started from a menu choice is run with `MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM"`, so its
-  first banner replaces the caller's "Title > Choice" banner instead of adding a second title.
-  Its first menu's Back runs `menu_leave`, never `exit 20` (lint checks): exit 20 for Back, 21 when Esc is on its way
-  to the main menu; its `0` exits 22. The caller hands the exit code to `menu_sub "$rc"` (menu block), which acts on
-  it as the same key there: Back shows the caller's menu again with no `< Back` stop, Esc goes on to the main
-  menu, 0 exits; `menu_sub` returns 1 for any other code (`hermes-llm.sh`, `hermes-sandbox.sh`).
-  When the loop comes back to the same menu banner after output (other than an on/off row, `menu_stay`), the helper first shows a rule and the rows `< Back`,
-  `Esc Main menu` and `0 Exit` (always all three), drawn like a menu with Back highlighted, so Enter, Left or `<`
-  show the menu again (`1` too, from habit) and Esc goes to the main menu,
+  A supporting script started from a menu choice is run with `MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_TITLE"`: its `$_TOP`
+  is then the path of the screen the choice opened (lint checks), and its first banner replaces that one instead of
+  adding a second title. Its first menu's Back runs `menu_leave` (exit 20), never `exit 20` (lint checks); its `0` exits
+  22. The caller hands the exit code to `menu_sub "$rc"` (menu block), which acts on
+  it as the same key there: Back shows the caller's menu again with no stop, 0 exits; `menu_sub` returns 1 for any other
+  code (`hermes-llm.sh`, `hermes-sandbox.sh`).
+  When the loop comes back to the same menu banner after output (other than an on/off row, `menu_stay`), the helper first
+  shows a dashed line and the rows `Esc Back` and `0 Exit`, drawn like a menu with Back highlighted, so Esc and Enter
+  show the menu again (`1` too, from habit),
   so the result is the last thing on screen. An action that returns to a screen with another title (Remove
   destination in `setup-recovery.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
   A banner inside an action is a plain heading.
-- Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
+- Confirm destructive actions with a typed `[y/N]` (`question`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
-- Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag
-  column is never empty (lint checks): `read -rp "${_ASK}Port [8080]: "`, `_ASK` being the tag in Cyan from the
-  admonition block. A helper (`ask`, `yesno`, `askyn`) adds the tag; its callers pass neither tag nor spaces. `Choose
-  0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
+- Every question and typed value goes through `question [-s] <var> "Port [8080]: "` (question block; lint checks), `-s` for
+  a hidden value, never `read </dev/tty`, `rm -i` or a prompt of Python's own. It puts the `[ASK?]` tag in front, so its
+  text lines up with the messages; neither it nor a helper over it (`ask`, `yesno`, `askyn`) is given the tag or spaces.
+  `Choose 0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
+- No question is a dead end. Under every one, `[y/N]`, `[Y/n]` and hidden values too, after an empty line, stands the row
+  `Esc  Back`, drawn as on a menu and gone once it is answered. Esc goes back to the screen the question came from, also
+  with something typed; `<` is a letter like any other, as it can be part of an answer. Enter alone keeps the value in
+  brackets, or what the text says Enter does (`(Enter leaves it empty)`), and is Back where there is neither. So never
+  `(Enter cancels)` in the text (lint checks).
+- `question` returns 1 for Esc (`_BACK=1`) and 2 with no terminal, and every call says what happens then (lint checks):
+  `|| { cancelled; return 0; }`. Back changes nothing: ask before the first change, undo what was made for the answer, or say
+  what stays. It is never yes: where no terminal means yes, tell them apart with `_BACK`. Steps of a wizard go one step back.
+  Inside `$( )` use the exit code, as `_BACK` is lost there. A Python part asks through the same
+  function, its source passed in `QUESTION="$(question_code)"` (`setup-portainer.sh`, `setup-recovery.sh`).
 - What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
   states the fact (`GPU not available. Photo analysis will use CPU.`), never an instruction while the job still runs.
 - Status messages follow one standard here and in therepos/windows; change both together. Five tags, each 6 wide: `[ OK ]` done or
@@ -271,14 +323,18 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   own, `step_skip "Label"` (`not needed`) for one that turned out unnecessary. A wait longer
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
-- Read input with `</dev/tty`; with no tty, take the safe default.
+- With no terminal a question takes the safe default. Only a wait for any key reads `</dev/tty` itself (`read -rsn1`).
+- The example name of an account is `personal` everywhere, in prompts, messages and skills (`Account name (e.g. personal): `),
+  never a family member.
+- Text on screen never says `you` or `your` (lint checks): `point the Cloudflare tunnel at that address`. The Google
+  account stored as `you` shows as `owner`.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
   (`Alerts go to <address>.`, not `(settings shared with setup-recovery)`). Show the recommended settings with one
   `Use these? [Y/n]`; `n` opens a menu of those settings (`"Data folder|<value>"`, the action itself first and
   `MENU_DEFAULT` on it, `Back`), never a run of prompts: choosing one asks for that value, Enter keeps it, and a
   wrong entry warns and comes back to the menu instead of ending the script (Install in `setup-immich.sh`,
-  `setup-firefly.sh` and `setup-gitlab.sh`, its Domain addresses, and the sandbox settings of `hermes-sandbox.sh`).
+  `setup-firefly3.sh` and `setup-gitlab.sh`, its Domain addresses, and the sandbox settings of `hermes-sandbox.sh`).
   Do recommended steps without asking.
   What to back up or share (the user's own data) is never preselected: show the checklist empty and let them choose.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
@@ -374,7 +430,7 @@ Each destination is its own backup job, opened from Backup (`USB  <last backup>`
 `OneDrive  <last backup>` or `not set up`, always both, then `All` to back up to every destination) with Browse, Source,
 Schedule, Retention, Backup (OneDrive also Reconnect) and Remove
 destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
-the main menu offers Backup, Restore and Guide; Restore there asks `Where are your backups?` (USB, OneDrive),
+the main menu offers Backup, Restore and Guide; Restore there asks `Where are the backups?` (USB, OneDrive),
 connects that one (its password; one without backups is refused, never created: `prepare_dest <d> restore`) with
 nothing chosen or scheduled, and goes straight to the Restore list. Choosing a destination that is not set up connects it
 (from Backup; password; a drive with backups asks for theirs) and opens its screen, whose first status line says what happened:
@@ -418,7 +474,7 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
 destination, or running restic once per item, is too slow on OneDrive. Its list is a paged checklist
-(`name  [off]  <latest copy>`, `More`, `All`, `None`, `Done`, `Back`; status `A key opens an item. Space marks several`,
+(`All`, `None`, `Done`, then `name  [off]  <latest copy>` as letters, `More`, `Back`; status `A key opens an item. Space marks several`,
 then `2 marked: a, b`): a key opens that one item at once (the common case, `_MENU_VIA`), Space or a Shift range marks
 items, and Enter or `Done` goes on with the marked ones (title `> N items`); after `All`/`None` Enter is Done again.
 Back from the next screens returns to the list with the marks kept. One item shows `Latest copy of <item>: <time>`,
@@ -441,12 +497,19 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
-`setup-hermes.sh` > Settings lists every on/off switch of the install, each read live: Thinking
-(from `hermes-llm.sh state`, only when a GPU VM has a local model; `hermes-llm.sh toggle <name>` flips one),
-Shared folder and Dashboard (with Dashboard login while it is on). A new switch goes there, not in its feature's menu.
-Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
-`Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
-(Thinking, Dashboard off, Sandbox) share the one `[INFO]` line.
+`setup-hermes.sh` > Settings holds the on/off switch Shared folder, read live. A new switch goes there, not in its
+feature's menu. The exception is a switch that holds for the local models only (Load on demand, Thinking mode): it sits in
+Models > Local and Models > Main > Local, since under Settings it read as a setting for every model. Webapp login changes the login; the Webapp itself
+has no switch. Older installs also get Move to host and Delete old there (`hermes-data.sh`), each only while there is
+something to move or delete (`data_left`).
+Status of `setup-hermes.sh` runs in this order: container and Hermes, then what it is connected to (Webapp, Hermes app,
+Telegram, Browser, Google, Outlook, GitHub), the models, and last the jobs, Hermes' files and its folders. With no way to
+chat at all (an older install without the Webapp) it says so. The accounts come from `hermes-accounts.sh state` and the
+local model from `hermes-llm.sh state`, both read while `hermes doctor` runs, so they add hardly any wait. An account that
+fails is named unless it is the only one or all of them fail. The local model has one line, in the role it has (main, fallback, else
+`Local model`), and is asked only through `/health`, which leaves a sleeping model asleep; stopped with `/local off` it is
+an `[INFO]` line, as that is a choice. `/local` and the uncensored rules show only when something is wrong with them; the rules
+are also checked with a Venice key, whose models they limit too.
 
 `setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
 `/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
@@ -458,17 +521,23 @@ written) and `auxiliary.compression.reasoning_effort none` (old chat is summaris
 answers one request at a time, so a long summary holds up the next reply). A cloud model that cannot turn thinking off
 ignores the second.
 
-`setup-hermes.sh` > Telegram > Disconnect is for an owner who moved to the Hermes phone app (plugin
+`setup-hermes.sh` > Connector > Telegram > Disconnect is for an owner who moved to the Hermes phone app (plugin
 `hermes-mobile-app-connector`, platform `push`). Order matters, so no alert is ever lost: a test alert with `hermes send
 --to push`, the owner's yes that it arrived (Hermes also reports success when the phone muted it), every scheduled job
 that reports to Telegram moved with `hermes cron edit --deliver push` (never by editing `jobs.json`; a job with `origin`
 made in Telegram would fail without the bot), a second read that none is left, and only then the `TELEGRAM_` lines out of
 `.env`, `platforms.telegram.enabled false` and a restart. Anything that fails before that leaves Telegram connected.
 The script never deletes the bot, only says how. Whether a phone is paired is read from `gateway_state.json`
-(`app_paired`, for Status), never from the pairing file, which holds keys.
+(`app_state`, for Status), never from the pairing file, which holds keys.
 
-`setup-hermes.sh` > Settings > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
-`hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119), not the retired `hermes dashboard` s6 service.
+The Webapp of `setup-hermes.sh` is the gateway's Hermes Webapp (always called Webapp, never Dashboard, in what the owner
+reads; the file and variable names stay, as Hermes reads them). Install always turns it on and asks only for its login;
+an older install that has it off keeps it off, also on Update, until Settings > Webapp login sets one.
+Its port stays fixed (the owner agreed), so there is no setting for it. Status and the end of Install show the address,
+with no line on tunnels or https (the owner knows). Hermes' phone and desktop apps cannot pass Cloudflare Access; that is in the guide
+(Parts > Webapp), not in Status.
+It is `webapp.enabled/host/port` in `config.yaml`, set through
+`hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119, not the retired `hermes dashboard` s6 service.
 `dashboard.env` (the compose `env_file`) holds only the `HERMES_DASHBOARD_BASIC_AUTH_*` login, which the Webapp's
 sign-in reads too; it never sets `HERMES_DASHBOARD=1`, which would start the old service on the same port. Update moves
 older installs once (`dash_migrate`: Webapp settings, then the `HERMES_DASHBOARD=` line removed); Status reads the
@@ -482,16 +551,16 @@ to an app by the `/apps/<name>/` part of its bind source), the compose volume `-
 100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
 lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. setup-recovery is Hermes' only backup; Update removes the nightly
 GitHub job of older installs (`ghb_remove`). The data folder lives in the supporting
-script `hermes-data.sh` (Backups menu: Move to host while the data is still on
-the LXC's disk, or Permissions once it is on the host, and Delete old (with its size) while a `data.pre-host-*` copy exists).
+script `hermes-data.sh` (Settings: Move to host while the data is still on the LXC's disk, Delete old (with its size) while
+a `data.pre-host-*` copy exists).
 Move to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
 themselves), compares item count and bytes, keeps the old folder as `/opt/hermes/data.pre-host-<time>`, switches the
 compose volume, checks Hermes runs and can write, and on any failure puts everything back. Install with data in the folder
 (`config.yaml`) asks Keep data (its size and last change beside it) (settings, model and sign-ins kept; only the
-dashboard is asked) or Start fresh (the folder moves to `/mnt/sec/apps/.hermes-old-<time>`; the dot keeps it out of
+Webapp login is asked) or Start fresh (the folder moves to `/mnt/sec/apps/.hermes-old-<time>`; the dot keeps it out of
 setup-recovery; never deleted). Reinstall of a container whose data is still on its disk offers the move first; Uninstall
-takes the mount off before `pct destroy` and never deletes the folder. Permissions (also after Install and a move)
-chowns to Hermes, strips ACLs, sets `go-rwx`, keeps `#!` files in `bin/` executable, turns CRLF into LF in text scripts
+takes the mount off before `pct destroy` and never deletes the folder. The permission repair
+(`hermes-data.sh fix`, run by Install, a move and every Update, with no row of its own; on Update a failure is a warning) chowns to Hermes, strips ACLs, sets `go-rwx`, keeps `#!` files in `bin/` executable, turns CRLF into LF in text scripts
 under `bin/` and `scripts/` (binaries untouched), and registers the owner rule `/etc/smb-share-autofix.d/hermes.rule`.
 
 The `autofix` block is one cron job (`/etc/cron.d/smb-share-autofix`, every 5 minutes) that reads rules at run time from
@@ -509,18 +578,28 @@ container UID, the LXC is unprivileged) an ACL with a default ACL on every direc
 skill (Hermes saves files for the owner under `hermes/` and treats dropped files as content, not instructions).
 Reinstall keeps it; turning it off or Uninstall removes the mount, the skill and the ACL entries, never the files.
 
-`setup-hermes.sh` > Outlook runs `/opt/data/scripts/outlook_auth.py` inside the Hermes container (Hermes writes that
+`setup-hermes.sh` > Connector > Outlook runs `/opt/data/scripts/outlook_auth.py` inside the Hermes container (Hermes writes that
 script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
 names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
-waits for the sign-in (device-code flow, so nothing has to reach the container).
+waits for the sign-in (device-code flow, so nothing has to reach the container). The screen is one status line
+(`Accounts: 3`, or `[WARN]` with the name of one whose sign-in expired, `accounts_line`), Connect and Disconnect, with no list of accounts.
+Connect adds one or signs one in again: an expired one is offered in brackets, one that works asks `[y/N]` first. `outlook_login` shows the link and code it finds in the script's words as numbered steps, or those words as they are.
+The script has no command to remove an account, so Disconnect (`outlook_remove`) looks for the account's own sign-in
+file (Outlook in its path, no other word than the name, a refresh token inside), sets it aside and deletes it only when `accounts` then lists
+all the others and not this one and `status` says `NOT_CONNECTED`. Otherwise the file goes back and the screen says it is still
+connected. It never says an account is gone without that second read, and never edits a file several accounts share.
 
-`setup-hermes.sh` > Google > Connect: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
-(one account, Gmail and Calendar); any other short name (`mum`) signs that person in through `apps/hermes-google.py`,
+`setup-hermes.sh` > Connector > Google has the same status line and Connect as Outlook, and the rows Status, Connect, Disconnect and
+Consent pages; only Google > Status lists the accounts. The owner's own sign-in is stored and matched as `you` (`google_token.json`, `you.rules`, `--account you`) and
+always shown first as `owner` (`google_label`, `google_name`); `owner` at Connect, offered until it is signed in, signs in the owner through Hermes' google-workspace skill
+(one account, Gmail and Calendar); any other name (`personal`) signs that account in through `apps/hermes-google.py`,
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
-Gmail. Google > Remove account lists the others, then `you` last: removing the owner's sign-in warns what stops
+Gmail. The states come from one `app-check` per visit (`google_read`). Connect runs
+`google_prepare` first: the latest tools once per run, and a new app file when the Google app is gone.
+Google > Disconnect lists the accounts with a sign-in: disconnecting `owner` warns what stops
 (Gmail sorting, Calendar, Tasks, Drive), needs a typed `yes`, revokes it through the skill's `setup.py --revoke` when
 that works and deletes `google_token.json`; the Google app and `you.rules` stay. Keep its interface or change both together: `accounts` (first word of each line = the name, then the address
 and "same mailbox as you" when it is), `status --account <n>` (`CONNECTED <email>` and exit 0; `NOT_CONNECTED`,
@@ -540,7 +619,7 @@ mail by the person's saved rules (`<name>.rules`; first match wins, or `"match":
 `stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
 mail stays in the inbox);
 approved rules are the one standing yes: `organize --yes` without a code, for the scheduled job. The Google menu installs the helper and
-skills when it opens only if a part is missing; Google > Update tools and the main Update refresh them (`google_update_tools`)
+skills when it opens only if a part is missing; the first sign-in of a run and the main Update refresh them (`google_update_tools`)
 and restart Hermes when a command or skill changed, so existing installs get new commands. It also installs `apps/hermes-time.py` as `/opt/data/bin/hermes-time`
 (the owner's words to exact times in Hermes' `timezone` setting, else the system zone; refuses numeric dates like 18/12 and
 times a clock change skips), which hermes-google loads for `calendar list|add|move|delete` (account `you` only; changes take
@@ -566,13 +645,25 @@ holding `therepos/proxmox` in the front matter), and skills neither bundled with
 nor from its hub (`skills/.hub/lock.json`). Every plugin or skill the repo writes carries that mark. It never takes
 over Hermes' `/help`.
 
-`setup-hermes.sh` > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its commits and pull
-requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`,
-downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh` wrapper and git, and never
-prints secrets. Connect links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts
-the app manifest (GitHub only takes it from a form) and shows the returned code; the helper exchanges it inside the
-container, so the private key never touches the host. The app has no Administration permission and the menu sets no
-branch rules; `protect main` rulesets added by older versions stay on their repos (`hermes-github repos` still shows them).
+`setup-hermes.sh` > Connector > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its
+commits and pull requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is
+`apps/hermes-github.py`, downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh`
+wrapper and git, and never prints secrets. Connect links to `github-app.html` on the script page (written by
+`scripts/docgen-pages.py`), which posts the app manifest (GitHub only takes it from a form) and shows the returned
+code; the helper exchanges it inside the container, so the private key never touches the host. Each account is an app
+of its own and one is on: `gh` and git use its token and its name on commits. They sit in `/opt/data/secrets`: the
+first as `github_app.json`, `.pem` and `_token.json` (the names from when there was one; never moved, so an old
+install needs no step), the others as `github_app-<app>.*`, each with its own saved token, and `github_app_on` names
+the one that is on (without it, the first). The screen is Connect, Disconnect and Repair, then the accounts as
+letters; a letter switches (`use`, which first asks GitHub, so a switch that fails changes nothing). Connect always
+adds one, with a free name from `new-name`, and leaves it off unless no other works; an app created but on no repo yet
+shows `no repos yet`, and Connect offers to finish it. Disconnect asks which one when there are several, and removing
+the one that is on turns on the oldest other that has repos. Repair downloads the helper and `gh` again and redoes the
+git setup. Keep the helper's interface or change both together: `accounts` (`<app> on|off ready|empty <owner>` a line;
+an older helper fails on it and is replaced), `status [app]`, `use <app>`, `disconnect [app]` (ends with `NOW <app>`
+when another took over). `report-pve.sh` reads `accounts` and `status`. The app has no Administration permission and
+the menu sets no branch rules; `protect main` rulesets added by older versions stay on their repos (`hermes-github
+repos` still shows them).
 
 `setup-hermes.sh` > Models > Local runs `hermes-llm.sh` (with `HERMES_CTID`; exit 20 means Back, so setup-hermes
 shows Models again), which holds all local-model code and repeats the few Hermes helpers it needs. It runs the latest
@@ -584,12 +675,14 @@ settings stay in `/etc/llama/env` (`LLAMA_API_KEY`, `LAN_IP`, `PORT`, `MODEL_ALI
 Before a fresh install, setup-hermes asks which model to deploy: the first line of `setup-llama.sh presets` (run on the
 host) is offered with one `[Y/n]`, `n` opens the list, and the pick reaches `install -y` as `LLM_PRESET=<name>`. Any other
 GGUF is chosen later, once the GPU driver can check what fits.
-Once installed, Models > Local lists every downloaded model (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
-`[on]` for the running one and `[off]` for the rest; a key switches to it), then Download a model, Remove model and Server llama.cpp (build, port and speed; `Running|[on]` stops or starts the
+Once installed, Models > Local shows Download a model, Remove a model, Load on demand, Thinking mode and Configure
+llama.cpp, then under `Models` every downloaded model as a letter (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
+`[on]` for the running one and `[off]` for the rest; a key switches to it; `More` and `Models, page 1 of 2` when the
+window is too low for all). The last fixed option, Configure llama.cpp, opens the server (build, port and speed; `Server|[on]`, with no remark beside it, stops or starts the
 `llama` service, `[y/N]` before stopping; Repair re-runs `install -y` in the
 VM, then updates Hermes, and shows only what changed, the test results and problems (`QUIET` in `setup-llama.sh` when
 setup-hermes runs it on an install, `LLM_QUIET=1` in `hermes-llm.sh`; a waiting line covers the silent parts); Update runs `setup-llama.sh update`). The Models screen shows Main as `Local` while the local model is main, and Local as `<running model>  ·  N
-downloaded` (`hermes-llm.sh summary`). Remove model lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
+downloaded` (`hermes-llm.sh summary`). Remove a model lists every downloaded model (no `[on]`/`[off]`; the running one marked `running`, which cannot be
 removed: switch first): a key removes that one and `Remove all` every one not running, each after a `[y/N]`; `setup-llama.sh remove
 <name>` deletes the parts, the folder's vision file once no other model is left in it, and its `models`, `tuning` and
 `extra` lines, and refuses the running model. Download a model lists `setup-llama.sh presets`
@@ -597,6 +690,14 @@ removed: switch first): a key removes that one and `Remove all` every one not ru
 lists the files that fit; both run in the VM through the guest agent (`wget` of the latest script). The switch itself is
 `setup-llama.sh switch <preset>` or `switch <repo> <file>` (no questions; exit 1 when it rolled back), run in the
 background like install (`LLM_ARGS`), after which setup-hermes points Hermes at the new model.
+Load on demand (`setup-llama.sh on-demand on|off`, `ON_DEMAND` in the env, off unless chosen) gives the service
+`--sleep-idle-seconds 900`: llama-server drops the model, its context and the vision file after that long without a
+request, keeps listening, and loads them again for the next one. It is one choice for every model: `write_service` reads it, so a
+switch (menu, `/local`), Repair, Tune and a rebuilt VM keep it. A build without the flag is updated first, and a change
+that fails is undone (`try_change`). A VM start, and every restart of the service, loads the model once. `/health`,
+`/props` (`is_sleeping`) and `/v1/models` neither load it nor count as use; any other call does, so a screen asks only those. While
+it loads, `/props` and `/v1/models` wait. Whatever sends a real request allows for the load (400 s here, four tries in
+the mail job; Hermes itself waits 15 minutes for the first word of a local model).
 The server name (`MODEL_ALIAS`) comes from the loaded file without its quantisation (`model_slug`), so Hermes can tell
 the model what it is. A run by hand keeps a saved name so Hermes keeps working; a run from setup-hermes sets the new one,
 and setup-hermes then updates Hermes and drops provider and alias entries of an older id for the same server.
@@ -608,30 +709,33 @@ with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; se
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
 Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
-`<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Local makes the local model main
-(`LLM_MAIN=1`). A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
-`Set as main` (always that name; chosen when already so, it says so and changes nothing; uses the Model row), or on
-Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while on, a new Model applies at once; no separate Remove), `Model` (`pick_fallback_model`, kept per role and
-provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
+`<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Under Main there is no separate step to
+make a model main: the one chosen under `Model` is, at once, and the status line `Main now: <model> (<provider>)` says which
+it is (`[ OK ]` on the screen of the provider in use, `[INFO]` on the others, whose Model row names no model).
+Local's `Model` lists the downloaded models (`LLM_MAIN=1`: the running one only becomes main, another is switched to
+first). Choosing the model in use changes nothing. A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
+on Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while on, a new Model applies at once; no separate Remove), `Model` (`pick_fallback_model`; for a Fallback that
+is off the pick is kept for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
 reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
 last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
 `cloud_aliases` lists the `/model` shortcuts, three for an Anthropic key, two for an OpenAI key and two for a Venice key
 (a cheap model and an uncensored one); `cloud_shortcuts` writes those that are missing or name another model, on Update,
-Set as main, a new Venice key and every local model change. `fallback_models` puts the small daily model first for Main
+a new main model, a new Venice key and every local model change. `fallback_models` puts the small daily model first for Main
 and the stronger one first for Fallback. Hermes has no Venice of its own: `venice_provider` adds `providers.venice`.
 Its model list keeps only private models that can use tools.
 Mail goes to Anthropic or the local model, never to another company. The Gmail action items job is the owner's, written
 by Hermes and not in the repo; on Update `hermes-models mail-job` replaces only the parts that choose and ask the model,
 and leaves a script it does not recognize alone.
 The GPU VM is checked once per run, as setup-hermes starts, and never by a screen: `llm_prefetch` runs
-`hermes-llm.sh summary` and `state` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
-into `HERMES_LLM_CACHE` (a temp file, removed on exit; its `.state` file holds the Settings line, `none` without a
-local model): VM, running model, server state and `downloaded` list, plus Server llama.cpp's line and Download's `presets`
+`hermes-llm.sh summary` in the background (a screen opened before it ends waits with `Checking the GPU VM...`)
+into `HERMES_LLM_CACHE` (a temp file, removed on exit): VM, running model, its two switches, server state and `downloaded` list, plus Configure llama.cpp's line and Download's `presets`
 list, each read the first time its screen shows. Every later screen reads that file (setup-hermes directly, without
 starting hermes-llm.sh). Only an action changes it, and only what it changed: a switch, Repair or Update reads the VM
-again as its last step (`llm_refresh`), Remove takes the model off the kept list, Running and Thinking set their one
-value. A screen never drops it; a first install or a VM that stopped answering does. Status is the one live check
-(`state fresh`). Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
+again as its last step (`llm_refresh`), Remove takes the model off the kept list, Server, Load on demand and Thinking mode
+set their one value. A screen never drops it; a first install or a VM that stopped answering does. Two checks are live: Status
+(`state`) and the status line of Models > Local (`llm_gpu`, one read each time the screen shows, not for another page), as the model
+leaves the GPU by itself: `GPU free: Local model loads at the next message`, `On the GPU: Local model on llama.cpp in VM <id>`,
+or `Not answering yet` when the server cannot be asked, never a guess. The line names no model; the list below marks it `[on]`. Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
 sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,
@@ -653,14 +757,21 @@ it to Telegram or `/local`. It writes its checksum to `/opt/data/state/uncensore
 4:00 starts a fresh chat through the gateway's own `/new` handler (`_handle_reset_command`), since Hermes no longer acts on
 `session_reset`; any error leaves the old chat going, with a warning in the log. `local` with Telegram, and kept up to date once it is there
 (`local_wanted`), since the Hermes app runs it too: `/local` loads another
-local model (`/local <number|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
+local model (`/local <list|number|on|off|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
 rc, last, server, and `model_alias`/`model_label`/`ctx`/`thinking`/`vision`/`n_cpu_moe`/`tokens_per_sec` from the env, plus
-`pinned` from `/etc/llama/tuning` and `layers`, the model's `block_count` read from its GGUF header), `POST /switch {"model": name}`
+`on_demand`, `asleep` (the server says the model is off the GPU), `pinned` from `/etc/llama/tuning` and `layers`, the model's `block_count` read from its GGUF header), `POST /switch {"model": name}`
 (202 started, 200 already running, 409 busy, 404 unknown; only names `presets` lists), `GET /fits?repo=` (`setup-llama.sh fits`
-as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). It starts the switch exactly
+as `{gpu,ram,files:[{file,gb,rec}]}`) and `POST /switch {"repo","file"}` (only a file `fits` lists; `switch <repo> <file>`). `GET /status` also gives `state`:
+`on`, `loading`, `off` (stopped on purpose) or `failed` (stops while loading, as when another app holds the GPU).
+`POST /server {"on": bool, "now": bool}` is `/local on|off`: it starts or stops the `llama` service, the switch `Server` in
+Configure llama.cpp and Pause in setup-llama.sh use, and nothing else keeps the choice, so all read the same and a VM restart
+turns it on. Off while a reply runs (`/slots`, never asked of a sleeping model, as that loads it) answers 409 `answering`
+(`sure` false when the server does not say), and the chat asks first; `now` skips that. 404 is a VM service from before it: the
+chat says to run Update. Off stays off for a chat message, as nothing listens (Hermes uses its fallback after three tries);
+`/local <number>` turns it on. The service starts a switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.
 `apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/local` and finds the service from `providers.local.base_url`
 (port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,
@@ -679,7 +790,7 @@ AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_
 switch, when Hermes has a fallback model with an API key, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
 first fallback model with an API key, called straight over HTTP with no tools (Anthropic, OpenAI, OpenRouter, Google),
 and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`); without one it tells the owner where to look
-(setup-llama.sh > Status) and how to add one, and Status notes it while `/local` is there. Flags it suggests are checked against `EXTRA_FLAGS`
+(setup-llama.sh > Status) and how to add one. Flags it suggests are checked against `EXTRA_FLAGS`
 (the same list in `setup-llama.sh` and `hermes-models.py`; no spaces, quotes, `$`, `%`, `*` or `?`), saved in
 `/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/local fix` (`POST /switch` with
 `extra`, which the runner passes as `LLM_EXTRA`). setup-llama saves a model's flags in `/etc/llama/extra` only when it
@@ -689,6 +800,15 @@ then passes its test, and tunes it again with them; `$(server_args)` runs under 
 rewrites that file. The registry, SSH and the CI runner always use the VM's LAN address. Settings > Domain moves only
 the web and Pages addresses to https names served by a Cloudflare Tunnel (plain http to ports 3028 and 8090). Pages runs
 with `namespace_in_path`, so every site sits under one address and no wildcard DNS is needed.
+
+`setup-firefly3.sh` installs the official Firefly III on the Docker VM from the stack in `therepos/firefly3-mod`
+(`docker-compose.yml`, downloaded on Install and Update; its settings are the compose `.env` in `<data>/compose`). It is
+named `firefly3`, as the upstream app, never plain `firefly`; the containers are `firefly3`, `firefly3-db`,
+`firefly3-cron`, `firefly3-init`, `firefly3-token` and `firefly3-import-bankstatement`, so keep them in step with that
+repo. An older Firefly III run as a Portainer stack may use the same names, project and data folder: a container is
+this install's only when its compose file is `<data>/compose/docker-compose.yml` (`ours`), and a data folder or backup
+with a database but none of this stack's secrets is never installed on (`not_foreign`). `setup-firefly.sh` is the stub
+for the old name.
 
 `setup-immich.sh` installs Immich on the Docker VM from the stack in `therepos/immich-mod` (`docker-compose.yml`,
 downloaded on Install and Update); its settings are the compose `.env` in `<data>/compose`, which the menu rewrites.

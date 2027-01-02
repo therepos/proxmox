@@ -7,10 +7,12 @@
 
 import json
 import os
+import re
 import subprocess
 import unittest
 
 from harness import Script, TempCase
+from test_menu import BLOCKS, ESC, LEFT, Terminal
 
 SETUP, DATA = Script("apps/setup-hermes.sh"), Script("apps/hermes-data.sh")
 
@@ -72,7 +74,7 @@ class HermesCase(TempCase):
                 "LOG_FILE": self.tmp / "log/hermes-install-today.log", "HERMES_LLM_CACHE": self.tmp / "llm",
                 "GHB_CONF": self.tmp / "none", "GHB_CRON": self.tmp / "none", "CHAT_DEFAULTS_MARK": self.tmp,
                 "LINK_CARDS_MARK": self.tmp, "QUICK_MARK": self.ct / ".chat-defaults-3", "CYAN": "", "RESET": "", "TG_TOKEN": "", "TG_USERID": "",
-                "TG_PAUSED": "", "KEEP_DATA": "", "DASH_ENABLE": "", "BACKUP_MODEL": "some/model"}
+                "TG_PAUSED": "", "STEPS_AT": "Hermes > Install", "KEEP_DATA": "", "BACKUP_MODEL": "some/model"}
         swap = {"/etc/pve": self.pve, "/root/.hermes-lxc-": self.tmp / "root/.hermes-lxc-",
                 "/var/log": self.tmp / "log", "find /root": f"find {self.tmp / 'root'}", "/dev/tty": "/dev/stdin"}
         return script.run(code, stubs={**base, **(stubs or {})}, paths={**swap, **(paths or {})},
@@ -95,13 +97,13 @@ class Template(HermesCase):
         self.assertEqual(self.sh(SETUP, 'pick_template', stubs={"pveam": ""}).rc, 1)
 
 
-class Dashboard(HermesCase):
+class Webapp(HermesCase):
     PASSWORDS = ("Pa$$w0rd1", "a`id`b$(id)c", 'x #y "z" ', "$HOME${HOME}", "%s%d%%%n")
 
     def save(self, password):
         self.write("opt/docker-compose.yml", '"127.0.0.1:9119:9119"\n')
         return self.sh(SETUP, 'webapp_config() { :; }; write_dashboard_env 120',
-                       env={"DASH_ENABLE": "1", "DASH_USER": "admin", "DASH_PASS": password})
+                       env={"DASH_USER": "admin", "DASH_PASS": password})
 
     def test_password_is_saved_as_typed_and_on_no_command_line(self):
         for pw in self.PASSWORDS:
@@ -131,11 +133,242 @@ class Dashboard(HermesCase):
                     stdin="a b\nadmin\nshort\nit's-long\nback\\slash\ngood$pass`1`\n")
         self.assertEqual(r.out, "[admin][good$pass`1`]\n", r)
 
-    def test_off_closes_the_port(self):
-        self.write("opt/docker-compose.yml", '"0.0.0.0:9119:9119"\n')
-        r = self.sh(SETUP, 'webapp_config() { :; }; write_dashboard_env 120')
-        self.assertEqual((self.ct / "dashboard.env").read_text(), "", r)
-        self.assertIn("127.0.0.1:9119:", (self.ct / "docker-compose.yml").read_text())
+    CHANGE = ('write_dashboard_env() { echo "write:$DASH_USER"; }; google_deps() { :; }; ct_ip() { echo 10.0.0.9; }; '
+              'dash_change 120 "$NOW"')
+
+    def test_the_login_changes_only_with_a_password(self):
+        for now, keys, want, says in (("ann", "\n\n", None, "Nothing changed"),
+                                      ("ann", "\nlongenough\n", "ann", "Webapp login changed"),
+                                      ("", "\n\n", None, "The Webapp is off"), ("", "\nlongenough\n", "admin", "Webapp is on: http://10.0.0.9:9119")):
+            with self.subTest(now=now, keys=keys):
+                r = self.sh(SETUP, self.CHANGE, stdin=keys, env={"NOW": now})
+                self.assertEqual((r.rc, [x for x in r.out.splitlines() if x.startswith("write:")]),
+                                 (0, [f"write:{want}"] if want else []), r)
+                self.assertIn(says, r.out)
+
+    def test_install_asks_only_for_the_login(self):
+        r = self.sh(SETUP, 'setup_dashboard >/dev/null; echo "[$DASH_USER][$DASH_PASS]"', stdin="\nshort\nlongenough\n")
+        self.assertEqual(r.out, "[admin][longenough]\n", r)
+        self.assertIn("Too short", r.err)
+
+    def test_update_leaves_a_webapp_that_is_off_alone(self):
+        for text, on in (("", False), ("HERMES_DASHBOARD=\n", False),
+                         ("HERMES_DASHBOARD=1\nHERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n", True)):
+            with self.subTest(text):
+                self.write("opt/dashboard.env", text)
+                r = self.sh(SETUP, 'webapp_config() { echo ON; }; dash_migrate 120')
+                self.assertEqual((r.rc, "ON" in r.out), (0, on), r)
+
+
+class Status(HermesCase):
+    """The whole Status screen, with a stand-in for everything it asks."""
+    DOCTOR = "◆ Configuration Files\n  ✓ config.yaml\n◆ API Connectivity\n  ✓ Anthropic API\n"
+    CODE = r'''
+hx() { shift; case "$1 ${2:-}" in
+    "doctor ") cat "$T/doctor" ;; "cron list") cat "$T/cron" ;; "gateway status") echo "Gateway is running" ;; esac; }
+run_llm() { case "$1" in state) cat "$T/llm" ;; guard) cat "$T/guard" ;; esac; }
+accounts_src() { ACC_SRC='cat "$T/accounts"'; [[ -s "$T/accounts" ]]; }
+ct_ip() { echo 192.168.0.100; }; hermes_uid() { echo 10000; }; ghb_on() { return 1; }; LLM_PRE=""; LLM_SRC="x"
+menu() { CHOICE=Back; }; banner() { :; }
+action_status'''
+    LLM = "130|on|Qwen3.6-35B-A3B (official)|on|on|on|10.0.0.8\n"
+    ACCOUNTS = ("google|you|CONNECTED\ngoogle|personal|CONNECTED\ngoogle|work|CONNECTED\noutlook|personal|CONNECTED\n"
+                "github||CONNECTED|20 repos\ndone\n")
+    CONFIG = ("model:\n  provider: anthropic\n  default: claude-haiku-5-5\nfallback_providers:\n  - provider: anthropic\n"
+              "    model: claude-sonnet-5-6\nbrowser:\n  cdp_url: http://10.0.0.7:9223\n")
+    LOCAL = ("model:\n  provider: local\n  default: qwen\nproviders:\n  local:\n    name: Local\n"
+             "    base_url: http://10.0.0.8:8080/v1\n")
+    HEAD = "[ OK ] Container running (CT 120, 192.168.0.100)\n[ OK ] Hermes running (up 28 minutes)\n"
+
+    def setUp(self):
+        super().setUp()
+        self.installed()
+        self.put(doctor=self.DOCTOR, cron="", llm="", guard="on\n", accounts="done\n")
+        self.conf_yaml(self.CONFIG.split("browser:")[0])
+        self.sandbox, self.http, self.browser, self.share = "", "200", '{"Browser": "Chrome"}', "rw"
+
+    def put(self, **files):
+        for name, text in files.items():
+            self.write(name, text)
+
+    def conf_yaml(self, text):
+        self.write("apps/hermes/config.yaml", text)
+
+    def everything(self):
+        self.put(llm=self.LLM, accounts=self.ACCOUNTS,
+                 cron="".join(f"  Name: job{n}\n  Last run: 2027-01-02  ok\n" for n in range(5)))
+        self.conf_yaml(self.CONFIG)
+        self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
+        self.write("apps/hermes/gateway_state.json", '{"platforms":{"push":{"state":"connected"}}}')
+        self.sandbox = "220 hermes-sb running"
+        self.conf.write_text(self.conf.read_text() + "mp1: /mnt/sec/media/shared,mp=/mnt/shared\n")
+
+    def status(self):
+        docker = r'''case "$*" in
+  ps*) echo "Up 28 minutes" ;;
+  *"test -w"*) [[ "$SHARE" == rw ]] ;; *"test -r"*) [[ "$SHARE" == r* ]] ;;
+  *json/version*) echo "$BROWSER" ;; esac'''
+        r = self.sh(SETUP, self.CODE, env={"T": self.tmp, "SHARE": self.share, "BROWSER": self.browser, "SB": self.sandbox},
+                    stubs={"docker": docker, "curl": f"printf {self.http}", "du": "echo '2.0G x'",
+                           "qm": 'case "$1" in list) printf "VMID NAME\\n$SB\\n" ;; status) echo "status: ${SB##* }" ;; esac'})
+        self.assertEqual(r.rc, 0, r)
+        self.assertNotIn("unbound", r.text)
+        return r
+
+    def test_everything_set_up_is_the_agreed_screen(self):
+        self.everything()
+        r = self.status()
+        self.assertEqual(r.out, self.HEAD + f"""[ OK ] Webapp: http://192.168.0.100:9119
+[ OK ] Hermes app connected
+[ OK ] Browser reachable (sandbox VM 220)
+[ OK ] Google connected: 3 accounts
+[ OK ] Outlook connected: 1 account
+[ OK ] GitHub connected: 20 repos
+[ OK ] Main model reachable (claude-haiku-5-5 via Anthropic)
+[ OK ] Fallback model reachable (claude-sonnet-5-6 via Anthropic)
+[ OK ] Local model reachable (Qwen3.6-35B-A3B (official), on demand)
+[INFO] Local thinking on
+[ OK ] Scheduled jobs: 5, last runs OK
+[ OK ] Config, memory and sessions: no errors
+[ OK ] Data folder: {self.host}, 2.0GB
+[ OK ] Shared folder: /mnt/sec/media/shared, read and write
+
+       15 passed
+""", r)
+
+    def test_what_was_never_set_up_gets_no_line(self):
+        self.conf_yaml("model:\n  provider: anthropic\n  default: m\n")
+        self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
+        self.put(guard="off\n")
+        r = self.status()
+        self.assertEqual(r.out, self.HEAD + f"""[ OK ] Webapp: http://192.168.0.100:9119
+[ OK ] Main model reachable (m via Anthropic)
+[ OK ] Config, memory and sessions: no errors
+[ OK ] Data folder: {self.host}, 2.0GB
+
+       6 passed
+""", r)
+        self.assertEqual(r.err, "", r)
+
+    def test_nothing_to_chat_with_is_said(self):
+        r = self.status()
+        self.assertIn("[WARN] Nothing set up to chat with", r.err)
+        self.assertIn("  1. Chat: nothing set up. Set a login in Settings > Webapp login.", r.out)
+        self.write("apps/hermes/.env", "TELEGRAM_BOT_TOKEN=1\n")
+        r = self.status()
+        self.assertEqual(r.err, "[WARN] Telegram not paired\n", r)
+        self.write("apps/hermes/.env", "TELEGRAM_BOT_TOKEN=1\nTELEGRAM_ALLOWED_USERS=2\n")
+        r = self.status()
+        self.assertEqual((r.err, "[ OK ] Telegram connected\n" in r.out), ("", True), r)
+
+    def fails(self, line, fix, **files):
+        """One problem, named on its line, with its step under To fix."""
+        self.put(**files)
+        r = self.status()
+        with self.subTest(line):
+            self.assertIn(line + "\n", r.text, r)
+            self.assertIn(f"    1. {fix}", r.out, r)
+            self.assertNotIn("    2. ", r.out, r)
+        return r
+
+    def test_each_part_that_fails(self):
+        self.everything()
+        self.http = "000"
+        self.fails("[FAIL] Webapp not answering (http://192.168.0.100:9119)", "Webapp: not answering. Choose Logs to see why, then Update.")
+        self.http, self.browser = "200", ""
+        self.fails("[FAIL] Browser not reachable (sandbox VM 220)", "Browser: not reachable. Choose Install in Browser")
+        self.sandbox = "220 hermes-sb stopped"
+        self.fails("[FAIL] Browser not reachable (sandbox VM 220 is stopped)", "Browser: VM 220 is stopped. Start it with: qm start 220")
+        self.sandbox, self.browser, self.share = "220 hermes-sb running", "Browser", "r"
+        self.fails("[WARN] Shared folder: /mnt/sec/media/shared, read only", "Shared folder: read only. Turn it off and on in Settings.")
+        self.share = "no"
+        self.fails("[FAIL] Shared folder: not mounted in Hermes", "Shared folder: not mounted. Turn it off and on in Settings.")
+        self.share = "rw"
+        self.write("apps/hermes/gateway_state.json", '{"platforms":{"push":{"state":"retrying"}}}')
+        self.fails("[WARN] Hermes app not connected", "Hermes app: not connected. ")
+        self.write("apps/hermes/gateway_state.json", '{"platforms":{"push":{"state":"connected"}}}')
+        self.fails("[FAIL] Config, memory and sessions: 1 error", "Config: no config.yaml. Choose Update to repair it.",
+                   doctor=self.DOCTOR.replace("✓ config.yaml", "✗ no config.yaml"))
+        self.fails("[FAIL] Main model: Anthropic API key rejected", "Anthropic: API key rejected. Replace it in Models > Main.",
+                   doctor=self.DOCTOR.replace("✓ Anthropic", "✗ Anthropic"))
+
+    def test_each_problem_has_one_line_with_what_is_wrong_and_what_to_do(self):
+        self.everything()
+        self.put(cron="  Name: Morning mail\n  Last run: 2027-01-02  error\n  Name: b\n  Last run: 2027-01-02  ok\n"
+                      "  Name: c\n  Last run: 2027-01-02  error\n",
+                 doctor=self.DOCTOR.replace("✓ config.yaml", "✗ config.yaml cannot be read\n  ✗ .env is missing"))
+        r = self.status()
+        self.assertEqual(r.err, "[WARN] Scheduled jobs: 2 of 3 failed\n", r)
+        self.assertIn("[FAIL] Config, memory and sessions: 2 errors\n", r.out)
+        self.assertEqual(r.out.split("read and write\n")[1], """
+       13 passed, 1 warning, 1 failed
+
+       To fix:
+         1. Scheduled jobs: "Morning mail" failed. Choose Logs to see why.
+         2. Scheduled jobs: "c" failed. Choose Logs to see why.
+         3. Config: config.yaml cannot be read. Choose Update to repair it.
+         4. Config: .env is missing. Choose Update to repair it.
+""", r)
+        self.assertLessEqual(max(map(len, r.text.splitlines())), 79)
+
+    def test_an_account_that_fails_is_named_unless_all_or_the_only_one_do(self):
+        self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
+        for lines, says, fix in (
+                ("google|you|CONNECTED\ngoogle|personal|EXPIRED", "[FAIL] Google sign-in expired: personal", "Google: sign-in expired. Choose Connect in Connector > Google."),
+                ("google|you|EXPIRED", "[FAIL] Google sign-in expired", "Google: sign-in expired. Choose Connect in Connector > Google."),
+                ("google|you|EXPIRED\ngoogle|b|EXPIRED", "[FAIL] Google sign-in expired: all 2 accounts", "Google: sign-in expired. Choose Connect in Connector > Google."),
+                ("google|you|APP_DEAD\ngoogle|b|APP_DEAD", "[FAIL] Google app deleted or secret changed", "Google: app no longer valid. Choose Connect in Connector > Google."),
+                ("google||ERROR", "[FAIL] Google not answering", "Google: not answering. Check the internet, then try again."),
+                ("outlook|a|NOT_CONNECTED\noutlook|b|CONNECTED\noutlook|c|NOT_CONNECTED",
+                 "[FAIL] Outlook sign-in expired: a, c", "Outlook: sign-in expired. Choose Connect in Connector > Outlook."),
+                ("outlook|a|ERROR\noutlook|b|CONNECTED", "[FAIL] Outlook not answering: a", "Outlook: not answering. Check the internet, then try again."),
+                ("github||NOT_INSTALLED|", "[WARN] GitHub app on no repository yet", "GitHub: app on no repository. Choose Connect"),
+                ("github|x-02|REFUSED|", "[FAIL] GitHub sign-in refused: x-02", "GitHub: sign-in refused. Connect it again in Connector > GitHub."),
+                ("github||ERROR|", "[FAIL] GitHub not answering", "GitHub: not answering. Check the internet, then try again.")):
+            r = self.fails(says, fix, accounts=lines + "\ndone\n")
+            self.assertEqual("connected: 1 account\n" in r.out, "|CONNECTED" in lines, r)
+        self.fails("[WARN] Google, Outlook and GitHub not checked", "Accounts: not checked. Check the internet, then try again.", accounts="")
+        self.fails("[WARN] Google, Outlook and GitHub not checked", "Accounts: not checked. Check the internet, then try again.", accounts="google|you|CONNECTED\n")
+
+    def test_the_local_model_in_each_state_and_role(self):
+        self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
+        cloud, both = self.CONFIG.split("browser:")[0], self.LOCAL + "fallback_providers:\n  - provider: anthropic\n    model: m\n"
+        as_fb = self.LOCAL.replace("provider: local", "provider: anthropic") + "fallback_providers:\n  - provider: local\n    model: qwen\n"
+        line = lambda srv, demand="off": f"130|{srv}|Qwen|{demand}|off|on|10.0.0.8\n"
+        for cfg, llm, says, problem in (
+                (cloud, line("on"), "[ OK ] Local model reachable (Qwen, always on the GPU)", False),
+                (cloud, line("off", "on"), "[INFO] Local model off", False),
+                (cloud, line("loading"), "[INFO] Local model loading (Qwen)", False),
+                (cloud, line("unreachable"), "[FAIL] Local model not reachable (Qwen)", True),
+                (cloud, line("failed"), "[FAIL] Local model not reachable (Qwen)", True),
+                (cloud, line("down"), "[FAIL] Local model not reachable (Qwen)", True),
+                (self.LOCAL, line("on", "on"), "[ OK ] Main model reachable (Qwen, local, on demand)", False),
+                (self.LOCAL, line("off"), "[FAIL] Main model off (Qwen, local)", True),
+                (self.LOCAL, line("down"), "[FAIL] Main model not reachable (Qwen, local)", True),
+                (both, line("off"), "[INFO] Main model off (Qwen, local); replies use the fallback", False),
+                (both, line("unreachable"), "[WARN] Main model not reachable (Qwen, local); replies use the fallback", True),
+                (as_fb, line("on"), "[ OK ] Fallback model reachable (Qwen, local, always on the GPU)", False),
+                (as_fb, line("down"), "[FAIL] Fallback model not reachable (Qwen, local)", True)):
+            with self.subTest(says):
+                self.conf_yaml(cfg)
+                self.put(llm=llm)
+                r = self.status()
+                self.assertIn(says + "\n", r.text, r)
+                self.assertEqual(len(re.findall(r"^\[.*(?:Qwen|Local model)", r.text, re.M)), 1, r)
+                self.assertEqual("    1. " in r.out, problem, r)
+                self.assertNotIn("No fallback", r.text)
+
+    def test_local_and_the_uncensored_rules_show_only_when_wrong(self):
+        self.write("opt/dashboard.env", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n")
+        self.assertNotRegex(self.status().text, "/local|ncensored")
+        self.fails("[FAIL] /local: Hermes cannot reach VM 130", "/local: VM 130 not reachable. Check its firewall, then Update.", llm="130|on|Q|off|off|down|x\n")
+        self.assertNotIn("/local", self.fails("[WARN] Uncensored rules missing or outdated", "Uncensored rules: missing or outdated. Choose Update",
+                                              llm="130|on|Q|off|off|off|x\n", guard="off\n").text)
+        self.fails("[WARN] Uncensored rules not loaded by Hermes yet", "Uncensored rules: not loaded. Choose Update", guard="waiting\n")
+        self.put(llm="", guard="off\n")
+        self.assertNotIn("ncensored", self.status().text)
+        self.write("apps/hermes/.env", "VENICE_API_KEY=x\n")
+        self.fails("[WARN] Uncensored rules missing or outdated", "Uncensored rules: missing or outdated. Choose Update")
 
 
 class Telegram(HermesCase):
@@ -316,12 +549,91 @@ class TelegramDisconnect(HermesCase):
                                                "TELEGRAM_ALLOWED_USERS=7\nTELEGRAM_HOME_CHANNEL=7\n", r)
         self.assertEqual((self.pve / "hx").read_text().splitlines()[-1], "config set platforms.telegram.enabled true")
 
-    def test_app_paired_reads_hermes_own_status(self):
-        for state, want in (("connected", 0), ("disconnected", 1), (None, 1)):
-            with self.subTest(state):
-                self.write("opt/data/gateway_state.json",
-                           json.dumps({"platforms": {"push": {"state": state}} if state else {}}))
-                self.assertEqual(self.sh(SETUP, "app_paired 120").rc, want)
+    def test_the_apps_state_is_hermes_own(self):
+        for text, want in (('{"platforms":{"push":{"state":"connected"}}}', "connected"),
+                           ('{"platforms":{"push":{"state":"fatal"}}}', "fatal"),
+                           ('{"platforms":{"telegram":{"state":"connected"}}}', ""), ("{}", ""), ("broken", ""), (None, "")):
+            with self.subTest(text):
+                f = self.ct / "data/gateway_state.json"
+                f.unlink(missing_ok=True)
+                if text is not None:
+                    self.write("opt/data/gateway_state.json", text)
+                r = self.sh(SETUP, 'app_state 120')
+                self.assertEqual((r.rc, r.out.strip()), (0, want), r)
+
+
+class Menus(unittest.TestCase):
+    """The main menu and the two screens that hold others, with real keys; supporting scripts are a one-row menu."""
+
+    PART = (BLOCKS + '\nset -euo pipefail\nwhile true; do banner "$_TOP"; info "Part ${1:-data}"; menu Row Back\n'
+            'case "$CHOICE" in Back) menu_leave ;; *) menu_back ;; esac; done')
+    FUNCS = ("main_menu", "connector_menu", "action_settings", "telegram_menu", "accounts_src", "run_accounts", "run_data")
+    READS = ('_TOP=Hermes; pct() { [[ "$1" != status ]] || echo "status: running"; }; find_ctid() { echo 120; }; run_llm() { :; }\n'
+             'llm_prefetch_wait() { :; }; ensure_host_deps() { :; }; tg_bot_name() { :; }; google_deps() { :; }\n'
+             'share_path() { echo /x; }; dash_user() { echo ann; }\n'
+             'data_left() { DATA_MOVE=0 DATA_OLD=; case "$LEFT" in move) DATA_MOVE=1 ;; *) DATA_OLD="$LEFT" ;; esac; }\n'
+             'DATA_DIR=x; HOST_DATA=x; LOG_FILE=x; SHARE_SKILL=x; ACC_SKILL=1; HERMES_LLM_CACHE=$PWD/llm\n')
+    MAIN = "Uninstall"
+
+    def setUp(self):
+        self.start()
+
+    def start(self, left=""):
+        """left: what an older install still has to do: "move", or the size of its old copy"""
+        code = "\n".join([self.READS, 'ACC_SRC="$PART"; DATA_SRC="$PART"', *map(SETUP.func, self.FUNCS),
+                          "while true; do main_menu; done"])
+        self.t = Terminal(code, env={"PART": self.PART, "LEFT": left})
+        self.addCleanup(self.t.close)
+        self.t.ready(self.MAIN)
+
+    def rows(self):
+        return [line.split(None, 1) for line in self.t.screen.splitlines() if line[2:3].isalnum() and line[7:8] != " "
+                and line.startswith("  ") and "Choose" not in line and len(line.split()[0]) == 1]
+
+    def test_every_row_of_the_main_menu_has_a_number(self):
+        self.assertEqual(self.rows(), [[str(i), n] for i, n in enumerate(
+            ("Status", "Logs", "Update", "Models", "Connector", "Browser", "Settings", "Reinstall", "Uninstall"), 1)]
+            + [["0", "Exit"]], self.t.screen)
+        self.assertIn("Choose 0-9:", self.t.screen)
+
+    def test_connector_opens_each_screen_and_back_returns_to_it(self):
+        self.t.press("5").ready("GitHub")
+        for key, title in (("1", "Telegram\n"), ("2", "Part google"), ("3", "Part outlook"), ("4", "Part github")):
+            with self.subTest(title):
+                self.t.press(key).ready(title)
+                self.t.press(LEFT).ready("Apps and accounts")
+        self.t.press(LEFT).ready(self.MAIN)
+
+    def test_esc_goes_back_one_screen_at_a_time(self):
+        self.t.press("5").ready("GitHub").press("2").ready("Row").press(ESC).ready("Apps and accounts")
+        self.t.press("1").ready("Connect").press(ESC).ready("Apps and accounts").press(ESC).ready(self.MAIN)
+
+    def test_every_title_is_the_whole_path(self):
+        self.assertRegex(self.t.screen, r"(?m)^  Hermes$")
+        for keys, title in (("51", "Hermes > Connector > Telegram"), ("52", "Hermes > Connector > Google"), ("7", "Hermes > Settings")):
+            with self.subTest(title):
+                for key in keys:
+                    self.t.press(key).ready("Back")
+                self.assertIn(f"  {title}\n", self.t.screen)
+                self.assertEqual(self.t.screen.count("=" * 79), 2)
+                for _ in keys:
+                    self.t.press(ESC).ready("Back" if _ != keys[-1] else self.MAIN)
+
+    def test_zero_under_connector_ends_the_script(self):
+        self.t.press("5").ready("GitHub").press("2").ready("Part google").press("0")
+        self.assertEqual(self.t.exit(), 0)
+
+    def test_settings_shows_the_data_rows_only_to_an_install_that_needs_them(self):
+        for left, rows in (("", []), ("move", ["Move to host"]), ("2.1G", ["Delete old data copy, 2.1GB"])):
+            with self.subTest(left):
+                self.start(left)
+                self.t.press("7").ready("Webapp login")
+                self.assertEqual([" ".join(n.split()) for _, n in self.rows()],
+                                 ["Shared folder [on]", "Webapp login ann", *rows, "Exit"])
+                self.assertEqual("not backed up" in self.t.screen, left == "move")
+                if rows:
+                    self.t.press("3").ready("Part " + ("move" if left == "move" else "delete-old"))
+                    self.t.press(ESC).ready("Webapp login").press(ESC).ready(self.MAIN)
 
 
 class Uninstall(HermesCase):
@@ -400,10 +712,10 @@ class Install(HermesCase):
         return r
 
     def test_the_old_container_stays_until_everything_is_answered(self):
-        for name, stdin, kw in (("no at Review", "reinstall\nn\nn\n", {}),
+        for name, stdin, kw in (("no at Review", "reinstall\n\nlongenough\nn\n", {}),
                                 ("Back at the data question", "reinstall\n", {"detect": 20}),
-                                ("no key", "reinstall\n\n", {"detect": 11}),
-                                ("no template", "reinstall\nn\ny\n", {"stubs": {"pveam": ""}})):
+                                ("no key", "reinstall\n\n", {"detect": 11, "code": 'menu() { CHOICE="${NEXT:-OpenRouter}"; NEXT=Back; }; '}),
+                                ("no template", "reinstall\n\nlongenough\ny\n", {"stubs": {"pveam": ""}})):
             with self.subTest(name):
                 self.wipe()
                 r = self.go(stdin, **kw)
@@ -412,22 +724,22 @@ class Install(HermesCase):
                 self.assertIn("data detect", r.steps)
 
     def test_yes_removes_the_old_one_then_creates(self):
-        r = self.go("reinstall\nn\ny\n")
+        r = self.go("reinstall\n\nlongenough\ny\n")
         acts = [c.split()[1] for c in r.calls if c.startswith(("pct stop", "pct destroy", "pct create"))]
         self.assertEqual(acts, ["stop", "destroy", "create"], r)
         self.assertIn("data attach 120 ", r.steps)
 
     def test_a_container_that_cannot_be_deleted_is_not_doubled(self):
         (self.pve / "keep").touch()
-        r = self.go("reinstall\nn\ny\n")
+        r = self.go("reinstall\n\nlongenough\ny\n")
         self.assertEqual((r.rc, self.called(r, "pct create")), (1, []), r)
 
     def test_container_id_comes_from_the_cluster(self):
-        r = self.go("reinstall\nn\ny\n", stubs={"pvesh": '[[ "$*" != *--vmid* ]] && echo 105'})
+        r = self.go("reinstall\n\nlongenough\ny\n", stubs={"pvesh": '[[ "$*" != *--vmid* ]] && echo 105'})
         self.assertTrue(self.called(r, "pct create 105 "), r)
 
     def test_start_fresh_is_handed_to_attach(self):
-        r = self.go("reinstall\nkey\nn\nn\ny\n", detect=11)
+        r = self.go("reinstall\nkey\nn\n\nlongenough\ny\n", detect=11)
         self.assertIn("data attach 120 fresh", r.steps, r)
 
     def test_every_provider_sets_a_model(self):
@@ -460,7 +772,7 @@ esac'''
         for name, text in (("tag", "old"), ("run", running), ("broken", broken)):
             (self.pve / name).write_text(text + "\n")
         r = self.sh(SETUP, 'container_online() { :; }; ghb_remove() { :; }; dash_migrate() { :; }; run_llm() { :; }; '
-                           'google_deps() { :; }; run_accounts() { :; }; action_update',
+                           'google_deps() { :; }; run_accounts() { :; }; run_data() { echo "data $*" > "$PVE/data"; return "${FIX:-0}"; }; action_update',
                     stubs={"docker": self.DOCKER}, env={"NEW": new, **env})
         return r, (self.pve / "run").read_text().strip()
 
@@ -477,6 +789,15 @@ esac'''
         mark = self.write("mark", "")  # as on the next Update
         r, _ = self.update("newer", CHAT_DEFAULTS_MARK=mark, LINK_CARDS_MARK=mark, QUICK_MARK=mark)
         self.assertEqual((r.rc, self.called(r, "streaming.enabled")), (0, []), r)
+
+    def test_permissions_are_repaired_and_a_failure_is_only_a_warning(self):
+        for rc in (0, 1):
+            with self.subTest(rc):
+                r, run = self.update("new", FIX=rc)
+                self.assertEqual((r.rc, run), (0, "new"), r)
+                self.assertEqual((self.pve / "data").read_text(), "data fix 120 quiet\n", r)
+                self.assertEqual("File permissions not repaired" in r.text, bool(rc), r)
+                self.assertIn("Completed: updated", r.text)
 
     def test_a_failed_cleanup_is_still_an_update(self):
         self.assertEqual(self.update("new", PRUNE=1)[0].rc, 0)
@@ -565,7 +886,7 @@ class Reads(HermesCase):
         for cfg in ("model: name\n", "model:\n  default: m\nfallback_providers:\n  - model: x\n"):
             with self.subTest(cfg):
                 self.write("apps/hermes/config.yaml", cfg)
-                r = self.sh(SETUP, 'ct_ip() { :; }; hx() { :; }; google_status() { :; }; status_switches() { :; }; '
+                r = self.sh(SETUP, 'ct_ip() { :; }; hx() { :; }; run_llm() { :; }; accounts_src() { return 1; }; LLM_PRE=; LLM_SRC=x; '
                                    'menu() { CHOICE=Back; }; banner() { :; }; ST_PASS=0; action_status; echo THE-END',
                             stubs={"docker": 'echo "Up 2 hours"'})
                 self.assertIn("THE-END", r.out, r)
@@ -574,6 +895,12 @@ class Reads(HermesCase):
     def head(self, uid):
         """The lines before the shared blocks, run as this user."""
         return SETUP.text.split("\n# --- Helpers", 1)[0].replace("$EUID", str(uid)).replace("exec > >(", ": > >(")
+
+    def test_the_end_cleans_up_also_when_the_read_ahead_is_over(self):
+        line = re.search(r"^trap '.*' EXIT$", SETUP.text, re.M)[0]
+        (self.tmp / "cache").mkdir()
+        r = self.sh(SETUP, f'tg_resume() {{ :; }}; HERMES_LLM_CACHE={self.tmp}/cache/llm; true & LLM_PRE=$!; wait\n{line}\nexit 0')
+        self.assertEqual((r.rc, (self.tmp / "cache").exists()), (0, False), r)
 
     def test_another_user_reaches_the_root_check(self):
         no_log = self.write("file") / "log"  # cannot be made, as /var/log/... for another user
@@ -637,6 +964,23 @@ class HostFolder(HermesCase):
         self.write("apps/hermes/other", "x")
         r = self.data("data_move noask")
         self.assertEqual((r.rc, self.called(r, "pct set")), (1, []), r)
+
+    def test_settings_knows_what_is_left_to_do(self):
+        code = 'data_left 120; echo "$DATA_MOVE[$DATA_OLD]"'
+        for on_host, old, want in ((True, False, "0[]"), (False, False, "1[]"), (True, True, "0[10]")):
+            with self.subTest(want):
+                self.wipe()
+                self.installed(on_host=on_host)
+                if old:
+                    (self.ct / "data.pre-host-20260101-0000").mkdir(exist_ok=True)
+                r = self.sh(SETUP, code, stubs={"du": 'printf "10\\tx\\n10\\ttotal\\n"'})
+                self.assertEqual(r.out, want + "\n", r)
+
+    def test_a_cancelled_move_says_so_and_moves_nothing(self):
+        self.disk_install()
+        r = self.data('rc=0; data_move || rc=$?; echo "$rc $_CANCELLED"', stdin="n\n")
+        self.assertEqual(r.out.splitlines()[-1], "2 1", r)
+        self.assertFalse(self.host.exists())
 
     def test_before_reinstall(self):
         for name, state, rc in (("on the host", {}, 0), ("stopped halfway", {"compose": False}, 0),

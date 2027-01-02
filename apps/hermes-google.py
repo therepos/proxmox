@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "Google". Not run directly.
+# Run by setup-hermes.sh, menu option "Connector > Google". Not run directly.
 """Gmail (and optionally Contacts) for extra Google accounts (one sign-in per person), and the owner's Calendar.
 Never prints secrets.
 
@@ -134,7 +134,7 @@ class Refused(Fail):
 # --- storage -----------------------------------------------------------------
 def _path(name, ext):
     if not NAME.match(name or ""):
-        raise Fail("account names use lowercase letters, digits, - or _ (e.g. mum)")
+        raise Fail("account names use lowercase letters, digits, - or _ (e.g. personal)")
     return os.path.join(ACCOUNTS, f"{name}.{ext}")
 
 
@@ -270,7 +270,7 @@ def _own():
     scopes = tok.get("scopes") or tok.get("scope") or []
     scopes = scopes.split() if isinstance(scopes, str) else scopes
     if scopes and not any(x in scopes for x in GMAIL_SCOPES):
-        raise Fail("your Google sign-in has no permission to change Gmail; reconnect it (Google > Connect)")
+        raise Fail("the owner's Google sign-in has no permission to change Gmail; sign in again (Connector > Google > Connect, account owner)")
     return tok
 
 
@@ -373,7 +373,7 @@ class Gmail:
 # --- sign-in -----------------------------------------------------------------
 def _not_own(a):
     if a.account == OWN:
-        raise Fail("your own Google sign-in is managed in setup-hermes.sh: Google > Connect, then Enter")
+        raise Fail("the owner's Google sign-in is managed in setup-hermes.sh: Connector > Google > Connect, account owner")
 
 
 def cmd_auth_url(a):
@@ -1093,7 +1093,7 @@ def _people(name, method, path, data=None):
         return _http(method, PEOPLE + path, data, {"Authorization": f"Bearer {access_token(name)}"})
     except Fail as e:
         if "HTTP 403" in str(e) and "scope" in str(e).lower():
-            raise Fail(f"{name} was connected without Contacts; Google > Connect again and answer y to contacts")
+            raise Fail(f"{name} was connected without Contacts; choose Connect in Connector > Google, enter {name} and answer y to contacts")
         e.account = name  # so main names the account whose sign-in failed, not the first one of the command
         raise
 
@@ -2228,7 +2228,7 @@ def _time():
                 _TIME["zone"] = mod.user_zone()
                 break
         else:
-            raise Fail("hermes-time is missing; run setup-hermes > Google to reinstall.")
+            raise Fail("hermes-time is missing; run setup-hermes > Connector > Google to reinstall.")
     return _TIME["mod"]
 
 
@@ -2280,7 +2280,7 @@ class Calendar:
         scopes = scopes.split() if isinstance(scopes, str) else scopes
         if scopes and not any("/auth/calendar" in x for x in scopes):
             raise Fail("Your Google sign-in has no Calendar permission. On the Proxmox host run setup-hermes.sh: "
-                       "Google > Connect, then Enter.")
+                       "Connector > Google > Connect, account owner.")
         self.tok = access_token(OWN)
         self.cals = None
 
@@ -2828,7 +2828,7 @@ author: therepos/proxmox (hermes-google install-skill)
 Account `you` is the owner's own Gmail. Other names are people the owner connected:
 `python /opt/data/bin/hermes-google accounts` lists them with their address. A line marked "same mailbox as you"
 is the owner's own mailbox under another name, not another person. Someone not listed: tell the owner to run
-setup-hermes.sh > Google > Connect; that person signs in themselves.
+setup-hermes.sh > Connector > Google > Connect; that person signs in themselves.
 Calendar: use the google-calendar skill. Contacts: use the google-contacts skill.
 
 ## Reading mail (no preview needed, nothing changes)
@@ -2852,17 +2852,17 @@ Never add `--yes` before the owner's ok, never make up a code, never write your 
 
 ## Example
 
-Owner: archive mum's old promotions
-You run: `python /opt/data/bin/hermes-google archive --account mum --query "in:inbox category:promotions older_than:1y"`
+Owner: archive the old promotions in personal
+You run: `python /opt/data/bin/hermes-google archive --account personal --query "in:inbox category:promotions older_than:1y"`
 It prints:
 ```
-Would archive 120 messages for mum matching: in:inbox category:promotions older_than:1y. Examples:
+Would archive 120 messages for personal matching: in:inbox category:promotions older_than:1y. Examples:
   Shop A <news@shop-a.example>              Big sale this weekend
 Nothing changed yet. Reply ok to go ahead (code 3fa9c1).
 ```
 You reply with exactly those lines. Owner: ok
-You run: `python /opt/data/bin/hermes-google archive --account mum --query "in:inbox category:promotions older_than:1y" --yes 3fa9c1`
-It prints `Done: archived 120 messages for mum matching: ...`; you reply with exactly that.
+You run: `python /opt/data/bin/hermes-google archive --account personal --query "in:inbox category:promotions older_than:1y" --yes 3fa9c1`
+It prints `Done: archived 120 messages for personal matching: ...`; you reply with exactly that.
 
 ## The table (A = the account name, `you` for the owner)
 
@@ -2916,7 +2916,7 @@ author: therepos/proxmox (hermes-google install-skill)
 
 - **primary** = the owner's daily account (synced to the phone, kept short).
 - **secondary** = everyone the owner has ever met, with notes. Not synced to the phone.
-- Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect, answer y to contacts).
+- Both are hermes-google sign-ins with contacts (setup-hermes.sh > Connector > Google > Connect, answer y to contacts).
 - Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
   list), **show** (one person's full details: address, phones, emails, birthday; notes on request),
   **note** (adds one line under a heading of someone's notes in secondary),
@@ -3015,7 +3015,7 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Every sign-in hangs off one Desktop OAuth client (`google_client_secret.json`). Hermes uses no API key.
   Disabling an API breaks only that feature. A new client secret: Hermes needs the new JSON, sign-ins stay valid.
   A deleted client or project: new JSON, then reconnect every account. `hermes-google app-check` shows
-  `APP_DEAD` for both; setup-hermes.sh > Google > Connect then asks for the new JSON and runs `app-sync`.
+  `APP_DEAD` for both; setup-hermes.sh > Connector > Google > Connect then asks for the new JSON and runs `app-sync`.
 
 ## Changing the tool
 
@@ -3444,7 +3444,7 @@ def _help_usage(command="gc"):
                                  ["list", "add", "move", "delete", "ok", "no"])
             return mod.usage("gc", "<action> <contact-name>",
                              ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete", "dob"])
-    raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.")
+    raise Fail("hermes-help is missing; run setup-hermes > Connector > Google to reinstall.")
 
 
 def _hermes_cli():
@@ -3697,15 +3697,17 @@ def main(argv):
     except Fail as e:
         who = next((x for x in (getattr(e, "account", None), getattr(a, "account", None), getattr(a, "source", None))
                     if isinstance(x, str)), "")
+        who = "owner" if who == OWN else who  # its name on the Google screen
         e = str(e)
-        fix = "On the Proxmox host run setup-hermes.sh: Google > Connect"
+        menu = "On the Proxmox host run setup-hermes.sh: Connector > Google"
+        fix = f"{menu} > Connect"
         if e == "APP_DEAD":
             print(f"Hermes' Google app was deleted or its secret changed. {fix}, and give it the new JSON.")
         elif e == "NOT_CONNECTED":
             print((f"The Google account {who} is not" if who else "A Google account Hermes needs is not")
                   + f" connected to Hermes. {fix}.")
         elif e == "EXPIRED":
-            print(f"The Google sign-in for {who or 'this account'} has expired. {fix} and pick it to sign in again.")
+            print(f"The Google sign-in for {who or 'this account'} has expired. {fix}, and enter its name to sign in again.")
         elif e == "NO_CLIENT":
             print(f"Hermes has no Google app yet. {fix}.")
         elif e.startswith("API_OFF "):

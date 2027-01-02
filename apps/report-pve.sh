@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.2"
+SCRIPT_VERSION="2027.01.02.7"
 
 set -euo pipefail
 
@@ -36,12 +36,12 @@ export HOME="${HOME:-/root}"
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -82,7 +82,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -133,28 +135,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -399,14 +441,14 @@ _secret_files() {
     # apps' own token and key files: Hermes (Google, GitHub), Firefly, and any "secrets" folder
     find /root /opt /srv /home /mnt/sec/apps -maxdepth 4 \( "${_PRUNE[@]}" \) -prune -o -type f \
         \( -name google_token.json -o -name google_client_secret.json -o -path '*/google_accounts/*.json' -o -name firefly-token \
-           -o -path '*/secrets/*' ! -name github_app.json \) -print 2>/dev/null | sort |
+           -o -path '*/secrets/*' ! -name github_app_on \( ! -name 'github_app*.json' -o -name '*_token.json' \) \) -print 2>/dev/null | sort |
         while IFS= read -r f; do
             case "$f" in
                 */google_client_secret.json) what="Google app secret" ;;
                 */google_token.json)         what="Google sign-in" ;;
                 */google_accounts/*)         what="Google sign-in" ;;
-                */github_app.pem)            what="GitHub App private key" ;;
-                */github_app_token.json)     what="GitHub token" ;;
+                */github_app*.pem)           what="GitHub App private key" ;;
+                */github_app*_token.json)    what="GitHub token" ;;
                 */firefly-token)             what="Firefly access token" ;;
                 */app_key)                   what="app encryption key" ;;
                 *)                           what="secret file" ;;
@@ -1416,7 +1458,7 @@ except Exception: print("props:         (not answering)"); sys.exit()
 g = p.get("default_generation_settings") or {}
 for k, v in (("model_path", p.get("model_path")), ("model_alias", p.get("model_alias")),
              ("n_ctx", g.get("n_ctx", p.get("n_ctx"))), ("slots", p.get("total_slots")),
-             ("modalities", p.get("modalities")), ("build_info", p.get("build_info"))):
+             ("modalities", p.get("modalities")), ("asleep", p.get("is_sleeping")), ("build_info", p.get("build_info"))):
     if v is not None: print((k + ":").ljust(14), v)
 ' 2>&1
     if has nvidia-smi && [[ -n "$pid" ]]; then
@@ -1498,7 +1540,7 @@ def names(out):  # account names, or none when the command printed a status such
 py, d = "/opt/hermes/.venv/bin/python", "/opt/data"
 py = py if os.path.exists(py) else "python3"
 hg, ol, gh = f"{d}/bin/hermes-google", f"{d}/scripts/outlook_auth.py", f"{d}/bin/hermes-github"
-print("google (you):", "sign-in saved" if os.path.exists(f"{d}/google_token.json") else "not connected",
+print("google (owner):", "sign-in saved" if os.path.exists(f"{d}/google_token.json") else "not connected",
       "|", run(py, hg, "status", "--account", "you")[0] if os.path.exists(hg) else "helper not installed")
 if os.path.exists(hg):
     for n in names(run(py, hg, "accounts")):
@@ -1516,7 +1558,12 @@ if os.path.exists(ol):
         print(f"outlook ({n}):", run(py, ol, "status", "--account", n)[0])
 else:
     print("outlook: not set up")
-print("github:", run(py, gh, "status")[0] if os.path.exists(gh) else "not set up")
+if os.path.exists(gh):  # an older helper has no "accounts": its one account is the one that is on
+    bots = [x.split()[:2] for x in run(py, gh, "accounts") if re.fullmatch(r"[a-z0-9-]+ (on|off) (ready|empty) \S+", x)]
+    for n, on in bots or [("", "on")]:
+        print(f"github ({on}):", run(py, gh, "status", *([n] if n else []))[0])
+else:
+    print("github: not set up")
 PY_ACCOUNTS
     fi
     echo ""
@@ -1687,7 +1734,7 @@ guest_map() {
         fi
         findmnt -rn -t virtiofs,9p,nfs,nfs4,cifs -o TARGET,FSTYPE 2>/dev/null | awk '{print "mount: " $1 " (" $2 ")"}' || true
         if [[ -f "$LLAMA_ENV" ]]; then
-            echo "llama.cpp: $(systemctl is-active llama 2>/dev/null | grep . || echo '?')  model $(_llama_val MODEL_ALIAS | grep . || echo '?')  ctx $(_llama_val CTX | grep . || echo '?')  vision $(_llama_val VISION | grep . || echo '?')  port $(_llama_val PORT | grep . || echo 8080)"
+            echo "llama.cpp: $(systemctl is-active llama 2>/dev/null | grep . || echo '?')  model $(_llama_val MODEL_ALIAS | grep . || echo '?')  ctx $(_llama_val CTX | grep . || echo '?')  vision $(_llama_val VISION | grep . || echo '?')  on demand $(_llama_val ON_DEMAND | grep . || echo off)  port $(_llama_val PORT | grep . || echo 8080)"
         fi
         if [[ -f "$HERMES_DATA/config.yaml" ]]; then
             echo "hermes: $(_hermes_model | grep . || echo 'model not set')  shared $(_memo _hermes_shared)  $(has docker && _hermes_jobs brief 2>/dev/null | tail -1)"

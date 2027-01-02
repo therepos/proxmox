@@ -315,7 +315,7 @@ class Logins(Case):
 
     def test_a_refused_pat_is_reported_and_an_empty_answer_leaves(self):
         self.serve({self.TREE: (401, {})})
-        r = self.go(TTY + 'ask_secret(){ [[ ! -e "$D/n" ]] || kill $$; touch "$D/n"; }\nneed_pat || echo "left with $GH_PAT"',
+        r = self.go(TTY + 'ask_secret(){ [[ ! -e "$D/n" ]] || kill $$; touch "$D/n"; return 1; }\nneed_pat || echo "left with $GH_PAT"',
                     {"GH_PAT": "old"})
         self.assertIn("no longer works", r.err)
         self.assertIn("left with old", r.out)
@@ -323,7 +323,7 @@ class Logins(Case):
 
     def test_an_empty_password_leaves_the_login(self):
         self.serve({"GET /api/users/admin/check": (204, b"")})
-        r = self.go(TTY + 'ask_secret(){ [[ ! -e "$D/n" ]] || kill $$; touch "$D/n"; }\nneed_token || echo left')
+        r = self.go(TTY + 'ask_secret(){ [[ ! -e "$D/n" ]] || kill $$; touch "$D/n"; return 1; }\nneed_token || echo left')
         self.assertIn("left", r.out)
 
     def test_login_saves_a_token(self):
@@ -348,7 +348,7 @@ class Logins(Case):
                 self.assertIn("ptr_2", (self.tmp / "conf/portainer.env").read_text())
 
     def test_start_fresh_asks_before_it_starts_anything(self):
-        r = self.go(TTY + 'ask_secret(){ [[ ! -e "$D/n" ]] || kill $$; touch "$D/n"; }\nflow_fresh')
+        r = self.go(TTY + 'ask_secret(){ [[ ! -e "$D/n" ]] || kill $$; touch "$D/n"; return 1; }\nflow_fresh')
         self.assertEqual((r.rc, [c for c in r.calls if c.startswith("docker")]), (0, []), r)
 
 

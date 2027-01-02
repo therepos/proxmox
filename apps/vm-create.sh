@@ -14,7 +14,7 @@
 # Config (env): VMID, VM_NAME, VM_CORES, VM_MEMORY, VM_BALLOON, VM_DISK,
 #   VM_BRIDGE, VM_STORAGE, ISO_STORAGE, GPU_PCI, VM_ISO.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.4"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -22,12 +22,12 @@ set -euo pipefail
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -68,7 +68,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -119,28 +121,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -152,13 +194,137 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+: "${_TOP:=VM Create}"
+# >>> question
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols + 2 ))
+  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
+_q_key() {
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes back; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    # An Enter typed after Esc out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  echo 'busy_done() { :; }'
+}
+# <<< question
 
 # Interactive numeric prompt that works under: bash -c "$(wget ...)"
-asknum() { # asknum "prompt" min max default
+asknum() { # asknum "prompt" min max default: 1 when the user went back
     local p="$1" min="$2" max="$3" def="$4" in
     while true; do
         if [[ -r /dev/tty ]]; then
-            read -rp "${_ASK}$p [$min-$max] (default: $def): " in </dev/tty || in="$def"
+            question in "$p [$min-$max] (default: $def): " || { (( ! _BACK )) || return 1; in="$def"; }
         else
             read -rp "${_ASK}$p [$min-$max] (default: $def): " in || in="$def"
         fi
@@ -169,10 +335,10 @@ asknum() { # asknum "prompt" min max default
 }
 
 # Interactive text prompt (same /dev/tty handling as asknum). Enter accepts def.
-askstr() { # askstr "prompt" default
+askstr() { # askstr "prompt" default: 1 when the user went back
     local p="$1" def="$2" in
     if [[ -r /dev/tty ]]; then
-        read -rp "${_ASK}$p (default: $def): " in </dev/tty || in="$def"
+        question in "$p (default: $def): " || { (( ! _BACK )) || return 1; in="$def"; }
     else
         read -rp "${_ASK}$p (default: $def): " in || in="$def"
     fi
@@ -230,15 +396,15 @@ select_gpu() {
 
     if (( ${#slots[@]} == 0 )); then info "No graphics card found. Plain VM, without passthrough"; return 0; fi
     echo ""
-    echo "  Detected GPUs:"
+    cont "Detected GPUs:"
     local i
     for i in "${!slots[@]}"; do
-        printf "    %d) %s\n" $((i+1)) "${labels[$i]}"
+        cont "  $((i+1))) ${labels[$i]}"
     done
-    printf "    %d) none (skip GPU passthrough)\n" $(( ${#slots[@]} + 1 ))
+    cont "  $(( ${#slots[@]} + 1 ))) none (skip GPU passthrough)"
     echo ""
 
-    local choice; choice="$(asknum 'Select GPU' 1 $(( ${#slots[@]} + 1 )) $(( ${#slots[@]} + 1 )))"
+    local choice; choice="$(asknum 'Select GPU' 1 $(( ${#slots[@]} + 1 )) $(( ${#slots[@]} + 1 )))" || give_up "Cancelled"
     if (( choice == ${#slots[@]} + 1 )); then
         GPU_PCI=""
         info "No GPU selected — creating a plain VM (no passthrough)."
@@ -269,14 +435,14 @@ select_iso() {
 
     if (( ${#isos[@]} == 1 )); then VM_ISO="${isos[0]}"; ok "Selected ISO ${VM_ISO}"; return 0; fi
     echo ""
-    echo "  Available ISOs on '${ISO_STORAGE}':"
+    cont "Available ISOs on '${ISO_STORAGE}':"
     local i
     for i in "${!isos[@]}"; do
-        printf "    %d) %s\n" $((i+1)) "${isos[$i]}"
+        cont "  $((i+1))) ${isos[$i]}"
     done
     echo ""
 
-    local choice; choice="$(asknum 'Select ISO' 1 ${#isos[@]} 1)"
+    local choice; choice="$(asknum 'Select ISO' 1 ${#isos[@]} 1)" || give_up "Cancelled"
     VM_ISO="${isos[$((choice-1))]}"
     ok "Selected ISO ${VM_ISO}"
 }
@@ -368,19 +534,19 @@ run_prereqs() {
 # CREATE
 # ============================================================================
 do_create() {
-    banner "Proxmox Host — Create Ubuntu VM"
+    banner "$_TOP"
 
     # --- Prompts (env pre-seeds the defaults) --------------------------------
-    VMID="$(asknum 'VMID' 100 999999 "$VMID")"
-    VM_NAME="$(askstr 'Hostname' "$VM_NAME")"
+    VMID="$(asknum 'VMID' 100 999999 "$VMID")" || give_up "Cancelled"
+    VM_NAME="$(askstr 'Hostname' "$VM_NAME")" || give_up "Cancelled"
     # Proxmox does not start a VM with more cores than the host has threads.
     local host_cores; host_cores="$(nproc 2>/dev/null || echo 512)"
     (( VM_CORES <= host_cores )) || VM_CORES="$host_cores"
-    VM_CORES="$(asknum 'CPU cores' 1 "$host_cores" "$VM_CORES")"
-    VM_MEMORY="$(asknum 'Memory max (MiB)' 512 4194304 "$VM_MEMORY")"
-    VM_BALLOON="$(asknum 'Memory min / balloon (MiB)' 0 "$VM_MEMORY" "$VM_BALLOON")"
-    VM_DISK="$(asknum 'Disk size (GiB)' 8 65536 "$VM_DISK")"
-    VM_BRIDGE="$(askstr 'Network bridge' "$VM_BRIDGE")"
+    VM_CORES="$(asknum 'CPU cores' 1 "$host_cores" "$VM_CORES")" || give_up "Cancelled"
+    VM_MEMORY="$(asknum 'Memory max (MiB)' 512 4194304 "$VM_MEMORY")" || give_up "Cancelled"
+    VM_BALLOON="$(asknum 'Memory min / balloon (MiB)' 0 "$VM_MEMORY" "$VM_BALLOON")" || give_up "Cancelled"
+    VM_DISK="$(asknum 'Disk size (GiB)' 8 65536 "$VM_DISK")" || give_up "Cancelled"
+    VM_BRIDGE="$(askstr 'Network bridge' "$VM_BRIDGE")" || give_up "Cancelled"
 
     # --- GPU + ISO selection -------------------------------------------------
     select_gpu
@@ -403,25 +569,25 @@ do_create() {
     fi
 
     # --- Review screen -------------------------------------------------------
-    banner "Review — VM to be created"
-    echo "  VMID / name    ${VMID} / ${VM_NAME}"
-    echo "  Cores / CPU    ${VM_CORES} / host"
-    echo "  Memory         ${VM_MEMORY} MiB (balloon floor ${VM_BALLOON} MiB)"
-    echo "  Disk           ${VM_DISK} GiB on ${VM_STORAGE}"
-    echo "  Network        virtio on ${VM_BRIDGE} (firewall=1)"
-    echo "  BIOS           ovmf (UEFI) + efidisk0"
-    echo "  Machine        q35"
+    banner "$_TOP > Review"
+    cont "VMID / name    ${VMID} / ${VM_NAME}"
+    cont "Cores / CPU    ${VM_CORES} / host"
+    cont "Memory         ${VM_MEMORY} MiB (balloon floor ${VM_BALLOON} MiB)"
+    cont "Disk           ${VM_DISK} GiB on ${VM_STORAGE}"
+    cont "Network        virtio on ${VM_BRIDGE} (firewall=1)"
+    cont "BIOS           ovmf (UEFI) + efidisk0"
+    cont "Machine        q35"
     if [[ -n "$GPU_PCI" ]]; then
-        echo "  GPU            hostpci0=${hostpci0}"
-        [[ -z "$hostpci1" ]] || echo "                 hostpci1=${hostpci1}"
+        cont "GPU            hostpci0=${hostpci0}"
+        [[ -z "$hostpci1" ]] || cont "               hostpci1=${hostpci1}"
     else
-        echo "  GPU            none (no passthrough)"
+        cont "GPU            none (no passthrough)"
     fi
-    echo "  ISO            ${ISO_STORAGE}:iso/${VM_ISO}"
-    echo "  Autostart      onboot=1"
+    cont "ISO            ${ISO_STORAGE}:iso/${VM_ISO}"
+    cont "Autostart      onboot=1"
     echo ""
 
-    local proceed; proceed="$(asknum 'Proceed?' 0 1 1)"
+    local proceed; proceed="$(asknum 'Proceed?' 0 1 1)" || give_up "Cancelled"
     [[ "$proceed" == "1" ]] || give_up "Cancelled"
 
     # --- Creation ------------------------------------------------------------
@@ -462,11 +628,11 @@ do_create() {
     fi
 
     working "Starting VM ${VMID}..."
-    qm start "$VMID" || fail "Failed to start VM ${VMID}."
+    qm start "$VMID" >/dev/null || fail "Failed to start VM ${VMID}."
     ok "VM ${VMID} started."
 
     # --- Completion ----------------------------------------------------------
-    banner "VM ${VMID} created. Next steps:"
+    banner "$_TOP > Next steps"
     echo "  1) Install Ubuntu via the Proxmox console (VM ${VMID} -> Console)"
     echo "  2) After install, run setup-vm.sh INSIDE the VM"
     echo "     (docker / nvidia driver / virtiofs)"
@@ -479,25 +645,23 @@ do_create() {
 # ============================================================================
 do_status() {
     echo ""
-    echo "  VM Create Status"
-    echo "  ----------------"
-    echo "  VMID:  ${VMID}"
+    cont "VMID:  ${VMID}"
     if qm status "$VMID" &>/dev/null; then
-        echo "  State: $(qm status "$VMID" | awk '{print $2}')"
+        cont "State: $(qm status "$VMID" | awk '{print $2}')"
         echo ""
-        echo "  qm config highlights:"
+        cont "qm config highlights:"
         qm config "$VMID" 2>/dev/null | grep -E \
             '^(name|cores|cpu|memory|balloon|bios|machine|efidisk0|scsi0|net0|ide2|hostpci[0-9]|onboot|agent):' \
-            | sed 's/^/    /'
+            | sed 's/.*/  &/' | cont
     else
-        echo "  State: does not exist"
+        cont "State: does not exist"
     fi
     echo ""
-    echo "  Host passthrough prereqs:"
+    cont "Host passthrough prereqs:"
     grep -qE 'intel_iommu=on|amd_iommu=on' /proc/cmdline \
-        && echo "    IOMMU:            enabled" || echo "    IOMMU:            NOT enabled"
+        && cont "  IOMMU:            enabled" || cont "  IOMMU:            NOT enabled"
     grep -rqsE 'blacklist[[:space:]]+nouveau\b' /etc/modprobe.d/ 2>/dev/null \
-        && echo "    nouveau blacklist: present" || echo "    nouveau blacklist: MISSING"
+        && cont "  nouveau blacklist: present" || cont "  nouveau blacklist: MISSING"
     echo ""
 }
 
@@ -513,7 +677,7 @@ do_remove() {
     warn "This will STOP and DESTROY VM ${VMID} and its disks, for good."
     local ans="n"
     if [[ -r /dev/tty ]]; then
-        read -rp "${_ASK}Type the VMID (${VMID}) to confirm removal: " ans </dev/tty || ans="n"
+        question ans "Type the VMID (${VMID}) to confirm removal: " || ans="n"
     fi
     [[ "$ans" == "$VMID" ]] || give_up "Cancelled"
 
@@ -526,7 +690,7 @@ do_remove() {
                 # A new VM without the guest agent never answers, so without this it could not be removed
                 warn "It did not shut down. A forced stop may need a host restart after."
                 ans="n"
-                if [[ -r /dev/tty ]]; then read -rp "${_ASK}Force stop? [y/N]: " ans </dev/tty || ans="n"; fi
+                if [[ -r /dev/tty ]]; then question ans "Force stop? [y/N]: " || ans="n"; fi
                 [[ "$ans" =~ ^[Yy]$ ]] || fail "VM ${VMID} did not shut down; nothing removed."
                 working "Stopping VM ${VMID}..."
                 qm stop "$VMID" >/dev/null || fail "Failed to stop VM ${VMID}."

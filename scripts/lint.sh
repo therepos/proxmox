@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   scripts/lint.sh                    check all scripts, change nothing
-#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, SCRIPT_VERSION, readme notes
+#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, text indent, SCRIPT_VERSION, readme notes
 #   scripts/lint.sh --changed <base>   only scripts changed since <base>
 # =============================================================================
 set -uo pipefail
@@ -143,8 +143,15 @@ if (( FIX )); then
             cat "$f.tmp" > "$f" && rm -f "$f.tmp"
             echo "[FIX ] $f: added steps block"
         fi
+        if grep -qE '^[^#]*\bquestion (-\w+ )*\w+ "' "$f" && ! grep -qE '^# (>>>|<<<) question$' "$f"; then
+            after=admonition; ! grep -qx '# <<< menu' "$f" || after=menu
+            awk -v a="# <<< $after" '{print} $0 == a {print "# >>> question"; print "# <<< question"}' "$f" > "$f.tmp"
+            cat "$f.tmp" > "$f" && rm -f "$f.tmp"
+            echo "[FIX ] $f: added question block"
+        fi
     done
     scripts/sync-codes.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
+    python3 scripts/lint-indent.py --fix "${APPS[@]}" | grep '^\[FIX \]'
     for f in "${APPS[@]}"; do
         [[ -f "$f" ]] && ver_stale "$f" || continue
         v="$(ver_next "$f")"
@@ -240,15 +247,46 @@ read_found() {
     (( $1 == 0 )) || bad "scripts/lint.sh" "the $2 check stopped with an error (above)"
 }
 
+# --- Questions: through the question helper, which shows the way back, and with an answer to Back ---
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
+call = re.compile(r'(?<![\w$"./-])question\s+(?:-\w+\s+)*[\w\[\]$]+\s+"((?:\$\([^()]*\)|[^"\\]|\\.)*)"([^\n]*)')
+for f in sys.argv[1:]:
+    whole = open(f, encoding="utf-8").read()
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), whole)
+    src = re.sub(r"\\\n", "  ", src)            # a call that goes on over the next line
+    used = False
+    for n, line in enumerate(src.split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        # a wait for any key (-n1) is no question; without </dev/tty it is the answer of a pipe
+        if re.search(r"\bread\s[^|;]*</dev/tty", line) and not re.search(r"\bread\s+(?:-\w+\s+)*-\w*n\s?1", line) \
+                or re.search(r"""open\(["']/dev/tty""", line) or re.search(r"\b(?:rm|cp|mv)\s+-\w*i\w*\s", line):
+            print(f"{f}|'{line.strip()[:60]}': ask with question, which shows Esc Back under it")
+        for m in call.finditer(line):
+            used = True
+            text, rest = m.groups()
+            if not re.match(r"\s*(?:\|\||&&)", rest) and not re.search(r"(?:\b(?:if|while|until)|!)\s+$", line[:m.start()]):
+                print(f"{f}|'{text[:60]}': say what Back does: question ... || {{ cancelled; return 0; }}")
+            if "[Y/n]" in text and "_BACK" not in rest and re.match(r"""\s*\|\|\s*\w+=(?:["']?[Yy]|["']{2}|;|\s|$)""", rest):
+                print(f"{f}|'{text[:60]}': Back would count as yes here: cancel when (( _BACK ))")
+            if re.search(r"Enter (?:cancels|to cancel|to skip|goes back)", text):
+                print(f"{f}|'{text[:60]}': leave out how to cancel; the rows under the question say it")
+    if used and "\n# >>> question\n" not in whole:
+        print(f"{f}|calls question but has no question block (scripts/lint.sh --fix)")
+PY
+)"; read_found $? question
+
 # --- Messages and questions: one line of at most 72 characters, no lists of names ---
 found="$(python3 - "${APPS[@]}" <<'PY'
 import re, sys
 pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
-ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm))\s+"((?:[^"\\]|\\.)*)"')
-names = re.compile(r'\bread\s(?:-\w+\s+)*-\w*p\s+".*\[\*\].*</dev/tty')
+ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm)|(?<![$"\w])question\s(?:-\w+\s+)*\w+)\s+"((?:\$\([^()]*\)|[^"\\]|\\.)*)"')
+names = re.compile(r'(?<![$"\w])question\s(?:-\w+\s+)*\w+\s+".*\[\*\]')
 # A question starts with the [ASK?] tag, ${_ASK} of the admonition block. The helpers add it, so their callers pass none.
 prompt = re.compile(r"""\bread\s(?:-\w+\s+)*-\w*p\s+(?!"\$\{_ASK\}[^ ])["']""")
-passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn)\s+["'](?:\s|\\n)""")
+passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn)\s+["'](?:\s|\\n)|(?<![$"\w])question\s+(?:-\w+\s+)*\w+\s+["'](?:\s|\\n|\$\{_ASK)""")
 for f in sys.argv[1:]:
     for n, line in enumerate(open(f, encoding="utf-8"), 1):
         for m in pat.finditer(line):
@@ -262,11 +300,39 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: question lists names; give a count")
         if not line.lstrip().startswith("#"):
             if prompt.search(line):
-                print(f"{f}|line {n}: a question starts with the [ASK?] tag: read -rp \"${{_ASK}}Port [8080]: \"")
+                print(f"{f}|line {n}: a question starts with the [ASK?] tag: question port \"Port [8080]: \"")
             if passed.search(line):
                 print(f"{f}|line {n}: pass the question without leading spaces; the helper adds the [ASK?] tag")
 PY
 )"; read_found $? message
+
+# --- Titles: the whole path from the main menu; a list as a result: through listed; the rows of the keys: the helpers' ---
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
+title = re.compile(r'(?<![\w$"./-])(?:_?banner|check_list|_MENU_TITLE=|STEPS_AT=)\s*"((?:\$\([^()]*\)|[^"\\]|\\.)*)"')
+result = re.compile(r'\b(?:st_)?(?:ok|info|warn)\s+"[A-Z/][^":]*: [^"]*\[\*\]')
+for f in sys.argv[1:]:
+    src = block.sub(lambda m: "\n" * m.group(0).count("\n"), open(f, encoding="utf-8").read())
+    titles = False
+    for n, line in enumerate(src.split("\n"), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in title.finditer(line):
+            titles = titles or "anner" in m.group(0)
+            # $_TOP, or a variable that holds a path already ($at, $title, ${_MENU_TITLE:-...}), or empty
+            if m.group(1) and not m.group(1).startswith("$"):
+                print(f"{f}|line {n}: title '{m.group(1)[:50]}' is not the whole path: banner \"$_TOP > {m.group(1)[:20]}\"")
+        if re.search(r'\bMENU_FROM="?\$\{?_MENU_FROM', line):
+            print(f"{f}|line {n}: pass the path of the screen the choice opened: MENU_FROM=\"$_MENU_TITLE\"")
+        if result.search(line):
+            print(f"{f}|line {n}: a result that is a list: listed ok \"Commands:\" 9 \"${{names[@]}}\", one item a line")
+        if re.search(r"""["'(]\s*(?:<\s+Back|Esc\s+(?:Back|Main menu))\b|\b(?:[Pp]ress|[Tt]ype|[Uu]se) (?:<|Esc)(?:\s|["'.])""", line):
+            print(f"{f}|line {n}: leave out how to go back; the menu and the question show Esc Back")
+    if titles and not re.search(r'^: "\$\{_TOP:=[^}"]+\}"$', src, re.M):
+        print(f"{f}|has titles but no name for them: : \"${{_TOP:=Name}}\" under the admonition block")
+PY
+)"; read_found $? title
 
 # --- Status messages: tags through ok/info/warn/fail, the live line through live_line ---
 found="$(python3 - "${APPS[@]}" <<'PY'
@@ -291,6 +357,39 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
 PY
 )"; read_found $? "status message"
+
+# --- Text beside messages: under their text, through cont (shared block), never typed spaces ---
+found="$(python3 scripts/lint-indent.py "${APPS[@]}")"; read_found $? "text indent"
+
+# --- Text on screen: no "you" or "your" -----------------------------------------
+found="$(python3 - "${APPS[@]}" <<'PY'
+import re, sys
+word = re.compile(r"\b(?:you|your|yours|yourself|yourselves)\b", re.I)
+# The owner's Google account is named you: the word on its own, in quotes, compared with, or as a case branch
+name = re.compile(r"""(["'])\s?you\s?\1|==\s*you\b|^\s*you\)""")
+# Not shown on a screen of these scripts. Each is the start of one line; add one only for text that goes elsewhere.
+ELSEWHERE = (
+    'if hx "$id" send --to push "Test alert: your scheduled jobs will report here."',  # a message on the phone
+    "- Files the owner gives you: ",                                                   # a note to the assistant
+    "- Never delete, move or overwrite a file you did not create",                     # the same
+)
+def code(line):
+    """The line without the comment behind it: a # after a space, outside quotes."""
+    for m in re.finditer(r"\s#\s", line):
+        before = re.sub(r"\\.", "", line[:m.start()])
+        if before.count('"') % 2 == 0 and before.count("'") % 2 == 0:
+            return line[:m.start()]
+    return line
+for f in sys.argv[1:]:
+    for n, line in enumerate(open(f, encoding="utf-8"), 1):
+        text = line.strip()
+        if text.startswith("#") or text.startswith(ELSEWHERE):
+            continue
+        m = word.search(name.sub("", code(line)))
+        if m:
+            print(f"{f}|line {n}: text on screen says '{m.group(0)}': leave the word out (\"Email: \", \"in a browser\")")
+PY
+)"; read_found $? wording
 
 # --- report-pve.sh counts its sections ("3 of 26"): the totals match the collect calls ---
 [[ ! -f apps/report-pve.sh ]] || python3 - <<'PY' || bad "apps/report-pve.sh" "SECTIONS differs from the number of collect calls (host, or in guest_report)"
@@ -331,7 +430,7 @@ for f in sys.argv[1:]:
             print(f"{f}|line {i+1}: menu is not followed by case \"$CHOICE\" in")
             continue
         for n in names:
-            if n.startswith("$"):  # dynamic list, handled by a *) branch
+            if n.startswith("$") or n == "--":  # dynamic list, handled by a *) branch, or a heading ("--|Models")
                 continue
             pat = r'(^|[\s|(])("' + re.escape(n) + r'"|' + re.escape(n) + r')\s*[|)]'
             if not re.search(pat, text, re.M):
@@ -340,11 +439,20 @@ for f in sys.argv[1:]:
         for n in names:
             if n in ("All on", "All off", "Add all", "Remove all", "Select all", "Clear all"):
                 print(f"{f}|line {i+1}: menu option '{n}': use \"All\" / \"None\"")
-        # Every screen but the main menu has Back (Esc walks Back to the main menu); a list built
+        # Every screen but the main menu has Back (Esc is Back, one screen at a time); a list built
         # above the call counts when it adds Back
         if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
                 and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
             print(f"{f}|line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
+        if lines[i - 1].strip() == "# Main menu" and len(names) > 9:
+            print(f"{f}|line {i+1}: main menu of {len(names)} options: at most 9, so every key is a number")
+        # A list that grows (an array picked from by a *) branch) has letters: "--|Heading" before it, there or where
+        # the array is filled
+        own = next((j for j in range(i, 0, -1) if re.match(r"\w+ ?\(\) ?\{", lines[j])), 0)
+        if '[@]}"' in line and "--" not in names and re.search(r"^\s*\*\)", text, re.M) \
+                and not any('"--|' in l for l in lines[own:i]) and lines[i - 1].strip() != "# Fixed options" \
+                and "choose_long" not in lines[own]:
+            print(f"{f}|line {i+1}: a list that grows is keyed a, b, c: put \"--|Heading\" before it ('# Fixed options' above the menu if it cannot grow)")
         # An on/off row flips on the same screen: its branch, or a function it calls, ends with menu_stay
         flips = {n.split("|")[0] for n in shlex.split(line.strip(), comments=True)[1:] if re.search(r"\|\[(\$|on|off)", n)}
         # the same for rows put into an array above the call: opts+=("X|[$(...)]")
@@ -377,7 +485,7 @@ for f in sys.argv[1:]:
         if re.search(r'\binfo "(Cancelled|Nothing (changed|removed|deleted)|[A-Z][a-z]+ [a-z]+ unchanged)[^"]*"; *(return|continue)', line):
             print(f"{f}|line {i+1}: a cancelled question: use cancelled, so the menu shows again at once")
         if re.match(r'[^#]*\bexit 20\b', line) and not line.startswith("menu_leave()"):
-            print(f"{f}|line {i+1}: exit 20: use menu_leave, so Esc reaches the caller's main menu (exit 21)")
+            print(f"{f}|line {i+1}: exit 20: use menu_leave, the one way back to the caller's menu")
 PY
 )"; read_found $? menu
 

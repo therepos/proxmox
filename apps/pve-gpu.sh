@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2027.01.01.4"
+SCRIPT_VERSION="2027.01.02.7"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -63,12 +63,12 @@ for _arg in "$@"; do [[ "$_arg" == "-y" || "$_arg" == "--yes" ]] && NONINTERACTI
 # >>> admonition
 if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
   _CK=$'\033[92m'; _CI=$'\033[37m'; _CW=$'\033[93m'; _CE=$'\033[91m'; _C0=$'\033[0m'
-  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'
+  _CB=$'\033[96m'; _CT=$'\033[1;96m'; _CH=$'\033[97m'; _CD=$'\033[90m'; _CA=$'\033[95m'
 else
-  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''
+  _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
-_ASK="${_CB}[ASK?]${_C0} "
+# The tag in front of every question and typed value; the question block puts it there
+_ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
   busy_done
@@ -109,7 +109,9 @@ log_to() {
   local live=0
   if [[ -n "${LIVE_PIPE:-}" ]] && live_on && [[ "$_LIVE" != /dev/tty ]]; then live=1; fi
   if [[ -t 1 ]]; then export FORCE_COLOR=1; fi
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
+  # Ctrl+C is for the script alone: without tee it would end at its next word, with nothing said and no clean-up
+  # (-i: the tee of Ubuntu 26 takes the signal back otherwise)
+  exec > >(trap '' INT; tee -i >(sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r*$//; s/.*\r//' >>"$1")) 2>&1
   if (( live )); then { LIVE_PIPE="$(readlink /proc/self/fd/9)"; } 9>&1; export LIVE_PIPE; fi
 }
 live_clear() { { printf '\r\033[2K' >"$_LIVE"; } 2>/dev/null || true; }
@@ -160,28 +162,68 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
 }
-# The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
-# first title without " > " in a script not started from a menu
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
+}
+# A status line whose result is a list: listed <ok|info|warn|fail> "Skills:" 9 "${items[@]}". The first item stands
+# beside the heading, the rest under it; 9 is the longest heading on the screen, so all items start in one column.
+listed() {
+  local tag=' OK ' c="$_CK" head in out
+  case "$1" in info) tag=INFO; c="$_CI" ;; warn) tag=WARN; c="$_CW"; _WARNED=1 ;; fail) tag=FAIL; c="$_CE" ;; esac
+  busy_done
+  printf -v head '%-*s ' "$3" "$2"; printf -v in '%*s' "${#head}" ''
+  out="$(_wrap "$in${4:-none}")"
+  printf '%s[%s]%s %s%s\n' "$c" "$tag" "$_C0" "$head" "${out:${#in}}"
+  shift $(( $# < 4 ? $# : 4 ))
+  for out in "$@"; do cont "$in$out"; done
+}
+# _TOP: where the titles of this script start. Its own name, set under the blocks (: "${_TOP:=Hermes}"), or the path of
+# the screen it was started from (MENU_FROM). Every title is the whole path: banner "$_TOP > Settings". The title that
+# is the name alone is the main menu's, and shows SCRIPT_VERSION.
+_TOP="${MENU_FROM:-}"
 _banner() {
-  local v=''
-  [[ -n "${_MENU_MAIN:-}" || "$*" == *" > "* || -n "${MENU_FROM+x}" ]] || _MENU_MAIN="$*"
-  [[ -z "${SCRIPT_VERSION:-}" || "$*" != "${_MENU_MAIN:-}" ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
+  local v='' t="$*" first rest
+  [[ -z "${SCRIPT_VERSION:-}" || "$t" != "$_TOP" || "$t" == *" > "* ]] || v="  ${_C0}${_CD}v$SCRIPT_VERSION"
   _screen
-  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$*" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
+  # Too long for the screen: the steps after the first go, then the end
+  first="${t%% > *}"; rest="${t#* > }"
+  while (( ${#t} > _COLS - 2 )) && [[ "$rest" == *" > "* ]]; do rest="${rest#* > }"; t="$first > ... > $rest"; done
+  (( ${#t} <= _COLS - 2 )) || t="${t:0:_COLS-5}..."
+  printf '\n%s%s%s\n%s  %s%s%s\n%s%s%s\n' "$_CB" "$_RULE" "$_C0" "$_CT" "$t" "$v" "$_C0" "$_CB" "$_RULE" "$_C0"
 }
-# With the menu block, a banner after a result first waits for Back/Main menu/Exit, then starts a clean screen.
-banner() { busy_done; if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; else _banner "$*"; fi; }
+# With the menu block, a banner after a result first waits for Back/Exit, then starts a clean screen.
+# Without it, the title of the menu choice that started this script is on the screen already, and not drawn again.
+_SHOWN="${MENU_FROM:-}"
+banner() {
+  busy_done
+  if declare -F _menu_banner >/dev/null; then _menu_banner "$*"; return; fi
+  [[ "$*" == "$_SHOWN" ]] || _banner "$*"
+  _SHOWN="$*"
+}
 # Status line: value red when missing/failed, yellow while starting, green when OK.
 row() {
   local c=''
@@ -193,6 +235,7 @@ row() {
   printf '  %-16s%s%s%s\n' "$1" "$c" "$2" "${c:+$_C0}"
 }
 # <<< admonition
+: "${_TOP:=GPU setup}"
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -254,18 +297,17 @@ step() {
 declare -gA _MENU_LAST=() _MENU_ANCHOR=()
 _MENU_TITLE=""; _MENU_FROM=""; _MENU_PENDING=0; _MENU_BACK=0; _MENU_FIRST=0; _MENU_ROW=""; _ROW=""
 _MENU_KEYS="123456789abcdefghijklmnopqrstuvwxyz"; _MENU_LINES=0; MENU_RANGE=(); _MENU_STTY=""; _MENU_INT=""; _MENU_RAW=0; _MENU_SIG=0; _MENU_ENT=0; _MENU_VIA=""
-# _MENU_HOME: Esc was pressed, so every menu with Back picks Back at once until the main menu shows
-_MENU_HOME=0; _MENU_HOPS=0; _MENU_CHILD=0
-# A supporting script run right after a menu choice continues that screen: the caller passes MENU_ROW and
-# MENU_FROM (its _MENU_ROW and _MENU_FROM), so the first banner here replaces the "Title > Choice" banner.
-if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; fi
-[[ -z "${MENU_FROM+x}" ]] || _MENU_CHILD=1
+_MENU_CHILD=0
+# A script run right after a menu choice continues that screen: the caller passes MENU_ROW="$_MENU_ROW" and
+# MENU_FROM="$_MENU_TITLE", so the first banner here replaces the "Title > Choice" banner.
+if [[ -n "${MENU_ROW:-}" ]]; then _MENU_PENDING=1; _MENU_FIRST=1; _MENU_ROW="$MENU_ROW"; _MENU_FROM="${MENU_FROM:-}"; _MENU_FROM="${_MENU_FROM% > *}"; fi
+if [[ -n "${MENU_FROM+x}" ]]; then _MENU_CHILD=1; _MENU_TITLE="$MENU_FROM"; fi
 unset MENU_ROW MENU_FROM
 # 0: leave the script, and the caller too when it started this one from a menu
 _menu_quit() { if (( _MENU_CHILD )); then exit 22; fi; exit 0; }
-# A supporting script's Back from its own first menu: 21 when Esc is on its way to the caller's main menu
-menu_leave() { if (( _MENU_HOME )); then exit 21; fi; exit 20; }
-# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no Menu/Exit stop.
+# A supporting script's Back from its own first menu
+menu_leave() { exit 20; }
+# After a supporting script's Back (exit 20), return to the caller's menu as a Back choice would: no stop first.
 menu_back() { _MENU_PENDING=0; _MENU_BACK=1; }
 # After an on/off row flipped: the same menu again at once, its row shows the result; a warning keeps the stop.
 menu_stay() { (( _WARNED )) || menu_back; }
@@ -273,17 +315,17 @@ menu_stay() { (( _WARNED )) || menu_back; }
 _CANCELLED=0
 # shellcheck disable=SC2120  # the text is optional
 cancelled() { info "${1:-Nothing changed}"; _CANCELLED=1; menu_back; }
-# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 21 Esc (on to the main menu),
-# 22 the 0 key (exit here too); returns 1 for any other code, which the caller handles.
+# menu_sub <exit code of a supporting script started from a menu>: 20 Back, 22 the 0 key and 130 Ctrl+C (exit here
+# too); returns 1 for any other code, which the caller handles.
 menu_sub() {
   case "$1" in
     20) menu_back ;;
-    21) menu_back; _MENU_HOME=1; _MENU_HOPS=0 ;;
     22) _menu_quit ;;
+    130) exit 130 ;;          # Ctrl+C there ends this script too
     *)  return 1 ;;
   esac
 }
-# After an action's output, when the next screen has another title: Menu/Exit first, then a clean screen.
+# After an action's output, when the next screen has another title: Back/Exit first, then a clean screen.
 menu_pause() { (( _CANCELLED )) || _menu_footer; _MENU_PENDING=0; _MENU_BACK=1; }
 if [[ -n "$_C0" ]]; then _MK=$'\033[30;107m'; _MX=$'\033[97;100m'; else _MK=''; _MX=''; fi
 # Key block, 5 wide and centred so Esc fits the same column; _ML is the indent before it (none in colour)
@@ -325,16 +367,19 @@ _menu_echo_on() {
 # Shift, ESC for Esc alone, KEY for other escape keys (Home, F1, ...)
 _menu_read() {
   local -n _k="$1"; local _r _s
-  local _rc
+  local _rc _bad=0
   if [[ -n "$_MENU_TYPED" ]]; then _k="${_MENU_TYPED:0:1}"; _MENU_TYPED="${_MENU_TYPED:1}"; return 0; fi
-  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap
+  # A short timeout lets a Ctrl+C (flag set by the trap) end the menu: read itself carries on after a trap.
+  # A read that fails is tried again, for 2 seconds; then the terminal is gone.
   while true; do
     _k=""                     # the last key stays in it when the terminal is gone and nothing is read
-    IFS= read -rsn1 -t 0.2 _k </dev/tty && break
+    { IFS= read -rsn1 -t 0.2 _k </dev/tty; } 2>/dev/null && break
     _rc=$?
     (( ! _MENU_SIG )) || _menu_echo_on
     [[ -z "$_k" ]] || break   # a key that came just as the timeout ran out
-    (( _rc > 128 )) || { _menu_echo_on; exit 0; }
+    if (( _rc > 128 )); then _bad=0; continue; fi
+    _bad=$((_bad + 1)); (( _bad < 20 )) || { _menu_echo_on; exit 0; }
+    sleep 0.1
   done
   [[ "$_k" == $'\033' ]] || return 0
   _k=ESC
@@ -346,9 +391,10 @@ _menu_read() {
   case "$_s" in "[A"|OA) _k=UP ;; "[B"|OB) _k=DOWN ;; "[C"|OC) _k=RIGHT ;; "[D"|OD) _k=LEFT ;;
     "[1;2A"|"[a") _k=SUP ;; "[1;2B"|"[b") _k=SDOWN ;; esac
 }
-# Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
+# Key shown for row <i> (set by menu in _MENU_GL): Esc for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
-_MENU_GL=(); _MENU_HASBACK=0
+# _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
+_MENU_GL=(); _MENU_HD=0; _MENU_HT=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -358,47 +404,45 @@ _menu_late() { local t; [[ -z "$1" ]] && (( _MENU_T )) || return 1; _menu_now t;
 _menu_drain() { local _r; sleep 0.3; while IFS= read -rsn1 -t 0.01 _r </dev/tty; do :; done; return 0; }
 _menu_footer() {
   local k
-  (( ! _MENU_HOME )) || return 0
   _menu_echo_off
   _MENU_TYPED=""
   # Keys pressed while the result was coming would skip it
   while IFS= read -rsn1 -t 0.01 k </dev/tty; do :; done
   printf '%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0"
-  # The same rows as every result: Back (picked by Enter), Main menu, Exit
+  # The same rows as every result: Back (picked by Enter), Exit
   if [[ -n "$_MK" ]]; then k=''; else k='> '; fi
-  printf '%s%s %sBack%s\n' "$k" "$(_menu_key "<")" "$_CD" "$_C0"
-  printf '%s %sMain menu%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0"
+  printf '%s%s %sBack%s\n' "$k" "$(_menu_key Esc)" "$_CD" "$_C0"
   printf '%s%s %sExit%s\n\n' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
-  printf '  %sChoose 0 [<]:%s ' "$_CH" "$_C0"
+  printf '  %sChoose 0 [Esc]:%s ' "$_CH" "$_C0"
   while true; do
     _menu_read k
     ! _menu_late "$k" || continue
     case "$k" in
       0) echo 0; _menu_echo_on; _menu_quit ;;
-      1|""|LEFT|"<") echo "<"; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
-      ESC) echo; _menu_echo_on; _MENU_HOME=1; _MENU_HOPS=0; return 0 ;;
+      1|""|ESC|LEFT|"<") echo Esc; _menu_now _MENU_T; _MENU_T=$((_MENU_T + 300000)); _menu_echo_on; return 0 ;;
     esac
   done
 }
-# Banner of a menu screen: after a choice's output, wait for Menu/Exit before the clean screen.
+# Banner of a menu screen: after a choice's output, wait for Back/Exit before the clean screen.
 # An action's first banner replaces the "Title > Choice" banner when at most two lines (spacing)
 # came after it, so a screen never shows two titles; later banners in an action are headings.
 _menu_banner() {
-  local printed=1 first="$_MENU_FIRST"
+  local printed=1 first="$_MENU_FIRST" old="$_MENU_TITLE"
   _MENU_FIRST=0
   if (( _MENU_PENDING )); then
     _menu_row
     [[ -n "$_ROW" && "$_ROW" == "$_MENU_ROW" ]] && printed=0
     if [[ "$1" == "$_MENU_FROM" ]]; then
       (( printed )) && _menu_footer
-      _MENU_PENDING=0; _menu_clear
+      _MENU_PENDING=0; old=""; _menu_clear
     elif (( ! printed )) || { (( first )) && [[ -n "$_ROW" && -n "$_MENU_ROW" ]] && (( _ROW - _MENU_ROW <= 2 )); }; then
-      printed=0; _menu_clear
+      printed=0; old=""; _menu_clear
     fi
   elif (( _MENU_BACK )); then
-    _MENU_BACK=0; _menu_clear
+    _MENU_BACK=0; old=""; _menu_clear
   fi
-  _banner "$1"
+  # The same title again with lines under it that stay (a check before it): one is enough
+  [[ -n "$old" && "$1" == "$old" ]] || _banner "$1"
   _MENU_TITLE="$1"
   if (( _MENU_PENDING && ! printed )); then _menu_row; _MENU_ROW="$_ROW"; fi
   return 0
@@ -416,7 +460,7 @@ _menu_enter() {
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi gap=$_MENU_HD
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) && pk=" [$(_menu_glyph "$p")]"
@@ -424,7 +468,14 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+      printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
+      _MENU_LINES=$((_MENU_LINES + 3))
+    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a line, so they are not part of that list
+      printf '%s%s%s%s\n' "$_CD" "${_RULE//=/-}" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
+    fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
+    [[ "$name" != Back || -n "$_MK" ]] || lead=''   # [Esc] is as wide as the others with their indent
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
     if [[ -n "$desc" ]]; then                # a toggle's [on] in green, the rest dimmed
@@ -435,9 +486,6 @@ _menu_draw() {
     v=$(( 6 + (${#desc} ? w + 2 + ${#desc} : ${#name}) ))   # visible width; a wider row wraps
     _MENU_LINES=$(( _MENU_LINES + (cols ? (v - 1) / cols + 1 : 1) ))
   done
-  if (( _MENU_HASBACK )); then           # its own row above Exit, counted so an arrow redraws it too
-    printf '%s %sMain menu%s%s\n' "$(_menu_key Esc "$_MX")" "$_CD" "$_C0" "$eol"; _MENU_LINES=$((_MENU_LINES + 1))
-  fi
   printf '%s%s %sExit%s' "$_ML" "$(_menu_key 0 "$_MX")" "$_CD" "$_C0"
   printf '%s\n%s\n' "$eol" "$eol"
   printf '  %sChoose %s%s:%s %s' "$_CH" "$range" "$pk" "$_C0" "$eol"
@@ -450,26 +498,22 @@ menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
-  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  _MENU_HD=0
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;;
+    --) _MENU_HT="${o#*|}"; _MENU_HD=$((${#_mr[@]} + 1)) ;; *) _mr+=("$o") ;; esac; done
+  (( _MENU_HD <= ${#_mr[@]} )) || _MENU_HD=0   # a heading with nothing under it
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
-  n=$#; _MENU_HASBACK=${#_mb[@]}
-  (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
-  # On the way to the main menu after Esc: Back at once, without drawing (a loop that never ends stops it)
-  if (( _MENU_HOME )); then
-    if (( _MENU_HASBACK && _MENU_HOPS < 100 )); then
-      _MENU_HOPS=$((_MENU_HOPS + 1)); MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""; _MENU_PENDING=0; _MENU_BACK=1; CHOICE=Back; return 0
-    fi
-    _MENU_HOME=0; _MENU_HOPS=0
-  fi
+  n=$#
   _MENU_GL=()
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
-  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  (( n <= ${#keys} && _MENU_HD <= 10 && (! _MENU_HD || ${#_mr[@]} - _MENU_HD < 26) )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
-    case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
+    (( i != _MENU_HD )) || m=9   # letters from here
+    case "$o" in Back) _MENU_GL[i]=Esc ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
     [[ -n "${MENU_DEFAULT:-}" && "$o" == "$MENU_DEFAULT" ]] && dflt=$i
@@ -477,10 +521,13 @@ menu() {
   MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
-  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
-  (( cur || ! dflt )) || cur=1
-  # The range leaves out Back and More (shown as < and >)
-  if (( m == 0 )); then range="0"
+  # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
+  # The range leaves out Back and More (shown as Esc and >)
+  if (( _MENU_HD )); then
+    range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
+    range+=" or a"; (( m == 10 )) || range+="-${keys:m-1:1}"
+  elif (( m == 0 )); then range="0"
   elif (( m <= 9 )); then range="0-$m"
   elif (( m == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:m-1:1}"; fi
@@ -499,10 +546,9 @@ menu() {
       "")  _menu_enter "$cur" "$dflt" "$@"; pick=$_MENU_ENT; _MENU_VIA=enter; (( pick != cur || ! anc )) || rng=1 ;;
       " ") pick=$cur; _MENU_VIA=space; (( ! anc )) || rng=1 ;;
       0)   echo 0; _menu_echo_on; _menu_quit ;;
-      LEFT|"<"|ESC|RIGHT|">")               # < picks Back, > More, Esc Back on the way to the main menu
+      LEFT|"<"|ESC|RIGHT|">")               # Esc, Left and < pick Back, Right and > More
         o=Back; [[ "$k" == RIGHT || "$k" == ">" ]] && o=More
-        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done
-        if [[ "$k" == ESC ]] && (( pick )); then _MENU_HOME=1; _MENU_HOPS=0; fi ;;
+        for (( i = 1; i <= n; i++ )); do [[ "${!i%%|*}" == "$o" ]] && { pick=$i; _MENU_VIA=key; break; }; done ;;
       KEY) ;;
       UP|DOWN|SUP|SDOWN)
         if [[ "$k" == *UP ]]; then i=$(( cur > 1 ? cur - 1 : (cur ? 1 : n) )); else i=$(( cur ? (cur < n ? cur + 1 : n) : 1 )); fi
@@ -550,40 +596,167 @@ menu() {
   return 0
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
-# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+# banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
+# the list counts as 4 options, a list of letters without one as 1 (the space and the lines).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
-  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
   s=$(( s - 10 - ${1:-0} ))
-  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  if (( s < 5 )); then s=5; elif (( s > 26 )); then s=26; fi
   echo "$s"
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
-# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# choose_long <status> [<fixed option>... "--|<Heading>"] <option>...: like menu … "Back" for a list of any length,
+# keyed a, b, c: a page fits the terminal (menu_per), More for the next, Back to the previous page; the status line
+# shows the page. Fixed options come first, numbered, on every page.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
-  _cn=$(menu_per 2)
-  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=() _cf=() _ca=() _o; shift
+  for _o in "$@"; do if [[ "$_o" == "--|"* ]]; then _cf=("${_ca[@]}" "$_o"); _ca=(); else _ca+=("$_o"); fi; done
+  if (( ${#_cf[@]} > 1 )); then _cn=$(menu_per $(( ${#_cf[@]} + 5 ))); else _cf=("--|"); _cn=$(menu_per 3); fi
+  _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
     menu_back; banner "$_ct"
     if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
-    menu "${_co[@]}" "Back"
+    menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
-      "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
+      "Back") if (( _cp )); then _cp=$((_cp - 1)); else return 0; fi ;;
       *)      return 0 ;;
     esac
   done
 }
 # <<< menu
+# >>> question
+_BACK=0
+if [[ -n "$_C0" ]]; then _QROW=$'\033[97;100m'" Esc ${_C0} ${_CD}Back${_C0}"; else _QROW="[Esc] Back"; fi
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the row under it, over what it drew before. _q_draw end: without the row, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols + 2 ))
+  out+=$'\r\n\033[K\r\n'"$_QROW"$'\033[K\033[J\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2): a read that
+# fails is tried again for 2 seconds first
+_q_key() {
+  local rc=0 bad=0
+  while true; do
+    rc=0; _qk=""; { IFS= read -rsn1 -t "$1" -u "$_qf" _qk; } 2>/dev/null || rc=$?
+    (( rc )) && [[ -z "$_qk" ]] || return 0
+    (( rc <= 128 )) || return 1
+    bad=$(( bad + 1 )); (( bad < 20 )) || return 2
+    sleep 0.1
+  done
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes back; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _qrc
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    # Drawn once every key at hand is in: pasted text comes as many
+    if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+    _qrc=0; _q_key 0.2 || _qrc=$?
+    if (( _qstop )); then _qe=stop; continue; fi
+    if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    # An Enter typed after Esc out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROW _BACK
+  declare -f question _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # Back-compat aliases used within this script:
 say()  { ok "$@"; }
-err()  { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; }   # print-only (no exit)
+err()  { busy_done; _put "$_CE" FAIL "$*" >&2; }   # print-only (no exit)
 die()  { fail "$@"; }
 
 prompt_yn() {
   local q="$1" default="${2:-n}"
+  _BACK=0
   if [[ "$NONINTERACTIVE" == "1" ]]; then
     info "(auto-yes) $q"
     return 0
@@ -591,7 +764,7 @@ prompt_yn() {
   local hint="[y/N]"
   [[ "${default,,}" == "y" ]] && hint="[Y/n]"
   { true </dev/tty; } 2>/dev/null || return 1  # nobody to ask: never assume yes, whatever the default
-  read -r -p "${_ASK}$q $hint: " ans </dev/tty
+  question ans "$q $hint: " || return 1        # Back is no, whatever the default; _BACK tells them apart
   ans="${ans:-$default}"
   [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]]
 }
@@ -604,7 +777,7 @@ has_cmd() { command -v "$1" >/dev/null 2>&1; }
 run_qm() {
   # Never suppress errors.
   local rc=0
-  qm "$@" || rc=$?
+  qm "$@" 2>&1 | cont || rc=$?
   if [[ $rc -ne 0 ]]; then
     err "Command failed (exit $rc): qm $*"
     exit 1
@@ -656,7 +829,7 @@ if is_pve_host; then
   # Migrate old gpu-passthrough state if present
   if [[ -f /var/lib/gpu-passthrough/state.env ]] && [[ ! -f "$STATE_FILE" ]]; then
     cp /var/lib/gpu-passthrough/state.env "$STATE_FILE"
-    echo "[info] Migrated state from /var/lib/gpu-passthrough/"
+    info "Migrated state from /var/lib/gpu-passthrough/"
   fi
 fi
 
@@ -743,7 +916,7 @@ choose_gpu() {
   for g in "${GPUS[@]}"; do
     opts+=("${g#0000:}|$(lspci -s "${g#0000:}" | sed -E 's/^[0-9a-fA-F:.]+ //')")
   done
-  menu "${opts[@]}" "Back"
+  menu "--|GPUs" "${opts[@]}" "Back"
   case "$CHOICE" in
     Back) return 1 ;;
     *) for g in "${GPUS[@]}"; do if [[ "${g#0000:}" == "$CHOICE" ]]; then CHOSEN_GPU="$g"; fi; done ;;
@@ -855,16 +1028,17 @@ check_iommu_group_isolation() {
 
   if [[ ${#non_gpu[@]} -gt 0 ]]; then
     echo
-    warn "IOMMU group $group_num contains non-GPU devices alongside your GPU:"
+    warn "IOMMU group $group_num contains non-GPU devices alongside the GPU:"
     local d
     for d in "${non_gpu[@]}"; do
-      echo "  - $d ($(lspci -s "${d#0000:}" 2>/dev/null | sed -E 's/^[0-9a-fA-F:.]+ //' || echo unknown))"
+      cont "- $d ($(lspci -s "${d#0000:}" 2>/dev/null | sed -E 's/^[0-9a-fA-F:.]+ //' || echo unknown))"
     done
     warn "Passthrough may not work, or may require ACS override patch."
-    warn "If your VM fails to start, this is the most likely cause."
+    warn "If the VM fails to start, this is the most likely cause."
     echo
     if ! prompt_yn "Continue anyway?"; then
-      die "Aborted due to IOMMU group isolation concern."
+      declined "Aborted due to IOMMU group isolation concern."
+      return 0
     fi
   else
     say "IOMMU group $group_num is clean (GPU functions + bridges only)."
@@ -936,7 +1110,7 @@ refresh_boot_entries() {
       return 1
     fi
   fi
-  "${cmd[@]}" >/dev/null && return 0
+  "${cmd[@]}" 2>&1 >/dev/null | cont >&2 && return 0
   err "Boot entries not updated: '${cmd[*]}' failed."
   err "Do not reboot before that command runs without an error."
   return 1
@@ -963,7 +1137,7 @@ enable_iommu_kernel_flags_if_missing() {
       # Not a line to edit, but fine when the flags are already in it
       cur="$(grep '^GRUB_CMDLINE_LINUX' "$f" | tr "\"'\n" '   ' || true)"
       for t in $tokens; do
-        cmdline_has_token "$cur" "$t" || die "Add '$tokens' to the kernel line in $f yourself."
+        cmdline_has_token "$cur" "$t" || die "Add '$tokens' to the kernel line in $f by hand."
       done
       return 0
     fi
@@ -1156,7 +1330,7 @@ prompt_vmid_menu() {
   fi
 
   info "$q"
-  menu "Free GPU" "${opts[@]}" "Back"
+  menu "Free GPU" "--|VMs" "${opts[@]}" "Back"
   case "$CHOICE" in
     Back)       ;;
     "Free GPU") TARGET="__FREE__" ;;
@@ -1272,12 +1446,12 @@ start_vm_with_wait() {
   local start_output
   if ! start_output="$(qm start "$vmid" 2>&1)"; then
     err "Failed to start VM $vmid."
-    echo "$start_output" >&2
+    cont "$start_output" >&2
     echo
     err "Common causes:"
-    echo "  • Missing EFI disk (if OVMF was enabled)"
-    echo "  • IOMMU group conflict"
-    echo "  • GPU not properly bound to vfio-pci (try rebooting host)"
+    cont "• Missing EFI disk (if OVMF was enabled)"
+    cont "• IOMMU group conflict"
+    cont "• GPU not properly bound to vfio-pci (try rebooting host)"
     echo
     info "Choose Snapshot and check the output for clues."
     return 1
@@ -1308,10 +1482,6 @@ mode_status() {
   local gpu; choose_gpu || return 0; gpu="$CHOSEN_GPU"
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
-  echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough Status"
-  echo "═══════════════════════════════════"
   echo
   echo "  CPU vendor : $(cpu_vendor || echo unknown)"
   echo "  Boot method: $(boot_method_detect)"
@@ -1411,7 +1581,7 @@ mode_snapshot() {
   } >"$out" 2>&1
 
   say "Saved snapshot to: $out"
-  info "Share this file if you need help troubleshooting."
+  info "Share this file to get help with troubleshooting."
 }
 
 mode_enable() {
@@ -1419,12 +1589,8 @@ mode_enable() {
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough — Enable"
-  echo "═══════════════════════════════════"
-  echo
   say "NVIDIA GPU: ${gpu#0000:} ($(gpu_model_for_addr "$gpu"))"
-  info "Functions: ${FUNCS[*]}"
+  listed info "Functions:" 10 "${FUNCS[@]}"
 
   if host_has_nvidia_modules_loaded; then
     echo
@@ -1432,20 +1598,20 @@ mode_enable() {
     err "This means the host is using the GPU. Passthrough requires the"
     err "host to NOT use the GPU."
     echo
-    info "If you just installed Proxmox and haven't installed NVIDIA drivers"
-    info "on the host, try rebooting first. If the modules are still loaded"
-    info "after reboot, you may need to remove the host NVIDIA driver package."
+    info "On a new Proxmox install without NVIDIA drivers on the host,"
+    info "try rebooting first. If the modules are still loaded after that,"
+    info "the host NVIDIA driver package may need to be removed."
     die "Cannot proceed while host NVIDIA/nouveau modules are loaded."
   fi
 
   # Pre-flight summary
   echo
   info "This will make the following changes:"
-  echo "  1. Add IOMMU kernel flags (if missing)"
-  echo "  2. Add VFIO modules to /etc/modules (if missing)"
-  echo "  3. Create modprobe configs to bind GPU to vfio-pci"
-  echo "  4. Blacklist nvidia/nouveau drivers on host"
-  echo "  5. Rebuild initramfs"
+  cont "1. Add IOMMU kernel flags (if missing)"
+  cont "2. Add VFIO modules to /etc/modules (if missing)"
+  cont "3. Create modprobe configs to bind GPU to vfio-pci"
+  cont "4. Blacklist nvidia/nouveau drivers on host"
+  cont "5. Rebuild initramfs"
   echo
   if ! prompt_yn "Proceed?"; then
     cancelled "No changes made"
@@ -1484,16 +1650,17 @@ mode_enable() {
     err "This usually means VT-d (Intel) or AMD-Vi is disabled in BIOS."
     echo
     info "Steps to fix:"
-    info "  1. Reboot into BIOS/UEFI setup"
-    info "  2. Enable VT-d (Intel) or IOMMU/AMD-Vi (AMD)"
-    info "  3. Save and reboot"
-    info "  4. Run this again and choose Enable"
+    cont "1. Reboot into BIOS/UEFI setup"
+    cont "2. Enable VT-d (Intel) or IOMMU/AMD-Vi (AMD)"
+    cont "3. Save and reboot"
+    cont "4. Run this again and choose Enable"
     die "IOMMU is not active."
   fi
   say "IOMMU is active"
 
   # Check IOMMU group isolation
   check_iommu_group_isolation "$gpu"
+  (( ! _CANCELLED )) || return 0
 
   local mod_changed
   mod_changed="$(ensure_vfio_modules_boot)"
@@ -1502,14 +1669,12 @@ mode_enable() {
   write_vfio_and_blacklist_files "${FUNCS[@]}"
   [[ "$VFIO_FILES_CHANGED" == "1" ]] && changes=1
 
-  update-initramfs -u
+  update-initramfs -u 2>&1 | cont
   say "initramfs updated"
 
   echo
   if [[ $changes -eq 1 ]]; then
-    warn "═══════════════════════════════════════════"
-    warn " REBOOT REQUIRED to complete GPU setup"
-    warn "═══════════════════════════════════════════"
+    warn "REBOOT REQUIRED to complete GPU setup"
     echo
     info "After reboot, run this script again and choose Bind."
   else
@@ -1529,10 +1694,6 @@ mode_bind() {
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough — Bind to VM"
-  echo "═══════════════════════════════════"
-  echo
 
   # Verify GPU functions are bound to vfio-pci
   local all_vfio=1
@@ -1548,7 +1709,7 @@ mode_bind() {
   if [[ $all_vfio -eq 0 ]]; then
     echo
     warn "Not all GPU functions are bound to vfio-pci."
-    info "Did you choose Enable and reboot?"
+    info "Likely cause: Enable was not run, or no reboot followed it."
     info "Try: Enable, reboot, then Bind"
     if ! prompt_yn "Continue anyway (advanced users only)?"; then
       declined "Aborted. Choose Enable first."
@@ -1572,7 +1733,7 @@ mode_bind() {
   done
 
   if [[ ${#REF_VMS[@]} -gt 0 ]]; then
-    say "GPU is currently assigned to VM(s): ${REF_VMS[*]}"
+    listed ok "GPU used by:" 12 "${REF_VMS[@]/#/VM }"
   else
     info "GPU is not currently assigned to any VM."
   fi
@@ -1588,7 +1749,7 @@ mode_bind() {
     fi
     info "Target: ${target//__FREE__/Free GPU (unbind)}"
   else
-    prompt_vmid_menu "What do you want to do with the GPU?"; target="$TARGET"
+    prompt_vmid_menu "What should happen with the GPU?"; target="$TARGET"
   fi
 
   if [[ "$target" == "__EXIT__" ]]; then
@@ -1629,11 +1790,11 @@ mode_bind() {
   # If any VMs need stopping, offer to do it
   if [[ ${#vms_to_stop[@]} -gt 0 ]]; then
     echo
-    warn "The following VM(s) must be stopped first: ${vms_to_stop[*]}"
+    listed warn "Stop first:" 11 "${vms_to_stop[@]/#/VM }"
     info "PCI passthrough changes need a full VM stop+start, not a guest reboot."
     info "VMs will be automatically restarted after changes are applied."
     echo
-    if prompt_yn "Stop VM(s) ${vms_to_stop[*]}, apply changes, and restart?"; then
+    if prompt_yn "Stop ${#vms_to_stop[@]} VM(s), apply changes, and restart?"; then
       STOPPED_VMS=""
       trap restart_stopped_vms EXIT
       for vmid in "${vms_to_stop[@]}"; do
@@ -1681,9 +1842,7 @@ mode_bind() {
     add_funcs_to_vm "$target" "${FUNCS[@]}"
 
     echo
-    say "═══════════════════════════════════════"
-    say " GPU bound to VM $target successfully!"
-    say "═══════════════════════════════════════"
+    say "GPU bound to VM $target successfully!"
     echo
   fi
 
@@ -1706,9 +1865,9 @@ mode_bind() {
       start_vm_with_wait "$target" || warn "Could not start VM $target. Start it manually: qm start $target"
     else
       echo
-      info "When you're ready, start the VM with:"
-      echo "  qm start $target"
-      echo "  (or use the Proxmox web UI)"
+      info "When ready, start the VM with:"
+      cont "qm start $target"
+      cont "(or use the Proxmox web UI)"
     fi
   fi
 
@@ -1729,15 +1888,11 @@ mode_revert() {
   load_state
 
   echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough — Revert"
-  echo "═══════════════════════════════════"
-  echo
   warn "This will undo ONLY what this tool added:"
-  echo "  • Remove script VFIO binding + blacklists"
-  echo "  • Remove VFIO boot module lines that this tool added"
-  echo "  • Remove IOMMU kernel flags that this tool added (if any)"
-  echo "  • Rebuild initramfs"
+  cont "• Remove script VFIO binding + blacklists"
+  cont "• Remove VFIO boot module lines that this tool added"
+  cont "• Remove IOMMU kernel flags that this tool added (if any)"
+  cont "• Rebuild initramfs"
   echo
 
   if ! prompt_yn "Proceed with revert?"; then
@@ -1746,7 +1901,10 @@ mode_revert() {
   fi
 
   # Optional: remove GPU from VMs
-  if prompt_yn "Also remove GPU from all VMs (hostpci entries)?"; then
+  local from_vms=0
+  if prompt_yn "Also remove GPU from all VMs (hostpci entries)?"; then from_vms=1; fi
+  if (( _BACK )); then cancelled "No changes made"; return 0; fi
+  if (( from_vms )); then
     if [[ -n "$(detect_nvidia_gpu_addrs)" ]]; then
       choose_gpu || { cancelled; return 0; }
       mapfile -t FUNCS < <(sibling_functions "$CHOSEN_GPU")
@@ -1779,7 +1937,7 @@ mode_revert() {
       vm_running "$vmid" && vms_to_stop+=("$vmid")
     done
     if [[ ${#vms_to_stop[@]} -gt 0 ]]; then
-      warn "Running VM(s) reference the GPU: ${vms_to_stop[*]}"
+      listed warn "Running on the GPU:" 19 "${vms_to_stop[@]/#/VM }"
       if prompt_yn "Stop them now to proceed?"; then
         for vmid in "${vms_to_stop[@]}"; do
           stop_vm_with_wait "$vmid" || die "Could not stop VM $vmid. Stop it manually and try again."
@@ -1801,13 +1959,11 @@ mode_revert() {
   remove_vfio_module_lines_we_added || warn "Could not clean up /etc/modules."
   remove_iommu_kernel_flags_we_added || warn "Kernel flags not removed. Fix the error above and choose Revert again."
 
-  update-initramfs -u
+  update-initramfs -u 2>&1 | cont
   say "initramfs updated"
 
   echo
-  warn "═══════════════════════════════════════════"
-  warn " REBOOT RECOMMENDED"
-  warn "═══════════════════════════════════════════"
+  warn "REBOOT RECOMMENDED"
   info "Reboot to fully return to default host behavior."
 
   # Clear state dir if nothing left to track
@@ -1825,7 +1981,7 @@ mode_revert() {
 interactive_menu() {
   if is_pve_host; then
     while true; do
-      banner "GPU setup"
+      banner "$_TOP"
       info "Proxmox host"
       menu "Status" "Enable" "Bind" "Snapshot" "Revert" "Back"
       case "$CHOICE" in
@@ -1840,7 +1996,7 @@ interactive_menu() {
     done
   else
     while true; do
-      banner "GPU setup"
+      banner "$_TOP"
       info "VM"
       menu "Install" "Update" "Uninstall" "Back"
       case "$CHOICE" in
@@ -1979,7 +2135,7 @@ enable_graphics_ppa() {
   apt_install_if_missing add-apt-repository software-properties-common 2>/dev/null || true
   add-apt-repository -y ppa:graphics-drivers/ppa > /dev/null 2>&1 \
     || warn "Could not add the graphics-drivers PPA; using the existing sources."
-  apt-get update -qq || true
+  apt-get update -qq 2>/dev/null || true
 }
 
 # Purge every NVIDIA driver/userspace package (not the container toolkit or its
@@ -1992,7 +2148,7 @@ purge_nvidia_packages() {
   # shellcheck disable=SC2086
   apt-get purge -y -qq $pkgs > /dev/null 2>&1 || true
   [[ "${1:-}" == "keep-deps" ]] || apt-get autoremove -y -qq > /dev/null 2>&1 || true
-  ldconfig || true
+  ldconfig 2>/dev/null || true
 }
 
 # Download one profile+branch without installing it: nothing on the machine changes, so a
@@ -2118,7 +2274,7 @@ install_binutils() {
 mode_driver_install() {
   need_vm GPU
 
-  banner "NVIDIA GPU Driver — Install"
+  banner "$_TOP > Install"
   echo ""
 
   # Resolve driver profile (compute vs desktop) and announce it.
@@ -2192,7 +2348,7 @@ mode_driver_install() {
 
     # Checked before it is saved: an error page in this folder breaks every later apt-get update
     local tk_list
-    tk_list=$(curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+    tk_list=$(curl -fsL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' || true)
     grep -q '^deb ' <<<"$tk_list" && [[ "$tk_list" != *"<"* ]] \
       || die "Could not download the NVIDIA Container Toolkit source list."
@@ -2219,35 +2375,35 @@ mode_driver_install() {
     fi
   else
     info "Docker not found. Skipping container toolkit setup."
-    info "If you install Docker later, re-run this script to add GPU support."
+    info "If Docker is installed later, re-run this script to add GPU support."
   fi
 
   # Summary
-  banner "Install Complete"
+  banner "$_TOP > Install > Completed"
   echo ""
-  echo "  GPU             ${GPU_MODEL}"
+  cont "GPU             ${GPU_MODEL}"
   if [[ "${NEEDS_REBOOT}" == "true" ]]; then
-    echo "  Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
+    cont "Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
   else
-    echo "  Driver          ${CURRENT_DRIVER:-installed}"
+    cont "Driver          ${CURRENT_DRIVER:-installed}"
   fi
   if [[ "${HAS_CONTAINER_TK}" == "true" ]]; then
-    echo "  Container TK    installed"
-    echo "  Docker runtime  nvidia"
+    cont "Container TK    installed"
+    cont "Docker runtime  nvidia"
   else
-    echo "  Container TK    skipped (no Docker)"
+    cont "Container TK    skipped (no Docker)"
   fi
 
   if [[ "${NEEDS_REBOOT}" == "true" ]]; then
     echo ""
-    echo "  REBOOT REQUIRED to load the NVIDIA kernel module."
-    echo "  After reboot, verify with: nvidia-smi"
+    cont "REBOOT REQUIRED to load the NVIDIA kernel module."
+    cont "After reboot, verify with: nvidia-smi"
   else
     echo ""
-    echo "  Verify with: nvidia-smi"
+    cont "Verify with: nvidia-smi"
     if [[ "${HAS_DOCKER}" == "true" ]]; then
-      echo "  Test Docker GPU access with:"
-      echo "    docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu24.04 nvidia-smi"
+      cont "Test Docker GPU access with:"
+      cont --whole "  docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu24.04 nvidia-smi"
     fi
   fi
   echo ""
@@ -2278,7 +2434,7 @@ mode_driver_install() {
 mode_driver_update() {
   need_vm GPU
 
-  banner "NVIDIA GPU Driver — Update"
+  banner "$_TOP > Update"
   echo ""
 
   working "Checking for NVIDIA GPU..."
@@ -2366,12 +2522,12 @@ mode_driver_update() {
     fi
   fi
 
-  banner "Update Complete"
+  banner "$_TOP > Update > Completed"
   echo ""
-  echo "  GPU             ${GPU_MODEL}"
-  echo "  Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
+  cont "GPU             ${GPU_MODEL}"
+  cont "Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
   echo ""
-  echo "  REBOOT REQUIRED to load the updated NVIDIA kernel module."
+  cont "REBOOT REQUIRED to load the updated NVIDIA kernel module."
   info "Skipping stack verification until reboot (kernel module not yet loaded)."
   maybe_offer_reboot
 
@@ -2382,7 +2538,7 @@ mode_driver_update() {
 mode_driver_uninstall() {
   need_vm GPU
 
-  banner "NVIDIA GPU Driver — Uninstall"
+  banner "$_TOP > Uninstall"
   echo ""
 
   local removed_something=false
@@ -2448,12 +2604,12 @@ except:
   fi
 
   if [[ "$removed_something" == "true" ]]; then
-    banner "Uninstall Complete"
+    banner "$_TOP > Uninstall > Completed"
     echo ""
-    echo "  REBOOT RECOMMENDED to fully unload NVIDIA kernel modules."
+    warn "REBOOT RECOMMENDED to fully unload NVIDIA kernel modules."
     echo ""
   else
-    echo "Nothing to remove — no NVIDIA driver or toolkit found."
+    info "Nothing to remove — no NVIDIA driver or toolkit found."
   fi
 }
 
@@ -2483,13 +2639,14 @@ case "$MODE" in
   revert)    need_host; mode_revert ;;
   # VM commands
   driver)
+    _TOP+=" > NVIDIA driver"
     case "${2:-}" in
       --uninstall) mode_driver_uninstall ;;
       --update)    mode_driver_update ;;
       --desktop)   GPU_PROFILE="desktop"; mode_driver_install ;;
       --compute)   GPU_PROFILE="compute"; mode_driver_install ;;
       "")          mode_driver_install ;;
-      *) err "Unknown driver option: ${2}"; echo "Valid: --desktop | --compute | --update | --uninstall"; exit 1 ;;
+      *) err "Unknown driver option: ${2}"; cont "Valid: --desktop | --compute | --update | --uninstall"; exit 1 ;;
     esac
     ;;
   --version|-v) echo "pve-gpu.sh v${SCRIPT_VERSION}" ;;
@@ -2529,10 +2686,10 @@ case "$MODE" in
     echo "The script auto-detects whether it's running on a Proxmox host or VM."
     ;;
   *)
-    err "Unknown command: $MODE"
-    echo "Usage: pve-gpu.sh {status|snapshot|enable|bind|revert|driver}"
-    echo "Run with no arguments for interactive menu."
-    echo "Run with --help for full usage."
+    err "Unknown command: $MODE
+Usage: pve-gpu.sh {status|snapshot|enable|bind|revert|driver}
+Run with no arguments for interactive menu.
+Run with --help for full usage."
     exit 1
     ;;
 esac

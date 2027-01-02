@@ -14,7 +14,8 @@ Local LLM
 │   ├── Custom GGUF
 │   └── Delete a model
 ├── Settings
-│   ├── Thinking
+│   ├── Load on demand
+│   ├── Thinking mode
 │   ├── GPU/RAM split
 │   └── New API key
 ├── Update
@@ -30,7 +31,8 @@ Local LLM
   - **Custom GGUF** - any Hugging Face model, listing only the files that fit.
   - **Delete a model** - any but the running one.
 - **Settings** - how the model runs and the key other apps use.
-  - **Thinking** - on is smarter, slower. Off by default.
+  - **Load on demand** - on frees the GPU after 15 idle minutes and loads the model again when it is used. Off by default.
+  - **Thinking mode** - on is smarter, slower. Off by default.
   - **GPU/RAM split** - a number pins the layers kept on the CPU (more is slower but uses less GPU memory), `a` is automatic.
   - **New API key** - the old one stops at once. Prints the commands that give Hermes the new one.
 - **Update** - the newest llama.cpp. Model and settings stay.
@@ -38,7 +40,7 @@ Local LLM
 - **Uninstall** - asks separately about the settings copy and the models.
 - **Commands** - skip the menu: `setup-llama.sh [install -y|status|test|update|pause|resume|uninstall]`
 - **Model commands** - list, switch or remove models: `[presets|downloaded|model|new-key|retune]`, `fits <repo>`, `switch <name>`, `switch <repo> <file>`, `remove <name>`
-- **Tuning commands** - change how the model runs: `thinking [on|off]`, `split [<n>|auto]`, `extra [<flags>|off]`, `remote [on|off]`
+- **Tuning commands** - change how the model runs: `thinking [on|off]`, `on-demand [on|off]`, `split [<n>|auto]`, `extra [<flags>|off]`, `remote [on|off]`
 
 ## App
 

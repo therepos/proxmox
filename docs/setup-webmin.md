@@ -9,6 +9,8 @@ Webmin
 ├── Install
 ├── Status
 ├── Custom Commands
+│   ├── All
+│   ├── None
 │   ├── Report System
 │   ├── Report GPU
 │   ├── Report Network
@@ -21,9 +23,7 @@ Webmin
 │   ├── llama.cpp Pause
 │   ├── llama.cpp Resume
 │   ├── USB Attach
-│   ├── USB Detach
-│   ├── All
-│   └── None
+│   └── USB Detach
 ├── Guide
 └── Shortcut
 ```
