@@ -27,6 +27,7 @@ Hermes Agent
 │   │   ├── Load on demand
 │   │   ├── Thinking mode
 │   │   ├── Configure llama.cpp
+│   │   │   ├── Server
 │   │   │   ├── Repair
 │   │   │   └── Update
 │   │   └── <each downloaded model>

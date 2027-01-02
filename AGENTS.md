@@ -610,7 +610,7 @@ GGUF is chosen later, once the GPU driver can check what fits.
 Once installed, Models > Local shows Download a model, Remove a model, Load on demand, Thinking mode and Configure
 llama.cpp, then under `Models` every downloaded model as a letter (`setup-llama.sh downloaded`: `Name|label|state|GB`, shown
 `[on]` for the running one and `[off]` for the rest; a key switches to it; `More` and `Models, page 1 of 2` when the
-window is too low for all). The last fixed option, Configure llama.cpp, opens the server (build, port and speed; `Running|[on]` stops or starts the
+window is too low for all). The last fixed option, Configure llama.cpp, opens the server (build, port and speed; `Server|[on]`, with no remark beside it, stops or starts the
 `llama` service, `[y/N]` before stopping; Repair re-runs `install -y` in the
 VM, then updates Hermes, and shows only what changed, the test results and problems (`QUIET` in `setup-llama.sh` when
 setup-hermes runs it on an install, `LLM_QUIET=1` in `hermes-llm.sh`; a waiting line covers the silent parts); Update runs `setup-llama.sh update`). The Models screen shows Main as `Local` while the local model is main, and Local as `<running model>  ·  N
@@ -663,7 +663,7 @@ The GPU VM is checked once per run, as setup-hermes starts, and never by a scree
 into `HERMES_LLM_CACHE` (a temp file, removed on exit): VM, running model, its two switches, server state and `downloaded` list, plus Configure llama.cpp's line and Download's `presets`
 list, each read the first time its screen shows. Every later screen reads that file (setup-hermes directly, without
 starting hermes-llm.sh). Only an action changes it, and only what it changed: a switch, Repair or Update reads the VM
-again as its last step (`llm_refresh`), Remove takes the model off the kept list, Running, Load on demand and Thinking mode
+again as its last step (`llm_refresh`), Remove takes the model off the kept list, Server, Load on demand and Thinking mode
 set their one value. A screen never drops it; a first install or a VM that stopped answering does. Status is the one live check
 (`state`). Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
 sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
