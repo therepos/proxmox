@@ -65,7 +65,7 @@ Hermes Agent
 └── Uninstall
 ```
 
-- **Status** - one line per check, then `To fix:` steps.
+- **Status** - checks what is set up, one line each, then `To fix:` steps.
 - **Update** - the newest Hermes, its tools and chat commands. Sign-ins, memories and skills stay. Repairs file permissions.
 - **Models** - which AI answers.
   - **Main** - the AI model Hermes uses. Choosing another under Model switches to it at once.
