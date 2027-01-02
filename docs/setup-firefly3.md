@@ -1,11 +1,11 @@
 ## Usage
 
-Sets up [Firefly III](https://github.com/therepos/firefly) with automatic bank statement import on the Docker VM.
+Sets up the official [Firefly III](https://github.com/therepos/firefly3-mod) with automatic bank statement import on the Docker VM.
 
 ## Structure
 
 ```
-Firefly
+Firefly III
 ├── Install
 │   ├── Start fresh
 │   └── Restore from backup
@@ -28,15 +28,15 @@ Firefly
 - **Settings** - where statements are read from and messages about them.
   - **Statements folder** - where you drop bank statements.
   - **Telegram** - a message after each import. Needs a bot token and chat ID.
-  - **Shortcut** - adds the `setup-firefly` command.
+  - **Shortcut** - adds the `setup-firefly3` command.
 - **Uninstall** - removes the containers. Data stays unless you type `DELETE`.
-- **Commands** - skip the menu: `setup-firefly.sh [install|status|update|import]`
+- **Commands** - skip the menu: `setup-firefly3.sh [install|status|update|import]`
 
 ## App
 
 ```
 VM
-├── /mnt/sec/apps/firefly
+├── /mnt/sec/apps/firefly3
 │   ├── compose
 │   │   ├── docker-compose.yml
 │   │   └── .env
@@ -49,16 +49,16 @@ VM
 │   └── import-bankstatement
 │       ├── firefly-token
 │       └── state.json
-├── /mnt/sec/media/shared/@apphub/firefly/statements
+├── /mnt/sec/media/shared/@apphub/firefly3/statements
 └── docker
-    ├── firefly
-    ├── firefly-db
-    ├── firefly-cron
-    ├── firefly-token
-    └── firefly-import-bankstatement
+    ├── firefly3
+    ├── firefly3-db
+    ├── firefly3-cron
+    ├── firefly3-token
+    └── firefly3-import-bankstatement
 ```
 
-- **/mnt/sec/apps/firefly** - all of Firefly's data. `FIREFLY_DATA_DIR` changes it for a new install.
+- **/mnt/sec/apps/firefly3** - all of Firefly's data. `FIREFLY_DATA_DIR` changes it for a new install.
   - **docker-compose.yml** - replaced on Update, so don't edit it.
   - **.env** - statements folder, port, time zone and Telegram. Change it from the menu.
   - **secrets** - keys that open the database. Keep them with the data.
