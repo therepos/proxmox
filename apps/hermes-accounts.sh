@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -688,7 +688,7 @@ google_connect() {
         [[ "$st" == CONNECTED* ]] && good=$((good + 1))
     done <<<"$checks"
     local hint="a short name (e.g. mum)" status="No Google account connected yet"
-    [[ " ${names[*]} " == *" you "* ]] || hint="Enter for your own account, or ${hint}"
+    [[ " ${names[*]} " == *" you "* ]] || hint="Enter for the owner's account, or ${hint}"
     (( ! ${#names[@]} )) || status="${good} of ${#names[@]} Google accounts connected"
     while true; do
         choose_long "$status" "${opts[@]}"
@@ -861,7 +861,7 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     echo "    1. https://portal.azure.com -> App registrations -> New registration"
     echo "    2. Name: Hermes Outlook. Account types: Personal accounts only. Register."
     echo "    3. Manage -> Authentication -> Allow public client flows: Yes -> Save"
-    echo "  If the portal says your account is not in a tenant, sign up for a free"
+    echo "  If the portal says the account is not in a tenant, sign up for a free"
     echo "  Azure account with the same address first."
     echo ""
     read -r -p "${_ASK}Application (client) ID from the app's Overview page: " cid </dev/tty
@@ -952,7 +952,7 @@ action_github_connect() {
     st="$(github_status "$id")"
 
     if [[ "$st" == NO_APP* ]]; then
-        read -r -p "${_ASK}Your GitHub username: " owner </dev/tty
+        read -r -p "${_ASK}GitHub username of the owner: " owner </dev/tty
         owner="${owner//[^A-Za-z0-9-]/}"
         [[ -n "$owner" ]] || { cancelled; return 0; }
         echo ""
@@ -998,12 +998,12 @@ action_github_disconnect() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     local id="$EXISTING_CTID" c out slug
     github_ready "$id"
-    read -r -p "${_ASK}Remove the GitHub App from Hermes and your repos? [y/N]: " c </dev/tty
+    read -r -p "${_ASK}Remove the GitHub App from Hermes and the repos? [y/N]: " c </dev/tty
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     out="$(hgh "$id" disconnect 2>>"$LOG_FILE")" || fail "Could not remove the GitHub App. See $LOG_FILE"
     slug="${out%%$'\n'*}"
     ok "GitHub App removed from Hermes."
-    [[ "$out" != *STILL_INSTALLED* ]] || warn "GitHub did not uninstall it from your repos: delete the app there."
+    [[ "$out" != *STILL_INSTALLED* ]] || warn "GitHub did not uninstall it from the repos: delete the app there."
     [[ -n "$slug" ]] && info "Delete the app itself: https://github.com/settings/apps/${slug}/advanced"
     return 0
 }
@@ -1020,7 +1020,7 @@ action_consent_pages() {
     while true; do
         banner "OAuth consent pages"
         echo ""
-        echo "  Publishing your Google Cloud OAuth app stops refresh tokens from"
+        echo "  Publishing the Google Cloud OAuth app stops refresh tokens from"
         echo "  expiring every 7 days. Google requires three public pages first."
         echo "  This serves them from Hermes on port ${PAGES_PORT}."
         echo ""
@@ -1167,7 +1167,7 @@ EOSH
     echo ""
     echo "  4. Audience -> Publish app, then reconnect Google (Connector > Google > Connect)."
     echo ""
-    echo "  Note: the container uses DHCP, so if its IP changes you must"
+    echo "  Note: the container uses DHCP, so if its IP changes,"
     echo "  update the Cloudflare route."
     echo ""
     menu_pause
@@ -1202,15 +1202,15 @@ google_remove() {  # google_remove <names...>; "you" (the owner's own sign-in) c
 # The Google app and the sorting rules stay, so Connect brings everything back.
 google_remove_own() {
     local id="$EXISTING_CTID" c
-    warn "Hermes loses your Gmail sorting, Calendar, Tasks and Drive"
-    read -rp "${_ASK}Remove your own Google sign-in? Type yes: " c </dev/tty || c=""
+    warn "Hermes loses the owner's Gmail sorting, Calendar, Tasks and Drive"
+    read -rp "${_ASK}Remove the owner's Google sign-in? Type yes: " c </dev/tty || c=""
     [[ "${c,,}" == yes ]] || { cancelled; return 0; }
     G_FRESH=1
     gsetup "$id" --revoke >/dev/null 2>&1 || true
     pct exec "$id" -- rm -f "${DATA_DIR}/data/google_token.json" \
         || fail "Could not delete google_token.json."
     if [[ "$(google_status "$id")" == AUTHENTICATED* ]]; then warn "Still signed in. Check Connector > Google > Status."
-    else ok "Removed your sign-in. Your mail and sorting rules are untouched."; fi
+    else ok "Owner's sign-in removed. Mail and sorting rules are untouched."; fi
     echo "       Also remove Hermes at myaccount.google.com/permissions."
 }
 
@@ -1347,7 +1347,7 @@ google_menu() {
         elif (( ${#who[@]} )); then
             ok "Connected: $(plural "${#who[@]}" account)"
         elif [[ "$st" == NOT_AUTHENTICATED* || -z "$st" ]]; then
-            info "Not connected. Gives Hermes your Gmail and Calendar, plus others' Gmail"
+            info "Not connected. For the owner's Gmail and Calendar, and others' Gmail"
         else
             info "Google: ${st}"
         fi
@@ -1377,7 +1377,7 @@ outlook_menu() {
         fi
         if (( ready )); then
             case "${#accts[@]}" in
-                0) info "Not connected. Hermes can read and send Outlook mail for anyone you add" ;;
+                0) info "Not connected. Hermes can read and send Outlook mail for anyone added" ;;
                 *) ok "Connected: $(plural "${#accts[@]}" account)" ;;
             esac
         else

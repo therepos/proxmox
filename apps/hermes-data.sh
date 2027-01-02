@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back or a cancelled question.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -772,7 +772,7 @@ before_reinstall() {
     # An install that stopped halfway has the mount but no compose file and no data of its own yet.
     if on_host "$EXISTING_CTID" || { [[ -n "$(data_mp "$EXISTING_CTID")" ]] \
             && pct exec "$EXISTING_CTID" -- sh -c "[ ! -d ${DATA_DIR}/data ] || [ -L ${DATA_DIR}/data ]" 2>/dev/null; }; then
-        info "Hermes data stays in ${HOST_DATA}; next you keep it or start fresh."
+        info "Hermes data stays in ${HOST_DATA}; next: keep it or start fresh."
         return 0
     fi
     warn "Hermes data is on the container's disk: Reinstall would delete it."
@@ -815,7 +815,7 @@ set_aside() {
     aside="${HOST_DATA%/*}/.${HOST_DATA##*/}-old-$(date +%Y%m%d-%H%M)"
     [[ ! -e "$aside" ]] || aside+="-$(date +%S)"
     mv -T "$HOST_DATA" "$aside" || { warn "Could not move ${HOST_DATA} aside."; return 1; }
-    ok "Old data moved to ${aside}; delete it yourself when sure."
+    ok "Old data moved to ${aside}; delete it by hand when sure."
 }
 
 # attach <ctid> [fresh]: new container (stopped) gets the host folder at the same path.

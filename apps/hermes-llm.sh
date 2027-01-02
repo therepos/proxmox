@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -671,7 +671,7 @@ smoke_test() {
     if [[ -n "$TG_TOKEN" && -n "$TG_USERID" ]]; then
         if hx "$ctid" send --to telegram \
              "Hermes is online and ready." >/dev/null 2>&1; then
-            ok "Test message sent to your Telegram."
+            ok "Test message sent to Telegram."
         else
             warn "Telegram test message failed. Run this again and choose Logs."
         fi
@@ -1527,12 +1527,12 @@ llm_switch_to() {
     info "${label}"
     fb="$(backup_model_get "$EXISTING_CTID")"; main="$(cfg_model "$EXISTING_CTID")"; main="$(provider_name "${main%%|*}")"
     if [[ "$main" =~ ^[A-Zx] && "$main" != Local ]]; then info "It takes a few minutes; ${main} keeps answering meanwhile"  # a cloud main model
-    elif [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
+    elif [[ -n "$fb" ]]; then echo "       Replies use the fallback model (${fb% (*}) for a few minutes while it switches."
     else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
     read -rp "${_ASK}Switch to this model? [Y/n]: " c </dev/tty || c="y"
     [[ "$c" =~ ^[Nn] ]] && { cancelled; return 0; }
 
-    info "Switching VM ${id}. This runs in the VM; you can watch it here."
+    info "Switching VM ${id}. This runs in the VM and shows here."
     LLM_PRESET=""
     # llm_run and the lines from the VM say why, and whether the previous model runs again
     if ! llm_run "$id" "$args"; then
@@ -1703,7 +1703,7 @@ llm_point_hermes() {
     smoke_test "$ctid" || return 1
     (( asmain )) && [[ "${LLM_QUIET:-}" != 1 ]] || return 0
     echo ""
-    ok "Hermes works on your own GPU for free."
+    ok "Hermes works on the local GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
     fi
@@ -1869,7 +1869,7 @@ key_enter() {
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 1; }
     fi
     echo "  Get a key: ${where}"
-    read -rsp "${_ASK}Paste your ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
+    read -rsp "${_ASK}Paste the ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
     key="${key//[[:space:]]/}"
     [[ -n "$key" ]] || { cancelled "No API key entered"; return 1; }
     busy "Checking the key with ${label}..."

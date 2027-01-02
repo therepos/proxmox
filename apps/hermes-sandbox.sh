@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -749,7 +749,7 @@ pin_hermes_ip() {
     [[ "$net0" == *"ip=dhcp"* ]] || { ok "Hermes keeps its fixed IP ${HERMES_IP}."; return 0; }
     if [[ "$net0" != *"bridge=${BRIDGE}"* || "$net0" == *"tag="* ]] || ! in_subnet "$HERMES_IP"; then
         warn "Hermes is off this host's LAN (${BRIDGE}, ${NET_CIDR}); IP left on DHCP"
-        warn "Reserve ${HERMES_IP} in your router, or the sandbox loses Hermes"
+        warn "Reserve ${HERMES_IP} in the router, or the sandbox loses Hermes"
         return 0
     fi
     new="${net0/ip=dhcp/ip=${HERMES_IP}/${PREFIX},gw=${GW}}"
@@ -849,7 +849,7 @@ firewall_precheck() {
         | grep -vF "/firewall/${VMID}.fw" | tr '\n' ' ' || true)
     [[ -f "$cfw" || -n "$active" ]] || return 0
     warn "The Proxmox firewall is set up on this host but switched off."
-    echo "       The sandbox needs it on. That also activates your existing settings:"
+    echo "       The sandbox needs it on. That also activates the existing settings:"
     echo "       incoming policy: ${pin:-ACCEPT (will be added)}"
     echo "       files with rules switched on: ${active:-none}"
     [[ "${pin^^}" == DROP ]] && warn "Incoming DROP can cut off web UI access over Tailscale or VPN."
@@ -865,7 +865,7 @@ write_firewall() {
     mkdir -p /etc/pve/firewall
     if [[ ! -f "$cfw" ]]; then
         printf '[OPTIONS]\nenable: 1\npolicy_in: ACCEPT\npolicy_out: ACCEPT\n' > "$cfw"
-        ok "Proxmox firewall on; only rules you already had and the sandbox's apply"; changed=1
+        ok "Proxmox firewall on; only the existing rules and the sandbox's apply"; changed=1
     elif ! grep -qx 'enable: 1' "$cfw"; then
         # The datacenter default for incoming is DROP; keep the host open unless a policy is set.
         local tmp; tmp=$(mktemp)
@@ -1073,8 +1073,8 @@ self_test() {
     else warn "Sandbox cannot reach the internet (HTTP ${code:-none})."; bad=$((bad + 1)); fi
 
     if sb_ssh "curl -sk -m 5 -o /dev/null https://${HOST_IP}:8006" 2>/dev/null; then
-        warn "Sandbox can reach your Proxmox host. The LAN block is not working."; bad=$((bad + 1))
-    else ok "Sandbox is blocked from your LAN."; fi
+        warn "Sandbox can reach the Proxmox host. The LAN block is not working."; bad=$((bad + 1))
+    else ok "Sandbox is blocked from the LAN."; fi
 
     if pct exec "$CTID" -- docker exec -u "$HERMES_UID" hermes ssh -i "$HERMES_KEY_IN" -o BatchMode=yes \
          -o ConnectTimeout=8 -o UserKnownHostsFile=/opt/data/.ssh/known_hosts "${VM_USER}@${SB_IP}" true >/dev/null 2>&1; then ok "Hermes can log in to the sandbox."
@@ -1092,8 +1092,8 @@ self_test() {
     local ll; ll=$(ip -6 -o addr show dev "$BRIDGE" scope link 2>/dev/null | awk '{print $4; exit}' || true); ll="${ll%/*}"
     if [[ -n "$ll" ]]; then
         if sb_ssh "curl -sk -m 5 -o /dev/null 'https://[${ll}%25eth0]:8006' || curl -sk -m 5 -o /dev/null 'https://[${ll}%25ens18]:8006'" 2>/dev/null; then
-            warn "Sandbox can reach your Proxmox host over IPv6."; bad=$((bad + 1))
-        else ok "Sandbox is blocked from your LAN over IPv6 too."; fi
+            warn "Sandbox can reach the Proxmox host over IPv6."; bad=$((bad + 1))
+        else ok "Sandbox is blocked from the LAN over IPv6 too."; fi
     fi
 
     if hermes_wired; then ok "Hermes opens web pages in the sandbox."
@@ -1121,11 +1121,11 @@ snapshot_hermes() {
 summary() {
     banner "Sandbox ready"
     ok "Hermes now opens web pages in the sandbox; its terminal stays in its own"
-    echo "       container, so Gmail, Calendar, Contacts and your scripts keep working."
+    echo "       container, so Gmail, Calendar, Contacts and scripts keep working."
     echo "       Hermes   : CT $CTID at $HERMES_IP"
     echo "       Sandbox  : VM $VMID ($VM_NAME) at $SB_IP, user $VM_USER"
     echo "       Log      : $LOG_FILE"
-    warn "Reserve $HERMES_IP and $SB_IP in your router for these two machines"
+    warn "Reserve $HERMES_IP and $SB_IP in the router for these two machines"
     info "To test it from Telegram, run this again and choose Guide."
 }
 
@@ -1138,7 +1138,7 @@ choose_settings() {
     while vmid_used "$VMID"; do VMID=$((VMID + 1)); done
     working "Looking for a free IP address..."
     SB_IP="$(pick_ip || true)"
-    [[ -n "$SB_IP" ]] || warn "No free IP found automatically; you will be asked for one."
+    [[ -n "$SB_IP" ]] || warn "No free IP found automatically; type one when asked."
     VM_USER=$VM_USER_DEFAULT; CORES=$CORES_DEFAULT; MEMORY_GB=$MEMORY_GB_DEFAULT; DISK_GB=$DISK_GB_DEFAULT
     STORAGE="$(pick_storage)"
     [[ -n "$STORAGE" ]] || fail "No storage for VM disks found."
@@ -1211,7 +1211,7 @@ action_install() {
         (( free_mb < MEMORY_GB * 1024 )) && warn "Only ${free_mb} MB RAM free; the sandbox asks for ${MEMORY_GB} GB."
         banner "Step 2 of 2 - Review"
         echo "       Create VM $VMID ($VM_NAME) at $SB_IP with Ubuntu, Docker and Chrome."
-        echo "       Firewall: the sandbox reaches the internet but not your LAN."
+        echo "       Firewall: the sandbox reaches the internet but not the LAN."
         echo "       Hermes (CT $CTID) keeps IP $HERMES_IP permanently and restarts once."
         echo "       Hermes' browser moves into the sandbox; its terminal stays (Gmail and scripts keep working)."
         echo "       Takes 5-10 minutes. No more questions after this."
@@ -1277,17 +1277,17 @@ action_guide() {
     echo "       Proxmox host : ${HOST_IP}"
     echo "       Hermes       : ${CTID:+CT $CTID at }${HERMES_IP:-not installed}"
     echo "       Sandbox      : ${id:+VM $id at }${SB_IP:-not installed}"
-    echo "       Reserve the Hermes and sandbox IPs in your router so they never change hands."
+    echo "       Reserve the Hermes and sandbox IPs in the router so they never change hands."
     echo ""
     info "Log in to the sandbox"
-    echo "       Proxmox web UI > your node > Shell, then:  ssh ${VM_USER:-toor}@${SB_IP:-<sandbox-ip>}"
+    echo "       Proxmox web UI > the node > Shell, then:  ssh ${VM_USER:-toor}@${SB_IP:-<sandbox-ip>}"
     echo "       No password: it uses this host's key. The VM console has no password on purpose."
     echo ""
     info "Test from Telegram (send /new first)"
-    echo "       1. Use your browser tool to open https://www.whatismybrowser.com and tell me the user agent."
+    echo "       1. Use the browser tool to open https://www.whatismybrowser.com and tell me the user agent."
     echo "          Expect: HeadlessChrome"
     echo "       2. List my 3 latest unread emails."
-    echo "          Expect: your emails (Google works because the terminal stays with Hermes)"
+    echo "          Expect: the emails (Google works because the terminal stays with Hermes)"
     echo ""
     info "Why only the browser"
     echo "       Web pages are where most attacks on agents come from, so they open in the sandbox."
@@ -1404,7 +1404,7 @@ while true; do
     banner "Hermes Sandbox"
     if (( fresh )); then fresh=0; ip=""; id="$(find_vmid)"; [[ -z "$id" ]] || ip="$(sb_addr "$id")"; fi
     if [[ -n "$id" ]]; then ok "Installed: VM ${id}${ip:+ at $ip}"
-    else info "Not installed. Gives Hermes a browsing computer, cut off from your LAN"; fi
+    else info "Not installed. Gives Hermes a browsing computer, cut off from the LAN"; fi
     menu "Install" "Status" "Guide" "Reset" "Disconnect" "Uninstall" "Back"
     case "$CHOICE" in
         Install)    fresh=1; action_install; (( SETTINGS_BACK || _CANCELLED )) || exit 0 ;;  # Back or n shows this menu
