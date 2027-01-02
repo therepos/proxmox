@@ -699,7 +699,7 @@ Configure llama.cpp and Pause in setup-llama.sh use, and nothing else keeps the 
 turns it on. Off while a reply runs (`/slots`, never asked of a sleeping model, as that loads it) answers 409 `answering`
 (`sure` false when the server does not say), and the chat asks first; `now` skips that. 404 is a VM service from before it: the
 chat says to run Update. Off stays off for a chat message, as nothing listens (Hermes uses its fallback after three tries);
-`/local <number>` turns it on. It starts the switch exactly
+`/local <number>` turns it on. The service starts a switch exactly
 like `hermes-llm.sh` (unit `hermes-llama`, its runner and log), so a menu switch and a chat switch never overlap.
 `apps/hermes-models.py` (`/opt/data/bin/hermes-models`) answers `/local` and finds the service from `providers.local.base_url`
 (port + 1); after a switch a detached `watch` points Hermes at the new model as `llm_point_hermes` does (provider name,
