@@ -193,12 +193,14 @@ Hermes chat
     ├── dob <year>
     ├── show <name>
     ├── notes <name>
+    ├── notes <name> > <heading> > <item>
     ├── find <name>
     ├── sync <name>
     ├── sync all
     ├── load <name>
     ├── delete <name>
-    └── ok
+    ├── ok
+    └── no
 ```
 
 - **/menu** - lists the commands and skills added here. Hermes' own are in `/help`.
@@ -210,8 +212,9 @@ Hermes chat
 - **/gcal** - your Google Calendar, e.g. `/gcal add dentist fri 3pm for 90m`.
   - **move, delete** - name the event by its title or its number in the last list.
 - **/gc** - your Google Contacts, e.g. `/gc phone ann tan`.
+  - **notes** - shows a person's notes, or adds an item, e.g. `/gc notes ann tan > food > laksa`.
   - **dob** - who has a birthday in that time, and the age they turn.
   - **sync, load** - copies a person from the primary to the secondary account, and back.
-- **ok, no** - answers a preview. Nothing changes until you say `ok`.
+- **ok, no** - answers a preview. Nothing changes until you say `ok`. After a `/gc` preview, tap or type just `ok` or `no`.
 - **Fresh chat** - in Telegram, your first message after 4 am starts a new chat. Memories stay. `/new` does the same any time.
 - **Uncensored models** - can only use the web, look at pictures, and read and write `@apphub/hermes` in the shared folder.
