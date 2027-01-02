@@ -73,7 +73,7 @@ class HermesCase(TempCase):
                 "LOG_FILE": self.tmp / "log/hermes-install-today.log", "HERMES_LLM_CACHE": self.tmp / "llm",
                 "GHB_CONF": self.tmp / "none", "GHB_CRON": self.tmp / "none", "CHAT_DEFAULTS_MARK": self.tmp,
                 "LINK_CARDS_MARK": self.tmp, "QUICK_MARK": self.ct / ".chat-defaults-3", "CYAN": "", "RESET": "", "TG_TOKEN": "", "TG_USERID": "",
-                "TG_PAUSED": "", "KEEP_DATA": "", "DASH_ENABLE": "", "BACKUP_MODEL": "some/model"}
+                "TG_PAUSED": "", "KEEP_DATA": "", "BACKUP_MODEL": "some/model"}
         swap = {"/etc/pve": self.pve, "/root/.hermes-lxc-": self.tmp / "root/.hermes-lxc-",
                 "/var/log": self.tmp / "log", "find /root": f"find {self.tmp / 'root'}", "/dev/tty": "/dev/stdin"}
         return script.run(code, stubs={**base, **(stubs or {})}, paths={**swap, **(paths or {})},
@@ -96,13 +96,13 @@ class Template(HermesCase):
         self.assertEqual(self.sh(SETUP, 'pick_template', stubs={"pveam": ""}).rc, 1)
 
 
-class Dashboard(HermesCase):
+class Webapp(HermesCase):
     PASSWORDS = ("Pa$$w0rd1", "a`id`b$(id)c", 'x #y "z" ', "$HOME${HOME}", "%s%d%%%n")
 
     def save(self, password):
         self.write("opt/docker-compose.yml", '"127.0.0.1:9119:9119"\n')
         return self.sh(SETUP, 'webapp_config() { :; }; write_dashboard_env 120',
-                       env={"DASH_ENABLE": "1", "DASH_USER": "admin", "DASH_PASS": password})
+                       env={"DASH_USER": "admin", "DASH_PASS": password})
 
     def test_password_is_saved_as_typed_and_on_no_command_line(self):
         for pw in self.PASSWORDS:
@@ -132,11 +132,41 @@ class Dashboard(HermesCase):
                     stdin="a b\nadmin\nshort\nit's-long\nback\\slash\ngood$pass`1`\n")
         self.assertEqual(r.out, "[admin][good$pass`1`]\n", r)
 
-    def test_off_closes_the_port(self):
-        self.write("opt/docker-compose.yml", '"0.0.0.0:9119:9119"\n')
-        r = self.sh(SETUP, 'webapp_config() { :; }; write_dashboard_env 120')
-        self.assertEqual((self.ct / "dashboard.env").read_text(), "", r)
-        self.assertIn("127.0.0.1:9119:", (self.ct / "docker-compose.yml").read_text())
+    CHANGE = ('write_dashboard_env() { echo "write:$DASH_USER"; }; google_deps() { :; }; ct_ip() { echo 10.0.0.9; }; '
+              'dash_change 120 "$NOW"')
+
+    def test_the_login_changes_only_with_a_password(self):
+        for now, keys, want, says in (("ann", "\n\n", None, "Nothing changed"),
+                                      ("ann", "\nlongenough\n", "ann", "Webapp login changed"),
+                                      ("", "\n\n", None, "The Webapp is off"), ("", "\nlongenough\n", "admin", "Webapp is on: http://10.0.0.9:9119")):
+            with self.subTest(now=now, keys=keys):
+                r = self.sh(SETUP, self.CHANGE, stdin=keys, env={"NOW": now})
+                self.assertEqual((r.rc, [x for x in r.out.splitlines() if x.startswith("write:")]),
+                                 (0, [f"write:{want}"] if want else []), r)
+                self.assertIn(says, r.out)
+
+    def test_install_asks_only_for_the_login(self):
+        r = self.sh(SETUP, 'setup_dashboard >/dev/null; echo "[$DASH_USER][$DASH_PASS]"', stdin="\n\nlongenough\n")
+        self.assertEqual(r.out, "[admin][longenough]\n", r)
+
+    def test_status_shows_the_address_and_how_to_reach_it_from_outside(self):
+        code = ('run_llm() { [[ "$1" != guard ]] || echo on; }; share_path() { :; }; sandbox_vmid() { :; }; '
+                'dash_user() { echo "$NOW"; }; ST_PASS=0 ST_WARN=0 ST_FAIL=0; ST_FIX=(); ST_NOTE=(); '
+                'status_switches 120 10.0.0.9 x ""; printf "note:%s\\n" "${ST_NOTE[@]}"')
+        for now, http, has in (("ann", "200", True), ("ann", "000", False), ("", "", False)):
+            with self.subTest(now=now, http=http):
+                r = self.sh(SETUP, code, env={"NOW": now}, stubs={"curl": f"printf {http or 'x'}"})
+                self.assertEqual("[ OK ] Webapp: http://10.0.0.9:9119\n[INFO] With Cloudflare Access on" in r.out, has, r)
+                self.assertEqual("not answering" in r.text, http == "000", r)
+                self.assertEqual("note:Webapp: off" in r.out, not now, r)
+
+    def test_update_leaves_a_webapp_that_is_off_alone(self):
+        for text, on in (("", False), ("HERMES_DASHBOARD=\n", False),
+                         ("HERMES_DASHBOARD=1\nHERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\n", True)):
+            with self.subTest(text):
+                self.write("opt/dashboard.env", text)
+                r = self.sh(SETUP, 'webapp_config() { echo ON; }; dash_migrate 120')
+                self.assertEqual((r.rc, "ON" in r.out), (0, on), r)
 
 
 class Telegram(HermesCase):
@@ -333,14 +363,19 @@ class Menus(unittest.TestCase):
     FUNCS = ("main_menu", "connector_menu", "action_settings", "telegram_menu", "run_accounts", "run_data")
     READS = ('pct() { [[ "$1" != status ]] || echo "status: running"; }; find_ctid() { echo 120; }; run_llm() { :; }\n'
              'llm_prefetch_wait() { :; }; ensure_host_deps() { :; }; tg_bot_name() { :; }; google_deps() { :; }\n'
-             'share_path() { echo "read switches" >>"$LOG"; echo /x; }; dash_user() { :; }\n'
+             'share_path() { echo /x; }; dash_user() { echo ann; }\n'
+             'data_left() { DATA_MOVE=0 DATA_OLD=; case "$LEFT" in move) DATA_MOVE=1 ;; *) DATA_OLD="$LEFT" ;; esac; }\n'
              'DATA_DIR=x; HOST_DATA=x; LOG_FILE=x; SHARE_SKILL=x; ACC_SKILL=1; HERMES_LLM_CACHE=$PWD/llm\n')
     MAIN = "Uninstall"
 
     def setUp(self):
+        self.start()
+
+    def start(self, left=""):
+        """left: what an older install still has to do: "move", or the size of its old copy"""
         code = "\n".join([self.READS, 'ACC_SRC="$PART"; DATA_SRC="$PART"', *map(SETUP.func, self.FUNCS),
                           "while true; do main_menu; done"])
-        self.t = Terminal(code, env={"PART": self.PART})
+        self.t = Terminal(code, env={"PART": self.PART, "LEFT": left})
         self.addCleanup(self.t.close)
         self.t.ready(self.MAIN)
 
@@ -362,8 +397,8 @@ class Menus(unittest.TestCase):
                 self.t.press(LEFT).ready("Apps and accounts")
         self.t.press(LEFT).ready(self.MAIN)
 
-    def test_esc_under_connector_and_settings_goes_to_the_main_menu(self):
-        for keys, title in (("51", "Telegram\n"), ("52", "Part google"), ("73", "Part data")):
+    def test_esc_under_connector_goes_to_the_main_menu(self):
+        for keys, title in (("51", "Telegram\n"), ("52", "Part google")):
             with self.subTest(title):
                 self.t.press(keys[0]).ready("Back").press(keys[1]).ready(title)
                 self.t.press(ESC).ready(self.MAIN)
@@ -372,9 +407,17 @@ class Menus(unittest.TestCase):
         self.t.press("5").ready("GitHub").press("2").ready("Part google").press("0")
         self.assertEqual(self.t.exit(), 0)
 
-    def test_data_folder_is_in_settings_and_does_not_read_the_switches_again(self):
-        self.t.press("7").ready("Data folder").press("3").ready("Part data").press(LEFT).ready("1 of 2 switches on")
-        self.assertEqual(self.t.picks, ["read switches"])
+    def test_settings_shows_the_data_rows_only_to_an_install_that_needs_them(self):
+        for left, rows in (("", []), ("move", ["Move to host"]), ("2.1G", ["Delete old data copy, 2.1GB"])):
+            with self.subTest(left):
+                self.start(left)
+                self.t.press("7").ready("Webapp login")
+                self.assertEqual([" ".join(n.split()) for _, n in self.rows()],
+                                 ["Shared folder [on]", "Webapp login ann", *rows, "Exit"])
+                self.assertEqual("not backed up" in self.t.screen, left == "move")
+                if rows:
+                    self.t.press("3").ready("Part " + ("move" if left == "move" else "delete-old"))
+                    self.t.press(ESC).ready(self.MAIN)
 
 
 class Uninstall(HermesCase):
@@ -453,10 +496,10 @@ class Install(HermesCase):
         return r
 
     def test_the_old_container_stays_until_everything_is_answered(self):
-        for name, stdin, kw in (("no at Review", "reinstall\nn\nn\n", {}),
+        for name, stdin, kw in (("no at Review", "reinstall\n\nlongenough\nn\n", {}),
                                 ("Back at the data question", "reinstall\n", {"detect": 20}),
                                 ("no key", "reinstall\n\n", {"detect": 11}),
-                                ("no template", "reinstall\nn\ny\n", {"stubs": {"pveam": ""}})):
+                                ("no template", "reinstall\n\nlongenough\ny\n", {"stubs": {"pveam": ""}})):
             with self.subTest(name):
                 self.wipe()
                 r = self.go(stdin, **kw)
@@ -465,22 +508,22 @@ class Install(HermesCase):
                 self.assertIn("data detect", r.steps)
 
     def test_yes_removes_the_old_one_then_creates(self):
-        r = self.go("reinstall\nn\ny\n")
+        r = self.go("reinstall\n\nlongenough\ny\n")
         acts = [c.split()[1] for c in r.calls if c.startswith(("pct stop", "pct destroy", "pct create"))]
         self.assertEqual(acts, ["stop", "destroy", "create"], r)
         self.assertIn("data attach 120 ", r.steps)
 
     def test_a_container_that_cannot_be_deleted_is_not_doubled(self):
         (self.pve / "keep").touch()
-        r = self.go("reinstall\nn\ny\n")
+        r = self.go("reinstall\n\nlongenough\ny\n")
         self.assertEqual((r.rc, self.called(r, "pct create")), (1, []), r)
 
     def test_container_id_comes_from_the_cluster(self):
-        r = self.go("reinstall\nn\ny\n", stubs={"pvesh": '[[ "$*" != *--vmid* ]] && echo 105'})
+        r = self.go("reinstall\n\nlongenough\ny\n", stubs={"pvesh": '[[ "$*" != *--vmid* ]] && echo 105'})
         self.assertTrue(self.called(r, "pct create 105 "), r)
 
     def test_start_fresh_is_handed_to_attach(self):
-        r = self.go("reinstall\nkey\nn\nn\ny\n", detect=11)
+        r = self.go("reinstall\nkey\nn\n\nlongenough\ny\n", detect=11)
         self.assertIn("data attach 120 fresh", r.steps, r)
 
     def test_every_provider_sets_a_model(self):
@@ -513,7 +556,7 @@ esac'''
         for name, text in (("tag", "old"), ("run", running), ("broken", broken)):
             (self.pve / name).write_text(text + "\n")
         r = self.sh(SETUP, 'container_online() { :; }; ghb_remove() { :; }; dash_migrate() { :; }; run_llm() { :; }; '
-                           'google_deps() { :; }; run_accounts() { :; }; action_update',
+                           'google_deps() { :; }; run_accounts() { :; }; run_data() { echo "data $*" > "$PVE/data"; return "${FIX:-0}"; }; action_update',
                     stubs={"docker": self.DOCKER}, env={"NEW": new, **env})
         return r, (self.pve / "run").read_text().strip()
 
@@ -530,6 +573,15 @@ esac'''
         mark = self.write("mark", "")  # as on the next Update
         r, _ = self.update("newer", CHAT_DEFAULTS_MARK=mark, LINK_CARDS_MARK=mark, QUICK_MARK=mark)
         self.assertEqual((r.rc, self.called(r, "streaming.enabled")), (0, []), r)
+
+    def test_permissions_are_repaired_and_a_failure_is_only_a_warning(self):
+        for rc in (0, 1):
+            with self.subTest(rc):
+                r, run = self.update("new", FIX=rc)
+                self.assertEqual((r.rc, run), (0, "new"), r)
+                self.assertEqual((self.pve / "data").read_text(), "data fix 120 quiet\n", r)
+                self.assertEqual("File permissions not repaired" in r.text, bool(rc), r)
+                self.assertIn("Completed: updated", r.text)
 
     def test_a_failed_cleanup_is_still_an_update(self):
         self.assertEqual(self.update("new", PRUNE=1)[0].rc, 0)
@@ -690,6 +742,23 @@ class HostFolder(HermesCase):
         self.write("apps/hermes/other", "x")
         r = self.data("data_move noask")
         self.assertEqual((r.rc, self.called(r, "pct set")), (1, []), r)
+
+    def test_settings_knows_what_is_left_to_do(self):
+        code = 'data_left 120; echo "$DATA_MOVE[$DATA_OLD]"'
+        for on_host, old, want in ((True, False, "0[]"), (False, False, "1[]"), (True, True, "0[10]")):
+            with self.subTest(want):
+                self.wipe()
+                self.installed(on_host=on_host)
+                if old:
+                    (self.ct / "data.pre-host-20260101-0000").mkdir(exist_ok=True)
+                r = self.sh(SETUP, code, stubs={"du": 'printf "10\\tx\\n10\\ttotal\\n"'})
+                self.assertEqual(r.out, want + "\n", r)
+
+    def test_a_cancelled_move_says_so_and_moves_nothing(self):
+        self.disk_install()
+        r = self.data('rc=0; data_move || rc=$?; echo "$rc $_CANCELLED"', stdin="n\n")
+        self.assertEqual(r.out.splitlines()[-1], "2 1", r)
+        self.assertFalse(self.host.exists())
 
     def test_before_reinstall(self):
         for name, state, rc in (("on the host", {}, 0), ("stopped halfway", {"compose": False}, 0),

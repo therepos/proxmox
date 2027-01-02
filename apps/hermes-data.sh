@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Run by setup-hermes.sh, menu option "Settings > Data folder" (also Install and Reinstall). Not run directly.
+# Run by setup-hermes.sh, menu option "Settings" (also Install, Update and Reinstall). Not run directly.
 # Name: Hermes Data
 # Purpose: Hermes data in a host folder for setup-recovery: move, keep and permissions
 # =============================================================================
 # Usage:
-#   hermes-data.sh                     Data folder menu
-#   hermes-data.sh save                save the data to a file in /root
+#   hermes-data.sh move                move the data off the container's disk
+#   hermes-data.sh delete-old          delete the copy a move left there
 #   hermes-data.sh reinstall           before Reinstall: offer to move data off the container's disk
 #   hermes-data.sh detect              before Install: keep the data in the host folder or start fresh
 #   hermes-data.sh attach <ctid> [fresh]  new container: create the host folder and mount it (fresh: old data aside)
 #   hermes-data.sh fix [<ctid>] [quiet]  fix permissions in the host folder and keep them fixed
 # Note:
-#   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
+#   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back or a cancelled question.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -742,7 +742,7 @@ data_move() {
             ok "Hermes data moved to ${HOST_DATA}; setup-recovery can back it up."
             [[ "${1:-}" == noask ]] && return 0
             info "Old copy kept in CT ${id}: ${old}"
-            echo "       Delete it once all is well: Settings > Data folder > Delete old"
+            echo "       Delete it once all is well: Settings > Delete old"
             return 0
         fi
         sleep 5
@@ -827,45 +827,18 @@ attach() {
     mp_add "$1" || { warn "Could not add ${HOST_DATA} to CT ${1}."; return 1; }
 }
 
-# --- Menu --------------------------------------------------------------------
-data_menu() {
-    local id="$EXISTING_CTID" opts host=0 old="" oldsz="" fresh=1
-    while true; do
-        banner "Data folder"
-        if (( fresh )); then  # read once per visit; Move to host and Delete old read again
-            fresh=0; host=0; oldsz=""
-            busy "Checking the data folder..."
-            on_host "$id" && host=1
-            old="$(old_copies "$id")"
-            # shellcheck disable=SC2086
-            [[ -z "$old" ]] || oldsz="$(pct exec "$id" -- du -sch $old 2>/dev/null | awk 'END {print $1}')"
-            busy_done
-        fi
-        if (( host )); then ok "Data in ${HOST_DATA}, backed up by setup-recovery"
-        else warn "Data on the container's disk, out of setup-recovery's reach"; fi
-        opts=()
-        if (( host )); then opts+=("Permissions"); else opts+=("Move to host"); fi
-        [[ -z "$old" ]] || opts+=("Delete old|${oldsz}B")
-        menu "${opts[@]}" "Back"
-        case "$CHOICE" in
-            "Move to host") data_move || true; (( _CANCELLED )) || fresh=1 ;;
-            Permissions)    fix_perms "$(host_uid "$id")" || true ;;
-            "Delete old")   drop_old || true; (( _CANCELLED )) || fresh=1 ;;
-            Back)           menu_leave ;;
-        esac
-    done
-}
-
 # --- Main --------------------------------------------------------------------
 case "${1:-}" in
     attach) attach "${2:?ctid}" "${3:-}"; exit ;;
     detect) detect; exit ;;
     fix)    EXISTING_CTID="${2:-$EXISTING_CTID}" ;;
 esac
-[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Settings > Data folder."
+[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Settings."
 case "${1:-}" in
-    "")        data_menu ;;
-    reinstall) before_reinstall ;;
-    fix)       fix_perms "$(host_uid "$EXISTING_CTID")" "${3:-}" ;;
-    *)         fail "Use: hermes-data.sh [reinstall|detect|attach <ctid> [fresh]|fix <ctid>]" ;;
+    # A cancelled question or a deleted copy: Settings shows again at once, unless there is a warning to read
+    move)       data_move || true; (( ! _CANCELLED )) || menu_leave ;;
+    delete-old) drop_old || true; (( ! _MENU_BACK )) || menu_leave ;;
+    reinstall)  before_reinstall ;;
+    fix)        fix_perms "$(host_uid "$EXISTING_CTID")" "${3:-}" ;;
+    *)          fail "Use: hermes-data.sh <command>, listed at the top of the file" ;;
 esac
