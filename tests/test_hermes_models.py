@@ -57,6 +57,108 @@ class LocalCommand(unittest.TestCase):
                 run.assert_called_once_with("use", "2", *want)
 
 
+class OnOff(unittest.TestCase):
+    """/local on, /local off and what /local says while the model is off, from the plugin down to the VM's answers."""
+
+    FALLBACK = {"fallback_providers": [{"provider": "anthropic", "model": "x"}]}
+
+    def setUp(self):
+        self.mod = load_py("apps/hermes-models.py")
+        self.plugin = types.ModuleType("local_plugin")
+        exec(compile(self.mod.PLUGIN_PY.replace("__TOOL__", "'/x'", 1).replace("__USAGE__", "'u'", 1), "local", "exec"),
+             self.plugin.__dict__)
+        self.cfg, self.sent, self.server, self.pick, self.asked = self.FALLBACK, [], (200, {}), None, []
+        self.status = {"server": "stopped", "state": "off", "model": {"model_alias": "qwen", "model_label": "Qwen"}}
+        self.plugin._run = self.run_tool
+        self.plugin.CTX = types.SimpleNamespace(ask_choice=lambda q, c: self.asked.append((q, c)) or self.pick)
+        for name, new in (("_config", lambda: self.cfg), ("_api", self.api), ("_effort_name", lambda *a: ""),
+                          ("_point", lambda *a: self.fail("asked the model"))):
+            patch = mock.patch.object(self.mod, name, new)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_tool(self, *args):
+        with redirect_stdout(io.StringIO()) as out:
+            try:
+                rc = self.mod.main(list(args))
+            except self.mod.Fail as f:
+                rc = f.code
+                print(f.msg)
+        return rc, out.getvalue().strip()
+
+    def api(self, _cfg, method, path, body=None, timeout=60):
+        if path == "/status":
+            return 200, self.status
+        if path == "/models":
+            return 200, {"models": [{"name": "q", "label": "Qwen", "state": "running"},
+                                    {"name": "g", "label": "Gemma", "state": "downloaded"}]}
+        self.sent.append((path, body))
+        return self.server(body) if callable(self.server) else self.server
+
+    def test_off_and_on(self):
+        self.server = (200, {"on": False, "changed": True, "state": "off", "label": "Qwen"})
+        self.assertEqual(self.plugin._local("off"), "Local model is off. The GPU is free.\nTurn it on again with /local on.")
+        self.server = (200, {"on": False, "changed": False, "state": "off", "label": "Qwen"})
+        self.assertEqual(self.plugin._local("off"), "Local model is already off.\nTurn it on again with /local on.")
+        self.server = (200, {"on": True, "changed": True, "state": "loading", "label": "Qwen"})
+        self.assertEqual(self.plugin._local("ON"), "Local model is on: Qwen.\nIt is loading now. "
+                                                   "/local status shows when it is ready.")
+        self.server = (200, {"on": True, "changed": False, "state": "on", "label": "Qwen"})
+        self.assertEqual(self.plugin._local("on"), "Local model is already on: Qwen.")
+        self.assertEqual([b for _, b in self.sent], [{"on": False, "now": False}] * 2 + [{"on": True}] * 2)
+
+    def test_off_without_a_fallback_says_so(self):
+        self.cfg, self.server = {}, (200, {"on": False, "changed": True})
+        self.assertIn("There is no fallback model", self.plugin._local("off"))
+
+    def test_off_during_a_reply_asks_first(self):
+        self.server = lambda body: (200, {"on": False, "changed": True}) if body["now"] else \
+            (409, {"error": "answering", "sure": True})
+        question = "The local model is still answering. Turning it off now cuts that reply."
+        self.assertEqual(self.plugin._local("off"), question + "\nTo turn it off anyway: /local off now")  # no buttons
+        self.assertEqual(self.asked[0][0], question)
+        self.pick = "no"
+        self.assertEqual(self.plugin._local("off"), "Nothing changed. The local model stays on.")
+        self.assertNotIn(True, [b["now"] for _, b in self.sent])
+        self.pick = "now"
+        self.assertTrue(self.plugin._local("off").startswith("Local model is off."))
+        self.assertTrue(self.plugin._local("off now").startswith("Local model is off."))
+        self.server = (409, {"error": "answering", "sure": False})
+        self.pick = None
+        self.assertIn("may still be answering", self.plugin._local("off"))
+
+    def test_an_older_vm_service_says_to_update(self):
+        self.server = (404, {"error": "not found"})
+        for word in ("on", "off"):
+            self.assertIn("run setup-hermes.sh > Update", self.plugin._local(word))
+
+    def test_a_switch_in_progress_or_a_failure_is_said(self):
+        self.server = (409, {"error": "busy"})
+        self.assertIn("A switch is already running", self.plugin._local("off"))
+        self.server = (500, {"error": "did not stop"})
+        self.assertIn("did not stop", self.plugin._local("off"))
+        self.assertIn("did not start", self.plugin._local("on"))
+
+    def test_status(self):
+        self.assertEqual(self.plugin._local("status"), "Local model is off: Qwen.\nTurn it on again with /local on.")
+        del self.status["state"]  # an older VM service
+        self.assertIn("Local model is off: Qwen.", self.plugin._local("status"))
+        self.status.update(server="running", state="loading")
+        self.assertEqual(self.plugin._local("status"), "Local model is on: Qwen. It is still loading.")
+        self.status.update(server="stopped", state="failed")
+        self.assertIn("did not start: Qwen. Another app may be using the GPU.", self.plugin._local("status"))
+
+    def test_the_list_offers_every_model_while_it_is_off(self):
+        self.assertIn("1. Qwen\n2. Gemma", self.plugin._local(""))
+        self.assertEqual([c["label"] for c in self.asked[0][1]], ["Qwen", "Gemma", "Cancel"])
+
+    def test_picking_a_model_turns_it_on(self):
+        self.server = (200, {"running": True, "on": True, "changed": True, "label": "Qwen"})
+        self.assertIn("Local model is on: Qwen.", self.plugin._local("1"))
+        self.server = (202, {"started": True, "downloaded": True, "was_off": True})
+        self.assertIn("Switching to Gemma. This turns the local model on again.", self.plugin._local("2"))
+
+
 class GuardCase(TempCase):
     """The guard as install writes it, with its folder, Hermes' settings and the GPU VM replaced."""
 
