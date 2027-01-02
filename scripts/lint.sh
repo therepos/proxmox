@@ -361,7 +361,7 @@ for f in sys.argv[1:]:
             print(f"{f}|line {i+1}: menu is not followed by case \"$CHOICE\" in")
             continue
         for n in names:
-            if n.startswith("$"):  # dynamic list, handled by a *) branch
+            if n.startswith("$") or n == "--":  # dynamic list, handled by a *) branch, or a heading ("--|Models")
                 continue
             pat = r'(^|[\s|(])("' + re.escape(n) + r'"|' + re.escape(n) + r')\s*[|)]'
             if not re.search(pat, text, re.M):
@@ -377,6 +377,13 @@ for f in sys.argv[1:]:
             print(f"{f}|line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
         if lines[i - 1].strip() == "# Main menu" and len(names) > 9:
             print(f"{f}|line {i+1}: main menu of {len(names)} options: at most 9, so every key is a number")
+        # A list that grows (an array picked from by a *) branch) has letters: "--|Heading" before it, there or where
+        # the array is filled
+        own = next((j for j in range(i, 0, -1) if re.match(r"\w+ ?\(\) ?\{", lines[j])), 0)
+        if '[@]}"' in line and "--" not in names and re.search(r"^\s*\*\)", text, re.M) \
+                and not any('"--|' in l for l in lines[own:i]) and lines[i - 1].strip() != "# Fixed options" \
+                and "choose_long" not in lines[own]:
+            print(f"{f}|line {i+1}: a list that grows is keyed a, b, c: put \"--|Heading\" before it ('# Fixed options' above the menu if it cannot grow)")
         # An on/off row flips on the same screen: its branch, or a function it calls, ends with menu_stay
         flips = {n.split("|")[0] for n in shlex.split(line.strip(), comments=True)[1:] if re.search(r"\|\[(\$|on|off)", n)}
         # the same for rows put into an array above the call: opts+=("X|[$(...)]")
