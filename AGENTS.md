@@ -156,8 +156,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   status line already says (where the commands show). No closing lines that repeat the steps above them: a last
   `... ready` line is itself a step that checks it. Before adding a message, ask what the user would do differently
   after reading it; if nothing, drop it.
-- Colours are the 16 standard terminal colours, the same as therepos/windows: banner Cyan, `[INFO]` Gray, `[WARN]`
-  Yellow, `[FAIL]` Red, `[ OK ]` Green, `[ASK?]` Cyan, rules and dimmed options DarkGray.
+- Colours are the 16 standard terminal colours, the same as therepos/windows except `[ASK?]`: banner Cyan, `[INFO]` Gray, `[WARN]`
+  Yellow, `[FAIL]` Red, `[ OK ]` Green, `[ASK?]` Magenta (bright, so a question stands out; never
+  the amber of `[WARN]`), rules and dimmed options DarkGray.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
   `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
   column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
@@ -241,7 +242,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
 - Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag
-  column is never empty (lint checks): `read -rp "${_ASK}Port [8080]: "`, `_ASK` being the tag in Cyan from the
+  column is never empty (lint checks): `read -rp "${_ASK}Port [8080]: "`, `_ASK` being the tag in Magenta from the
   admonition block. A helper (`ask`, `yesno`, `askyn`) adds the tag; its callers pass neither tag nor spaces. `Choose
   0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
 - What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
