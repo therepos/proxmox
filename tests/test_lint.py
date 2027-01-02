@@ -91,6 +91,13 @@ class Questions(LintCase):
         r = subprocess.run(["bash", "-c", block + '\nprintf "%s|" "$_ASK"'], text=True, capture_output=True)
         self.assertEqual(r.stdout, "[ASK?] |", r.stderr)
 
+    def test_the_tag_has_a_colour_of_its_own(self):
+        block = (ROOT / self.MAIN).read_text().split("\n# >>> admonition\n", 1)[1].split("\n# <<< admonition\n", 1)[0]
+        r = subprocess.run(["bash", "-c", block + '\nprintf "%s" "$_ASK"; ok x; info x; warn x 2>&1; banner x'], text=True,
+                           capture_output=True, env={"PATH": "/usr/bin:/bin", "FORCE_COLOR": "1"})
+        self.assertTrue(r.stdout.startswith("\x1b[95m[ASK?]\x1b[0m "), r)
+        self.assertEqual(r.stdout.count("\x1b[95m"), 1, r)
+
 
 class Versions(LintCase):
     def test_a_changed_script_gets_a_new_version_and_only_that_one(self):
