@@ -604,13 +604,25 @@ holding `therepos/proxmox` in the front matter), and skills neither bundled with
 nor from its hub (`skills/.hub/lock.json`). Every plugin or skill the repo writes carries that mark. It never takes
 over Hermes' `/help`.
 
-`setup-hermes.sh` > Connector > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its commits and pull
-requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`,
-downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh` wrapper and git, and never
-prints secrets. Connect links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts
-the app manifest (GitHub only takes it from a form) and shows the returned code; the helper exchanges it inside the
-container, so the private key never touches the host. The app has no Administration permission and the menu sets no
-branch rules; `protect main` rulesets added by older versions stay on their repos (`hermes-github repos` still shows them).
+`setup-hermes.sh` > Connector > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its
+commits and pull requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is
+`apps/hermes-github.py`, downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh`
+wrapper and git, and never prints secrets. Connect links to `github-app.html` on the script page (written by
+`scripts/docgen-pages.py`), which posts the app manifest (GitHub only takes it from a form) and shows the returned
+code; the helper exchanges it inside the container, so the private key never touches the host. Each account is an app
+of its own and one is on: `gh` and git use its token and its name on commits. They sit in `/opt/data/secrets`: the
+first as `github_app.json`, `.pem` and `_token.json` (the names from when there was one; never moved, so an old
+install needs no step), the others as `github_app-<app>.*`, each with its own saved token, and `github_app_on` names
+the one that is on (without it, the first). The screen is Connect, Disconnect and Repair, then the accounts as
+letters; a letter switches (`use`, which first asks GitHub, so a switch that fails changes nothing). Connect always
+adds one, with a free name from `new-name`, and leaves it off unless no other works; an app created but on no repo yet
+shows `no repos yet`, and Connect offers to finish it. Disconnect asks which one when there are several, and removing
+the one that is on turns on the oldest other that has repos. Repair downloads the helper and `gh` again and redoes the
+git setup. Keep the helper's interface or change both together: `accounts` (`<app> on|off ready|empty <owner>` a line;
+an older helper fails on it and is replaced), `status [app]`, `use <app>`, `disconnect [app]` (ends with `NOW <app>`
+when another took over). `report-pve.sh` reads `accounts` and `status`. The app has no Administration permission and
+the menu sets no branch rules; `protect main` rulesets added by older versions stay on their repos (`hermes-github
+repos` still shows them).
 
 `setup-hermes.sh` > Models > Local runs `hermes-llm.sh` (with `HERMES_CTID`; exit 20 means Back, so setup-hermes
 shows Models again), which holds all local-model code and repeats the few Hermes helpers it needs. It runs the latest

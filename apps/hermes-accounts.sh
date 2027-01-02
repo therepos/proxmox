@@ -678,25 +678,26 @@ google_app_check() { hgo "$1" app-check 2>/dev/null || true; }
 # Connect: New account first, then every account (yours is "you"), each with its state.
 # Each account's state for this visit, from one read: CONNECTED, EXPIRED, APP_DEAD, NOT_CONNECTED, ERROR ...
 # The owner's own sign-in is stored as "you" and shown as "owner", which is always in the list.
+OWN="you"
 G_NAMES=(); declare -A G_STATE=()
-google_label() { case "$1" in you) echo owner ;; owner) echo "owner (other)" ;; *) echo "$1" ;; esac; }
-google_name() { case "$1" in owner) echo you ;; "owner (other)") echo owner ;; *) echo "$1" ;; esac; }
+google_label() { case "$1" in "$OWN") echo owner ;; owner) echo "owner (other)" ;; *) echo "$1" ;; esac; }
+google_name() { case "$1" in owner) echo "$OWN" ;; "owner (other)") echo owner ;; *) echo "$1" ;; esac; }
 
 google_read() {  # google_read <ctid>; the owner's state from the skill, which Calendar, Tasks and Drive use too
     local own name st
-    G_NAMES=(you); G_STATE=()
+    G_NAMES=("$OWN"); G_STATE=()
     own="${G_ST:-$(google_status "$1")}"; G_ST=""
     while read -r name st; do
         [[ -n "$name" ]] || continue
         G_STATE[$name]="$st"
-        [[ "$name" == you ]] || G_NAMES+=("$name")
+        [[ "$name" == "$OWN" ]] || G_NAMES+=("$name")
     done < <(google_app_check "$1")
     if (( ${#G_NAMES[@]} == 1 )); then  # the check did not run: the names at least
         for name in $(google_others "$1"); do G_NAMES+=("$name"); G_STATE[$name]=CONNECTED; done
     fi
-    if [[ "$own" == AUTHENTICATED* ]]; then : "${G_STATE[you]:=CONNECTED}"
-    elif [[ -z "${G_STATE[you]:-}" ]]; then G_STATE[you]=NOT_CONNECTED
-    elif [[ "${G_STATE[you]}" == CONNECTED* ]]; then G_STATE[you]=EXPIRED; fi
+    if [[ "$own" == AUTHENTICATED* ]]; then : "${G_STATE[$OWN]:=CONNECTED}"
+    elif [[ -z "${G_STATE[$OWN]:-}" ]]; then G_STATE[$OWN]=NOT_CONNECTED
+    elif [[ "${G_STATE[$OWN]}" == CONNECTED* ]]; then G_STATE[$OWN]=EXPIRED; fi
 }
 
 # The list's rows into G_ROWS: the name, and beside it only what needs the user
@@ -729,7 +730,7 @@ google_prepare() {
     busy "Checking Google..."; google_read "$id"; busy_done
 }
 
-google_sign_in() { if [[ "$1" == you ]]; then action_google; else action_google_other "$1"; fi; }  # google_sign_in <name>
+google_sign_in() { if [[ "$1" == "$OWN" ]]; then action_google; else action_google_other "$1"; fi; }  # google_sign_in <name>
 
 google_connect() {  # adds an account
     local name label
@@ -738,7 +739,7 @@ google_connect() {  # adds an account
         read -r -p "${_ASK}Account name (e.g. personal): " name </dev/tty || name=""
         name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
         [[ -n "$name" ]] || { cancelled; return 0; }
-        case "$name" in owner|you|me) name="you" ;; esac
+        case "$name" in owner|"$OWN"|me) name="$OWN" ;; esac
         label="$(google_label "$name")"
         if [[ ! "$name" =~ ^[a-z0-9_-]{1,32}$ ]]; then warn "Use lowercase letters, digits, - or _ (e.g. personal)."
         elif [[ "${G_STATE[$name]:-}" == CONNECTED* ]]; then warn "${label} is already connected"
@@ -1083,6 +1084,7 @@ outlook_disconnect() {  # outlook_disconnect <account>...
 # from main while the owner bypasses them. The app is created from a manifest on
 # the script page (GitHub only takes it from a form); the returned code is
 # exchanged inside the container, so the private key never touches the host.
+# Each account is an app of its own; Hermes works as the one that is on.
 GH_APP_PAGE="https://therepos.github.io/proxmox/github-app.html"
 GH_HELPER="/opt/data/bin/hermes-github"
 GH_HELPER_URL="https://github.com/therepos/proxmox/raw/main/apps/hermes-github.py"
@@ -1093,10 +1095,12 @@ hgh() {  # hgh <ctid> <hermes-github args...>
         python "$GH_HELPER" "$@"
 }
 
-github_status() { hgh "$1" status 2>&1 | head -n 1 || true; }
+github_status() { hgh "$1" status "${@:2}" 2>&1 | head -n 1 || true; }  # github_status <ctid> [app]
 
-github_ready() {  # running container with the current helper installed
+GH_READY=0
+github_ready() {  # running container with the current helper installed, once per run
     local id="$1" src
+    (( ! GH_READY )) || return 0
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $id is not running. Start it with: pct start $id"
     # The helper is its own file (apps/hermes-github.py) so this script stays under bash's argument size limit.
@@ -1104,38 +1108,64 @@ github_ready() {  # running container with the current helper installed
     printf '%s\n' "$src" | pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" hermes \
         sh -c "mkdir -p /opt/data/bin && umask 022 && cat > $GH_HELPER && chmod 755 $GH_HELPER" \
         || fail "Could not install the GitHub helper in Hermes."
+    GH_READY=1
 }
 
-action_github_connect() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    local id="$EXISTING_CTID" st owner code out slug
-    github_ready "$id"
-    st="$(github_status "$id")"
+# The accounts, read once per visit; only an action that changes them reads again (sets GH_FRESH).
+GH_FRESH=1; GH_ST=""
+GH_APPS=(); GH_STATE=(); GH_OWNER=""  # <app>; "on|off ready|empty"; owner of the last one
+GH_ON=""; GH_OPEN=""                  # the app that is on; one created but not installed on any repo yet
+github_read() {
+    local app on state owner out
+    GH_APPS=(); GH_STATE=(); GH_OWNER=""; GH_ON=""; GH_OPEN=""
+    # An older helper knows one account only: refreshed on the first visit
+    out="$(hgh "$1" accounts 2>/dev/null)" || { github_ready "$1"; out="$(hgh "$1" accounts 2>>"$LOG_FILE")" || out=""; }
+    while read -r app on state owner; do
+        [[ -n "$app" ]] || continue
+        GH_APPS+=("$app"); GH_STATE+=("$on $state")
+        [[ "$owner" == "-" ]] || GH_OWNER="$owner"
+        [[ "$on" != on ]] || GH_ON="$app"
+        [[ "$state" != empty ]] || GH_OPEN="$app"
+    done <<<"$out"
+}
 
-    if [[ "$st" == NO_APP* ]]; then
-        read -r -p "${_ASK}GitHub username of the owner: " owner </dev/tty
-        owner="${owner//[^A-Za-z0-9-]/}"
+action_github_connect() {  # always another account; one left half done is offered first
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
+    local id="$EXISTING_CTID" st owner code out name c slug=""
+    github_ready "$id"
+    github_read "$id"
+
+    if [[ -n "$GH_OPEN" ]]; then
+        read -r -p "${_ASK}${GH_OPEN}[bot] has no repos yet. Finish it? [Y/n]: " c </dev/tty
+        [[ "$c" =~ ^[Nn] ]] || slug="$GH_OPEN"
+    fi
+
+    if [[ -z "$slug" ]]; then
+        read -r -p "${_ASK}GitHub username of the owner${GH_OWNER:+ [$GH_OWNER]}: " owner </dev/tty
+        owner="${owner:-$GH_OWNER}"; owner="${owner//[^A-Za-z0-9-]/}"
         [[ -n "$owner" ]] || { cancelled; return 0; }
+        name="$(hgh "$id" new-name "$owner" 2>>"$LOG_FILE")" || name="${owner}-hermes"
         echo ""
         banner "1. Create the app"
         echo ""
-        echo "${GH_APP_PAGE}?owner=${owner}&name=${owner}-hermes"
+        echo "${GH_APP_PAGE}?owner=${owner}&name=${name}"
         echo ""
-        echo "  Open the link, click Create on GitHub, then Create GitHub App."
+        echo "  Open the link in a browser signed in to GitHub as ${owner}."
+        echo "  Click Create on GitHub, then Create GitHub App."
         echo "  If the name is taken, change it on GitHub first."
         echo "  The page then shows a code. Copy it."
         echo ""
         read -r -p "${_ASK}Paste the code here: " code </dev/tty
         code="${code//[^A-Za-z0-9]/}"
         [[ -n "$code" ]] || { cancelled; return 0; }
-        out="$(hgh "$id" manifest "$code" 2>&1)" || fail "$out"
+        out="$(hgh "$id" manifest "$code" 2>&1)" || { warn "${out##*$'\n'}"; return 0; }
         slug="${out%% *}"
         ok "App created: ${slug}"
-        st="$(github_status "$id")"
     fi
+    GH_FRESH=1
+    st="$(github_status "$id" "$slug")"
 
     if [[ "$st" == NOT_INSTALLED* ]]; then
-        slug="$(hgh "$id" check 2>/dev/null | sed -n 's/^App: \([^ ]*\).*/\1/p' || true)"
         echo ""
         banner "2. Choose its repositories"
         echo ""
@@ -1144,29 +1174,74 @@ action_github_connect() {
         echo "  Pick Only select repositories and add the ones Hermes may work on."
         echo ""
         read -r -p "${_ASK}Press Enter once it is installed: " _ </dev/tty
-        st="$(github_status "$id")"
-        [[ "$st" == CONNECTED* ]] || fail "Not installed yet ($st). Run this option again after installing."
+        st="$(github_status "$id" "$slug")"
+        [[ "$st" != NOT_INSTALLED* ]] || { warn "${slug}[bot] has no repos yet. Connect finishes it later"; return 0; }
     fi
 
-    [[ "$st" == CONNECTED* ]] || fail "GitHub: $st"
+    [[ "$st" == CONNECTED* ]] || { warn "GitHub did not connect ${slug}[bot]: ${st#*: }"; return 0; }
     hgh "$id" install-gh >>"$LOG_FILE" 2>&1 || fail "Could not install the gh CLI in Hermes. See $LOG_FILE"
-    hgh "$id" setup-git >>"$LOG_FILE" 2>&1 || fail "Could not set up git in Hermes. See $LOG_FILE"
-    ok "Hermes works on GitHub as ${st#CONNECTED: }"
-    menu_stay  # the menu's status line says the same
+    # The first one that works is on at once. A later one stays off, so what Hermes is doing now goes on.
+    github_read "$id"
+    if [[ "$GH_ON" == "$slug" || " ${GH_STATE[*]} " != *" on ready "* ]]; then
+        hgh "$id" use "$slug" >>"$LOG_FILE" 2>&1 || fail "Could not set up git in Hermes. See $LOG_FILE"
+    fi
+    ok "Connected: ${st#CONNECTED: }"
+    menu_stay  # the list shows it
+}
+
+action_github_use() {  # action_github_use <app>: Hermes works as this account from now on
+    local id="$EXISTING_CTID" out
+    [[ "$1" != "$GH_ON" ]] || { cancelled "${1}[bot] is on already"; return 0; }
+    github_ready "$id"
+    busy "Switching to ${1}[bot]..."
+    GH_FRESH=1
+    if ! out="$(hgh "$id" use "$1" 2>&1)"; then
+        out="${out##*$'\n'}"
+        if [[ "$out" == NOT_INSTALLED* ]]; then warn "${1}[bot] has no repos yet. Connect finishes it"
+        else warn "${GH_ON}[bot] stays on: ${out#*: }"; fi
+    fi
+    busy_done
+    menu_stay
 }
 
 action_github_disconnect() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    local id="$EXISTING_CTID" c out slug
+    local id="$EXISTING_CTID" c out slug="" app rows=()
+    (( ${#GH_APPS[@]} )) || { info "Nothing to disconnect: no account connected"; return 0; }
+    for app in "${GH_APPS[@]}"; do
+        if [[ "$app" == "$GH_ON" ]]; then rows+=("${app}[bot]|in use"); else rows+=("${app}[bot]"); fi
+    done
+    while [[ -z "$slug" ]]; do
+        if (( ${#rows[@]} == 1 )); then slug="${GH_APPS[0]}"
+        else
+            banner "GitHub > Disconnect"
+            choose_long "Choose the account to remove" "${rows[@]}"
+            [[ "$CHOICE" != Back ]] || return 0
+            slug="${CHOICE%"[bot]"}"
+        fi
+        read -r -p "${_ASK}Disconnect ${slug}[bot] from its repos? [y/N]: " c </dev/tty
+        [[ "$c" =~ ^[Yy]$ ]] || { cancelled; slug=""; (( ${#rows[@]} > 1 )) || return 0; }
+    done
     github_ready "$id"
-    read -r -p "${_ASK}Remove the GitHub App from Hermes and the repos? [y/N]: " c </dev/tty
-    [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
-    out="$(hgh "$id" disconnect 2>>"$LOG_FILE")" || fail "Could not remove the GitHub App. See $LOG_FILE"
-    slug="${out%%$'\n'*}"
-    ok "GitHub App removed from Hermes."
+    GH_FRESH=1
+    working "Disconnecting ${slug}[bot]..."
+    out="$(hgh "$id" disconnect "$slug" 2>>"$LOG_FILE")" || fail "Could not remove the GitHub App. See $LOG_FILE"
+    ok "${slug}[bot] removed from Hermes"
     [[ "$out" != *STILL_INSTALLED* ]] || warn "GitHub did not uninstall it from the repos: delete the app there."
-    [[ -n "$slug" ]] && info "Delete the app itself: https://github.com/settings/apps/${slug}/advanced"
-    return 0
+    [[ "$out" != *"NOW "* ]] || info "${out##*NOW }[bot] is on now"
+    info "Delete the app itself: https://github.com/settings/apps/${slug}/advanced"
+    menu_pause
+}
+
+action_github_repair() {  # the helper, gh and the git setup again, for the account that is on
+    local id="$EXISTING_CTID"
+    (( ${#GH_APPS[@]} )) || { info "Nothing to repair: no account connected"; return 0; }
+    working "Reinstalling the GitHub tools..."
+    GH_READY=0; github_ready "$id"
+    hgh "$id" install-gh again >>"$LOG_FILE" 2>&1 || fail "Could not install the gh CLI in Hermes. See $LOG_FILE"
+    hgh "$id" setup-git >>"$LOG_FILE" 2>&1 || fail "Could not set up git in Hermes. See $LOG_FILE"
+    GH_FRESH=1
+    ok "GitHub tools reinstalled"
 }
 
 # --- Consent pages -----------------------------------------------------------
@@ -1345,7 +1420,7 @@ google_disconnect() {
         choose_long "$(plural "${#in[@]}" account)" "${in[@]}"
         [[ "$CHOICE" != Back ]] || return 0
         label="$CHOICE"; name="$(google_name "$label")"
-        if [[ "$name" == you ]]; then google_disconnect_own
+        if [[ "$name" == "$OWN" ]]; then google_disconnect_own
         else
             read -rp "${_ASK}Disconnect ${label} from Hermes? [y/N]: " c </dev/tty || c=""
             if [[ ! "$c" =~ ^[Yy]$ ]]; then cancelled
@@ -1459,7 +1534,7 @@ google_status_screen() {  # google_status_screen <name>...
     for name in "$@"; do
         line="$(hgo "$id" status --account "$name" 2>/dev/null | head -n 1 || true)"
         # the skill that Calendar, Tasks and Drive use has the last word on the owner's sign-in
-        [[ "$name" != you || "$line" != CONNECTED* || "${G_STATE[you]}" == CONNECTED* ]] || line="${G_STATE[you]}"
+        [[ "$name" != "$OWN" || "$line" != CONNECTED* || "${G_STATE[$OWN]}" == CONNECTED* ]] || line="${G_STATE[$OWN]}"
         name="$(google_label "$name")"; (( ${#name} <= w )) || w=${#name}
         rows+=("${name}|${line}")
     done
@@ -1537,7 +1612,7 @@ google_menu() {
         else info "Not connected. For the owner's Gmail and Calendar, and others' Gmail"; fi
         google_rows
         account_rows 6 "${G_ROWS[@]}"  # 4 options, and 2 lines more above them than other screens
-        menu "Connect" "Disconnect" "Status" "Consent pages" "${A_ROWS[@]}" "Back"
+        menu "Connect" "Disconnect" "Status" "Consent pages" "--|${A_HEAD}" "${A_ROWS[@]}" "Back"
         case "$CHOICE" in
             Connect)         google_connect ;;
             Disconnect)      google_disconnect ;;
@@ -1551,15 +1626,15 @@ google_menu() {
 }
 
 # The accounts under a screen's fixed options, as letters: a page at a time when the window is too low for all.
-A_ROWS=(); A_PAGE=0
-account_rows() {  # account_rows <number of fixed options> <row>...; fills A_ROWS
+A_ROWS=(); A_HEAD=""; A_PAGE=0
+account_rows() {  # account_rows <number of fixed options> <row>...; fills A_HEAD and A_ROWS
     local per pages
     per=$(menu_per $(( $1 + 6 ))); shift  # More, Back and the heading take 6
     pages=$(( ($# + per - 1) / per )); (( A_PAGE < pages )) || A_PAGE=$(( pages ? pages - 1 : 0 ))
     if (( pages > 1 )); then
-        A_ROWS=("--|Accounts, page $((A_PAGE + 1)) of ${pages}" "${@:A_PAGE*per+1:per}")
+        A_HEAD="Accounts, page $((A_PAGE + 1)) of ${pages}"; A_ROWS=("${@:A_PAGE*per+1:per}")
         (( A_PAGE + 1 == pages )) || A_ROWS+=("More")
-    else A_ROWS=("--|Accounts" "$@"); fi
+    else A_HEAD="Accounts"; A_ROWS=("$@"); fi
 }
 account_back() {  # the page before, or setup-hermes.sh's menu
     (( A_PAGE && ! _MENU_HOME )) || menu_leave
@@ -1584,7 +1659,7 @@ outlook_menu() {
         elif (( ${#accts[@]} )); then ok "Connected: $(plural "${#accts[@]}" account)"
         else info "Not connected. Hermes can read and send Outlook mail for anyone added"; fi
         account_rows 2 "${accts[@]}"
-        menu "Connect" "Disconnect" "${A_ROWS[@]}" "Back"
+        menu "Connect" "Disconnect" "--|${A_HEAD}" "${A_ROWS[@]}" "Back"
         case "$CHOICE" in
             Connect)
                 if (( ! ready )); then outlook_check "$EXISTING_CTID" || { O_FRESH=1; continue; }; fi
@@ -1598,27 +1673,37 @@ outlook_menu() {
 }
 
 github_menu() {
-    local fresh=1 st=""
+    local i rows=()
     while true; do
         banner "GitHub"
-        if (( fresh )); then
-            fresh=0; st=""
+        if (( GH_FRESH )); then
+            GH_FRESH=0; GH_ST=""; rows=()
             busy "Checking GitHub..."
-            [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-                && pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GH_HELPER" 2>/dev/null \
-                && st="$(github_status "$EXISTING_CTID")"
+            if [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" != "status: running" ]]; then GH_ST="STOPPED"
+            elif pct exec "$EXISTING_CTID" -- docker exec hermes test -f "$GH_HELPER" 2>/dev/null; then
+                github_read "$EXISTING_CTID"
+                (( ! ${#GH_APPS[@]} )) || GH_ST="$(github_status "$EXISTING_CTID")"
+            fi
             busy_done
+            for i in "${!GH_APPS[@]}"; do
+                rows+=("${GH_APPS[i]}[bot]|[${GH_STATE[i]% *}]")
+                [[ "${GH_STATE[i]}" != *empty ]] || rows[i]+="  no repos yet"
+            done
         fi
-        case "$st" in
-            CONNECTED*) ok "${st#CONNECTED: }" ;;
+        case "$GH_ST" in
+            CONNECTED*) ok "${GH_ST#CONNECTED: }" ;;
             "")         info "Not connected" ;;
-            *)          info "${st#*: }" ;;
+            STOPPED)    warn "Hermes is not running" ;;
+            ERROR*)     warn "${GH_ON}[bot]: ${GH_ST#*: }" ;;
+            *)          info "${GH_ST#*: }" ;;
         esac
-        menu "Connect" "Disconnect" "Back"
+        menu "Connect" "Disconnect" "Repair" "--|Accounts" "${rows[@]}" "Back"
         case "$CHOICE" in
-            Connect)    action_github_connect; (( _CANCELLED )) || fresh=1 ;;
-            Disconnect) action_github_disconnect; (( _CANCELLED )) || fresh=1 ;;
+            Connect)    action_github_connect ;;
+            Disconnect) action_github_disconnect ;;
+            Repair)     action_github_repair ;;
             Back)       menu_leave ;;  # setup-hermes.sh shows its menu again
+            *)          action_github_use "${CHOICE%"[bot]"}" ;;
         esac
     done
 }
