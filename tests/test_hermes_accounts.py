@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Purpose: hermes-accounts.sh: Google and GitHub actions say when they failed
+# Purpose: hermes-accounts.sh: Google, Outlook and GitHub actions say when they failed
 # =============================================================================
 # Usage:
 #   python3 -m unittest discover -s tests -p test_hermes_accounts.py
@@ -72,6 +72,109 @@ class GoogleRemove(Accounts):
         self.assertIn("[ OK ]", r.text)
         r = self.act("google_remove mum", "", "n\n", self.PICK + "\ncancelled(){ :; }")
         self.assertEqual([c for c in r.calls if "remove" in c], [])
+
+
+class Outlook(TempCase):
+    """Hermes' own script is not in the repo: a stand-in keeps one sign-in per file, or all of them in one file."""
+
+    SCRIPT = """import glob, json, os, sys
+S, a = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/secrets", sys.argv[1:]
+one = S + "/outlook_tokens.json"
+def names():
+    if os.path.exists(one):
+        return sorted(json.load(open(one)))
+    return sorted(os.path.basename(f)[8:-5] for f in glob.glob(S + "/outlook_*.json") if not f.endswith("_app.json"))
+if not os.path.exists(S + "/outlook_app.json"):
+    print("NO_APP")
+    sys.exit(2)
+if a[0] == "accounts":
+    print("\\n".join(names()))
+elif a[0] == "status":
+    print("CONNECTED: x@example.com" if a[2] in names() else "NOT_CONNECTED")
+elif a[0] == "login":
+    print(os.environ["SAYS"], flush=True)
+    if os.environ.get("FAILS"):
+        sys.exit(1)
+    json.dump({"refresh_token": "r"}, open(f"{S}/outlook_{a[2]}.json", "w"))
+"""
+    PCT = """[[ "$1" != status ]] || { echo "status: running"; exit 0; }
+shift 5; while [[ "$1" == -* ]]; do [[ "$1" != -u ]] || shift; shift; done; shift
+[[ "$1" != python ]] || { shift; set -- python3 "$@"; }
+exec "$@" """
+    STOCK = "To sign in, use a web browser to open the page https://www.microsoft.com/link and enter the code ABCD2345 to authenticate."
+
+    def setUp(self):
+        super().setUp()
+        self.write("scripts/outlook_auth.py", self.SCRIPT)
+        self.write("secrets/outlook_app.json", '{"client_id": "x"}')
+        for name in ("ryan", "ryan-work"):
+            self.write(f"secrets/outlook_{name}.json", '{"refresh_token": "r"}')
+
+    def act(self, call, stdin="", **env):
+        code = f'EXISTING_CTID=100; HUID=10000; LOG_FILE="{self.tmp}/log"; _MENU_HOME=0; O_FRESH=0\n' \
+               f'choose_long(){{ CHOICE=ryan; }}; menu_pause(){{ :; }}\n{call}'
+        return SH.run(code, vars=["OUTLOOK_PY"], stubs={"pct": self.PCT}, stdin=stdin, env=env,
+                      paths={"</dev/tty": "", "/opt/data": self.tmp})
+
+    def files(self):
+        return sorted(f.name for f in self.tmp.rglob("*") if f.is_file() and f.name != "log")
+
+    def test_disconnect_deletes_only_that_sign_in(self):
+        other = self.write("google_accounts/ryan.json", '{"refresh_token": "r"}')
+        r = self.act("outlook_disconnect ryan ryan-work", "y\n")
+        self.assertIn("[ OK ] Disconnected ryan", r.text, r)
+        self.assertEqual(self.files(), ["outlook_app.json", "outlook_auth.py", "outlook_ryan-work.json", "ryan.json"])
+        self.assertTrue(other.exists())
+
+    def test_disconnect_finds_other_places(self):
+        for path in ("secrets/outlook/ryan.json", "outlook_tokens/ryan/token.json", "secrets/msal_ryan_cache.bin"):
+            with self.subTest(path):
+                (self.tmp / "secrets/outlook_ryan.json").unlink(missing_ok=True)
+                f = self.write(path, '{"RefreshToken": "r"}')
+                self.write("scripts/outlook_auth.py", 'import os, sys\nin_ = os.path.exists(%r)\n'
+                           'print(("ryan" if in_ else "") if sys.argv[1] == "accounts" else "CONNECTED" if in_ else "NOT_CONNECTED")\n' % str(f))
+                r = self.act("outlook_disconnect ryan", "y\n")
+                self.assertIn("[ OK ]", r.text, r)
+                self.assertFalse(f.exists())
+
+    def test_a_sign_in_it_cannot_remove_is_still_connected_and_unchanged(self):
+        # one file for all, and a file that the script does not go by
+        for left in ("secrets/outlook_tokens.json", "backup/outlook/ryan.json"):
+            with self.subTest(left):
+                self.write("secrets/outlook_tokens.json", '{"ryan": {"refresh_token": "r"}, "other": {"refresh_token": "r"}}')
+                self.write(left, (self.tmp / "secrets/outlook_tokens.json").read_text())
+                before = {f: f.read_text() for f in self.tmp.rglob("*.json")}
+                r = self.act("outlook_disconnect ryan other", "y\n")
+                self.assertIn("[WARN] Still connected: ryan", r.text, r)
+                self.assertNotIn("[ OK ]", r.text)
+                self.assertEqual({f: f.read_text() for f in self.tmp.rglob("*.json")}, before)
+                self.assertEqual([p for p in self.tmp.iterdir() if p.name.startswith(".outlook-")], [])
+
+    def test_connect_asks_again_for_a_name_in_the_list(self):
+        r = self.act("outlook_connect ryan ryan-work", "ryan\nB@d\nPersonal\n", SAYS=self.STOCK)
+        self.assertIn("ryan is already connected", r.text)
+        self.assertIn("(e.g. personal)", r.text)
+        self.assertIn("  1. Open https://www.microsoft.com/link on any device.\n  2. Enter the code ABCD2345.\n", r.text)
+        self.assertIn("[ OK ] Connected personal", r.text, r)
+        self.assertIn("outlook_personal.json", self.files())
+
+    def test_other_words_show_as_they_are(self):
+        says = "Visit microsoft dot com and type AB-12. " + "word " * 30
+        r = self.act("outlook_connect ryan", "personal\n", SAYS=says)
+        self.assertIn(" ".join(says.split()), " ".join(r.out.split()))
+        self.assertLessEqual(max(map(len, r.out.splitlines())), 79)
+
+    def test_a_failed_sign_in_says_so(self):
+        r = self.act("outlook_connect ryan", "personal\n", SAYS="ERROR: no network", FAILS="1")
+        self.assertIn("ERROR: no network", r.text)
+        self.assertIn("[WARN]", r.text)
+        self.assertNotIn("[ OK ]", r.text)
+
+    def test_an_account_in_the_list_signs_in_again_after_a_yes(self):
+        r = self.act("outlook_sign_in ryan", "n\n", SAYS=self.STOCK)
+        self.assertEqual([c for c in r.calls if " login " in c], [])
+        r = self.act("outlook_sign_in ryan", "y\n", SAYS=self.STOCK)
+        self.assertIn("[ OK ] Connected ryan", r.text, r)
 
 
 class GitHubActions(Accounts):

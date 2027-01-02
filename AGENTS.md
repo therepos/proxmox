@@ -281,6 +281,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.
+- The example name of an account is `personal` everywhere, in prompts, messages and skills (`Account name (e.g. personal): `),
+  never a family member.
 - Text on screen never says `you` or `your` (lint checks): `point the Cloudflare tunnel at that address`. The Google
   account name `you` stays: it is a word that is typed and matched.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
@@ -532,10 +534,16 @@ Reinstall keeps it; turning it off or Uninstall removes the mount, the skill and
 script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
 names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
-waits for the sign-in (device-code flow, so nothing has to reach the container).
+waits for the sign-in (device-code flow, so nothing has to reach the container). The screen lists the accounts as letters
+under `Accounts`, below Connect and Disconnect: Connect only adds one (`Account name (e.g. personal):`), a letter signs that one
+in again. `outlook_login` shows the link and code it finds in the script's words as numbered steps, or those words as they are.
+The script has no command to remove an account, so Disconnect (`outlook_remove`) looks for the account's own sign-in
+file (Outlook in its path, no other word than the name, a refresh token inside), sets it aside and deletes it only when `accounts` then lists
+all the others and not this one and `status` says `NOT_CONNECTED`. Otherwise the file goes back and the screen says it is still
+connected. It never says an account is gone without that second read, and never edits a file several accounts share.
 
 `setup-hermes.sh` > Connector > Google > Connect: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
-(one account, Gmail and Calendar); any other short name (`mum`) signs that person in through `apps/hermes-google.py`,
+(one account, Gmail and Calendar); any other short name (`personal`) signs that person in through `apps/hermes-google.py`,
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for

@@ -592,7 +592,7 @@ google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavail
     grep -m1 -E '^(NOT_)?AUTHENTICATED' <<<"$o" || head -n 1 <<<"$o"
 }
 
-# Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
+# Other people's Gmail (e.g. personal): apps/hermes-google.py in the container, one sign-in per name, same Google app.
 # hermes-time (plain phrase -> exact times), hermes-tasks (Google Tasks, the /gt command) and hermes-help (the
 # one help layout both commands build theirs with) come with it.
 GO_HELPER="/opt/data/bin/hermes-google"
@@ -701,7 +701,7 @@ google_connect() {
         opts+=("${name}|${label}"); names+=("$name")
         [[ "$st" == CONNECTED* ]] && good=$((good + 1))
     done <<<"$checks"
-    local hint="a short name (e.g. mum)" status="No Google account connected yet"
+    local hint="a short name (e.g. personal)" status="No Google account connected yet"
     [[ " ${names[*]} " == *" you "* ]] || hint="Enter for the owner's account, or ${hint}"
     (( ! ${#names[@]} )) || status="${good} of ${#names[@]} Google accounts connected"
     while true; do
@@ -715,7 +715,7 @@ google_connect() {
                     [[ -n "$name" || " ${names[*]} " == *" you "* ]] || name="you"
                     [[ -n "$name" ]] || { cancelled; continue 2; }
                     [[ ! "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || break
-                    warn "Use lowercase letters, digits, - or _ (e.g. mum)."
+                    warn "Use lowercase letters, digits, - or _ (e.g. personal)."
                 done
                 if [[ " ${names[*]} " == *" ${name} "* ]]; then
                     warn "${name} already exists; pick it from the list."; menu_pause; continue
@@ -863,10 +863,18 @@ oauth() {  # oauth <ctid> <outlook_auth.py args...>
 
 outlook_ready() { pct exec "$1" -- docker exec hermes test -f "$OUTLOOK_PY" 2>/dev/null; }
 
-outlook_accounts() { oauth "$1" accounts 2>/dev/null || true; }
+# Account names, one a line; a status such as NO_APP or ERROR is not a name
+outlook_accounts() { oauth "$1" accounts 2>/dev/null | awk '{gsub(",", " "); print $1}' | grep -xE '[a-z0-9_-]{1,32}' | sort -u || true; }
 
 outlook_status() {  # outlook_status <ctid> <account>: CONNECTED... / NOT_CONNECTED... / NO_APP... / ERROR...
     oauth "$1" status --account "$2" 2>&1 | head -n 1 || true
+}
+
+outlook_check() {  # outlook_check <ctid>; 1 (and says why) when Hermes cannot sign anyone in
+    if [[ "$(pct status "$1" 2>/dev/null)" != "status: running" ]]; then
+        warn "Container $1 is stopped. Start it: pct start $1"; return 1
+    fi
+    outlook_ready "$1" || { warn "No Outlook in this Hermes yet. Ask Hermes to set it up"; return 1; }
 }
 
 outlook_app() {  # saves the Azure app's client ID once; every account shares it
@@ -878,57 +886,175 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     echo "  If the portal says the account is not in a tenant, sign up for a free"
     echo "  Azure account with the same address first."
     echo ""
-    read -r -p "${_ASK}Application (client) ID from the app's Overview page: " cid </dev/tty
+    read -r -p "${_ASK}Application (client) ID from the app's Overview page: " cid </dev/tty || cid=""
     cid="${cid//[[:space:]]/}"
     [[ -n "$cid" ]] || { cancelled; return 1; }
     oauth "$id" setup "$cid" >/dev/null 2>&1 \
-        || fail "Hermes rejected that ID. Copy the Application (client) ID from Overview."
+        || { warn "Hermes rejected that ID. Copy the Application (client) ID from Overview"; return 1; }
     ok "Microsoft app saved."
 }
 
-# shellcheck disable=SC2120  # [account] is optional
-action_outlook() {  # action_outlook [account]
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-    local id="$EXISTING_CTID" acct="${1:-}" c st
-    outlook_ready "$id" || fail "No Outlook in this Hermes yet. Ask Hermes on Telegram to set it up."
+outlook_say() { fold -s -w $(( _COLS - 2 )) <<<"${1//$'\r'/}" | sed 's/^/  /'; }  # the script's own words, never too wide
 
-    if [[ -z "$acct" ]]; then
-        local known; known="$(outlook_accounts "$id" | paste -sd, - | sed 's/,/, /g' || true)"
-        [[ -n "$known" ]] && echo "  Connected: ${known}. Enter one of these to reconnect it, or a new name to add someone."
-        read -r -p "${_ASK}Short name for this person (e.g. mum): " acct </dev/tty
-        acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-    fi
-    [[ -n "$acct" ]] || { cancelled; return 0; }
-    [[ "$acct" =~ ^[a-z0-9_-]{1,32}$ ]] || fail "Use lowercase letters, digits, - or _ (e.g. mum)."
+# Hermes' script prints the link and code in words of its own. With both found they show as steps; otherwise its
+# lines show as they are, under the steps that go with them.
+outlook_login() {  # outlook_login <ctid> <account>; the script's exit code
+    local acct="$2" fd pid rc line all="" url code shown=0
+    busy "Getting a sign-in code..."
+    exec {fd}< <(oauth "$1" login --account "$acct" 2>&1)
+    pid=$!
+    while true; do
+        rc=0; IFS= read -r -t 3 -u "$fd" line || rc=$?   # over 128: nothing new for 3 seconds; 1: the script ended
+        if (( shown )); then
+            if [[ -n "${line//[[:space:]]/}" && "${line,,}" != *waiting* ]]; then busy_done; outlook_say "$line"; fi
+        else
+            all+="$line"; (( rc )) || all+=$'\n'
+            url="$(grep -oE 'https://([a-z0-9-]+\.)*microsoft(online)?\.com/[A-Za-z0-9/_-]+' <<<"$all" | head -n 1 || true)"
+            code=""; [[ ! "$all" =~ [Cc][Oo][Dd][Ee][^A-Za-z0-9]+([A-Z0-9]{8,9})([^A-Za-z0-9]) ]] || code="${BASH_REMATCH[1]}"
+            if [[ -n "$url" && -n "$code" ]]; then
+                busy_done; shown=1
+                echo ""
+                echo "  1. Open ${url} on any device."
+                echo "  2. Enter the code ${code}."
+                echo "  3. Sign in with the Outlook account for ${acct}, and accept."
+                echo ""
+            elif (( rc )) && [[ -n "${all//[[:space:]]/}" ]]; then
+                busy_done; shown=1
+                echo ""
+                if (( rc > 128 )); then
+                    echo "  1. On any device, open the link below and enter the code."
+                    echo "  2. Sign in with the Outlook account for ${acct}, and accept."
+                    echo ""
+                fi
+                outlook_say "${all%$'\n'}"
+                echo ""
+            fi
+        fi
+        (( rc == 0 || rc > 128 )) || break
+        (( ! shown )) || [[ -n "$BUSY_PID" ]] || working "Waiting for the sign-in, up to 15 minutes..."
+    done
+    exec {fd}<&-
+    busy_done
+    rc=0; wait "$pid" || rc=$?
+    return "$rc"
+}
 
+outlook_sign_in() {  # outlook_sign_in <account>: a new one, or one in the list again
+    local id="$EXISTING_CTID" acct="$1" c st
+    busy "Checking ${acct}..."
     st="$(outlook_status "$id" "$acct")"
+    busy_done
     if [[ "$st" == NO_APP* ]]; then
         outlook_app "$id" || return 0
-        st="$(outlook_status "$id" "$acct")"
-    fi
-    if [[ "$st" == CONNECTED* ]]; then
-        echo "  ${st#CONNECTED: }"
-        read -r -p "${_ASK}Already connected. Reconnect anyway? [y/N]: " c </dev/tty
+    elif [[ "$st" == CONNECTED* ]]; then
+        read -r -p "${_ASK}${acct} is connected. Sign in again? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
-
-    echo ""
-    banner "Sign in to Outlook for '${acct}'"
-    echo ""
-    echo "  1. On any phone or computer, open the link below and enter the code."
-    echo "  2. Sign in with the Outlook account for '${acct}' and accept."
-    echo "  3. Leave this screen open; it continues by itself (the code lasts 15 minutes)."
-    echo ""
-    oauth "$id" login --account "$acct" || fail "Sign-in did not finish. Run this option again for a new code."
-
-    st="$(outlook_status "$id" "$acct")"
-    if [[ "$st" == CONNECTED* ]]; then
-        ok "Outlook connected: ${st#CONNECTED: }"
-    else
-        fail "Outlook did not connect: $st"
+    O_FRESH=1
+    if ! outlook_login "$id" "$acct"; then
+        warn "Sign-in for ${acct} did not finish. Try again for a new code"
+        return 0
     fi
+    st="$(outlook_status "$id" "$acct")"
+    if [[ "$st" == CONNECTED* ]]; then ok "Connected ${acct}"; menu_back  # the list shows it
+    else warn "Outlook did not connect ${acct}: ${st:-no answer}"; fi
+}
+
+outlook_connect() {  # outlook_connect <account in the list>...: adds one
+    local id="$EXISTING_CTID" acct st
+    if (( ! $# )); then  # the Microsoft app comes before the first account
+        busy "Checking Outlook..."
+        st="$(outlook_status "$id" personal)"
+        busy_done
+        [[ "$st" != NO_APP* ]] || outlook_app "$id" || return 0
+    fi
+    while true; do
+        read -r -p "${_ASK}Account name (e.g. personal): " acct </dev/tty || acct=""
+        acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+        [[ -n "$acct" ]] || { cancelled; return 0; }
+        if [[ ! "$acct" =~ ^[a-z0-9_-]{1,32}$ ]]; then warn "Use lowercase letters, digits, - or _ (e.g. personal)."
+        elif [[ " $* " == *" ${acct} "* ]]; then warn "${acct} is already connected"
+        else break; fi
+    done
+    outlook_sign_in "$acct"
+}
+
+# Hermes wrote the script, and it has no command to remove an account. So the account's own sign-in file is looked
+# for (Outlook in its path, no other word than the name, a sign-in inside), set aside, and deleted only when the
+# script then lists every other account and not this one. Anything else puts it back.
+outlook_remove() {  # outlook_remove <ctid> <account>: REMOVED, or KEPT with nothing changed
+    pct exec "$1" -- docker exec -i -u "$(hermes_uid "$1")" hermes python - /opt/data "$OUTLOOK_PY" "$2" <<'PY_OUTLOOK'
+import os, re, shutil, subprocess, sys, tempfile
+
+root, script, name = sys.argv[1:4]
+OUTLOOK = {"outlook", "microsoft", "msal", "ms", "graph", "hotmail", "m365"}
+PLAIN = OUTLOOK | {"account", "accounts", "auth", "cache", "data", "oauth", "scripts", "secrets", "state", "token", "tokens"}
+
+def run(*args):
+    return subprocess.run([sys.executable, script, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=60).stdout
+
+def accounts():
+    first = [line.replace(",", " ").split()[:1] for line in run("accounts").splitlines()]
+    return {w[0] for w in first if w and re.fullmatch(r"[a-z0-9_-]{1,32}", w[0])}
+
+def words(text):
+    return [w for w in re.split(r"[^a-z0-9]+", text.lower()) if w]
+
+def sign_ins():
+    want = [w for w in words(name) if w not in PLAIN]
+    for folder, dirs, files in os.walk(root):
+        rel = os.path.relpath(folder, root)
+        if rel.count(os.sep) >= 3:
+            dirs[:] = []
+        for f in files:
+            path, stem = os.path.join(folder, f), f.lstrip(".").split(".")[0]
+            found = words(f"{rel} {stem}")
+            if not want or not OUTLOOK & set(found) or [w for w in found if w not in PLAIN] != want \
+                    or f.endswith((".py", ".sh", ".md")) or os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as h:
+                    if re.search(rb"refresh_?token", h.read(1 << 20), re.I):
+                        yield path
+            except OSError:
+                pass
+
+before, files, gone = accounts(), list(sign_ins()), False
+if name in before and files:
+    aside, moved = tempfile.mkdtemp(prefix=".outlook-", dir=root), []
+    try:
+        for n, path in enumerate(files):
+            os.rename(path, os.path.join(aside, str(n)))
+            moved.append((os.path.join(aside, str(n)), path))
+        gone = accounts() == before - {name} and run("status", "--account", name).startswith("NOT_CONNECTED")
+    finally:
+        if not gone:
+            for kept, path in moved:
+                os.replace(kept, path)
+        shutil.rmtree(aside)
+print("REMOVED" if gone else "KEPT")
+PY_OUTLOOK
+}
+
+outlook_disconnect() {  # outlook_disconnect <account>...
+    local acct c out
+    (( $# )) || { info "No account to disconnect"; return 0; }
+    while true; do
+        _MENU_TITLE="Outlook > Disconnect"
+        choose_long "$(plural $# account)" "$@"
+        [[ "$CHOICE" != Back ]] || return 0
+        acct="$CHOICE"
+        read -rp "${_ASK}Disconnect ${acct} from Hermes? [y/N]: " c </dev/tty || c=""
+        [[ ! "$c" =~ ^[Yy]$ ]] || break
+        cancelled  # the list again
+    done
+    O_FRESH=1
+    busy "Disconnecting ${acct}..."
+    out="$(outlook_remove "$EXISTING_CTID" "$acct" 2>>"$LOG_FILE" || true)"
+    busy_done
+    if [[ "$out" == REMOVED ]]; then ok "Disconnected ${acct}"; menu_back  # the list shows it
+    else warn "Still connected: ${acct}. Ask Hermes to remove this Outlook account"; menu_pause; fi
 }
 
 # --- GitHub (Hermes as a GitHub App) -----------------------------------------
@@ -1378,29 +1504,40 @@ google_menu() {
     done
 }
 
+# The screen reads the accounts once per visit, and again only after an action that can change them (O_FRESH).
+O_FRESH=1
 outlook_menu() {
-    local fresh=1 ready=0
-    local -a accts=()
+    local ready=0 page=0 pages per
+    local -a accts=() opts=()
     while true; do
         banner "Outlook"
-        if (( fresh )); then
-            fresh=0; ready=0; accts=()
+        if (( O_FRESH )); then
+            O_FRESH=0; ready=0; accts=()
             busy "Checking Outlook..."
             if outlook_ready "$EXISTING_CTID"; then ready=1; mapfile -t accts < <(outlook_accounts "$EXISTING_CTID"); fi
             busy_done
         fi
-        if (( ready )); then
-            case "${#accts[@]}" in
-                0) info "Not connected. Hermes can read and send Outlook mail for anyone added" ;;
-                *) ok "Connected: $(plural "${#accts[@]}" account)" ;;
-            esac
-        else
-            info "Not set up in this Hermes"
-        fi
-        menu "Connect" "Back"
+        if (( ! ready )); then info "Not set up in this Hermes"
+        elif (( ${#accts[@]} )); then ok "Connected: $(plural "${#accts[@]}" account)"
+        else info "Not connected. Hermes can read and send Outlook mail for anyone added"; fi
+        # The accounts come under the fixed options as letters, a page at a time when the window is too low for all
+        per=$(menu_per 8); (( per <= 26 )) || per=26
+        pages=$(( (${#accts[@]} + per - 1) / per )); (( page < pages )) || page=$(( pages ? pages - 1 : 0 ))
+        if (( pages > 1 )); then
+            opts=("--|Accounts, page $((page + 1)) of ${pages}" "${accts[@]:page*per:per}")
+            (( page + 1 == pages )) || opts+=("More")
+        else opts=("--|Accounts" "${accts[@]}"); fi
+        menu "Connect" "Disconnect" "${opts[@]}" "Back"
         case "$CHOICE" in
-            Connect)           action_outlook; (( _CANCELLED )) || fresh=1 ;;
-            Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
+            Connect)
+                if (( ! ready )); then outlook_check "$EXISTING_CTID" || { O_FRESH=1; continue; }; fi
+                outlook_connect "${accts[@]}" ;;
+            Disconnect) outlook_disconnect "${accts[@]}" ;;
+            More)       page=$((page + 1)); menu_back ;;
+            Back)
+                (( page && ! _MENU_HOME )) || menu_leave  # setup-hermes.sh shows its menu again
+                page=$((page - 1)) ;;
+            *)          outlook_sign_in "$CHOICE" ;;
         esac
     done
 }

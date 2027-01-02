@@ -133,7 +133,7 @@ class Refused(Fail):
 # --- storage -----------------------------------------------------------------
 def _path(name, ext):
     if not NAME.match(name or ""):
-        raise Fail("account names use lowercase letters, digits, - or _ (e.g. mum)")
+        raise Fail("account names use lowercase letters, digits, - or _ (e.g. personal)")
     return os.path.join(ACCOUNTS, f"{name}.{ext}")
 
 
@@ -2779,17 +2779,17 @@ Never add `--yes` before the owner's ok, never make up a code, never write your 
 
 ## Example
 
-Owner: archive mum's old promotions
-You run: `python /opt/data/bin/hermes-google archive --account mum --query "in:inbox category:promotions older_than:1y"`
+Owner: archive the old promotions in personal
+You run: `python /opt/data/bin/hermes-google archive --account personal --query "in:inbox category:promotions older_than:1y"`
 It prints:
 ```
-Would archive 120 messages for mum matching: in:inbox category:promotions older_than:1y. Examples:
+Would archive 120 messages for personal matching: in:inbox category:promotions older_than:1y. Examples:
   Shop A <news@shop-a.example>              Big sale this weekend
 Nothing changed yet. Reply ok to go ahead (code 3fa9c1).
 ```
 You reply with exactly those lines. Owner: ok
-You run: `python /opt/data/bin/hermes-google archive --account mum --query "in:inbox category:promotions older_than:1y" --yes 3fa9c1`
-It prints `Done: archived 120 messages for mum matching: ...`; you reply with exactly that.
+You run: `python /opt/data/bin/hermes-google archive --account personal --query "in:inbox category:promotions older_than:1y" --yes 3fa9c1`
+It prints `Done: archived 120 messages for personal matching: ...`; you reply with exactly that.
 
 ## The table (A = the account name, `you` for the owner)
 
