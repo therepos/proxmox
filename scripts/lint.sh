@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   scripts/lint.sh                    check all scripts, change nothing
-#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, SCRIPT_VERSION, readme notes
+#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, text indent, SCRIPT_VERSION, readme notes
 #   scripts/lint.sh --changed <base>   only scripts changed since <base>
 # =============================================================================
 set -uo pipefail
@@ -145,6 +145,7 @@ if (( FIX )); then
         fi
     done
     scripts/sync-codes.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
+    python3 scripts/lint-indent.py --fix "${APPS[@]}" | grep '^\[FIX \]'
     for f in "${APPS[@]}"; do
         [[ -f "$f" ]] && ver_stale "$f" || continue
         v="$(ver_next "$f")"
@@ -291,6 +292,9 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
 PY
 )"; read_found $? "status message"
+
+# --- Text beside messages: under their text, through cont (shared block), never typed spaces ---
+found="$(python3 scripts/lint-indent.py "${APPS[@]}")"; read_found $? "text indent"
 
 # --- Text on screen: no "you" or "your" -----------------------------------------
 found="$(python3 - "${APPS[@]}" <<'PY'

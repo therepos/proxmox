@@ -11,7 +11,7 @@
 #
 # Config (env): GITLAB_HOST (default: this VM's LAN IP), GITLAB_DATA_DIR (default: /mnt/sec/apps/gitlab).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -117,16 +117,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -810,7 +826,7 @@ precheck_install() {
     share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
     if [[ -n "$share" ]] && ! mountpoint -q "$share" 2>/dev/null; then
         warn "${share} is not mounted; GitLab's data would go on this VM's own disk"
-        echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
+        cont "To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
         read -rp "${_ASK}Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
@@ -821,7 +837,7 @@ precheck_install() {
 trust_registry() {  # trust_registry <host>
     local rc=0
     command -v python3 >/dev/null 2>&1 || { warn "python3 not found: Docker was not told to trust GitLab's registry."; return 0; }
-    python3 - "$1:${PORT_REGISTRY}" <<'PY' || rc=$?
+    python3 - "$1:${PORT_REGISTRY}" 2>/dev/null <<'PY' || rc=$?
 import json, os, sys
 path, reg = "/etc/docker/daemon.json", sys.argv[1]
 conf = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {}
@@ -835,7 +851,7 @@ PY
     case "$rc" in
         3) ok "Docker already trusts GitLab's registry." ;;
         0) working "Restarting Docker so it trusts GitLab's registry..."
-           systemctl restart docker || fail "Docker did not restart. Check: systemctl status docker"
+           systemctl restart docker 2>/dev/null || fail "Docker did not restart. Check: systemctl status docker"
            ok "Docker restarted." ;;
         *) warn "/etc/docker/daemon.json not updated; registry needs $1:${PORT_REGISTRY}" ;;
     esac
@@ -936,15 +952,14 @@ action_install() {
     use_folder "$DATA_DIR" || fail "Set GITLAB_DATA_DIR to another folder, then Install again."
 
     echo ""
-    echo "  Address      http://${host}:${PORT_WEB}"
-    [[ -z "$web" ]] || echo "  Domain       ${web}"
-    echo "  Data folder  ${DATA_DIR}"
-    echo "  Version      ${tag%-ce.0}"
+    cont "Address      http://${host}:${PORT_WEB}"
+    [[ -z "$web" ]] || cont "Domain       ${web}"
+    cont "Data folder  ${DATA_DIR}"
+    cont "Version      ${tag%-ce.0}"
     echo ""
-    echo "  The address is built into GitLab's links, so reserve ${host} for this VM"
-    echo "  in the router."
+    cont "The address is built into GitLab's links, so reserve ${host} for this VM in the router."
     grep -qs "\"${host}:${PORT_REGISTRY}\"" /etc/docker/daemon.json \
-        || echo "  Docker restarts once during the install (other apps on this VM restart with it)."
+        || cont "Docker restarts once during the install (other apps on this VM restart with it)."
     if have_tty; then
         read -rp "${_ASK}Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
@@ -992,7 +1007,7 @@ action_status() {
     banner "Status"
     good() { ok "$1"; pass=$((pass + 1)); }
     soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
-    bad()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; fails=$((fails + 1)); fixes+=("$2"); }
+    bad()  { _put "$_CE" FAIL "$1"; fails=$((fails + 1)); fixes+=("$2"); }
 
     if ! installed; then
         info "GitLab is not installed. Choose Install."
@@ -1036,11 +1051,11 @@ action_status() {
     ver=$(version)
     info "Version ${ver:-unknown} · data in ${DATA_DIR}"
     echo ""
-    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    cont "${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
     if (( ${#fixes[@]} )); then
         echo ""
-        echo "  To fix:"
-        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
+        cont "To fix:"
+        for i in "${!fixes[@]}"; do cont "  $((i + 1)). ${fixes[$i]}"; done
     fi
     echo ""
 }
@@ -1106,11 +1121,11 @@ action_upgrade() {
         || fail "Cannot reach Docker Hub for the version list; check the internet"
     busy_done
     echo ""
-    echo "  Installed   ${cur}"
-    echo "  Newest      ${latest%-ce.0}"
-    echo "  This step   ${target%-ce.0}"
+    cont "Installed   ${cur}"
+    cont "Newest      ${latest%-ce.0}"
+    cont "This step   ${target%-ce.0}"
     [[ "$target" == "$latest" ]] \
-        || echo "              GitLab cannot jump straight to the newest version; it goes there in steps."
+        || cont "            GitLab cannot jump straight to the newest version; it goes there in steps."
     echo ""
     if have_tty; then
         read -rp "${_ASK}Upgrade to ${target%-ce.0}? Offline about 10 minutes. [Y/n]: " c </dev/tty || c=n
@@ -1167,7 +1182,7 @@ admin_menu() {
                         user.password_confirmation = ENV["NEW_PW"]
                         user.save!' >/dev/null 2>&1; then
                     ok "New password for 'root' (shown once; change it after signing in):"
-                    echo "       ${pw}"
+                    cont "${pw}"
                 else warn "GitLab did not accept the new password."; fi ;;
             Back) return 0 ;;
         esac
@@ -1212,9 +1227,9 @@ tunnel_hint() {
     local host
     host=$(gitlab_host)
     echo ""
-    echo "  In Cloudflare, open the tunnel's Public hostnames and add these two:"
-    echo "    $(web_url | sed 's|^https://||')  ->  http://${host}:${PORT_WEB}"
-    echo "    $(pages_url | sed 's|^https://||')  ->  http://${host}:${PORT_PAGES}"
+    cont "In Cloudflare, open the tunnel's Public hostnames and add these two:"
+    cont --whole "  $(web_url | sed 's|^https://||')  ->  http://${host}:${PORT_WEB}"
+    cont --whole "  $(pages_url | sed 's|^https://||')  ->  http://${host}:${PORT_PAGES}"
     echo ""
 }
 
@@ -1256,15 +1271,15 @@ domain_names() {
 
 set_domain() {
     local d web pages c
-    echo "  For a domain managed by Cloudflare, with a Cloudflare Tunnel (cloudflared)."
+    info "For a domain on Cloudflare, with a Cloudflare Tunnel (cloudflared)"
     read -rp "${_ASK}Domain, like example.com (Enter cancels): " d </dev/tty || d=""
     d=$(tr 'A-Z' 'a-z' <<<"$d" | sed -E 's|^https?://||; s|/.*$||')
     [[ -n "$d" ]] || { cancelled "Domain unchanged"; return 0; }
     [[ "$d" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$d' is not a domain like example.com."; return 0; }
     web="gitlab.${d}"; pages="pages.${d}"
     echo ""
-    echo "  GitLab  https://${web}"
-    echo "  Pages   https://${pages}"
+    cont "GitLab  https://${web}"
+    cont "Pages   https://${pages}"
     echo ""
     read -rp "${_ASK}Use these? [Y/n]: " c </dev/tty || c=y
     if [[ "$c" =~ ^[Nn] ]]; then

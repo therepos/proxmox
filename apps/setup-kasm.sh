@@ -28,7 +28,7 @@
 #   REMOVE_SWAP              Remove the install swap file          (default: false)
 #   FORCE                    Skip the uninstall confirmation       (default: false)
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -133,16 +133,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -743,7 +759,7 @@ PY
 }
 setup_mail(){
   local pw
-  echo "Alert email (Enter = default):"
+  cont "Alert email (Enter = default):"
   SMTP_HOST="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
   SMTP_PORT="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")"
   SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
@@ -757,8 +773,10 @@ setup_mail(){
   mail_test
 }
 mail_test(){
-  if send_mail "[$(hostname)] Test alert" "Alert email from setup-kasm is working."; then ok "Test email sent to ${ALERT_TO}."
-  else warn "Test email failed. Fix it with Watchdog settings > Change alert email."; fi
+  local err
+  if err="$(send_mail "[$(hostname)] Test alert" "Alert email from setup-kasm is working." 2>&1)"; then ok "Test email sent to ${ALERT_TO}."
+  else warn "Test email failed. Fix it with Watchdog settings > Change alert email."
+    [[ -z "$err" ]] || cont "$(tail -n 1 <<<"$err")"; fi
 }
 
 # --- Token watchdog ----------------------------------------------------------
@@ -821,7 +839,7 @@ wd_save_token(){ # wd_save_token [token]; asks when not given; 1 when nothing wa
   local tok="${1:-}"
   if [[ -z "$tok" ]]; then
     info "Kasm Admin > Settings > Global, under Authentication:"
-    echo "       Component Registration Token (unmask to copy)"
+    cont "Component Registration Token (unmask to copy)"
     tok="$(ask_secret 'Paste the Component Registration Token')"
   fi
   tok="$(printf '%s' "$tok" | tr -d '[:space:]')"
@@ -984,8 +1002,8 @@ uninstall_kasm(){
     done
   elif [[ -d /data/kasm-profiles || -d /data/kasm-shared ]]; then
     info "Keeping user data (set REMOVE_DATA=true to delete):"
-    [[ -d /data/kasm-profiles ]] && echo "    /data/kasm-profiles"
-    [[ -d /data/kasm-shared ]]   && echo "    /data/kasm-shared"
+    [[ -d /data/kasm-profiles ]] && cont "/data/kasm-profiles"
+    [[ -d /data/kasm-shared ]]   && cont "/data/kasm-shared"
   fi
 
   banner "Uninstall Complete"
@@ -1107,12 +1125,12 @@ check_half_done(){
   if askyn "Does logging in to Kasm work, and do the workspaces show?"; then rm -f "$PENDING"; return 0; fi
   [[ -n "$from" && -d "/opt/kasm/$from" ]] || fail "Kasm is not complete. Choose Uninstall, then Install"
   info "Kasm $from and its data are still there. To go back to it, run:"
-  echo "       ln -sfn /opt/kasm/$from /opt/kasm/current"
+  cont "ln -sfn /opt/kasm/$from /opt/kasm/current"
   # Kasm 1.18 and newer start from a service that 1.17 and older do not have the files for
   [[ -f "/opt/kasm/$from/bin/start_network_plugin" ]] || ! systemctl is-enabled --quiet kasm.service 2>/dev/null \
-    || echo "       systemctl disable kasm.service kasm-network-plugin.service"
-  echo "       bash /opt/kasm/$from/bin/start"
-  echo "       and restart this VM. Then choose Update to try again."
+    || cont "systemctl disable kasm.service kasm-network-plugin.service"
+  cont "bash /opt/kasm/$from/bin/start"
+  cont "and restart this VM. Then choose Update to try again."
   fail "Kasm $EXISTING_VERSION is not complete. Nothing changed"
 }
 
