@@ -119,9 +119,9 @@ esac"""
                 self.write(name)
         text = Script(VM).text.split("    adjust_memory() {\n", 1)[1].split("\n    }\n", 1)[0]
         code = "adjust_memory() {\n" + textwrap.dedent(text) + "\n}\n"
-        code = code.replace("/dev/tty", str(self.write("tty", "y\n")))
         return Script(VM).run(f'{code}pick_vm() {{ PICKED=200; }}; asknum() {{ echo {gb}; }}; adjust_memory',
                               stubs={"qm": self.QM, "sleep": "", "free": "echo 'Mem: 65536 0 0'"},
+                              paths={"/dev/tty": self.write("tty", "y\n")},
                               env={"T": str(self.tmp)})
 
     def state(self):

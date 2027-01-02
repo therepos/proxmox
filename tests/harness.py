@@ -75,6 +75,21 @@ def _blocks_one_by_one(lines, pattern):
     return found
 
 
+# question without a terminal's keys, for a test that puts something else in the place of /dev/tty: each answer is a
+# line, "<" is Back and an Esc byte goes to the main menu (tests/test_question.py presses the real keys)
+QUESTION = r"""question() {
+  local _qo="" _qa=""
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _BACK=0; printf -v "$1" '%s' ''; busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi
+  { IFS= read -r _qa </dev/tty; } 2>/dev/null || [[ -n "$_qa" ]] || return 2
+  [[ "$_qo" == *k* ]] || { _qa="${_qa#"${_qa%%[![:space:]]*}"}"; _qa="${_qa%"${_qa##*[![:space:]]}"}"; }
+  if [[ "$_qa" == $'\033' ]] && _q_home; then question_home; fi
+  if [[ "$_qa" == "<" || "$_qa" == $'\033' ]] || { [[ -z "$_qa" ]] && ! _q_enter "$2"; }; then _BACK=1; return 1; fi
+  printf -v "$1" '%s' "$_qa"
+}"""
+
+
 class Result:
     def __init__(self, proc, calls):
         self.rc, self.out, self.err = proc.returncode, proc.stdout, proc.stderr
@@ -128,14 +143,19 @@ class Script:
         paths: {"/etc/pve": tmp}: paths rewritten in the script's own code
         """
         parts = ["set -euo pipefail"] if strict else []
-        parts += [self.block(b) for b in ("admonition", "menu", "steps") if f"\n# >>> {b}\n" in self.text]
+        parts += [self.block(b) for b in ("admonition", "menu", "question", "steps") if f"\n# >>> {b}\n" in self.text]
         parts += [self.var(v) for v in vars]
         parts += [blocks[-1] for blocks in self.funcs.values()]
+        if "question" in self.funcs and any("/dev/tty" in p for p in paths or {}):
+            parts.append(QUESTION)
         return self._go(_swap("\n".join(parts), paths) + "\n" + code + "\n", [], stubs, env, stdin, timeout)
 
     def main(self, *args, stubs=None, env=None, paths=None, stdin="", timeout=60):
         """Run the whole script (no terminal) with arguments."""
-        return self._go(_swap(self.text, paths), list(args), stubs, env, stdin, timeout)
+        text = self.text
+        if any("/dev/tty" in p for p in paths or {}):
+            text = text.replace("\n# <<< question\n", f"\n{QUESTION}\n# <<< question\n", 1)
+        return self._go(_swap(text, paths), list(args), stubs, env, stdin, timeout)
 
     @staticmethod
     def _go(text, args, stubs, env, stdin, timeout):

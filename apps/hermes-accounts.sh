@@ -22,7 +22,7 @@ if [[ -n "${FORCE_COLOR:-}" || -t 1 ]]; then
 else
   _CK=''; _CI=''; _CW=''; _CE=''; _C0=''; _CB=''; _CT=''; _CH=''; _CD=''; _CA=''
 fi
-# The tag in front of every question and typed value: read -rp "${_ASK}Port [8080]: "
+# The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
 ok() {
   local t="$_WORK_T0"
@@ -549,6 +549,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 
 [[ $EUID -eq 0 ]] || fail "Run as root."
 
@@ -624,7 +765,7 @@ google_helper_ready() {
 
 # The Google app (OAuth client JSON) every sign-in shares: first time, or after it was deleted / its secret changed.
 google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new app file was saved
-    local id="$1" why="$2" uid path out f="${DATA_DIR}/data/google_client_secret.json" before after
+    local id="$1" why="$2" uid path out c f="${DATA_DIR}/data/google_client_secret.json" before after
     uid="$(hermes_uid "$id")"
     echo ""
     if [[ "$why" == replace ]]; then
@@ -642,7 +783,7 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     echo "    https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
     echo "    https://console.cloud.google.com/apis/library/people.googleapis.com"
     echo ""
-    read -r -p "${_ASK}Path to the JSON on this host (Enter to cancel): " path </dev/tty || path=""
+    question path "Path to the JSON on this host: " || path=""
     [[ -n "$path" ]] || { cancelled; return 1; }
     [[ -f "$path" ]] || { warn "File not found: $path"; return 1; }
     before="$(pct exec "$id" -- sh -c "md5sum < $f 2>/dev/null" || true)"
@@ -665,10 +806,12 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
         return 1
     fi
     ok "Google app saved."
-    rm -i "$path" </dev/tty || true
     steps 0 "$LOG_FILE.steps"
     step "Installing commands and Google skills" google_helper_ready "$id" >/dev/null && GO_FRESH=1
     hgo "$id" app-sync >/dev/null 2>&1 || true  # a new secret for the same app keeps your own sign-in working
+    question c "Delete the JSON from this host? [y/N]: " || c=""
+    if [[ "$c" =~ ^[Yy]$ ]]; then rm -f "$path" || warn "Could not delete $path"; fi
+    (( ! _BACK )) || { cancelled "Google app saved"; return 1; }
     return 0
 }
 
@@ -736,7 +879,7 @@ google_connect() {  # adds an account
     local name label
     google_prepare || return 0
     while true; do
-        read -r -p "${_ASK}Account name (e.g. personal): " name </dev/tty || name=""
+        question name "Account name (e.g. personal): " || name=""
         name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
         [[ -n "$name" ]] || { cancelled; return 0; }
         case "$name" in owner|"$OWN"|me) name="$OWN" ;; esac
@@ -752,7 +895,7 @@ google_again() {  # google_again <name>: signs in an account of the list
     local name="$1" label was="${G_STATE[$1]}" c
     label="$(google_label "$name")"
     if [[ "$was" == CONNECTED* ]]; then
-        read -r -p "${_ASK}${label} is connected. Sign in again? [y/N]: " c </dev/tty || c=""
+        question c "${label} is connected. Sign in again? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
     google_prepare || return 0
@@ -768,7 +911,8 @@ action_google_other() {  # action_google_other <name>
     pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" \
         || google_app_upload "$id" first || return 0
     (( GO_FRESH )) || google_helper_ready "$id"
-    read -rp "${_ASK}Also let Hermes manage ${name}'s contacts? [y/N]: " c </dev/tty || c=""
+    question c "Also let Hermes manage ${name}'s contacts? [y/N]: " || c=""
+    (( ! _BACK )) || { cancelled; return 0; }
     local -a extra=(); [[ "$c" =~ ^[Yy]$ ]] && extra=(--contacts)
     url="$(hgo "$id" auth-url --account "$name" "${extra[@]}" 2>/dev/null | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
@@ -782,7 +926,7 @@ action_google_other() {  # action_google_other <name>
     echo "  4. The browser ends on a 'site can't be reached' page at http://localhost:1"
     echo "     That is expected. Copy the WHOLE address from the address bar."
     echo ""
-    read -r -p "${_ASK}Paste the address here: " code </dev/tty
+    question code "Paste the address here: " || code=""
     code="${code//[[:space:]]/}"
     [[ -n "$code" ]] || { cancelled; return 0; }
     out="$(printf '%s' "$code" | hgo "$id" exchange --account "$name" 2>&1 || true)"
@@ -848,7 +992,7 @@ action_google() {
     echo "  4. The browser ends on a 'site can't be reached' page at http://localhost:1"
     echo "     That is expected. Copy the WHOLE address from the address bar."
     echo ""
-    read -r -p "${_ASK}Paste the address here: " code </dev/tty
+    question code "Paste the address here: " || code=""
     code="${code//[[:space:]]/}"
     [[ -n "$code" ]] || { cancelled; return 0; }
     [[ "$code" == *code=* || ${#code} -gt 20 ]] || fail "That does not look like the address. Run this option again."
@@ -908,7 +1052,7 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     echo "  If the portal says the account is not in a tenant, sign up for a free"
     echo "  Azure account with the same address first."
     echo ""
-    read -r -p "${_ASK}Application (client) ID from the app's Overview page: " cid </dev/tty || cid=""
+    question cid "Application (client) ID from the app's Overview page: " || cid=""
     cid="${cid//[[:space:]]/}"
     [[ -n "$cid" ]] || { cancelled; return 1; }
     oauth "$id" setup "$cid" >/dev/null 2>&1 \
@@ -969,7 +1113,7 @@ outlook_sign_in() {  # outlook_sign_in <account>: a new one, or one in the list 
     if [[ "$st" == NO_APP* ]]; then
         outlook_app "$id" || return 0
     elif [[ "$st" == CONNECTED* ]]; then
-        read -r -p "${_ASK}${acct} is connected. Sign in again? [y/N]: " c </dev/tty || c=""
+        question c "${acct} is connected. Sign in again? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
     O_FRESH=1
@@ -991,7 +1135,7 @@ outlook_connect() {  # outlook_connect <account in the list>...: adds one
         [[ "$st" != NO_APP* ]] || outlook_app "$id" || return 0
     fi
     while true; do
-        read -r -p "${_ASK}Account name (e.g. personal): " acct </dev/tty || acct=""
+        question acct "Account name (e.g. personal): " || acct=""
         acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
         [[ -n "$acct" ]] || { cancelled; return 0; }
         if [[ ! "$acct" =~ ^[a-z0-9_-]{1,32}$ ]]; then warn "Use lowercase letters, digits, - or _ (e.g. personal)."
@@ -1067,7 +1211,7 @@ outlook_disconnect() {  # outlook_disconnect <account>...
         choose_long "$(plural $# account)" "$@"
         [[ "$CHOICE" != Back ]] || return 0
         acct="$CHOICE"
-        read -rp "${_ASK}Disconnect ${acct} from Hermes? [y/N]: " c </dev/tty || c=""
+        question c "Disconnect ${acct} from Hermes? [y/N]: " || c=""
         [[ ! "$c" =~ ^[Yy]$ ]] || break
         cancelled  # the list again
     done
@@ -1136,12 +1280,12 @@ action_github_connect() {  # always another account; one left half done is offer
     github_read "$id"
 
     if [[ -n "$GH_OPEN" ]]; then
-        read -r -p "${_ASK}${GH_OPEN}[bot] has no repos yet. Finish it? [Y/n]: " c </dev/tty
+        question c "${GH_OPEN}[bot] has no repos yet. Finish it? [Y/n]: " || { cancelled; return 0; }
         [[ "$c" =~ ^[Nn] ]] || slug="$GH_OPEN"
     fi
 
     if [[ -z "$slug" ]]; then
-        read -r -p "${_ASK}GitHub username of the owner${GH_OWNER:+ [$GH_OWNER]}: " owner </dev/tty
+        question owner "GitHub username of the owner${GH_OWNER:+ [$GH_OWNER]}: " || { cancelled; return 0; }
         owner="${owner:-$GH_OWNER}"; owner="${owner//[^A-Za-z0-9-]/}"
         [[ -n "$owner" ]] || { cancelled; return 0; }
         name="$(hgh "$id" new-name "$owner" 2>>"$LOG_FILE")" || name="${owner}-hermes"
@@ -1155,7 +1299,7 @@ action_github_connect() {  # always another account; one left half done is offer
         echo "  If the name is taken, change it on GitHub first."
         echo "  The page then shows a code. Copy it."
         echo ""
-        read -r -p "${_ASK}Paste the code here: " code </dev/tty
+        question code "Paste the code here: " || code=""
         code="${code//[^A-Za-z0-9]/}"
         [[ -n "$code" ]] || { cancelled; return 0; }
         out="$(hgh "$id" manifest "$code" 2>&1)" || { warn "${out##*$'\n'}"; return 0; }
@@ -1173,7 +1317,8 @@ action_github_connect() {  # always another account; one left half done is offer
         echo ""
         echo "  Pick Only select repositories and add the ones Hermes may work on."
         echo ""
-        read -r -p "${_ASK}Press Enter once it is installed: " _ </dev/tty
+        question c "Press Enter once it is installed: " \
+            || { cancelled "${slug}[bot] has no repos yet. Connect finishes it later"; return 0; }
         st="$(github_status "$id" "$slug")"
         [[ "$st" != NOT_INSTALLED* ]] || { warn "${slug}[bot] has no repos yet. Connect finishes it later"; return 0; }
     fi
@@ -1219,7 +1364,7 @@ action_github_disconnect() {
             [[ "$CHOICE" != Back ]] || return 0
             slug="${CHOICE%"[bot]"}"
         fi
-        read -r -p "${_ASK}Disconnect ${slug}[bot] from its repos? [y/N]: " c </dev/tty
+        question c "Disconnect ${slug}[bot] from its repos? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; slug=""; (( ${#rows[@]} > 1 )) || return 0; }
     done
     github_ready "$id"
@@ -1274,17 +1419,17 @@ action_consent_pages() {
                 menu_pause  # on to the Google screen, which would clear this line
                 return 0 ;;
         esac
-        read -p "${_ASK}Public hostname (e.g. hermes.example.com): " host </dev/tty
+        question host "Public hostname (e.g. hermes.example.com): " || host=""
         host="${host//[[:space:]]/}"
         [[ -n "$host" ]] || { cancelled; continue; }
-        read -p "${_ASK}Owner name shown on the pages: " owner </dev/tty
+        question owner "Owner name shown on the pages [the owner]: " || { cancelled; continue; }
         owner="${owner:-the owner}"
-        read -p "${_ASK}Contact email: " email </dev/tty
+        question email "Contact email: " || email=""
         email="${email//[[:space:]]/}"
         [[ -n "$email" ]] || { cancelled; continue; }
+        question law "Governing law / country [Singapore]: " || { cancelled; continue; }
         break
     done
-    read -p "${_ASK}Governing law / country [Singapore]: " law </dev/tty
     law="${law:-Singapore}"
 
     local today; today="$(date +'%-d %B %Y')"
@@ -1422,7 +1567,7 @@ google_disconnect() {
         label="$CHOICE"; name="$(google_name "$label")"
         if [[ "$name" == "$OWN" ]]; then google_disconnect_own
         else
-            read -rp "${_ASK}Disconnect ${label} from Hermes? [y/N]: " c </dev/tty || c=""
+            question c "Disconnect ${label} from Hermes? [y/N]: " || c=""
             if [[ ! "$c" =~ ^[Yy]$ ]]; then cancelled
             elif out="$(hgo "$EXISTING_CTID" remove --account "$name" --yes 2>&1)"; then
                 G_FRESH=1
@@ -1443,7 +1588,7 @@ google_disconnect() {
 google_disconnect_own() {
     local id="$EXISTING_CTID" c
     warn "Hermes loses the owner's Gmail sorting, Calendar, Tasks and Drive"
-    read -rp "${_ASK}Disconnect owner? Type yes: " c </dev/tty || c=""
+    question c "Disconnect owner? Type yes: " || c=""
     [[ "${c,,}" == yes ]] || { cancelled; return 0; }
     G_FRESH=1
     gsetup "$id" --revoke >/dev/null 2>&1 || true
