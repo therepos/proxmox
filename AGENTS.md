@@ -98,6 +98,8 @@ These apply in every therepos repo. This repo's own rules, outside this section,
   a VM side detects where it runs and is offered in the menu of each side.
 - Docker compose files live in the private repo `therepos/docker` as `<name>-compose.yml`;
   deploy them with `apps/setup-portainer.sh` (variables use `# hint:` comments)
+- A Docker app's port, in an installer too, is the one the Ports list in `therepos/docker`'s README gives it (36XX
+  Productivity: 3600 `firefly3`); a new app gets its port added to that list first.
 - Images we build from a modified upstream app are named `<upstream>-mod` (repo, image `ghcr.io/therepos/<upstream>-mod`,
   container), e.g. `metube-mod`. Each keeps a `VERSION` file (CI tags `:<version>` and `v<version>`), shows
   `<upstream>-mod v<version> · <Upstream> <version>` in its UI, and ships `<upstream>-compose.yml` and
@@ -313,12 +315,17 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   account stored as `you` shows as `owner`.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
-  (`Alerts go to <address>.`, not `(settings shared with setup-recovery)`). Show the recommended settings with one
-  `Use these? [Y/n]`; `n` opens a menu of those settings (`"Data folder|<value>"`, the action itself first and
-  `MENU_DEFAULT` on it, `Back`), never a run of prompts: choosing one asks for that value, Enter keeps it, and a
-  wrong entry warns and comes back to the menu instead of ending the script (Install in `setup-immich.sh`,
-  `setup-firefly3.sh` and `setup-gitlab.sh`, its Domain addresses, and the sandbox settings of `hermes-sandbox.sh`).
-  Do recommended steps without asking.
+  (`Alerts go to <address>.`, not `(settings shared with setup-recovery)`). An install's recommended settings are one
+  form, never a `Use these?` question or a run of prompts: its screen is a menu with the action first and
+  `MENU_DEFAULT` on it, each setting a row with its value (`"Data folder|<value>"`), then `Back`, and
+  `MENU_EDIT=<check>` on the line before, so a chosen row is edited where it stands ("Enter saves, Esc cancels")
+  and `menu_value <check> <row> <value>` takes the result (menu block); a value `<check>` refuses warns under the
+  menu and the row stays open. Switches stay on/off rows. After the action the next title is `Install`, so its
+  screens read `Install > Start fresh`, not the app's name again (Install in `setup-immich.sh`, `setup-firefly3.sh`
+  and `setup-gitlab.sh`; a Settings value such as Firefly's Statements folder is edited the same way and applies at
+  once, with no Save row). Older menus of settings (GitLab's Domain addresses, the sandbox settings of
+  `hermes-sandbox.sh`) ask for the value on its own line; a setting's own screen replaces the screen before it
+  (`menu_back` first when that one printed the same values). Do recommended steps without asking.
   What to back up or share (the user's own data) is never preselected: show the checklist empty and let them choose.
 - No setting whose only effect is to break another feature: fix the safe behaviour and move old installs to it on the next Install.
 - Installers whose result the user works with offer `Guide`: key addresses, how to log in, how to test it, how to undo.

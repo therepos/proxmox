@@ -57,6 +57,19 @@ class Working(TempCase):
         r = HERMES.run('working "Restarting Hermes..."; command sleep 1.1; ok "Hermes restarted"; ok Next')
         self.assertRegex(r.out, r"^\[INFO\] Restarting Hermes\n\[ OK \] Hermes restarted +0:0[12]\n\[ OK \] Next\n$")
 
+    def test_times_line_up_whatever_the_address(self):
+        code = ("steps 2 LOG; step 'Download Firefly' true; step 'Start Firefly' true\n"
+                "working 'Waiting...'; ok 'Firefly started at http://255.255.255.255:65535'\n"
+                "working 'Waiting...'; ok 'Firefly started at http://192.168.0.222:3600'\n")
+        for script in (HERMES, CLAUDE, WEBMIN):
+            with self.subTest(str(script)):
+                r = script.run(CLOCK + code.replace("LOG", str(self.tmp / "steps.log")))
+                done = [line for line in r.out.splitlines() if line.startswith("[ OK ]")]
+                self.assertEqual(len(done), 4, r)
+                cols = {re.search(r"\d+:\d\d$", line).start() for line in done}
+                self.assertEqual(len(cols), 1, done)
+                self.assertLessEqual(max(len(line) for line in done), 79)
+
     def test_a_long_wait_says_it_still_works(self):
         r = HERMES.run(CLOCK + 'working "Long..."; for i in 1 2 3 4; do command sleep 0.1; done; ok Done')
         self.assertIn("[INFO] Long\n       still working  0:15\n", r.out)

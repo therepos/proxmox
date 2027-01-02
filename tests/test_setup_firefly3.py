@@ -66,7 +66,7 @@ class Install(Case):
         old.mkdir()
         self.kept(*self.KEEP, f"STATEMENTS_DIR='{old}'", compose=True)
         self.assertEqual(self.go("action_uninstall", answers=["y", ""]).rc, 0)
-        r = self.go("action_install", answers=["y", "n"])
+        r = self.go("action_install", answers=["Install"])
         self.assertEqual(r.rc, 0, r)
         for line in (*self.KEEP, f"STATEMENTS_DIR='{old}'"):
             self.assertIn(line, self.env.read_text())
@@ -77,7 +77,7 @@ class Install(Case):
         tool = f'''backup_restore() {{ mkdir -p "$DATA_DIR/compose" "$DATA_DIR/secrets"; echo key >"$DATA_DIR/secrets/app_key"
             printf "%s\\n" "FIREFLY_DATA='/old'" "TELEGRAM_BOT_TOKEN='1:x'" "STATEMENTS_DIR='{old}'" >"$ENV_FILE"; }}
         '''
-        r = self.go(tool + "action_install", answers=["y", "n", "Restore from backup"])
+        r = self.go(tool + "action_install", answers=["Install", "Restore from backup"])
         self.assertEqual(r.rc, 0, r)
         for line in ("TELEGRAM_BOT_TOKEN='1:x'", f"STATEMENTS_DIR='{old}'", f"FIREFLY_DATA='{self.data}'"):
             self.assertIn(line, self.env.read_text())
@@ -85,15 +85,32 @@ class Install(Case):
     def test_a_backup_of_an_older_firefly3_is_not_started(self):
         tool = '''backup_restore() { mkdir -p "$DATA_DIR/db"; echo old >"$DATA_DIR/db/ibdata1"; }
         '''
-        r = self.go(tool + "action_install", answers=["y", "n", "Restore from backup"])
+        r = self.go(tool + "action_install", answers=["Install", "Restore from backup"])
         self.assertNotEqual(r.rc, 0, r)
         self.assertIn("another Firefly III", r.err)
         self.assertFalse(self.env.exists())
 
+    # The main menu's choice just drew; each call of _menu_row finds the cursor further down.
+    SCREEN = ('_menu_tty() { :; }; _menu_clear() { echo CLEAR; }; R=0; _menu_row() { R=$((R + 5)); _ROW=$R; }\n'
+              '_MENU_PENDING=1; _MENU_FROM="Firefly III"; _MENU_ROW=5\n')
+
+    def test_install_is_one_screen_and_the_next_title_is_install(self):
+        r = self.go(self.SCREEN + "action_install", answers=["Install", "Start fresh"])
+        self.assertEqual(r.rc, 0, r)
+        titles = [line.strip() for line in r.out.splitlines() if line.startswith("  ") and "Install" in line]
+        self.assertEqual(titles[:2], ["Install Firefly III", "Install"], r)
+        self.assertNotIn("Use these", r.out + r.err)
+
+    def test_install_asks_nothing_about_telegram(self):
+        r = self.go("action_install", answers=["Install", "Start fresh"])
+        self.assertEqual(r.rc, 0, r)
+        self.assertNotIn("Telegram", r.out + r.err)
+        self.assertNotIn("TELEGRAM", self.env.read_text())
+
     def test_a_chosen_statements_folder_wins_over_the_old_one(self):
         (self.tmp / "old").mkdir()
         self.kept(f"STATEMENTS_DIR='{self.tmp}/old'")
-        r = self.go("action_install", answers=["n", "Statements folder", f"{self.tmp}/new", "Install", "n"])
+        r = self.go("action_install", answers=["Statements folder", f"{self.tmp}/new", "Install"])
         self.assertEqual(r.rc, 0, r)
         self.assertIn(f"STATEMENTS_DIR='{self.tmp}/new'", self.env.read_text())
 
@@ -117,17 +134,17 @@ class DataFolder(Case):
 
     def test_restore_refuses_a_folder_with_other_files(self):
         self.write("data/tax.pdf")
-        r = self.go(self.RESTORE, answers=["y", "n", "Restore from backup", "Back"])
+        r = self.go(self.RESTORE, answers=["Install", "Restore from backup", "Back"])
         self.assertEqual(r.rc, 0, r)
         self.assertNotIn("RESTORED", r.out)
 
     def test_restore_over_attachments_asks_first(self):
         self.write("data/upload/receipt.pdf")
-        r = self.go(self.RESTORE, answers=["y", "n", "Restore from backup", "", "Back"])
+        r = self.go(self.RESTORE, answers=["Install", "Restore from backup", "", "Back"])
         self.assertNotIn("RESTORED", r.out)
 
     def test_restore_into_a_new_folder_asks_nothing(self):
-        r = self.go(self.RESTORE, answers=["y", "n", "Restore from backup"])
+        r = self.go(self.RESTORE, answers=["Install", "Restore from backup"])
         self.assertIn("RESTORED", r.out)
 
     def test_only_new_empty_or_firefly_folders_are_taken(self):

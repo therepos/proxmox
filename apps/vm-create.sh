@@ -14,7 +14,7 @@
 # Config (env): VMID, VM_NAME, VM_CORES, VM_MEMORY, VM_BALLOON, VM_DISK,
 #   VM_BRIDGE, VM_STORAGE, ISO_STORAGE, GPU_PCI, VM_ISO.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -28,12 +28,15 @@ else
 fi
 # The tag in front of every question and typed value; the question block puts it there
 _ASK="${_CA}[ASK?]${_C0} "
+# The times after done steps and waits line up: the text is padded to _TCOL, wide enough for a web address
+# ("Firefly started at http://255.255.255.255:65535"); a longer text has its time one space after it.
+_TCOL=50
 ok() {
   local t="$_WORK_T0"
   busy_done
   if [[ -z "$t" ]]; then _put "$_CK" ' OK ' "$*"; return 0; fi
   t=$(( SECONDS - t ))
-  printf '%s[ OK ]%s %-34s %s%d:%02d%s\n' "$_CK" "$_C0" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
+  printf '%s[ OK ]%s %-*s %s%d:%02d%s\n' "$_CK" "$_C0" "$_TCOL" "$*" "$_CD" $(( t / 60 )) $(( t % 60 )) "$_C0"
 }
 info() { busy_done; _put "$_CI" INFO "$*"; }
 _WARNED=0  # 1 once warn ran since the last menu choice (menu_stay)
@@ -185,29 +188,32 @@ _q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
 _q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
 # The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
 _q_draw() {
-  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out lead="${_ASK}${_qt}"
+  [[ "$_qo" != *e* ]] || { base=$_QLW; lead="$_QLEAD"; }
   s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
   [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
   [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
   [[ "$_qo" != *s* ]] || { typed=""; before=""; }
   # Longer than the window: the part that ends at the cursor
   max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  [[ "$_qo" != *e* ]] || max=$(( cols - base - 1 < 10 ? 10 : cols - base - 1 ))   # a row stays one line
   if (( ${#typed} > max )); then
     if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
   fi
   _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
   out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
-  out+="${_ASK}${_qt}${typed}"
+  out+="${lead}${typed}"
   # A full line: on to the next one, as the cursor waits behind the last letter
   (( all % cols )) || out+=$'\r\n'
   out+=$'\033[K'
+  if [[ "${1:-}" == end && "$_qo" == *e* ]]; then printf '%s\r\033[?25h' "$out" >/dev/tty; _qp=0; return 0; fi
   if [[ "${1:-}" == end ]]; then
     (( all % cols == 0 )) || out+=$'\r\n'
     printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
   fi
   down=$(( all / cols - pos / cols ))
   case "$_qrows" in
-    0) out+=$'\033[J' ;;
+    0) [[ "$_qo" == *e* ]] || out+=$'\033[J' ;;   # a row being edited keeps the rows under it
     1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
     2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
   esac
@@ -248,7 +254,8 @@ question() {
   busy_done
   if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
   { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
-  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  if [[ "$_qo" == *e* ]]; then _qrows=0; _qb="${_QINIT:-}"; _qc=${#_qb}
+  elif [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
   _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
   [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
   # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
@@ -277,7 +284,7 @@ question() {
       $'\005') _qc=${#_qb} ;;
       $'\t')   _q_add " " ;;
       "<")     # a key of its own, or the start of pasted text
-               if [[ -n "$_qb" ]]; then _q_add "<"
+               if [[ -n "$_qb" || "$_qo" == *e* ]]; then _q_add "<"
                elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
                else _qe=back; fi ;;
       [[:cntrl:]]) ;;
@@ -291,10 +298,10 @@ question() {
   if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
   [[ "$_qe" != gone ]] || return 2
   if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
-  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" == enter && -z "$_qb" && "$_qo" != *e* ]] && ! _q_enter "$_qt"; then _qe=back; fi
   if [[ "$_qe" != enter ]]; then
     _BACK=1
-    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    if [[ "$_qe" == esc && "$_qo" != *e* ]] && _q_home; then question_home; fi
     # An Enter typed after < out of habit is not for the menu that shows next
     if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
     return 1
