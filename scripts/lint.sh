@@ -345,6 +345,8 @@ for f in sys.argv[1:]:
         if "Back" not in names and lines[i - 1].strip() != "# Main menu" \
                 and not any('"Back"' in l for l in lines[max(0, i - 40):i]):
             print(f"{f}|line {i+1}: menu has no Back; only the main menu goes without ('# Main menu' on the line above)")
+        if lines[i - 1].strip() == "# Main menu" and len(names) > 9:
+            print(f"{f}|line {i+1}: main menu of {len(names)} options: at most 9, so every key is a number")
         # An on/off row flips on the same screen: its branch, or a function it calls, ends with menu_stay
         flips = {n.split("|")[0] for n in shlex.split(line.strip(), comments=True)[1:] if re.search(r"\|\[(\$|on|off)", n)}
         # the same for rows put into an array above the call: opts+=("X|[$(...)]")

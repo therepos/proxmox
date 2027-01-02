@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run by setup-hermes.sh, menu option "Backups" (also Install and Reinstall). Not run directly.
+# Run by setup-hermes.sh, menu option "Settings > Data folder" (also Install and Reinstall). Not run directly.
 # Name: Hermes Data
 # Purpose: Hermes data in a host folder for setup-recovery: move, keep and permissions
 # =============================================================================
 # Usage:
-#   hermes-data.sh                     Backups menu
+#   hermes-data.sh                     Data folder menu
 #   hermes-data.sh save                save the data to a file in /root
 #   hermes-data.sh reinstall           before Reinstall: offer to move data off the container's disk
 #   hermes-data.sh detect              before Install: keep the data in the host folder or start fresh
@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -742,7 +742,7 @@ data_move() {
             ok "Hermes data moved to ${HOST_DATA}; setup-recovery can back it up."
             [[ "${1:-}" == noask ]] && return 0
             info "Old copy kept in CT ${id}: ${old}"
-            echo "       Delete it once all is well: Backups > Delete old"
+            echo "       Delete it once all is well: Settings > Data folder > Delete old"
             return 0
         fi
         sleep 5
@@ -828,10 +828,10 @@ attach() {
 }
 
 # --- Menu --------------------------------------------------------------------
-backups_menu() {
+data_menu() {
     local id="$EXISTING_CTID" opts host=0 old="" oldsz="" fresh=1
     while true; do
-        banner "Backups"
+        banner "Data folder"
         if (( fresh )); then  # read once per visit; Move to host and Delete old read again
             fresh=0; host=0; oldsz=""
             busy "Checking the data folder..."
@@ -862,9 +862,9 @@ case "${1:-}" in
     detect) detect; exit ;;
     fix)    EXISTING_CTID="${2:-$EXISTING_CTID}" ;;
 esac
-[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Backups."
+[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Settings > Data folder."
 case "${1:-}" in
-    "")        backups_menu ;;
+    "")        data_menu ;;
     reinstall) before_reinstall ;;
     fix)       fix_perms "$(host_uid "$EXISTING_CTID")" "${3:-}" ;;
     *)         fail "Use: hermes-data.sh [reinstall|detect|attach <ctid> [fresh]|fix <ctid>]" ;;

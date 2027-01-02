@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "Google". Not run directly.
+# Run by setup-hermes.sh, menu option "Connector > Google". Not run directly.
 # Name: Hermes Help
 # Purpose: The one help layout every Hermes chat command shows, and the /menu command that lists ours.
 # =============================================================================

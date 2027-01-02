@@ -11,6 +11,7 @@ import subprocess
 import unittest
 
 from harness import Script, TempCase
+from test_menu import BLOCKS, ESC, LEFT, Terminal
 
 SETUP, DATA = Script("apps/setup-hermes.sh"), Script("apps/hermes-data.sh")
 
@@ -322,6 +323,58 @@ class TelegramDisconnect(HermesCase):
                 self.write("opt/data/gateway_state.json",
                            json.dumps({"platforms": {"push": {"state": state}} if state else {}}))
                 self.assertEqual(self.sh(SETUP, "app_paired 120").rc, want)
+
+
+class Menus(unittest.TestCase):
+    """The main menu and the two screens that hold others, with real keys; supporting scripts are a one-row menu."""
+
+    PART = (BLOCKS + '\nset -euo pipefail\nwhile true; do banner "Part ${1:-data}"; menu Row Back\n'
+            'case "$CHOICE" in Back) menu_leave ;; *) menu_back ;; esac; done')
+    FUNCS = ("main_menu", "connector_menu", "action_settings", "telegram_menu", "run_accounts", "run_data")
+    READS = ('pct() { [[ "$1" != status ]] || echo "status: running"; }; find_ctid() { echo 120; }; run_llm() { :; }\n'
+             'llm_prefetch_wait() { :; }; ensure_host_deps() { :; }; tg_bot_name() { :; }; google_deps() { :; }\n'
+             'share_path() { echo "read switches" >>"$LOG"; echo /x; }; dash_user() { :; }\n'
+             'DATA_DIR=x; HOST_DATA=x; LOG_FILE=x; SHARE_SKILL=x; ACC_SKILL=1; HERMES_LLM_CACHE=$PWD/llm\n')
+    MAIN = "Uninstall"
+
+    def setUp(self):
+        code = "\n".join([self.READS, 'ACC_SRC="$PART"; DATA_SRC="$PART"', *map(SETUP.func, self.FUNCS),
+                          "while true; do main_menu; done"])
+        self.t = Terminal(code, env={"PART": self.PART})
+        self.addCleanup(self.t.close)
+        self.t.ready(self.MAIN)
+
+    def rows(self):
+        return [line.split(None, 1) for line in self.t.screen.splitlines() if line[2:3].isalnum() and line[7:8] != " "
+                and line.startswith("  ") and "Choose" not in line and len(line.split()[0]) == 1]
+
+    def test_every_row_of_the_main_menu_has_a_number(self):
+        self.assertEqual(self.rows(), [[str(i), n] for i, n in enumerate(
+            ("Status", "Logs", "Update", "Models", "Connector", "Browser", "Settings", "Reinstall", "Uninstall"), 1)]
+            + [["0", "Exit"]], self.t.screen)
+        self.assertIn("Choose 0-9:", self.t.screen)
+
+    def test_connector_opens_each_screen_and_back_returns_to_it(self):
+        self.t.press("5").ready("GitHub")
+        for key, title in (("1", "Telegram\n"), ("2", "Part google"), ("3", "Part outlook"), ("4", "Part github")):
+            with self.subTest(title):
+                self.t.press(key).ready(title)
+                self.t.press(LEFT).ready("Apps and accounts")
+        self.t.press(LEFT).ready(self.MAIN)
+
+    def test_esc_under_connector_and_settings_goes_to_the_main_menu(self):
+        for keys, title in (("51", "Telegram\n"), ("52", "Part google"), ("73", "Part data")):
+            with self.subTest(title):
+                self.t.press(keys[0]).ready("Back").press(keys[1]).ready(title)
+                self.t.press(ESC).ready(self.MAIN)
+
+    def test_zero_under_connector_ends_the_script(self):
+        self.t.press("5").ready("GitHub").press("2").ready("Part google").press("0")
+        self.assertEqual(self.t.exit(), 0)
+
+    def test_data_folder_is_in_settings_and_does_not_read_the_switches_again(self):
+        self.t.press("7").ready("Data folder").press("3").ready("Part data").press(LEFT).ready("1 of 2 switches on")
+        self.assertEqual(self.t.picks, ["read switches"])
 
 
 class Uninstall(HermesCase):
