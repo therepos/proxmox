@@ -689,7 +689,7 @@ it to Telegram or `/local`. It writes its checksum to `/opt/data/state/uncensore
 4:00 starts a fresh chat through the gateway's own `/new` handler (`_handle_reset_command`), since Hermes no longer acts on
 `session_reset`; any error leaves the old chat going, with a warning in the log. `local` with Telegram, and kept up to date once it is there
 (`local_wanted`), since the Hermes app runs it too: `/local` loads another
-local model (`/local <number|on|off|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
+local model (`/local <list|number|on|off|status|add <repo>|fix>`). The guard and `local` replaced the old `llm` plugin, which install removes, as it does the `load` plugin of the old `/load llm`. Hermes cannot
 reach the host, so `setup-llama.sh remote on` runs `apps/llama-remote.py` in the VM (`/opt/llama/llama-remote.py`,
 service `llama-remote`, root, port `PORT`+1, the same `LLAMA_API_KEY` as a Bearer token). Keep its interface or change
 both together: `GET /models` (`setup-llama.sh presets` as `{name,label,state}`), `GET /status` (busy, step, progress,
