@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -702,7 +702,7 @@ setup_telegram() {
     local c
     read -p "${_ASK}Set up Telegram now? [Y/n]: " c </dev/tty
     if [[ "$c" =~ ^[Nn]$ ]]; then
-        warn "Skipping. You can add it later: run this again and choose Telegram."
+        warn "Skipped. To add it later, run this again: Connector > Telegram"
         return
     fi
     tg_connect
@@ -801,7 +801,7 @@ tg_connect() {
             return 0
         fi
         warn "No message arrived. Install continues, but the bot is locked to nobody."
-        warn "Run this again and choose Telegram to finish pairing."
+        warn "To finish pairing, run this again: Connector > Telegram"
     fi
 }
 
@@ -946,7 +946,7 @@ run_llm() {
     return 0
 }
 
-# Backups and the host data folder live in hermes-data.sh; returns its exit code (20 = Back).
+# The host data folder (Settings > Data folder) lives in hermes-data.sh; returns its exit code (20 = Back).
 DATA_SRC=""
 run_data() {
     [[ -n "$DATA_SRC" ]] || DATA_SRC=$(wget -qLO- "${DATA_TOOL_URL}?$(date +%s)") || DATA_SRC=""
@@ -1169,7 +1169,7 @@ action_install() {
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
             echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now and choose Backups > Move to host first."
+            echo "  To keep them, quit now: Settings > Data folder > Move to host"
         fi
         echo ""
         local c
@@ -1283,7 +1283,7 @@ YAML
         set_model "$ctid"
         chat_defaults "$ctid"
     fi
-    run_data fix "$ctid" quiet || warn "Could not fix permissions: Backups > Permissions"
+    run_data fix "$ctid" quiet || warn "Could not fix permissions: Settings > Data folder"
 
     working "Restarting to apply settings..."
     pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
@@ -1306,7 +1306,7 @@ YAML
         echo ""
         echo "  Try asking:  what can you do?"
     else
-        echo "  Telegram is not paired. Run this again and choose Telegram."
+        echo "  Telegram is not paired. Run this again and choose Connector > Telegram."
     fi
     echo ""
     echo "  Container : CTID ${ctid} at ${ip:-unknown}"
@@ -1548,7 +1548,7 @@ action_update() {
             || fail "Update stopped before any change was made."
     fi
     pct exec "$EXISTING_CTID" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null \
-        || warn "Data on the container's disk, not backed up: Backups > Move to host"
+        || warn "Data on the container's disk, not backed up: Settings > Data folder"
     ghb_remove "$EXISTING_CTID"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
@@ -1980,32 +1980,39 @@ dash_toggle() {
 # Every on/off switch of this install, each read live. The local model's switches (hermes-llm.sh)
 # show only when a GPU VM has one.
 action_settings() {
+    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
+    local id="$EXISTING_CTID" vm="" think="" share=off dash=off fresh=1
     while true; do
-        [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-        local id="$EXISTING_CTID" vm think share=off dash=off opts=() on=0 o
+        local opts=() on=0 o
         banner "Settings"
-        busy "Checking switches..."
-        llm_prefetch_wait
-        # hermes-llm.sh keeps the local model's switches for this run ("none": no local model)
-        if [[ -s "${HERMES_LLM_CACHE}.state" ]]; then read -r vm think _ <<<"$(grep -vx none "${HERMES_LLM_CACHE}.state" || true)"
-        else read -r vm think _ <<<"$(run_llm state 2>/dev/null)"; fi
-        [[ -n "$(share_path "$id")" ]] && share=on
-        [[ -n "$(dash_user "$id")" ]] && dash=on
+        if (( fresh )); then  # Data folder changes no switch
+            share=off; dash=off
+            busy "Checking switches..."
+            llm_prefetch_wait
+            # hermes-llm.sh keeps the local model's switches for this run ("none": no local model)
+            if [[ -s "${HERMES_LLM_CACHE}.state" ]]; then read -r vm think _ <<<"$(grep -vx none "${HERMES_LLM_CACHE}.state" || true)"
+            else read -r vm think _ <<<"$(run_llm state 2>/dev/null)"; fi
+            [[ -n "$(share_path "$id")" ]] && share=on
+            [[ -n "$(dash_user "$id")" ]] && dash=on
+            busy_done
+        fi
+        fresh=1
         if [[ -n "$vm" && "$think" != unreachable ]]; then
             opts+=("Thinking|[${think}]")
         fi
         opts+=("Shared folder|[${share}]" "Dashboard|[${dash}]")
         for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
-        busy_done
         if [[ "$think" == unreachable ]]; then info "VM ${vm} not answering, so Thinking is hidden"
         else info "${on} of ${#opts[@]} switches on"; fi
         [[ "$dash" == on ]] && opts+=("Dashboard login")
+        opts+=("Data folder")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
             Thinking)             run_llm toggle thinking ;;
             "Shared folder")      share_toggle "$id"; menu_stay ;;
             Dashboard)            dash_toggle "$id" ;;
             "Dashboard login")    dash_change "$id" ;;
+            "Data folder")        fresh=0; run_data || { menu_sub $? || true; } ;;
             Back)                 return ;;
         esac
     done
@@ -2082,9 +2089,9 @@ action_status() {
 
         if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
             if app_paired "$id"; then st_ok "Hermes app connected, Telegram off"
-            else st_warn "Telegram not set up" "Telegram: choose Telegram to connect your bot."; fi
+            else st_warn "Telegram not set up" "Telegram: connect your bot in Connector > Telegram."; fi
         elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            st_warn "Telegram not paired" "Telegram: choose Telegram to finish pairing."
+            st_warn "Telegram not paired" "Telegram: finish pairing in Connector > Telegram."
         elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then
             st_ok "Telegram connected"
         else
@@ -2135,9 +2142,9 @@ action_status() {
         if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
         elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
             if grep -q ' APP_DEAD' <<<"$(google_app_check "$id")"; then
-                st_fail "Google app deleted or secret changed" "Google: choose Connect and give it the new JSON."
+                st_fail "Google app deleted or secret changed" "Google: give the new JSON in Connector > Google > Connect."
             else
-                st_fail "Google sign-in expired" "Google: sign in again in Google > Connect."
+                st_fail "Google sign-in expired" "Google: sign in again in Connector > Google > Connect."
             fi
         fi
 
@@ -2160,7 +2167,7 @@ action_status() {
         else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
         if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
             st_ok "Data in ${HOST_DATA}"
-        else st_warn "Data on the container's disk" "Data: Backups > Move to host, so setup-recovery has it."; fi
+        else st_warn "Data on the container's disk" "Data: Settings > Data folder > Move to host, so setup-recovery has it."; fi
 
         ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
@@ -2326,6 +2333,22 @@ models_menu() {
     done
 }
 
+# The accounts and apps Hermes works with. Each screen checks its own, so this one reads nothing.
+connector_menu() {
+    while true; do
+        banner "Connector"
+        info "Apps and accounts Hermes can use"
+        menu "Telegram" "Google" "Outlook" "GitHub" "Back"
+        case "$CHOICE" in
+            Telegram) telegram_menu ;;
+            Google)   run_accounts google ;;
+            Outlook)  run_accounts outlook ;;
+            GitHub)   run_accounts github ;;
+            Back)     return ;;
+        esac
+    done
+}
+
 main_menu() {
     EXISTING_CTID="$(find_ctid || true)"
     banner "Hermes Agent"
@@ -2347,20 +2370,15 @@ main_menu() {
         warn "Stopped (CT $EXISTING_CTID). Start it with: pct start $EXISTING_CTID"
     fi
     # Main menu
-    menu "Status" "Logs" "Update" "Models" "Telegram" "Google" "Outlook" "GitHub" \
-        "Browser" "Backups" "Settings" "Reinstall" "Uninstall"
+    menu "Status" "Logs" "Update" "Models" "Connector" "Browser" "Settings" "Reinstall" "Uninstall"
     case "$CHOICE" in
         Status)             action_status ;;
         Logs)               action_logs ;;
         Update)             action_update ;;
         Models)             models_menu ;;
-        Telegram)           telegram_menu ;;
-        Google)             run_accounts google ;;
-        Outlook)            run_accounts outlook ;;
-        GitHub)             run_accounts github ;;
+        Connector)          connector_menu ;;
         Browser)            run_sandbox || { menu_sub $? || true; } ;;
         Settings)           action_settings ;;
-        Backups)            run_data || { menu_sub $? || true; } ;;
         Reinstall)          action_install ;;
         Uninstall)          action_uninstall ;;
     esac

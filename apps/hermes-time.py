@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "Google". Not run directly.
+# Run by setup-hermes.sh, menu option "Connector > Google". Not run directly.
 """Turn the owner's date/time words into exact times in the owner's time zone. Prints JSON.
 
   hermes-time "<start>" [--for 1h|30m|90m|2h30m] [--until "<end>"]   timed event (default 1 hour)

@@ -155,6 +155,14 @@ class NothingMissed(LintCase):
         self.assertEqual(r.returncode, 1, r.text)
         self.assertIn("'Bogus'", r.text)
 
+    def test_a_main_menu_that_needs_letters_is_a_problem(self):
+        names = [f"Row{i}" for i in range(1, 11)]
+        for n, bad in ((9, False), (10, True)):
+            with self.subTest(n):
+                self.edit(self.MAIN, lambda s: s + f'x{n}() {{\n  # Main menu\n  menu {" ".join(chr(34) + o + chr(34) for o in names[:n])}\n'
+                                                   f'  case "$CHOICE" in {"|".join(names[:n])}) : ;;\n  esac\n}}\n')
+                self.assertEqual("main menu of 10 options" in self.lint().text, bad)
+
     def test_a_menu_line_the_check_cannot_read_is_a_problem(self):
         # one line of a string over several lines: bash accepts it, the check cannot split it
         self.edit(self.PART, lambda s: s + 'x() {\n  menu "One" "Back" "\n"\n  case "$CHOICE" in *) : ;; esac\n}\n')

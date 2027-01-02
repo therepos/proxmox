@@ -33,30 +33,31 @@ Hermes Agent
 │       │   ├── API key
 │       │   └── Remove key
 │       └── Remove
-├── Telegram
-│   ├── Connect
-│   └── Disconnect
-├── Google
-│   ├── Status
-│   ├── Connect
-│   ├── Remove account
-│   ├── Consent pages
-│   └── Update tools
-├── Outlook
-│   └── Connect
-├── GitHub
-│   ├── Connect
-│   └── Disconnect
+├── Connector
+│   ├── Telegram
+│   │   ├── Connect
+│   │   └── Disconnect
+│   ├── Google
+│   │   ├── Status
+│   │   ├── Connect
+│   │   ├── Remove account
+│   │   ├── Consent pages
+│   │   └── Update tools
+│   ├── Outlook
+│   │   └── Connect
+│   └── GitHub
+│       ├── Connect
+│       └── Disconnect
 ├── Browser
-├── Backups
-│   ├── Move to host
-│   ├── Permissions
-│   └── Delete old
 ├── Settings
 │   ├── Thinking
 │   ├── Shared folder
 │   ├── Dashboard
-│   └── Dashboard login
+│   ├── Dashboard login
+│   └── Data folder
+│       ├── Move to host
+│       ├── Permissions
+│       └── Delete old
 ├── Reinstall
 └── Uninstall
 ```
@@ -70,17 +71,18 @@ Hermes Agent
     - **Remove model** - deletes one or all of them, except the running one.
     - **Server llama.cpp** - build, port and speed, and stops or starts the server.
   - **Fallback** - the model that answers when the main one fails.
-- **Telegram** - connects the bot you chat with.
-  - **Disconnect** - for the Hermes app instead: alerts move to your phone, then the bot's key is removed.
-- **Google** - Gmail, Calendar, Tasks and Contacts, for you and family members.
-- **Outlook** - signs in to Outlook mail.
-- **GitHub** - Hermes works under its own bot account, not yours.
+- **Connector** - the apps and accounts Hermes can use.
+  - **Telegram** - connects the bot you chat with.
+    - **Disconnect** - for the Hermes app instead: alerts move to your phone, then the bot's key is removed.
+  - **Google** - Gmail, Calendar, Tasks and Contacts, for you and family members.
+  - **Outlook** - signs in to Outlook mail.
+  - **GitHub** - Hermes works under its own bot account, not yours.
 - **Browser** - a web browser in a separate VM, cut off from your home network.
-- **Backups** - data is already on the host. Move to host and Delete old are for older installs only.
-- **Settings** - on/off switches.
+- **Settings** - on/off switches, and the data folder.
   - **Thinking** - the local model thinks before it answers: smarter, slower.
   - **Shared folder** - a host folder to pass files between you and Hermes.
   - **Dashboard** - logs, skills, memory and settings at `http://<host-ip>:9119`.
+  - **Data folder** - repairs file permissions. Move to host and Delete old are for older installs only.
 - **Reinstall** - rebuilds the container. Keep data keeps everything, Start fresh moves the old data aside.
 - **Uninstall** - removes the container. The data folder stays.
 

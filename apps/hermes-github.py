@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "GitHub". Not run directly.
+# Run by setup-hermes.sh, menu option "Connector > GitHub". Not run directly.
 """Hermes as a GitHub App: tokens, connect, disconnect. Never prints secrets.
 
   hermes-github manifest <code>     finish app creation (GitHub manifest code), save id + key
@@ -24,8 +24,8 @@ API = "https://api.github.com"
 BIN = Path(os.environ.get("HERMES_BIN", "/opt/data/bin"))
 SELF = BIN / "hermes-github"
 WRAPPER = """#!/bin/sh
-# gh as Hermes' GitHub App (setup-hermes.sh > GitHub). Token minted per call, cached ~1h.
-GH_TOKEN="$(%s token)" || { echo "gh: GitHub App not connected (setup-hermes.sh > GitHub)" >&2; exit 1; }
+# gh as Hermes' GitHub App (setup-hermes.sh > Connector > GitHub). Token minted per call, cached ~1h.
+GH_TOKEN="$(%s token)" || { echo "gh: GitHub App not connected (setup-hermes.sh > Connector > GitHub)" >&2; exit 1; }
 export GH_TOKEN
 exec %s "$@"
 """

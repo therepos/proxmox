@@ -169,7 +169,7 @@ document.getElementById('q').addEventListener('input',function(e){
 def section(title, rows):
     return '<section><h2>{}</h2><div class="list">\n{}\n</div></section>'.format(title, rows) if rows else ''
 
-# Step page for setup-hermes.sh > GitHub > Connect: posts a GitHub App manifest
+# Step page for setup-hermes.sh > Connector > GitHub > Connect: posts a GitHub App manifest
 # (GitHub only accepts it from a form) and shows the returned code to paste back.
 GITHUB_APP_HTML = """<!DOCTYPE html>
 <html lang="en">

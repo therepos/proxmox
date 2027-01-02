@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run by setup-hermes.sh, menu option "Google" (also "Outlook", "GitHub" and Update). Not run directly.
+# Run by setup-hermes.sh, menu option "Connector" (Google, Outlook, GitHub; also Update). Not run directly.
 # Name: Hermes Accounts
 # Purpose: Google, Outlook and GitHub for Hermes Agent: sign-ins, tools, consent pages and repo rules
 # =============================================================================
@@ -11,7 +11,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -1165,7 +1165,7 @@ EOSH
     echo "       Terms           https://${host}/terms.html"
     echo "       Authorised domain: the root domain of ${host}"
     echo ""
-    echo "  4. Audience -> Publish app, then reconnect Google (choose Google > Connect)."
+    echo "  4. Audience -> Publish app, then reconnect Google (Connector > Google > Connect)."
     echo ""
     echo "  Note: the container uses DHCP, so if its IP changes you must"
     echo "  update the Cloudflare route."
@@ -1209,7 +1209,7 @@ google_remove_own() {
     gsetup "$id" --revoke >/dev/null 2>&1 || true
     pct exec "$id" -- rm -f "${DATA_DIR}/data/google_token.json" \
         || fail "Could not delete google_token.json."
-    if [[ "$(google_status "$id")" == AUTHENTICATED* ]]; then warn "Still signed in. Check Google > Status."
+    if [[ "$(google_status "$id")" == AUTHENTICATED* ]]; then warn "Still signed in. Check Connector > Google > Status."
     else ok "Removed your sign-in. Your mail and sorting rules are untouched."; fi
     echo "       Also remove Hermes at myaccount.google.com/permissions."
 }
@@ -1268,7 +1268,7 @@ google_update_tools() {  # google_update_tools <ctid> [quiet]; quiet: no line wh
         rm -f "$GO_RESTART"
         [[ -n "$job" ]] || ok "Hermes restarted"
     else
-        warn "Hermes did not restart: Google > Update tools tries again"
+        warn "Hermes did not restart: Connector > Google > Update tools"
     fi
 }
 
@@ -1418,7 +1418,7 @@ github_menu() {
 }
 
 # --- Main --------------------------------------------------------------------
-[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Google, Outlook or GitHub."
+[[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Connector."
 HUID="$(pct exec "$EXISTING_CTID" -- stat -L -c %u "${DATA_DIR}/data" 2>/dev/null || true)"
 [[ "$HUID" =~ ^[1-9][0-9]*$ ]] || HUID=""
 case "${1:-}" in

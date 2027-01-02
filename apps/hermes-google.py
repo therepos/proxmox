@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Run by setup-hermes.sh, menu option "Google". Not run directly.
+# Run by setup-hermes.sh, menu option "Connector > Google". Not run directly.
 """Gmail (and optionally Contacts) for extra Google accounts (one sign-in per person), and the owner's Calendar.
 Never prints secrets.
 
@@ -269,7 +269,7 @@ def _own():
     scopes = tok.get("scopes") or tok.get("scope") or []
     scopes = scopes.split() if isinstance(scopes, str) else scopes
     if scopes and not any(x in scopes for x in GMAIL_SCOPES):
-        raise Fail("your Google sign-in has no permission to change Gmail; reconnect it (Google > Connect)")
+        raise Fail("your Google sign-in has no permission to change Gmail; reconnect it (Connector > Google > Connect)")
     return tok
 
 
@@ -372,7 +372,7 @@ class Gmail:
 # --- sign-in -----------------------------------------------------------------
 def _not_own(a):
     if a.account == OWN:
-        raise Fail("your own Google sign-in is managed in setup-hermes.sh: Google > Connect, then Enter")
+        raise Fail("your own Google sign-in is managed in setup-hermes.sh: Connector > Google > Connect, then Enter")
 
 
 def cmd_auth_url(a):
@@ -1092,7 +1092,7 @@ def _people(name, method, path, data=None):
         return _http(method, PEOPLE + path, data, {"Authorization": f"Bearer {access_token(name)}"})
     except Fail as e:
         if "HTTP 403" in str(e) and "scope" in str(e).lower():
-            raise Fail(f"{name} was connected without Contacts; Google > Connect again and answer y to contacts")
+            raise Fail(f"{name} was connected without Contacts; Connector > Google > Connect again and answer y to contacts")
         e.account = name  # so main names the account whose sign-in failed, not the first one of the command
         raise
 
@@ -2155,7 +2155,7 @@ def _time():
                 _TIME["zone"] = mod.user_zone()
                 break
         else:
-            raise Fail("hermes-time is missing; run setup-hermes > Google to reinstall.")
+            raise Fail("hermes-time is missing; run setup-hermes > Connector > Google to reinstall.")
     return _TIME["mod"]
 
 
@@ -2207,7 +2207,7 @@ class Calendar:
         scopes = scopes.split() if isinstance(scopes, str) else scopes
         if scopes and not any("/auth/calendar" in x for x in scopes):
             raise Fail("Your Google sign-in has no Calendar permission. On the Proxmox host run setup-hermes.sh: "
-                       "Google > Connect, then Enter.")
+                       "Connector > Google > Connect, then Enter.")
         self.tok = access_token(OWN)
         self.cals = None
 
@@ -2755,7 +2755,7 @@ author: therepos/proxmox (hermes-google install-skill)
 Account `you` is the owner's own Gmail. Other names are people the owner connected:
 `python /opt/data/bin/hermes-google accounts` lists them with their address. A line marked "same mailbox as you"
 is the owner's own mailbox under another name, not another person. Someone not listed: tell the owner to run
-setup-hermes.sh > Google > Connect; that person signs in themselves.
+setup-hermes.sh > Connector > Google > Connect; that person signs in themselves.
 Calendar: use the google-calendar skill. Contacts: use the google-contacts skill.
 
 ## Reading mail (no preview needed, nothing changes)
@@ -2843,7 +2843,7 @@ author: therepos/proxmox (hermes-google install-skill)
 
 - **primary** = the owner's daily account (synced to the phone, kept short).
 - **secondary** = everyone the owner has ever met, with notes. Not synced to the phone.
-- Both are hermes-google sign-ins with contacts (setup-hermes.sh > Google > Connect, answer y to contacts).
+- Both are hermes-google sign-ins with contacts (setup-hermes.sh > Connector > Google > Connect, answer y to contacts).
 - Commands: **sync** (primary -> secondary), **load** (secondary -> primary), **delete**, **find** (short masked
   list), **show** (one person's full details: address, phones, emails, birthday; notes on request),
   **birthdays** (everyone in secondary with a birthday in the next week, month or quarter, one month or one year).
@@ -2938,7 +2938,7 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Every sign-in hangs off one Desktop OAuth client (`google_client_secret.json`). Hermes uses no API key.
   Disabling an API breaks only that feature. A new client secret: Hermes needs the new JSON, sign-ins stay valid.
   A deleted client or project: new JSON, then reconnect every account. `hermes-google app-check` shows
-  `APP_DEAD` for both; setup-hermes.sh > Google > Connect then asks for the new JSON and runs `app-sync`.
+  `APP_DEAD` for both; setup-hermes.sh > Connector > Google > Connect then asks for the new JSON and runs `app-sync`.
 
 ## Changing the tool
 
@@ -3321,7 +3321,7 @@ def _help_usage(command="gc"):
                                  ["list", "add", "move", "delete", "ok", "no"])
             return mod.usage("gc", "<action> <contact-name>",
                              ["address", "phone", "email", "show", "notes", "find", "sync", "load", "delete", "dob"])
-    raise Fail("hermes-help is missing; run setup-hermes > Google to reinstall.")
+    raise Fail("hermes-help is missing; run setup-hermes > Connector > Google to reinstall.")
 
 
 def _hermes_cli():
@@ -3567,7 +3567,7 @@ def main(argv):
         who = next((x for x in (getattr(e, "account", None), getattr(a, "account", None), getattr(a, "source", None))
                     if isinstance(x, str)), "")
         e = str(e)
-        fix = "On the Proxmox host run setup-hermes.sh: Google > Connect"
+        fix = "On the Proxmox host run setup-hermes.sh: Connector > Google > Connect"
         if e == "APP_DEAD":
             print(f"Hermes' Google app was deleted or its secret changed. {fix}, and give it the new JSON.")
         elif e == "NOT_CONNECTED":
