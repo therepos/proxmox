@@ -297,7 +297,7 @@ action_status'''
                 ("google|you|CONNECTED\ngoogle|personal|EXPIRED", "[FAIL] Google sign-in expired: personal", "Google: sign in again"),
                 ("google|you|EXPIRED", "[FAIL] Google sign-in expired", "Google: sign in again"),
                 ("google|you|EXPIRED\ngoogle|b|EXPIRED", "[FAIL] Google sign-in expired: all 2 accounts", "Google: sign in again"),
-                ("google|you|APP_DEAD\ngoogle|b|APP_DEAD", "[FAIL] Google app deleted or secret changed", "Google: give the new JSON"),
+                ("google|you|APP_DEAD\ngoogle|b|APP_DEAD", "[FAIL] Google app deleted or secret changed", "Google: choose an account"),
                 ("google||ERROR", "[FAIL] Google not answering", "Google: check the internet"),
                 ("outlook|a|NOT_CONNECTED\noutlook|b|CONNECTED\noutlook|c|NOT_CONNECTED",
                  "[FAIL] Outlook sign-in expired: a, c", "Outlook: sign in again in Connector > Outlook."),

@@ -2152,9 +2152,9 @@ status_sign_ins() {  # status_sign_ins Google|Outlook <lines>
     (( good != 1 )) || s=""
     (( ! good )) || st_ok "${svc} connected: ${good} account${s}"
     if (( app )) && [[ "$svc" == Google ]]; then
-        st_fail "Google app deleted or secret changed" "Google: give the new JSON in Connector > Google > Connect."
+        st_fail "Google app deleted or secret changed" "Google: choose an account in Connector > Google and give the new JSON."
     elif (( app )); then
-        st_fail "Outlook app missing" "Outlook: give the Microsoft app's ID in Connector > Outlook > Connect."
+        st_fail "Outlook app missing" "Outlook: choose an account in Connector > Outlook and give the app's ID."
     fi
     if (( ${#old[@]} )); then
         st_fail "${svc} sign-in expired$(st_names "$n" "${old[@]}")" "${svc}: sign in again in Connector > ${svc}."
