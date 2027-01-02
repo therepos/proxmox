@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.5"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -639,9 +639,9 @@ preflight() {
 
 # --- Guided setup ------------------------------------------------------------
 choose_provider() {
-    banner "Step 1 of 4 - Choose your AI provider"
+    banner "Step 1 of 4 - Choose an AI provider"
     echo ""
-    echo "  You need a paid API key from ONE of these providers."
+    echo "  Hermes needs a paid API key from ONE of these providers."
     echo "  A chat subscription (Claude Pro/Max, ChatGPT Plus, Gemini"
     echo "  Advanced) is NOT the same thing and will not work here."
     echo ""
@@ -656,7 +656,7 @@ choose_provider() {
     esac
 
     echo ""
-    read -rsp "${_ASK}Paste your ${PROVIDER_LABEL} API key (typing is hidden): " PROVIDER_KEY </dev/tty
+    read -rsp "${_ASK}Paste the ${PROVIDER_LABEL} API key (typing is hidden): " PROVIDER_KEY </dev/tty
     echo ""
     PROVIDER_KEY="${PROVIDER_KEY//[[:space:]]/}"
     [[ -n "$PROVIDER_KEY" ]] || { cancelled; return 1; }
@@ -696,7 +696,7 @@ tg_api() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$1" "$2" | curl
 setup_telegram() {
     banner "Step 2 of 4 - Connect Telegram"
     echo ""
-    echo "  This is how you will talk to your assistant, from any device."
+    echo "  Hermes answers in Telegram, on any device."
     tg_steps
     local c
     read -p "${_ASK}Set up Telegram now? [Y/n]: " c </dev/tty
@@ -709,7 +709,7 @@ setup_telegram() {
 
 tg_steps() {
     echo ""
-    echo "  On your phone:"
+    echo "  On the phone:"
     echo "    1. Open Telegram, search for:  @BotFather"
     echo "    2. Send:  /newbot"
     echo "    3. Give it any display name, then a username ending in 'bot'"
@@ -754,7 +754,7 @@ tg_connect() {
             continue
         fi
         TG_BOTNAME=$(echo "$resp" | jq -r '.result.username')
-        ok "Connected to your bot: @${TG_BOTNAME}"
+        ok "Connected to the bot: @${TG_BOTNAME}"
         break
     done
 
@@ -766,11 +766,11 @@ tg_connect() {
         pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
     fi
     echo ""
-    echo -e "${CYAN}  Now open this link on your phone and press START:"
+    echo -e "${CYAN}  Now open this link on the phone and press START:"
     echo "      https://t.me/${TG_BOTNAME}"
     echo -e "  Then send it any message, such as: hi${RESET}"
     echo ""
-    working "Waiting for your message (up to 3 minutes)..."
+    working "Waiting for the message (up to 3 minutes)..."
 
     local waited=0 updates who others="[]"
     TG_USERID=""
@@ -778,7 +778,7 @@ tg_connect() {
         updates=$(tg_api "$TG_TOKEN" getUpdates 15 || echo '')
         IFS=$'\t' read -r TG_USERID who <<<"$(jq -r --argjson no "$others" '
             [.result[]?.message.from | select(.id != null) | select(.id as $i | $no | index($i) | not)] | last // empty
-            | [(.id | tostring), ((.first_name // "you") | gsub("[[:cntrl:]]"; "") | .[:20])] | @tsv' <<<"$updates" 2>/dev/null || true)"
+            | [(.id | tostring), ((.first_name // "this account") | gsub("[[:cntrl:]]"; "") | .[:20])] | @tsv' <<<"$updates" 2>/dev/null || true)"
         if [[ -n "$TG_USERID" ]]; then
             # Anyone can write to a bot, and whoever is paired controls Hermes.
             busy_done
@@ -788,7 +788,7 @@ tg_connect() {
                 break
             fi
             others="$(jq -c --argjson i "$TG_USERID" '. + [$i]' <<<"$others")"; TG_USERID=""
-            working "Waiting for your message (up to 3 minutes)..."
+            working "Waiting for the message (up to 3 minutes)..."
         fi
         sleep 5; waited=$((waited + 5))
     done
@@ -891,7 +891,7 @@ pin_ct_ip() {
         sleep 3; tries=$((tries + 1))
         (( tries > 20 )) && fail "Container lost its network after fixing the IP. Check CT $ctid."
     done
-    ok "Container IP fixed at ${ip}; reserve it in your router"
+    ok "Container IP fixed at ${ip}; reserve it in the router"
 }
 
 sandbox_vmid() { qm list 2>/dev/null | awk 'NR>1 && $2 == "hermes-sb" {print $1; exit}'; }
@@ -1128,7 +1128,7 @@ smoke_test() {
     if [[ -n "$TG_TOKEN" && -n "$TG_USERID" ]]; then
         if hx "$ctid" send --to telegram \
              "Hermes is online and ready." >/dev/null 2>&1; then
-            ok "Test message sent to your Telegram."
+            ok "Test message sent to Telegram."
         else
             warn "Telegram test message failed. Run this again and choose Logs."
         fi
@@ -1205,7 +1205,7 @@ action_install() {
     local tries=0
     until pct exec "$ctid" -- getent hosts deb.debian.org >/dev/null 2>&1; do
         sleep 3; tries=$((tries + 1))
-        (( tries > 20 )) && fail "Container has no internet. Check bridge '$BRIDGE' and your DHCP server."
+        (( tries > 20 )) && fail "Container has no internet. Check bridge '$BRIDGE' and the DHCP server."
     done
     pin_ct_ip "$ctid"
 
@@ -1280,10 +1280,10 @@ YAML
     hr
     echo ""
     if [[ -n "$TG_USERID" ]]; then
-        echo "  Open Telegram and message your bot:"
+        echo "  Open Telegram and message the bot:"
         echo "      https://t.me/${TG_BOTNAME}"
         echo ""
-        echo "  Try asking:  what can you do?"
+        echo "  Try asking:  what can Hermes do?"
     else
         echo "  Telegram is not paired. Run this again and choose Connector > Telegram."
     fi
@@ -1302,7 +1302,7 @@ YAML
         run_sandbox install || warn "Sandbox reconnect stopped. To retry: Browser > Install"
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
-        echo "       cut off from your home network. Takes 5-10 minutes."
+        echo "       cut off from the home network. Takes 5-10 minutes."
         local c
         read -rp "${_ASK}Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
@@ -1406,17 +1406,17 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
     if [[ -n "$rows" ]]; then
         n="$(wc -l <<<"$rows")"
         info "Alerts to move from Telegram to the Hermes app: ${n}"
-        working "Sending a test alert to your phone..."
+        working "Sending a test alert to the phone..."
         c=""
         if hx "$id" send --to push "Test alert: your scheduled jobs will report here." </dev/null >/dev/null 2>&1; then
             ok "Test alert sent"
-            read -rp "${_ASK}Did it arrive in the Hermes app on your phone? [y/N]: " c </dev/tty || c=""
+            read -rp "${_ASK}Did it arrive in the Hermes app on the phone? [y/N]: " c </dev/tty || c=""
         fi
         if [[ ! "$c" =~ ^[Yy] ]]; then
             warn "Nothing changed: alerts do not reach the Hermes app yet"
             echo ""
             echo "  To fix:"
-            echo "    1. In the app: Settings > Notifications, tap your server, then"
+            echo "    1. In the app: Settings > Notifications, tap the server, then"
             echo "       Set up notifications. Allow them if the phone asks."
             echo "    2. Tap Send Test. When it arrives, choose Disconnect again."
             return 0
@@ -1458,7 +1458,7 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
     i=1
     if [[ -z "$up" ]]; then echo "    1. Choose Update to start Hermes again."; i=2; fi
     echo "    ${i}. In Telegram, message @BotFather, send /deletebot and choose"
-    echo "       ${1:+@}${1:-the bot you made for Hermes}. This cannot be undone. Until then its token works."
+    echo "       ${1:+@}${1:-the bot made for Hermes}. This cannot be undone. Until then its token works."
     echo "    $((i + 1)). Delete the chat with the bot."
 }
 
@@ -1737,16 +1737,16 @@ action_uninstall() {
     backups=$(find /root -maxdepth 1 -name 'hermes-backup-*.tar.gz' 2>/dev/null | sort || true)
     if [[ -n "$backups" ]]; then
         echo ""
-        warn "Backup files were found. These contain your API keys in plain text:"
+        warn "Backup files were found. These contain API keys in plain text:"
         echo "$backups" | sed 's/^/    /'
         echo ""
-        echo "  Keep them only if you plan to restore Hermes later."
+        echo "  Keep them only to restore Hermes later."
         read -p "${_ASK}Delete these backups? [y/N]: " c </dev/tty
         if [[ "$c" =~ ^[Yy]$ ]]; then
             echo "$backups" | xargs -r rm -f
             ok "Backups deleted."
         else
-            warn "Backups kept. Store them somewhere safe or delete them yourself."
+            warn "Backups kept. Store them somewhere safe or delete them by hand."
         fi
     fi
 
@@ -1769,18 +1769,18 @@ action_uninstall() {
     [[ -z "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
     hr
     echo ""
-    echo "  One last step, on your phone:"
+    echo "  One last step, on the phone:"
     if [[ -n "$botname" ]]; then
         echo "    Open Telegram, message @BotFather, send /deletebot"
         echo "    and choose @${botname}."
     else
         echo "    Open Telegram, message @BotFather, send /deletebot"
-        echo "    and choose the bot you created for Hermes."
+        echo "    and choose the bot created for Hermes."
     fi
     echo ""
-    echo "  Until you do, that bot token stays valid."
+    echo "  Until then, that bot token stays valid."
     echo ""
-    echo "  Also consider revoking the API key you used, at your"
+    echo "  Also consider revoking the API key that Hermes used, at the"
     echo "  provider's website."
     if [[ -n "$ghb_repo" ]]; then
         echo ""
@@ -2095,7 +2095,7 @@ action_status() {
             line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
             text="${line#x|}"; pname="${text%% API*}"
             st_fail "${pname} API key rejected" \
-                "${pname} API key: replace it in Models > Main"$'\n'"(skip if you no longer use ${pname} directly)."
+                "${pname} API key: replace it in Models > Main"$'\n'"(skip if ${pname} is no longer used directly)."
         done
 
         line="$(google_status "$id")"
@@ -2317,8 +2317,8 @@ main_menu() {
     if [[ -z "$EXISTING_CTID" ]]; then
         info "Not installed"
         echo ""
-        echo "  Hermes is a personal AI assistant you message on Telegram."
-        echo "  Have ready: an AI provider API key, and Telegram on your phone."
+        echo "  Hermes is a personal AI assistant that answers on Telegram."
+        echo "  Have ready: an AI provider API key, and Telegram on the phone."
         # Main menu
         menu "Install"
         case "$CHOICE" in
