@@ -10,7 +10,7 @@ import unittest
 from harness import Script, TempCase
 
 SH = Script("apps/hermes-accounts.sh")
-VARS = ["DATA_DIR", "GSETUP", "GO_HELPER", "GH_HELPER"]
+VARS = ["DATA_DIR", "GSETUP", "GO_HELPER", "GH_HELPER", "GH_APP_PAGE"]
 
 
 class Accounts(TempCase):
@@ -76,9 +76,15 @@ class GoogleRemove(Accounts):
 
 class GitHubActions(Accounts):
     READY = "github_ready(){ :; }"
+    ONE = 'GH_APPS=(me-hermes); GH_STATE=("on ready"); GH_ON=me-hermes\n'
+    TWO = 'GH_APPS=(me-hermes me-hermes-02); GH_STATE=("on ready" "off ready"); GH_ON=me-hermes\n'
+
+    def accounts(self, *rows):
+        return "*hermes-github\\ accounts) printf '%s\\n' " + " ".join(f"'{r}'" for r in rows) + " ;;\n"
 
     def test_a_failed_disconnect_is_not_called_removed(self):
-        r = self.act("action_github_disconnect", "*disconnect) echo NameError >&2; exit 1 ;;", "y\n", self.READY)
+        r = self.act("action_github_disconnect", "*disconnect\\ me-hermes) echo NameError >&2; exit 1 ;;", "y\n",
+                     self.ONE + self.READY)
         self.assertEqual(r.rc, 1)
         self.assertNotIn("[ OK ]", r.text)
         self.assertIn("NameError", (self.tmp / "log").read_text())
@@ -86,19 +92,88 @@ class GitHubActions(Accounts):
     def test_disconnect_warns_when_github_kept_the_app(self):
         for lines, warns in (("me-hermes", False), ("me-hermes\\nSTILL_INSTALLED", True)):
             with self.subTest(lines):
-                r = self.act("action_github_disconnect", f"*disconnect) printf '{lines}\\n' ;;", "y\n", self.READY)
+                r = self.act("action_github_disconnect", f"*disconnect\\ me-hermes) printf '{lines}\\n' ;;", "y\n",
+                             self.ONE + self.READY + "\nmenu_pause(){ :; }")
                 self.assertEqual(r.rc, 0, r)
                 self.assertIn("[ OK ]", r.text)
                 self.assertEqual("[WARN]" in r.text, warns)
                 self.assertIn("/settings/apps/me-hermes/advanced", r.text)
 
-    def test_connect_stops_when_gh_cannot_be_installed(self):
-        status = '*"hermes-github status") echo "CONNECTED: me-hermes[bot], 2 repos" ;;\n'
-        r = self.act("action_github_connect", status + "*install-gh) exit 1 ;;", before=self.READY)
-        self.assertEqual(r.rc, 1)
-        r = self.act("action_github_connect", status, before=self.READY)
+    def test_disconnect_removes_the_one_picked_and_names_the_one_now_on(self):
+        pick = "choose_long(){ shift; printf '%s\\n' \"$@\"; CHOICE='me-hermes[bot]'; }\nmenu_pause(){ :; }\n"
+        r = self.act("action_github_disconnect", "*disconnect\\ me-hermes) printf 'me-hermes\\nNOW me-hermes-02\\n' ;;",
+                     "y\n", self.TWO + pick + self.READY)
         self.assertEqual(r.rc, 0, r)
+        self.assertIn("me-hermes[bot]|in use\nme-hermes-02[bot]\n", r.text)
+        self.assertIn("me-hermes-02[bot] is on now", r.text)
+
+    def test_disconnect_and_repair_without_an_account_do_nothing(self):
+        for action in ("action_github_disconnect", "action_github_repair"):
+            r = self.act(action, "", before="GH_APPS=()\n" + self.READY)
+            self.assertEqual((r.rc, r.calls), (0, []), r)
+            self.assertIn("no account connected", r.text)
+
+    def connect(self, rows, stdin, pct="", before=READY):
+        return self.act("action_github_connect", self.accounts(*rows) + pct, stdin, before)
+
+    NEW = ("*new-name*) echo me-hermes-02 ;;\n*manifest*) echo 'me-hermes-02 me' ;;\n"
+           '*"status me-hermes-02") echo "CONNECTED: me-hermes-02[bot], 1 repo" ;;\n')
+
+    def test_connect_adds_another_and_leaves_the_first_on(self):
+        r = self.connect(["me-hermes on ready me", "me-hermes-02 off ready me"], "\ncode1\n", self.NEW)
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("?owner=me&name=me-hermes-02\n", r.text)
         self.assertIn("[ OK ]", r.text)
+        self.assertEqual([c for c in r.calls if " use " in c], [])
+
+    def test_the_first_account_that_works_is_turned_on(self):
+        for row in ("me-hermes-02 on ready me", "me-hermes on empty me"):
+            with self.subTest(row):
+                r = self.connect([row], "n\nme\ncode1\n" if "empty" in row else "me\ncode1\n", self.NEW)
+                self.assertEqual(r.rc, 0, r)
+                self.assertEqual(len([c for c in r.calls if c.endswith("use me-hermes-02")]), 1, r)
+
+    def test_connect_finishes_an_app_without_repos(self):
+        st = f'*"status me-b") if [ -f {self.tmp}/in ]; then echo "CONNECTED: me-b[bot], 1 repo"; else touch {self.tmp}/in; ' \
+             'echo "NOT_INSTALLED: x"; fi ;;\n'
+        r = self.connect(["me-a on ready me", "me-b off empty me"], "\n\n", st)
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("apps/me-b/installations/new", r.text)
+        self.assertEqual([c for c in r.calls if "manifest" in c], [])
+        self.assertIn("[ OK ]", r.text)
+
+    def test_an_app_still_without_repos_warns(self):
+        r = self.connect(["me-b on empty me"], "\n\n", '*"status me-b") echo "NOT_INSTALLED: x" ;;\n')
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("[WARN]", r.text)
+        self.assertNotIn("[ OK ]", r.text)
+
+    def test_connect_stops_when_gh_cannot_be_installed(self):
+        r = self.connect(["me-hermes on ready me"], "\ncode1\n", self.NEW + "*install-gh) exit 1 ;;")
+        self.assertEqual(r.rc, 1)
+        self.assertNotIn("[ OK ] Connected", r.text)
+
+    def test_an_older_helper_is_replaced_before_its_account_is_read(self):
+        row = f'*hermes-github\\ accounts) [ -f {self.tmp}/new ] || exit 1; echo "me-hermes on ready me" ;;\n'
+        r = self.act('github_read 100; echo "apps: ${GH_APPS[*]}"', row, before=f"github_ready(){{ touch {self.tmp}/new; }}")
+        self.assertIn("apps: me-hermes\n", r.text)
+
+    def test_a_letter_switches_and_a_failed_switch_warns(self):
+        r = self.act("action_github_use me-hermes-02", "", before=self.TWO + self.READY)
+        self.assertEqual((r.rc, "[WARN]" in r.text), (0, False), r)
+        self.assertTrue(any(c.endswith("use me-hermes-02") for c in r.calls), r)
+        r = self.act("action_github_use me-hermes-02", "*use*) echo 'ERROR: GitHub returned 401' >&2; exit 1 ;;",
+                     before=self.TWO + self.READY)
+        self.assertEqual(r.rc, 0, r)
+        self.assertIn("[WARN] me-hermes[bot] stays on: GitHub returned 401", r.text)
+        r = self.act("action_github_use me-hermes", "", before=self.TWO + self.READY)
+        self.assertEqual(r.calls, [])
+
+    def test_repair_reinstalls_the_tools(self):
+        r = self.act("action_github_repair", "", before=self.ONE + self.READY)
+        self.assertIn("[ OK ]", r.text)
+        self.assertEqual([c.split("hermes-github ")[1] for c in r.calls if "hermes-github " in c],
+                         ["install-gh again", "setup-git"])
 
 
 if __name__ == "__main__":
