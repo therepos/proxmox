@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-# Purpose: setup-firefly.sh keeps finance data, bank statements and settings through install, restore and uninstall
+# Purpose: setup-firefly3.sh keeps finance data, bank statements and settings through install, restore and uninstall
 # =============================================================================
 # Usage:
-#   python3 -m unittest discover -s tests -p test_setup_firefly.py
+#   python3 -m unittest discover -s tests -p test_setup_firefly3.py
 # =============================================================================
 
 import unittest
 
 from harness import Script, TempCase
 
-FIREFLY = Script("apps/setup-firefly.sh")
+FIREFLY = Script("apps/setup-firefly3.sh")
 VARS = ["STACK_URL", "BACKUP_TOOL_URL", "DEF_PORT", "CONTAINERS", "IMPORT", "IMPORT_SVC"]
-WGET = 'while [ $# -gt 0 ]; do [ "$1" != -qO ] || echo "    container_name: firefly" >"$2"; shift; done'
+WGET = 'while [ $# -gt 0 ]; do [ "$1" != -qO ] || echo "    container_name: firefly3" >"$2"; shift; done'
 
 
 class Case(TempCase):
@@ -74,13 +74,21 @@ class Install(Case):
     def test_restore_brings_every_setting_back(self):
         old = self.tmp / "my-statements"
         old.mkdir()
-        tool = f'''backup_restore() {{ mkdir -p "$DATA_DIR/compose"
+        tool = f'''backup_restore() {{ mkdir -p "$DATA_DIR/compose" "$DATA_DIR/secrets"; echo key >"$DATA_DIR/secrets/app_key"
             printf "%s\\n" "FIREFLY_DATA='/old'" "TELEGRAM_BOT_TOKEN='1:x'" "STATEMENTS_DIR='{old}'" >"$ENV_FILE"; }}
         '''
         r = self.go(tool + "action_install", answers=["y", "n", "Restore from backup"])
         self.assertEqual(r.rc, 0, r)
         for line in ("TELEGRAM_BOT_TOKEN='1:x'", f"STATEMENTS_DIR='{old}'", f"FIREFLY_DATA='{self.data}'"):
             self.assertIn(line, self.env.read_text())
+
+    def test_a_backup_of_an_older_firefly3_is_not_started(self):
+        tool = '''backup_restore() { mkdir -p "$DATA_DIR/db"; echo old >"$DATA_DIR/db/ibdata1"; }
+        '''
+        r = self.go(tool + "action_install", answers=["y", "n", "Restore from backup"])
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertIn("another Firefly III", r.err)
+        self.assertFalse(self.env.exists())
 
     def test_a_chosen_statements_folder_wins_over_the_old_one(self):
         (self.tmp / "old").mkdir()
@@ -103,9 +111,9 @@ class DataFolder(Case):
     def test_restore_goes_to_the_chosen_folder(self):
         tool = {"wget": """echo 'echo "to=${RESTORE_TO-none} $*"; exit 20'"""}
         r = self.go("backup_restore || echo rc=$?", stubs=tool)
-        self.assertEqual(r.out, f"to={self.data} restore firefly\nrc=20\n")
+        self.assertEqual(r.out, f"to={self.data} restore firefly3\nrc=20\n")
         r = self.go("DATA_DIR=/other; backup_restore || echo rc=$?", stubs=tool)
-        self.assertEqual(r.out, "to=/other restore firefly\nrc=20\n")
+        self.assertEqual(r.out, "to=/other restore firefly3\nrc=20\n")
 
     def test_restore_refuses_a_folder_with_other_files(self):
         self.write("data/tax.pdf")
@@ -130,6 +138,27 @@ class DataFolder(Case):
         self.kept()
         self.assertTrue(check(self.data))
         self.assertFalse(check("relative"))
+
+    def test_an_older_firefly3_folder_is_never_taken(self):
+        # An older Portainer stack's folder: a database and uploads, but none of this stack's secrets.
+        self.write("data/db/ibdata1", "old")
+        self.write("data/upload/receipt.png")
+        r = self.go(f"check_data '{self.data}'")
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertIn("another Firefly III's database", r.err)
+        r = self.go("action_install")
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertEqual(self.files(), ["data/db/ibdata1", "data/upload/receipt.png"])
+
+    def test_an_older_firefly3_stack_is_never_taken_over(self):
+        # Containers of the same names and project, from another compose file (a Portainer stack).
+        docker = ('case "$*" in *config_files*) echo /data/compose/7/firefly3-compose.yml ;; '
+                  '"ps -aq"*) echo abc123 ;; esac')
+        r = self.go("precheck_install 3033", stubs={"docker": docker})
+        self.assertNotEqual(r.rc, 0, r)
+        self.assertIn("firefly3", r.err)
+        ours = f'case "$*" in *config_files*) echo {self.data}/compose/docker-compose.yml ;; esac'
+        self.assertEqual(self.go("precheck_install 3033", stubs={"docker": ours}).rc, 0)
 
     def test_statements_stay_outside_the_data_folder(self):
         self.kept(f"STATEMENTS_DIR='{self.data}/mine'")

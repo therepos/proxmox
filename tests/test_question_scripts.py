@@ -40,7 +40,7 @@ ASKS = {
     "setup-cloudflared": [
         ("CF_TOKEN:", "ask_token", {}),
         ("Continue? [y/N]:", "EXISTING_CTID=100; check_removable() { :; }; action_uninstall", {})],
-    "setup-firefly": [("Statements folder [/data/in]:", "env_get() { echo /data/in; }; env_set() { rm x; }; set_statements", {})],
+    "setup-firefly3": [("Statements folder [/data/in]:", "env_get() { echo /data/in; }; env_set() { rm x; }; set_statements", {})],
     "setup-gitlab": [
         ("Domain, like example.com:", "apply_address() { rm x; }; set_domain", {}),
         ("Use these? [Y/n]:", "apply_address() { rm x; }; set_domain", {"before": [("Domain, like example.com:", "example.com\r")]})],
