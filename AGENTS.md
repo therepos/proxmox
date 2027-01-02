@@ -144,7 +144,12 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
   `A key opens an item. Space marks several`).
-- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
+- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). On a screen with messages all other text (a line that
+  goes on, a list, a summary before a question, log lines) starts under the message text, 7 in, through `cont`
+  (admonition block), never typed spaces (lint checks, `--fix` turns plain lines into it): `cont "  - item"` for a list,
+  `cont --whole "<command or address>"` for what is copied, `<command> | cont` for output of a program. Only a page that is
+  a title and plain text (Guide, `--help`) keeps its 2 in. A command that has a fallback or a message for its failure
+  prints no error of its own (`curl -fsL`, without `-S`), and a message names what was done, not what was tried first. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
 - A screen is 79 wide: the 7 of the tag and the 72 of a message. The rules of a title and of a menu are that wide, so

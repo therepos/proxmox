@@ -15,7 +15,7 @@
 # Config (env): VMID, VIRTIOFS_TAG, MOUNT_POINT, HOST_SHARE_PATH, CHOWN_ENABLE,
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, CHOWN_SKIP, SHUTDOWN_TIMEOUT.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -120,16 +120,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -571,7 +587,7 @@ host_setup() {
         local status; status="$(qm status "$VMID" | awk '{print $2}')"
         if [[ "$status" == "running" ]]; then
             working "Shutting down VM ${VMID}..."
-            qm shutdown "$VMID" --timeout "$SHUTDOWN_TIMEOUT" \
+            qm shutdown "$VMID" --timeout "$SHUTDOWN_TIMEOUT" 2>/dev/null \
                 || fail "Graceful shutdown failed/timed out. Aborting (not force-killing)."
             local waited=0
             while [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]]; do
@@ -670,7 +686,7 @@ host_remove() {
     if [[ -n "$vfdev" ]]; then
         if (( was_running )); then
             working "Shutting down VM ${VMID}..."
-            qm shutdown "$VMID" --timeout "$SHUTDOWN_TIMEOUT" \
+            qm shutdown "$VMID" --timeout "$SHUTDOWN_TIMEOUT" 2>/dev/null \
                 || fail "Graceful shutdown failed/timed out. Aborting."
             while [[ "$(qm status "$VMID" | awk '{print $2}')" == "running" ]]; do sleep 2; done
             ok "VM stopped."
@@ -771,7 +787,7 @@ vm_mount() {
 vm_unmount() {
     if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
         # Still in use: without its fstab line, apps would start on an empty folder after a restart
-        umount "$MOUNT_POINT" || { warn "${MOUNT_POINT} stays mounted. Stop the apps that use it first."; return 0; }
+        umount "$MOUNT_POINT" 2>/dev/null || { warn "${MOUNT_POINT} stays mounted. Stop the apps that use it first."; return 0; }
         ok "Unmounted ${MOUNT_POINT}."
     else
         info "${MOUNT_POINT} is not mounted."

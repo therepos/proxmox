@@ -3,7 +3,7 @@
 # Name: Filebrowser
 # Purpose: Installs FileBrowser.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.2"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -120,16 +120,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -198,11 +214,11 @@ if command -v filebrowser &> /dev/null && { systemctl cat filebrowser &> /dev/nu
     # Older installs listened on 3001; move them to the current port
     if [[ -f "$FB_DB" && "$(fb_port)" == 3001 ]]; then
         systemctl stop filebrowser 2>/dev/null || true
-        filebrowser config set -d "$FB_DB" -p "$PORT" >/dev/null
+        filebrowser config set -d "$FB_DB" -p "$PORT" 2>&1 >/dev/null | cont >&2
         systemctl start filebrowser 2>/dev/null || true
         ok "FileBrowser moved to port ${PORT}"
     fi
-    echo "FileBrowser is already installed."
+    info "FileBrowser is already installed."
     uninstall_response=""
     if { : </dev/tty; } 2>/dev/null; then
         read -rp "${_ASK}Uninstall it? [y/N]: " uninstall_response </dev/tty || true
@@ -217,7 +233,7 @@ fi
 
 # --- Install binary ----------------------------------------------------------
 working "Installing FileBrowser..."
-curl -fsSL "$INSTALL_URL" | bash >/dev/null 2>&1 || fail "FileBrowser was not installed. Check the internet, then try again."
+curl -fsL "$INSTALL_URL" | bash >/dev/null 2>&1 || fail "FileBrowser was not installed. Check the internet, then try again."
 if ! command -v filebrowser &> /dev/null; then
     status_message "error" "FileBrowser binary not found after install. Check network or install URL."
 fi
@@ -228,15 +244,16 @@ mkdir -p "$FB_CONFIG_DIR"
 # Settings of an install that stopped halfway: set aside, as a new install makes its own
 [[ ! -e "$FB_DB" ]] || mv "$FB_DB" "$FB_DB.$(date +%Y%m%d-%H%M%S)"
 
-filebrowser config init -d "$FB_DB" >/dev/null
-filebrowser config set -d "$FB_DB" -a "$FB_ADDRESS" -p "$PORT" -r "$FB_ROOT" >/dev/null
+# What it writes as an error is its log and the only sign of a failure: shown under the message above
+filebrowser config init -d "$FB_DB" 2>&1 >/dev/null | cont >&2
+filebrowser config set -d "$FB_DB" -a "$FB_ADDRESS" -p "$PORT" -r "$FB_ROOT" 2>&1 >/dev/null | cont >&2
 status_message "success" "Configuration applied (${FB_ADDRESS}:${PORT}, root: ${FB_ROOT})."
 
 FB_PASS="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-20)"
 [[ ${#FB_PASS} -eq 20 ]] || fail "Could not generate the admin password."
 ( umask 077; printf '%s\n' "$FB_PASS" > "$FB_PW_FILE" )
 chmod 600 "$FB_PW_FILE"
-filebrowser users add "$FB_USER" "$FB_PASS" --perm.admin -d "$FB_DB" >/dev/null
+filebrowser users add "$FB_USER" "$FB_PASS" --perm.admin -d "$FB_DB" 2>&1 >/dev/null | cont >&2
 ok "Admin user created."
 
 # --- systemd service ---------------------------------------------------------

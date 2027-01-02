@@ -12,7 +12,7 @@
 # Note: only the host can enlarge the virtual disk; the VM side just claims it.
 # Config (env): VMID, DISK (auto from boot order), ADD_GB (host unattended).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -117,16 +117,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -613,13 +629,13 @@ host_status() {
     size="$(host_disk_size_gb "$disk")"
 
     section "VM ${VMID} — Disk Status (host view)"
-    echo "  Disk in config:   ${disk}, ${size:-?}G"
+    cont "Disk in config:   ${disk}, ${size:-?}G"
     echo ""
-    echo "  Guest root usage (df -h /):"
-    guest_run 30 "df -h / | tail -1" | sed 's/^/      /' || true
+    cont "Guest root usage (df -h /):"
+    guest_run 30 "df -h / | tail -1" | cont || true
     echo ""
-    echo "  Free space in the volume group (room to grow without resizing):"
-    guest_run 30 "vgs 2>/dev/null || echo '      (no LVM volume group found)'" | sed 's/^/      /' || true
+    cont "Free space in the volume group (room to grow without resizing):"
+    guest_run 30 "vgs 2>/dev/null || echo '(no LVM volume group found)'" | sed 's/^ *//' | cont || true
     echo ""
     info "To enlarge the disk and grow everything in one go, choose Expand."
     echo ""
@@ -634,7 +650,7 @@ host_expand() {
     [[ -n "$cur" ]] || fail "Could not read size of ${disk} on VM ${VMID}."
 
     section "VM ${VMID} — Expand Disk End-to-End"
-    echo "  Current disk: ${disk}, ${cur}G"
+    cont "Current disk: ${disk}, ${cur}G"
     echo ""
 
     # A disk cannot shrink again, so check first that the guest can use the space
@@ -676,7 +692,7 @@ host_expand() {
     # 3. report
     echo ""
     info "Result (df -h / inside the VM):"
-    echo "$result" | tail -1 | sed 's/^/      /'
+    echo "$result" | tail -1 | cont
     echo ""
     ok "Disk expanded end-to-end with no downtime."
     echo ""
@@ -697,28 +713,28 @@ host_menu() {
 # ============================================================================
 vm_status() {
     section "1. ROOT DISK USAGE"
-    df -h /
+    df -h / | cont
 
     section "2. TOP-LEVEL SPACE HOGS"
     # du always misses some of its own /proc entries; other file systems (shared folders) are not this disk
-    { du -xh / --max-depth=1 2>/dev/null || true; } | sort -rh | head -10
+    { du -xh / --max-depth=1 2>/dev/null || true; } | sort -rh | head -10 | cont
 
     if command -v docker >/dev/null 2>&1; then
         section "3. DOCKER STORAGE SPLIT"
-        docker system df 2>/dev/null || warn "Could not query docker."
+        docker system df 2>/dev/null | cont || warn "Could not query docker."
 
         section "4. DOCKER vs CONTAINERD ON DISK"
-        du -sh /var/lib/docker /var/lib/containerd 2>/dev/null || true
+        du -sh /var/lib/docker /var/lib/containerd 2>/dev/null | cont || true
 
         section "5. CONTAINER WRITABLE LAYERS (data NOT on a mount)"
-        docker ps -s --format '{{.Names}}\t{{.Size}}' 2>/dev/null | sort -t$'\t' -k2 -rh | head -10 || true
+        docker ps -s --format '{{.Names}}\t{{.Size}}' 2>/dev/null | sort -t$'\t' -k2 -rh | head -10 | cont || true
 
         section "6. ORPHANED IMAGES CHECK"
         local imgs active
         imgs=$(( $(ctr -n moby images ls 2>/dev/null | wc -l || true) - 1 ))
         active=$(docker ps -q 2>/dev/null | wc -l || true)
         (( imgs < 0 )) && imgs=0
-        echo "Stored images: $imgs  |  Active containers: $active"
+        cont "Stored images: $imgs  |  Active containers: $active"
         if (( imgs <= active )); then
             ok "Stored matches active: nothing to prune."
         else
@@ -731,7 +747,7 @@ vm_status() {
 
     section "7. VG FREE SPACE (room to grow inside the VM)"
     local vfree
-    vgs 2>/dev/null || info "No LVM volume group found."
+    vgs 2>/dev/null | sed 's/^ *//' | cont || info "No LVM volume group found."
     vfree=$(vgs --noheadings -o vg_free --units g 2>/dev/null | tr -d ' g<' | cut -d. -f1 || true)
     vfree=${vfree:-0}
 

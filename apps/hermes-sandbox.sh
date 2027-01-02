@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.5"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -114,16 +114,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -787,11 +803,11 @@ ensure_hermes_key() {
     if ! pct exec "$CTID" -- test -f "$HERMES_KEY"; then
         pct exec "$CTID" -- sh -c 'command -v ssh-keygen >/dev/null || { apt-get update -qq && apt-get install -y -qq openssh-client; } >/dev/null 2>&1' \
             || fail "Could not install ssh-keygen in CT $CTID."
-        pct exec "$CTID" -- sh -c "mkdir -p '${HERMES_DATA}/.ssh' && ssh-keygen -q -t ed25519 -N '' -C hermes-to-sb -f '$HERMES_KEY'" \
+        pct exec "$CTID" -- sh -c "mkdir -p '${HERMES_DATA}/.ssh' && ssh-keygen -q -t ed25519 -N '' -C hermes-to-sb -f '$HERMES_KEY'" 2>>"$LOG_FILE" \
             || fail "Could not create the Hermes SSH key."
         ok "Hermes SSH key created."
     fi
-    pct exec "$CTID" -- sh -c "chown -R ${HERMES_UID}:${HERMES_UID} '${HERMES_DATA}/.ssh' && chmod 700 '${HERMES_DATA}/.ssh' && chmod 600 '$HERMES_KEY'" \
+    pct exec "$CTID" -- sh -c "chown -R ${HERMES_UID}:${HERMES_UID} '${HERMES_DATA}/.ssh' && chmod 700 '${HERMES_DATA}/.ssh' && chmod 600 '$HERMES_KEY'" 2>>"$LOG_FILE" \
         || fail "Could not set permissions on the Hermes SSH key."
 }
 
@@ -839,16 +855,16 @@ ensure_vm_firewall_nic() {
     local net0; net0=$(qm config "$VMID" | sed -n 's/^net0: //p')
     [[ -n "$net0" ]] || fail "VM $VMID has no network card."
     [[ "$net0" == *"firewall=1"* ]] && return 0
-    qm set "$VMID" --net0 "${net0/firewall=0/},firewall=1" >/dev/null || fail "Could not turn on the firewall for VM $VMID's network card."
+    qm set "$VMID" --net0 "${net0/firewall=0/},firewall=1" >/dev/null 2>>"$LOG_FILE" || fail "Could not turn on the firewall for VM $VMID's network card."
     ok "Firewall turned on for VM $VMID's network card."
 }
 
 # Hermes' key reaches the VM only through cloud-init at creation; add it again after a Hermes reinstall.
 authorize_hermes_key() {
     local pub keys
-    pub=$(pct exec "$CTID" -- cat "${HERMES_KEY}.pub") || fail "Could not read Hermes' SSH key."
+    pub=$(pct exec "$CTID" -- cat "${HERMES_KEY}.pub" 2>>"$LOG_FILE") || fail "Could not read Hermes' SSH key."
     if ! sb_ssh "grep -qxF '$pub' ~/.ssh/authorized_keys" 2>/dev/null; then
-        sb_ssh "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" \
+        sb_ssh "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" 2>>"$LOG_FILE" \
             || fail "Could not add Hermes' key to the sandbox."
         ok "Hermes' current SSH key added to the sandbox."
     fi
@@ -866,9 +882,9 @@ firewall_precheck() {
         | grep -vF "/firewall/${VMID}.fw" | tr '\n' ' ' || true)
     [[ -f "$cfw" || -n "$active" ]] || return 0
     warn "The Proxmox firewall is set up on this host but switched off."
-    echo "       The sandbox needs it on. That also activates the existing settings:"
-    echo "       incoming policy: ${pin:-ACCEPT (will be added)}"
-    echo "       files with rules switched on: ${active:-none}"
+    cont "The sandbox needs it on. That also activates the existing settings:"
+    cont "incoming policy: ${pin:-ACCEPT (will be added)}"
+    cont "files with rules switched on: ${active:-none}"
     [[ "${pin^^}" == DROP ]] && warn "Incoming DROP can cut off web UI access over Tailscale or VPN."
     no_yes "Switch the Proxmox firewall on?" && return 0
     (( IN_MENU )) || fail "Cancelled. Nothing changed."
@@ -1024,7 +1040,7 @@ hermes_conf_md5() { pct exec "$CTID" -- sh -c "cat '${HERMES_DATA}/config.yaml' 
 
 restart_hermes() {
     working "Restarting Hermes to apply..."
-    pct exec "$CTID" -- docker restart hermes >/dev/null || fail "Could not restart Hermes (CT $CTID)."
+    pct exec "$CTID" -- docker restart hermes >/dev/null 2>>"$LOG_FILE" || fail "Could not restart Hermes (CT $CTID)."
     local t=0
     until hermes_running; do sleep 3; t=$((t + 3)); (( t > 90 )) && fail "Hermes did not restart."; done
     sleep 10
@@ -1052,7 +1068,7 @@ wire_hermes() {
         || fail "Hermes cannot log in to the sandbox. See $LOG_FILE"
 
     before=$(hermes_conf_md5)
-    hx config set browser.cdp_url "http://${SB_IP}:${CDP_PORT}" >/dev/null \
+    hx config set browser.cdp_url "http://${SB_IP}:${CDP_PORT}" >/dev/null 2>>"$LOG_FILE" \
         || fail "Could not change Hermes' settings. See $LOG_FILE"
     # An earlier version ran the terminal in the sandbox, which broke Google and scripts.
     if terminal_in_sandbox; then
@@ -1073,8 +1089,8 @@ hermes_wired() {
 
 # Terminal back in Hermes' container; a cwd inside the sandbox would break every command there.
 terminal_to_hermes_settings() {
-    hx config set terminal.backend local >/dev/null || return 1
-    [[ "$(hermes_terminal cwd)" == "/home/${VM_USER}" ]] && { hx config set terminal.cwd . >/dev/null || return 1; }
+    hx config set terminal.backend local >/dev/null 2>>"$LOG_FILE" || return 1
+    [[ "$(hermes_terminal cwd)" == "/home/${VM_USER}" ]] && { hx config set terminal.cwd . >/dev/null 2>>"$LOG_FILE" || return 1; }
     pct exec "$CTID" -- sed -i 's/^TERMINAL_ENV=ssh$/TERMINAL_ENV=local/' "${HERMES_DATA}/.env"
 }
 
@@ -1120,8 +1136,8 @@ self_test() {
 }
 
 snapshot_clean() {
-    qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null && qm delsnapshot "$VMID" clean >/dev/null
-    qm snapshot "$VMID" clean --description "Fresh sandbox, made by hermes-sandbox" >/dev/null \
+    qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null && qm delsnapshot "$VMID" clean >/dev/null 2>>"$LOG_FILE"
+    qm snapshot "$VMID" clean --description "Fresh sandbox, made by hermes-sandbox" >/dev/null 2>>"$LOG_FILE" \
         && ok "Saved restore point 'clean' (used by Reset)." \
         || warn "No restore point saved, so Reset will not work. Can $STORAGE snapshot?"
 }
@@ -1138,10 +1154,10 @@ snapshot_hermes() {
 summary() {
     banner "Sandbox ready"
     ok "Hermes now opens web pages in the sandbox; its terminal stays in its own"
-    echo "       container, so Gmail, Calendar, Contacts and scripts keep working."
-    echo "       Hermes   : CT $CTID at $HERMES_IP"
-    echo "       Sandbox  : VM $VMID ($VM_NAME) at $SB_IP, user $VM_USER"
-    echo "       Log      : $LOG_FILE"
+    cont "container, so Gmail, Calendar, Contacts and scripts keep working."
+    cont "Hermes   : CT $CTID at $HERMES_IP"
+    cont "Sandbox  : VM $VMID ($VM_NAME) at $SB_IP, user $VM_USER"
+    cont "Log      : $LOG_FILE"
     warn "Reserve $HERMES_IP and $SB_IP in the router for these two machines"
     info "To test it from Telegram, run this again and choose Guide."
 }
@@ -1161,11 +1177,11 @@ choose_settings() {
     [[ -n "$STORAGE" ]] || fail "No storage for VM disks found."
 
     banner "Step 1 of 2 - Sandbox settings"
-    echo "       VM ID     : $VMID"
-    echo "       IP        : ${SB_IP:-(none found)}"
-    echo "       User      : $VM_USER"
-    echo "       CPU / RAM : $CORES cores / ${MEMORY_GB} GB"
-    echo "       Disk      : ${DISK_GB} GB on $STORAGE"
+    cont "VM ID     : $VMID"
+    cont "IP        : ${SB_IP:-(none found)}"
+    cont "User      : $VM_USER"
+    cont "CPU / RAM : $CORES cores / ${MEMORY_GB} GB"
+    cont "Disk      : ${DISK_GB} GB on $STORAGE"
     echo ""
     [[ -n "$SB_IP" ]] && yes_no "Use these recommended settings?" && return 0
 
@@ -1227,11 +1243,11 @@ action_install() {
         local free_mb; free_mb=$(free -m | awk '/^Mem:/ {print $7}')
         (( free_mb < MEMORY_GB * 1024 )) && warn "Only ${free_mb} MB RAM free; the sandbox asks for ${MEMORY_GB} GB."
         banner "Step 2 of 2 - Review"
-        echo "       Create VM $VMID ($VM_NAME) at $SB_IP with Ubuntu, Docker and Chrome."
-        echo "       Firewall: the sandbox reaches the internet but not the LAN."
-        echo "       Hermes (CT $CTID) keeps IP $HERMES_IP permanently and restarts once."
-        echo "       Hermes' browser moves into the sandbox; its terminal stays (Gmail and scripts keep working)."
-        echo "       Takes 5-10 minutes. No more questions after this."
+        cont "Create VM $VMID ($VM_NAME) at $SB_IP with Ubuntu, Docker and Chrome."
+        cont "Firewall: the sandbox reaches the internet but not the LAN."
+        cont "Hermes (CT $CTID) keeps IP $HERMES_IP permanently and restarts once."
+        cont "Hermes' browser moves into the sandbox; its terminal stays (Gmail and scripts keep working)."
+        cont "Takes 5-10 minutes. No more questions after this."
         echo ""
         firewall_precheck || return 0
         yes_no "Proceed?" || { cancelled; return 0; }
@@ -1291,38 +1307,41 @@ action_guide() {
     [[ -n "$id" ]] && { load_existing "$id" || true; }
     banner "Guide"
     info "Addresses"
-    echo "       Proxmox host : ${HOST_IP}"
-    echo "       Hermes       : ${CTID:+CT $CTID at }${HERMES_IP:-not installed}"
-    echo "       Sandbox      : ${id:+VM $id at }${SB_IP:-not installed}"
-    echo "       Reserve the Hermes and sandbox IPs in the router so they never change hands."
+    cont "Proxmox host : ${HOST_IP}"
+    cont "Hermes       : ${CTID:+CT $CTID at }${HERMES_IP:-not installed}"
+    cont "Sandbox      : ${id:+VM $id at }${SB_IP:-not installed}"
+    cont "Reserve the Hermes and sandbox IPs in the router so they never change hands."
     echo ""
     info "Log in to the sandbox"
-    echo "       Proxmox web UI > the node > Shell, then:  ssh ${VM_USER:-toor}@${SB_IP:-<sandbox-ip>}"
-    echo "       No password: it uses this host's key. The VM console has no password on purpose."
+    cont "Proxmox web UI > the node > Shell, then:"
+    cont --whole "  ssh ${VM_USER:-toor}@${SB_IP:-<sandbox-ip>}"
+    cont "No password: it uses this host's key. The VM console has no password on purpose."
     echo ""
     info "Test from Telegram (send /new first)"
-    echo "       1. Use the browser tool to open https://www.whatismybrowser.com and tell me the user agent."
-    echo "          Expect: HeadlessChrome"
-    echo "       2. List my 3 latest unread emails."
-    echo "          Expect: the emails (Google works because the terminal stays with Hermes)"
+    cont "1. Use the browser tool to open https://www.whatismybrowser.com and"
+    cont "   tell me the user agent."
+    cont "   Expect: HeadlessChrome"
+    cont "2. List my 3 latest unread emails."
+    cont "   Expect: the emails"
+    cont "   (Google works because the terminal stays with Hermes)"
     echo ""
     info "Why only the browser"
-    echo "       Web pages are where most attacks on agents come from, so they open in the sandbox."
-    echo "       The terminal stays with Hermes: Google Workspace (Gmail, Calendar, Contacts), scripts"
-    echo "       in its data folder and the cron jobs that run them need Hermes' own files."
+    cont "Web pages are where most attacks on agents come from, so they open in the sandbox." \
+        "The terminal stays with Hermes: Google Workspace (Gmail, Calendar, Contacts), scripts" \
+        "in its data folder and the cron jobs that run them need Hermes' own files."
     echo ""
     info "Reset"
-    echo "       Hermes can install or break anything in the sandbox. Choose Reset to roll it back"
-    echo "       to the fresh state in about a minute. Hermes' memory and settings are not touched."
+    cont "Hermes can install or break anything in the sandbox. Choose Reset to roll it back" \
+        "to the fresh state in about a minute. Hermes' memory and settings are not touched."
     echo ""
     info "User name"
-    echo "       The sandbox user is ${VM_USER:-toor}. Renaming it touches six places (sudo, home folder,"
-    echo "       browser service, browser profile, Hermes config, SSH key), so the clean way is"
-    echo "       Uninstall, then Install and answer n to the recommended settings to pick a new name."
-    echo "       It takes about 5 minutes; the sandbox holds nothing worth keeping."
+    cont "The sandbox user is ${VM_USER:-toor}. Renaming it touches six places (sudo, home folder," \
+        "browser service, browser profile, Hermes config, SSH key), so the clean way is" \
+        "Uninstall, then Install and answer n to the recommended settings to pick a new name." \
+        "It takes about 5 minutes; the sandbox holds nothing worth keeping."
     echo ""
     info "Hermes Webapp password"
-    echo "       Run setup-hermes.sh and choose Settings > Webapp login."
+    cont "Run setup-hermes.sh and choose Settings > Webapp login."
     echo ""
 }
 
@@ -1331,7 +1350,7 @@ action_reset() {
     qm listsnapshot "$VMID" 2>/dev/null | grep -w clean >/dev/null || fail "No restore point 'clean'. Choose Install to recreate it."
     warn "This erases everything Hermes did in the sandbox since it was set up"
     no_yes "Reset the sandbox?" || { cancelled "Cancelled"; return 0; }
-    qm rollback "$VMID" clean >/dev/null || fail "Rollback failed. See $LOG_FILE"
+    qm rollback "$VMID" clean >/dev/null 2>>"$LOG_FILE" || fail "Rollback failed. See $LOG_FILE"
     start_and_wait
     ok "Sandbox reset."
     self_test || warn "Some checks failed. Choose Install to repair."
@@ -1368,10 +1387,10 @@ action_uninstall() {
     detect_hermes_soft
     load_existing "$VMID" || true
     warn "This deletes VM $VMID ($VM_NAME), its firewall rules and restore point"
-    echo "       Hermes goes back to browsing in its own container."
-    echo "       Hermes' memory, skills and settings are kept."
+    cont "Hermes goes back to browsing in its own container."
+    cont "Hermes' memory, skills and settings are kept."
     if [[ -n "$CTID" ]] && pct listsnapshot "$CTID" 2>/dev/null | grep -w pre-sandbox >/dev/null; then
-        echo "       Its 'pre-sandbox' restore point is removed."
+        cont "Its 'pre-sandbox' restore point is removed."
     fi
     local c=""
     has_tty && { read -rp "${_ASK}Type 'yes' to confirm: " c </dev/tty || c=""; }
@@ -1379,9 +1398,9 @@ action_uninstall() {
     if [[ -z "$CTID" ]] && CTID="$(find_ctid)"; then
         # Hermes is there but stopped. Its settings must let go of the sandbox first, or it opens no page again.
         working "Starting Hermes to change its settings..."
-        [[ "$(pct status "$CTID" | awk '{print $2}')" == "running" ]] || pct start "$CTID" >/dev/null \
+        [[ "$(pct status "$CTID" | awk '{print $2}')" == "running" ]] || pct start "$CTID" >/dev/null 2>>"$LOG_FILE" \
             || fail "Could not start Hermes (CT $CTID); the sandbox is kept."
-        pct exec "$CTID" -- true || fail "Could not reach Hermes (CT $CTID); the sandbox is kept."
+        pct exec "$CTID" -- true 2>>"$LOG_FILE" || fail "Could not reach Hermes (CT $CTID); the sandbox is kept."
         load_existing "$VMID" || true
         if hermes_wired || terminal_in_sandbox; then
             pct exec "$CTID" -- docker start hermes >/dev/null 2>&1 || true
@@ -1394,7 +1413,7 @@ action_uninstall() {
         ok "Hermes disconnected."
     fi
     qm stop "$VMID" >/dev/null 2>&1 || true
-    qm destroy "$VMID" --purge >/dev/null || fail "Could not delete VM $VMID."
+    qm destroy "$VMID" --purge >/dev/null 2>>"$LOG_FILE" || fail "Could not delete VM $VMID."
     rm -f "/etc/pve/firewall/${VMID}.fw"
     pve-firewall restart >/dev/null 2>&1 || true
     [[ -n "$SB_IP" ]] && { ssh-keygen -q -R "$SB_IP" -f /root/.ssh/known_hosts >/dev/null 2>&1 || true; }
