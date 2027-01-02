@@ -8,10 +8,11 @@
 #   hermes-accounts.sh outlook         Outlook menu
 #   hermes-accounts.sh github          GitHub menu
 #   hermes-accounts.sh google-update   refresh the Google tools (Update)
+#   hermes-accounts.sh state           every account and its sign-in, for Status
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.8"
+SCRIPT_VERSION="2027.01.02.9"
 
 set -euo pipefail
 
@@ -902,7 +903,8 @@ oauth() {  # oauth <ctid> <outlook_auth.py args...>
 outlook_ready() { pct exec "$1" -- docker exec hermes test -f "$OUTLOOK_PY" 2>/dev/null; }
 
 # Account names, one a line; a status such as NO_APP or ERROR is not a name
-outlook_accounts() { oauth "$1" accounts 2>/dev/null | awk '{gsub(",", " "); print $1}' | grep -xE '[a-z0-9_-]{1,32}' | sort -u || true; }
+outlook_names() { awk '{gsub(",", " "); print $1}' | grep -xE '[a-z0-9_-]{1,32}' | sort -u || true; }
+outlook_accounts() { oauth "$1" accounts 2>/dev/null | outlook_names || true; }
 
 outlook_status() {  # outlook_status <ctid> <account>: CONNECTED... / NOT_CONNECTED... / NO_APP... / ERROR...
     oauth "$1" status --account "$2" 2>&1 | head -n 1 || true
@@ -1725,6 +1727,68 @@ github_menu() {
     done
 }
 
+# --- State, for setup-hermes.sh > Status -------------------------------------
+# hermes-accounts.sh state: "google|<name>|<state>", "outlook|<name>|<state>" and "github|<app>|<state>|<repos>", one
+# line per account and none for a service without one (GitHub: only the account that is on), then "done".
+# <state>: CONNECTED, EXPIRED, NOT_CONNECTED, APP_DEAD, NO_CLIENT, NO_APP, NOT_INSTALLED, REFUSED, or ERROR when it
+# cannot be asked. Changes nothing, and never waits long for a service that does not answer.
+accounts_state() {
+    local id="$1" have dir
+    pct() { timeout -k 5 45 pct "$@"; }
+    have="$(pct exec "$id" -- sh -c "cd ${DATA_DIR}/data && ls google_token.json google_accounts/*.json \
+        secrets/github_app.json secrets/github_app-*.json scripts/outlook_auth.py" 2>/dev/null || true)"
+    dir="$(mktemp -d)"
+    if grep -q '^google_' <<<"$have"; then google_state "$id" "$have" >"$dir/1" & fi
+    if grep -q '^scripts/' <<<"$have"; then outlook_state "$id" >"$dir/2" & fi
+    if grep -q '^secrets/' <<<"$have"; then github_state "$id" >"$dir/3" & fi
+    wait
+    cat "$dir"/[123] 2>/dev/null || true
+    rm -rf "$dir"
+    echo "done"
+}
+
+google_state() {  # google_state <ctid> <sign-in files>
+    local out own name st
+    out="$(google_app_check "$1" | while read -r name st _; do echo "google|$(google_label "$name")|${st}"; done)"
+    if [[ -n "$out" ]]; then echo "$out"; return 0; fi
+    # An install whose Google tools are older, or missing: only the owner's own sign-in can be asked about
+    grep -qx google_token.json <<<"$2" || { echo "google||ERROR"; return 0; }
+    own="$(google_status "$1")"
+    case "$own" in
+        AUTHENTICATED*) own=CONNECTED ;; NOT_AUTHENTICATED*) own=EXPIRED ;; *) own=ERROR ;;
+    esac
+    echo "google|$(google_label "$OWN")|${own}"
+}
+
+# One at a time: Hermes wrote the script, and two sign-ins renewed at once could overwrite a file they share.
+outlook_state() {
+    local out rc=0 a st
+    out="$(oauth "$1" accounts 2>/dev/null)" || rc=$?
+    if (( rc )) && [[ -z "$out" ]]; then echo "outlook||ERROR"; return 0; fi
+    while read -r a; do
+        st="$(outlook_status "$1" "$a" </dev/null)"
+        case "$st" in
+            CONNECTED*) st=CONNECTED ;; NOT_CONNECTED*) st=NOT_CONNECTED ;; NO_APP*) st=NO_APP ;; *) st=ERROR ;;
+        esac
+        echo "outlook|${a}|${st}"
+    done < <(outlook_names <<<"$out")
+}
+
+github_state() {
+    local st on="" n=""
+    st="$(github_status "$1")"
+    case "$st" in
+        CONNECTED*)     n="${st##*, }"; st=CONNECTED ;;
+        NOT_INSTALLED*) st=NOT_INSTALLED ;;
+        NO_APP*)        return 0 ;;
+        "ERROR: GitHub returned 401"|"ERROR: GitHub returned 404") st=REFUSED ;;  # key no longer valid, or app deleted
+        *)              st=ERROR ;;
+    esac
+    # Its name only where there are others: an older helper knows one account and no "accounts"
+    [[ "$st" == CONNECTED ]] || on="$(hgh "$1" accounts 2>/dev/null </dev/null | awk '$2 == "on" {a = $1} END {if (NR > 1) print a}' || true)"
+    echo "github|${on}|${st}|${n}"
+}
+
 # --- Main --------------------------------------------------------------------
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Connector."
 HUID="$(pct exec "$EXISTING_CTID" -- stat -L -c %u "${DATA_DIR}/data" 2>/dev/null || true)"
@@ -1734,5 +1798,6 @@ case "${1:-}" in
     outlook)       outlook_menu ;;
     github)        github_menu ;;
     google-update) google_update_tools "$EXISTING_CTID" ;;
-    *)             fail "Usage: hermes-accounts.sh google|outlook|github|google-update" ;;
+    state)         accounts_state "$EXISTING_CTID" ;;
+    *)             fail "Usage: hermes-accounts.sh google|outlook|github|google-update|state" ;;
 esac

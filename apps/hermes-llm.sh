@@ -5,7 +5,7 @@
 # =============================================================================
 # Usage:
 #   hermes-llm.sh                menu (installs first when there is no local model yet)
-#   hermes-llm.sh state          "<vm> <thinking> <chat> <on demand>", "<vm> unreachable" or nothing, read live
+#   hermes-llm.sh state          "<vm>|<server>|<model>|<on demand>|<thinking>|</local>|<address>" or nothing, read live
 #   hermes-llm.sh tools [later]  adds or refreshes the uncensored rules, and /local when Telegram is or was connected;
 #                                later: the caller restarts Hermes
 #   hermes-llm.sh guard          on, waiting (Hermes has not loaded the rules) or off
@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.9"
+SCRIPT_VERSION="2027.01.02.10"
 
 set -euo pipefail
 
@@ -1312,16 +1312,46 @@ llm_state() {
     return 4
 }
 
-# hermes-llm.sh state: "<vm> <thinking> </local> <on demand>" for setup-hermes.sh > Status.
+# What the model server of VM $1 does: on, loading, off (stopped on purpose) or failed (it stops while loading), as
+# llama-remote.py tells them apart; nothing when the VM has no server. /health neither loads the model nor counts as use.
+llm_server_state() {
+    # shellcheck disable=SC2016
+    vm_exec "$1" bash -c '[ -f /etc/systemd/system/llama.service ] || exit 0
+        # a model change stops the server for a while
+        if systemctl is-active -q hermes-llama; then echo loading; exit 0; fi
+        . /etc/llama/env; a=""; n=0
+        while IFS="=" read -r k v; do case "$k" in ActiveState) a=$v ;; NRestarts) n=$v ;; esac; done \
+            < <(systemctl show llama -p ActiveState -p NRestarts)
+        case "$a" in
+            active|reloading)
+                if curl -fs --max-time 3 "http://127.0.0.1:${PORT:-8080}/health" >/dev/null 2>&1; then echo on
+                elif [ "${n:-0}" -gt 0 ]; then echo failed
+                else echo loading; fi ;;
+            inactive|deactivating|"") echo off ;;
+            *) echo failed ;;
+        esac' || true
+}
+
+# hermes-llm.sh state, for setup-hermes.sh > Status: "<vm>|<server>|<model>|<on demand>|<thinking>|</local>|<address>".
+# <server>: as llm_server_state, or unreachable (it runs, but Hermes cannot reach it) or down (the VM does not answer).
+# Empty: no local model. Asks only what leaves a sleeping model asleep.
 llm_state_line() {
-    local rc=0 demand
+    local rc=0 srv="" label demand ip port
     llm_state || rc=$?
-    demand="$(llm_val ON_DEMAND)"
     case "$rc" in
-        0) echo "${LLM_VM} ${L_THINK} ${L_CHAT} ${demand:-off}" ;;
-        4) echo "${LLM_VM} unreachable" ;;
+        0) srv="$(llm_server_state "$LLM_VM")"; [[ -n "$srv" ]] || return 0 ;;
+        4) LLM_DATA="$(cat "$LLM_ENV")"; L_THINK=""; L_CHAT="" ;;  # the copy on the host: only its name and address
+        *) return 0 ;;
     esac
-    return 0
+    label="$(llm_val MODEL_LABEL)"; label="${label:-$(llm_val MODEL_ALIAS)}"
+    demand="$(llm_val ON_DEMAND)"; ip="$(llm_val LAN_IP)"; port="$(llm_val PORT)"
+    if [[ "$rc" == 4 || "$srv" == on ]]; then
+        if pct exec "$EXISTING_CTID" -- docker exec hermes curl -fs --max-time 5 "http://${ip}:${port:-8080}/health" \
+            >/dev/null 2>&1; then srv=on
+        elif (( rc )); then srv=down
+        else srv=unreachable; fi
+    fi
+    echo "${LLM_VM}|${srv}|${label}|${demand:-off}|${L_THINK}|${L_CHAT}|${ip}"
 }
 
 # The two switches of the local model, for Models > Local and Models > Main > Local. They hold for every local model.

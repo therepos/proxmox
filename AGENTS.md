@@ -183,6 +183,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
+  It shows only what is set up: a part that was never set up, or is switched off, gets no line, warning or note (never
+  `Telegram off` or `Sandbox none`). Half set up, expired or not reachable is a problem, with its step under `To fix:`.
+  Advice goes in the guide. A check whose result is a value names it first: `Shared folder: /mnt/x, read and write`.
   A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
   Google > Status is the one exception, in the owner's own layout: each check is a heading (`[ OK ] Accounts:`) with its items under
   it, 9 in, and a second column for an address or what is wrong (`sign-in expired`, `missing`), which turns the heading to `[FAIL]`.
@@ -470,9 +473,14 @@ feature's menu. The exception is a switch that holds for the local models only (
 Models > Local and Models > Main > Local, since under Settings it read as a setting for every model. Webapp login changes the login; the Webapp itself
 has no switch. Older installs also get Move to host and Delete old there (`hermes-data.sh`), each only while there is
 something to move or delete (`data_left`).
-Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
-`Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
-(the local model's two switches, Sandbox) share the one `[INFO]` line.
+Status of `setup-hermes.sh` runs in this order: container and Hermes, then what it is connected to (Webapp, Hermes app,
+Telegram, Browser, Google, Outlook, GitHub), the models, and last the jobs, Hermes' files and its folders. With no way to
+chat at all (an older install without the Webapp) it says so. The accounts come from `hermes-accounts.sh state` and the
+local model from `hermes-llm.sh state`, both read while `hermes doctor` runs, so they add hardly any wait. An account that
+fails is named unless it is the only one or all of them fail. The local model has one line, in the role it has (main, fallback, else
+`Local model`), and is asked only through `/health`, which leaves a sleeping model asleep; stopped with `/local off` it is
+an `[INFO]` line, as that is a choice. `/local` and the uncensored rules show only when something is wrong with them; the rules
+are also checked with a Venice key, whose models they limit too.
 
 `setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
 `/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
@@ -491,14 +499,14 @@ that reports to Telegram moved with `hermes cron edit --deliver push` (never by 
 made in Telegram would fail without the bot), a second read that none is left, and only then the `TELEGRAM_` lines out of
 `.env`, `platforms.telegram.enabled false` and a restart. Anything that fails before that leaves Telegram connected.
 The script never deletes the bot, only says how. Whether a phone is paired is read from `gateway_state.json`
-(`app_paired`, for Status), never from the pairing file, which holds keys.
+(`app_state`, for Status), never from the pairing file, which holds keys.
 
 The Webapp of `setup-hermes.sh` is the gateway's Hermes Webapp (always called Webapp, never Dashboard, in what the owner
 reads; the file and variable names stay, as Hermes reads them). Install always turns it on and asks only for its login;
 an older install that has it off keeps it off, also on Update, until Settings > Webapp login sets one.
 Its port stays fixed (the owner agreed), so there is no setting for it. Status and the end of Install show the address,
-with no line on tunnels or https (the owner knows). Hermes' phone and desktop apps cannot pass Cloudflare Access; the script cannot see whether it is
-used, so the line about it in Status is a condition.
+with no line on tunnels or https (the owner knows). Hermes' phone and desktop apps cannot pass Cloudflare Access; that is in the guide
+(Parts > Webapp), not in Status.
 It is `webapp.enabled/host/port` in `config.yaml`, set through
 `hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119, not the retired `hermes dashboard` s6 service.
 `dashboard.env` (the compose `env_file`) holds only the `HERMES_DASHBOARD_BASIC_AUTH_*` login, which the Webapp's
@@ -754,7 +762,7 @@ AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_
 switch, when Hermes has a fallback model with an API key, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
 first fallback model with an API key, called straight over HTTP with no tools (Anthropic, OpenAI, OpenRouter, Google),
 and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`); without one it tells the owner where to look
-(setup-llama.sh > Status) and how to add one, and Status notes it while `/local` is there. Flags it suggests are checked against `EXTRA_FLAGS`
+(setup-llama.sh > Status) and how to add one. Flags it suggests are checked against `EXTRA_FLAGS`
 (the same list in `setup-llama.sh` and `hermes-models.py`; no spaces, quotes, `$`, `%`, `*` or `?`), saved in
 `/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/local fix` (`POST /switch` with
 `extra`, which the runner passes as `LLM_EXTRA`). setup-llama saves a model's flags in `/etc/llama/extra` only when it
