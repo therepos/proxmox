@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -571,7 +571,6 @@ HOST_DATA="${HERMES_HOST_DATA:-${APPS_DIR:-/mnt/sec/apps}/hermes}"
 DASH_PORT=9119
 GW_PORT=8642
 DASH_BIND="127.0.0.1"
-DASH_ENABLE=""
 DASH_USER=""
 DASH_PASS=""
 
@@ -806,29 +805,24 @@ tg_connect() {
 }
 
 setup_dashboard() {
-    banner "Step 3 of 4 - Dashboard (optional)"
+    banner "Step 3 of 4 - Webapp"
     echo ""
-    echo "  The dashboard is a web page on your home network where you can"
-    echo "  see logs, skills, memory and settings in a browser."
-    echo "  You can turn it on or off later (choose Settings > Dashboard)."
+    echo "  The Webapp shows logs, skills, memory and settings in a browser."
+    echo "  Choose its login; Settings > Webapp login changes it later."
     echo ""
-    local c
-    read -p "${_ASK}Enable the web dashboard? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then DASH_ENABLE=""; return; fi
-    DASH_ENABLE="1"
     dash_login
-    ok "Dashboard will be enabled for ${DASH_USER}."
 }
 
-dash_login() {  # dash_login [cancel]: with cancel, no password returns 1
+dash_login() {  # dash_login [cancel] [user now]: with cancel, no password returns 1
+    local now="${2:-admin}"
     while :; do
-        read -rp "${_ASK}Dashboard username [admin]: " DASH_USER </dev/tty
-        DASH_USER="${DASH_USER:-admin}"
+        read -rp "${_ASK}Webapp username [${now}]: " DASH_USER </dev/tty
+        DASH_USER="${DASH_USER:-$now}"
         [[ "$DASH_USER" =~ ^[A-Za-z0-9._@-]+$ ]] && break
         warn "Use only letters, digits and . _ @ - in the username."
     done
     while :; do
-        IFS= read -rsp "${_ASK}Dashboard password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
+        IFS= read -rsp "${_ASK}Webapp password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
         [[ -n "$DASH_PASS" || "${1:-}" != cancel ]] || return 1
         if (( ${#DASH_PASS} < 8 )); then warn "Too short."
         elif [[ "$DASH_PASS" == *[\'\\]* ]]; then warn "Any character but ' and \\ works; choose another."
@@ -850,11 +844,7 @@ confirm_plan() {
     else
         echo "  Telegram    : not configured"
     fi
-    if [[ -n "$DASH_ENABLE" ]]; then
-        echo "  Dashboard   : on (home network only, user ${DASH_USER})"
-    else
-        echo "  Dashboard   : off"
-    fi
+    echo "  Webapp      : on, user ${DASH_USER}"
     echo "  Timezone    : ${TIMEZONE}"
     echo ""
     echo "  Nothing is opened to the internet. The assistant only makes"
@@ -945,7 +935,7 @@ run_llm() {
     return 0
 }
 
-# The host data folder (Settings > Data folder) lives in hermes-data.sh; returns its exit code (20 = Back).
+# The host data folder lives in hermes-data.sh; returns its exit code (20 = Back).
 DATA_SRC=""
 run_data() {
     [[ -n "$DATA_SRC" ]] || DATA_SRC=$(wget -qLO- "${DATA_TOOL_URL}?$(date +%s)") || DATA_SRC=""
@@ -1031,35 +1021,25 @@ EOSH
 }
 
 write_dashboard_env() {
-    # Dashboard login lives in its own file so it survives updates and
+    # The Webapp login lives in its own file so it survives updates and
     # can be changed later without editing docker-compose.yml.
-    # The gateway serves the dashboard (Hermes Webapp); HERMES_DASHBOARD=1 would start the retired one.
+    # The gateway serves the Webapp; HERMES_DASHBOARD=1 would start the retired one.
     local ctid="$1" secret
     secret="$(openssl rand -hex 32)"
-    if [[ -n "$DASH_ENABLE" ]]; then
-        # On stdin, so the password is on no command line and no shell reads it; compose takes '...' as typed.
-        printf '%s\n' "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}" \
-            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='${DASH_PASS}'" "HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}" \
-            | pct exec "$ctid" -- bash -c "f=${DATA_DIR}/dashboard.env; umask 077; cat > \$f && chmod 600 \$f &&
+    # On stdin, so the password is on no command line and no shell reads it; compose takes '...' as typed.
+    printf '%s\n' "HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${DASH_USER}" \
+        "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='${DASH_PASS}'" "HERMES_DASHBOARD_BASIC_AUTH_SECRET=${secret}" \
+        | pct exec "$ctid" -- bash -c "f=${DATA_DIR}/dashboard.env; umask 077; cat > \$f && chmod 600 \$f &&
 sed -i 's/127\.0\.0\.1:${DASH_PORT}:/0.0.0.0:${DASH_PORT}:/' ${DATA_DIR}/docker-compose.yml"
-    else
-        pct exec "$ctid" -- bash -c "umask 077; : > ${DATA_DIR}/dashboard.env
-sed -i 's/0\.0\.0\.0:${DASH_PORT}:/127.0.0.1:${DASH_PORT}:/' ${DATA_DIR}/docker-compose.yml"
-    fi
-    webapp_config "$ctid" "${DASH_ENABLE:+on}" || warn "Could not save the dashboard setting."
-    ok "Dashboard settings saved."
+    webapp_config "$ctid" || warn "Could not save the Webapp setting."
 }
 
-# Turns the gateway's Webapp on (at 0.0.0.0:DASH_PORT) or off in config.yaml.
+# Turns the gateway's Webapp on (at 0.0.0.0:DASH_PORT) in config.yaml.
 webapp_config() {
     local ctid="$1"
-    if [[ "$2" == on ]]; then
-        hx "$ctid" config set webapp.enabled true >/dev/null \
-            && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null \
-            && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null
-    else
-        hx "$ctid" config set webapp.enabled false >/dev/null
-    fi
+    hx "$ctid" config set webapp.enabled true >/dev/null \
+        && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null \
+        && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null
 }
 
 # Older installs start the retired dashboard (HERMES_DASHBOARD=1): move its login to the Webapp.
@@ -1067,10 +1047,10 @@ dash_migrate() {
     local ctid="$1"
     pct exec "$ctid" -- grep -q '^HERMES_DASHBOARD=' "${DATA_DIR}/dashboard.env" 2>/dev/null || return 0
     if pct exec "$ctid" -- grep -q '^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=.' "${DATA_DIR}/dashboard.env" 2>/dev/null; then
-        webapp_config "$ctid" on || { warn "Dashboard not moved to the Webapp; Update again."; return 0; }
+        webapp_config "$ctid" || { warn "Older web page not moved to the Webapp; Update again."; return 0; }
     fi
     pct exec "$ctid" -- sed -i '/^HERMES_DASHBOARD=/d' "${DATA_DIR}/dashboard.env"
-    ok "Dashboard moved to the Hermes Webapp."
+    ok "Older web page replaced by the Webapp."
 }
 
 # Hermes reads the active model from model.default / model.provider.
@@ -1168,7 +1148,7 @@ action_install() {
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
             echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now: Settings > Data folder > Move to host"
+            echo "  To keep them, quit now: Settings > Move to host"
         fi
         echo ""
         local c
@@ -1270,7 +1250,7 @@ YAML
     ok "Hermes is running."
 
     if [[ -n "$KEEP_DATA" ]]; then
-        # Its settings, model and sign-ins are in the kept data; only the dashboard is new.
+        # Its settings, model and sign-ins are in the kept data; only the Webapp login is new.
         write_dashboard_env "$ctid"
         pct exec "$ctid" -- touch "$CHAT_DEFAULTS_MARK" "$LINK_CARDS_MARK" "$QUICK_MARK" 2>/dev/null || true
         TG_BOTNAME="$(tg_bot_name "$ctid")"
@@ -1282,7 +1262,7 @@ YAML
         set_model "$ctid"
         chat_defaults "$ctid"
     fi
-    run_data fix "$ctid" quiet || warn "Could not fix permissions: Settings > Data folder"
+    run_data fix "$ctid" quiet || warn "Could not fix permissions. Choose Update to try again"
 
     working "Restarting to apply settings..."
     pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
@@ -1311,10 +1291,7 @@ YAML
     echo "  Container : CTID ${ctid} at ${ip:-unknown}"
     echo "  Password  : /root/.hermes-lxc-${ctid}.pw"
     echo "  Data      : ${HOST_DATA}"
-    if [[ -n "$DASH_ENABLE" ]]; then
-        echo "  Dashboard : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
-        echo "              Home network only. Do NOT expose this through Cloudflare."
-    fi
+    echo "  Webapp    : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
     echo "  Log file  : ${LOG_FILE}"
     echo ""
     echo "  Re-run this script anytime to check status, back up or update."
@@ -1547,7 +1524,7 @@ action_update() {
             || fail "Update stopped before any change was made."
     fi
     pct exec "$EXISTING_CTID" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null \
-        || warn "Data on the container's disk, not backed up: Settings > Data folder"
+        || warn "Data on the container's disk, not backed up: Settings > Move to host"
     ghb_remove "$EXISTING_CTID"
     # Older installs get the chat defaults once; later changes by the owner are kept.
     pct exec "$EXISTING_CTID" -- test -f "$CHAT_DEFAULTS_MARK" 2>/dev/null || chat_defaults "$EXISTING_CTID"
@@ -1555,9 +1532,9 @@ action_update() {
     pct exec "$EXISTING_CTID" -- test -f "$QUICK_MARK" 2>/dev/null || quick_replies "$EXISTING_CTID"
     dash_migrate "$EXISTING_CTID"
     # Fixed counts, so the bar never goes back: Google takes 2 steps and hermes-llm.sh 3; one not needed says so.
-    local google=0 total=6
+    local google=0 total=7
     if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-        google=1; total=8
+        google=1; total=9
     fi
     # Docker installs do not support `hermes update`; pull a new image instead. The one in use keeps a name of its
     # own until the new one has shown it stays up, so a broken release can be taken back.
@@ -1583,7 +1560,10 @@ action_update() {
     fi
     pct exec "$id" -- sh -c "docker rmi $keep; docker image prune -f" >/dev/null 2>&1 || true
     STEP_QUIET=2 step "Checking the Google libraries" google_deps "$EXISTING_CTID" || true
-    (( ! google )) || STEPS_OF="$total" STEPS_DONE=3 run_accounts google-update
+    if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
+        STEP_QUIET=2 step "Checking file permissions" run_data fix "$id" quiet || warn "File permissions not repaired. Update tries again"
+    else step_skip "Checking file permissions"; fi
+    (( ! google )) || STEPS_OF="$total" STEPS_DONE=4 run_accounts google-update
     STEPS_OF="$total" STEPS_DONE=$(( total - 3 )) run_llm tools
     ok "Completed: updated in $(steps_time)"
 }
@@ -1934,74 +1914,65 @@ share_toggle() {
     share_on "$id" "$path" || true
 }
 
-# Dashboard login user, empty when the dashboard is off.
+# The Webapp's login user; empty on an older install that has the Webapp off.
 dash_user() {
     pct exec "$1" -- sed -n 's/^HERMES_DASHBOARD_BASIC_AUTH_USERNAME=//p' "${DATA_DIR}/dashboard.env" 2>/dev/null | head -1 || true
 }
 
-# Writes the dashboard settings and restarts Hermes with them.
-dash_apply() {
-    local ctid="$1" out ip
+# Settings > Webapp login: no password keeps everything as it is. On an older install that has the Webapp off, the
+# first login turns it on.
+dash_change() {  # dash_change <ctid> [user now]
+    local ctid="$1" user="${2:-}" out ip
+    [[ -n "$user" ]] || info "The Webapp is off. A login turns it on."
+    dash_login cancel "$user" || { cancelled; return 0; }
     write_dashboard_env "$ctid"
     working "Restarting Hermes..."
     out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
         || { busy_done; echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
     sleep 10
     google_deps "$ctid" >/dev/null 2>&1 || true
-    if [[ -n "$DASH_ENABLE" ]]; then
-        ip="$(ct_ip "$ctid")"; ip="${ip:-<container-ip>}"
-        ok "Dashboard is on: http://${ip}:${DASH_PORT}  (user ${DASH_USER})"
-        echo "       Home network only. Do NOT expose this through Cloudflare."
-    else
-        ok "Dashboard is off."
-    fi
-}
-
-# Asks for a login and applies it; no password keeps everything as it is.
-dash_change() {
-    dash_login cancel || { cancelled; return 0; }
-    DASH_ENABLE="1"; dash_apply "$1"
-}
-
-# Settings > Dashboard: on asks for a login, off asks first.
-dash_toggle() {
-    local id="$1" c
-    if [[ -n "$(dash_user "$id")" ]]; then
-        read -rp "${_ASK}Turn the dashboard off? [y/N]: " c </dev/tty || c=""
-        if [[ "$c" =~ ^[Yy]$ ]]; then DASH_ENABLE=""; dash_apply "$id"; fi
-        menu_stay
-    else
-        dash_change "$id"  # shows the address, so the result stays on screen
-    fi
+    if [[ -n "$user" ]]; then ok "Webapp login changed"; return 0; fi
+    ip="$(ct_ip "$ctid")"
+    ok "Webapp is on: http://${ip:-<container-ip>}:${DASH_PORT}"
 }
 
 # --- Settings ----------------------------------------------------------------
-# The on/off switches of this install, each read live. Those of the local model are in Models > Local.
+# What an older install still has to do with its data: DATA_MOVE is 1 while it is on the container's disk, DATA_OLD
+# the size of the copy a move left there.
+DATA_MOVE=0; DATA_OLD=""
+data_left() {
+    local out
+    DATA_MOVE=0; DATA_OLD=""
+    out="$(pct exec "$1" -- sh -c "grep -qF -- '- ${HOST_DATA}:/opt/data' ${DATA_DIR}/docker-compose.yml || echo move
+        set -- ${DATA_DIR}/data.pre-host-*; [ ! -e \"\$1\" ] || du -sch \"\$@\" | tail -n 1" 2>/dev/null || true)"
+    if grep -qx move <<<"$out"; then DATA_MOVE=1; else DATA_OLD="$(awk '$2 == "total" {print $1}' <<<"$out")"; fi
+}
+
+# Read live each time. The local model's switches are in Models > Local; the data rows (hermes-data.sh) show only
+# when there is something to do.
 action_settings() {
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
-    local id="$EXISTING_CTID" share=off dash=off fresh=1
     while true; do
-        local opts=() on=0 o
+        [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet. Choose Install."
+        local id="$EXISTING_CTID" path user opts
         banner "Settings"
-        if (( fresh )); then  # Data folder changes no switch
-            share=off; dash=off
-            busy "Checking switches..."
-            [[ -n "$(share_path "$id")" ]] && share=on
-            [[ -n "$(dash_user "$id")" ]] && dash=on
-            busy_done
-        fi
-        fresh=1
-        opts=("Shared folder|[${share}]" "Dashboard|[${dash}]")
-        for o in "${opts[@]}"; do [[ "$o" == *"|[on]" ]] && on=$((on + 1)); done
-        info "${on} of ${#opts[@]} switches on"
-        [[ "$dash" == on ]] && opts+=("Dashboard login")
-        opts+=("Data folder")
+        busy "Checking settings..."
+        path="$(share_path "$id")"
+        user="$(dash_user "$id")"
+        data_left "$id"
+        busy_done
+        if (( DATA_MOVE )); then warn "Data on the container's disk, not backed up: Move to host"
+        elif [[ -n "$path" ]]; then ok "Shared folder: ${path}"
+        else info "Shared folder off"; fi
+        if [[ -n "$path" ]]; then opts=("Shared folder|[on]"); else opts=("Shared folder|[off]"); fi
+        opts+=("Webapp login|${user:-not set}")
+        (( ! DATA_MOVE )) || opts+=("Move to host")
+        [[ -z "$DATA_OLD" ]] || opts+=("Delete old|data copy, ${DATA_OLD}B")
         menu "${opts[@]}" "Back"
         case "$CHOICE" in
             "Shared folder")      share_toggle "$id"; menu_stay ;;
-            Dashboard)            dash_toggle "$id" ;;
-            "Dashboard login")    dash_change "$id" ;;
-            "Data folder")        fresh=0; run_data || { menu_sub $? || true; } ;;
+            "Webapp login")       dash_change "$id" "$user" ;;
+            "Move to host")       run_data move || { menu_sub $? || true; } ;;
+            "Delete old")         run_data delete-old || { menu_sub $? || true; } ;;
             Back)                 return ;;
         esac
     done
@@ -2078,7 +2049,7 @@ action_status() {
 
         if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
             if app_paired "$id"; then st_ok "Hermes app connected, Telegram off"
-            else st_warn "Telegram not set up" "Telegram: connect your bot in Connector > Telegram."; fi
+            else st_warn "Telegram not set up" "Telegram: connect the bot in Connector > Telegram."; fi
         elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
             st_warn "Telegram not paired" "Telegram: finish pairing in Connector > Telegram."
         elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then
@@ -2156,7 +2127,7 @@ action_status() {
         else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
         if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
             st_ok "Data in ${HOST_DATA}"
-        else st_warn "Data on the container's disk" "Data: Settings > Data folder > Move to host, so setup-recovery has it."; fi
+        else st_warn "Data on the container's disk" "Data: Settings > Move to host, so setup-recovery has it."; fi
 
         ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
@@ -2219,10 +2190,12 @@ status_switches() {
     if [[ -n "$(dash_user "$id")" ]]; then
         url="http://${ip}:${DASH_PORT}"
         code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || true)"
-        if [[ -n "$code" && "$code" != 000 ]]; then st_ok "Dashboard answers (${url})"
-        else st_fail "Dashboard not answering (${url})" "Dashboard: choose Logs to see why, then Update to restart Hermes."; fi
+        if [[ -n "$code" && "$code" != 000 ]]; then
+            st_ok "Webapp: ${url}"
+            info "With Cloudflare Access on, the phone app needs the Tailscale address"
+        else st_fail "Webapp not answering (${url})" "Webapp: choose Logs to see why, then Update to restart Hermes."; fi
     else
-        prefs+=("Dashboard off")
+        st_note "Webapp off" "Webapp: off. Setting a login in Settings > Webapp login turns it on."
     fi
 
     local sb; sb="$(sandbox_vmid)"

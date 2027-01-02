@@ -166,7 +166,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   `[off]` dimmed); choosing it flips it on the same screen: the
   row shows the result, so its branch ends with `menu_stay` (menu block; lint checks), which shows the menu again at once
   with no `< Back` stop, a cancelled question too. Only a warning (`warn`), or a result to read that the screen does not
-  show (the Dashboard's address), keeps the stop. A cancelled question, an empty answer or a kept value
+  show, keeps the stop. A cancelled question, an empty answer or a kept value
   ends with `cancelled` (`cancelled "Batch size unchanged"`; lint checks), never `info "Cancelled."`, and a new value the
   screen's status line shows ends with `menu_stay`: both show the menu again at once. Turning off asks `[y/N]` first only when the same key does not bring it
   straight back (a token or folder to enter again, a restart, a service that stops); never for a Webmin button or No sudo.
@@ -274,6 +274,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.
+- Text on screen never says `you` or `your`: `point the Cloudflare tunnel at that address`. Older lines follow when they
+  are rewritten.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
   (`Alerts go to <address>.`, not `(settings shared with setup-recovery)`). Show the recommended settings with one
@@ -443,14 +445,14 @@ like an app. A repository missing from a complete list moves to `deleted/` (and 
 or fetch changes nothing, is reported like a failed destination, and the backup still runs.
 Google Drive is not offered: rclone's shared Google client is being retired and own client IDs are too technical.
 
-`setup-hermes.sh` > Settings lists the on/off switches of the install, each read live: Shared folder and Dashboard (with
-Dashboard login while it is on). A new switch goes there, not in its feature's menu. The exception is a switch that
-holds for the local models only (Load on demand, Thinking): it sits in Models > Local and Models > Main > Local, since
-under Settings it read as a setting for every model.
-Its last row, Data folder, opens `hermes-data.sh`; coming back from it does not read the switches again.
+`setup-hermes.sh` > Settings holds the on/off switch Shared folder, read live. A new switch goes there, not in its
+feature's menu. The exception is a switch that holds for the local models only (Load on demand, Thinking): it sits in
+Models > Local and Models > Main > Local, since under Settings it read as a setting for every model. Webapp login changes the login; the Webapp itself
+has no switch. Older installs also get Move to host and Delete old there (`hermes-data.sh`), each only while there is
+something to move or delete (`data_left`).
 Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
 `Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
-(the local model's two switches, Dashboard off, Sandbox) share the one `[INFO]` line.
+(the local model's two switches, Sandbox) share the one `[INFO]` line.
 
 `setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
 `/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
@@ -471,8 +473,14 @@ made in Telegram would fail without the bot), a second read that none is left, a
 The script never deletes the bot, only says how. Whether a phone is paired is read from `gateway_state.json`
 (`app_paired`, for Status), never from the pairing file, which holds keys.
 
-`setup-hermes.sh` > Settings > Dashboard is the gateway's Hermes Webapp (`webapp.enabled/host/port` in `config.yaml`, set through
-`hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119), not the retired `hermes dashboard` s6 service.
+The Webapp of `setup-hermes.sh` is the gateway's Hermes Webapp (always called Webapp, never Dashboard, in what the owner
+reads; the file and variable names stay, as Hermes reads them). Install always turns it on and asks only for its login;
+an older install that has it off keeps it off, also on Update, until Settings > Webapp login sets one.
+Its port stays fixed (the owner agreed), so there is no setting for it. Status and the end of Install show the address,
+with no line on tunnels or https (the owner knows). Hermes' phone and desktop apps cannot pass Cloudflare Access; the script cannot see whether it is
+used, so the line about it in Status is a condition.
+It is `webapp.enabled/host/port` in `config.yaml`, set through
+`hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119, not the retired `hermes dashboard` s6 service.
 `dashboard.env` (the compose `env_file`) holds only the `HERMES_DASHBOARD_BASIC_AUTH_*` login, which the Webapp's
 sign-in reads too; it never sets `HERMES_DASHBOARD=1`, which would start the old service on the same port. Update moves
 older installs once (`dash_migrate`: Webapp settings, then the `HERMES_DASHBOARD=` line removed); Status reads the
@@ -486,16 +494,16 @@ to an app by the `/apps/<name>/` part of its bind source), the compose volume `-
 100000 + Hermes' uid (the default unprivileged map), mode 700; cache folders (`cache .cache home/.cache .npm home/.npm
 lsp logs`) get a `CACHEDIR.TAG`, so restic skips them. setup-recovery is Hermes' only backup; Update removes the nightly
 GitHub job of older installs (`ghb_remove`). The data folder lives in the supporting
-script `hermes-data.sh` (Settings > Data folder: Move to host while the data is still on
-the LXC's disk, or Permissions once it is on the host, and Delete old (with its size) while a `data.pre-host-*` copy exists).
+script `hermes-data.sh` (Settings: Move to host while the data is still on the LXC's disk, Delete old (with its size) while
+a `data.pre-host-*` copy exists).
 Move to host checks first (default idmap, empty target, free space), copies inside the LXC (owners map by
 themselves), compares item count and bytes, keeps the old folder as `/opt/hermes/data.pre-host-<time>`, switches the
 compose volume, checks Hermes runs and can write, and on any failure puts everything back. Install with data in the folder
 (`config.yaml`) asks Keep data (its size and last change beside it) (settings, model and sign-ins kept; only the
-dashboard is asked) or Start fresh (the folder moves to `/mnt/sec/apps/.hermes-old-<time>`; the dot keeps it out of
+Webapp login is asked) or Start fresh (the folder moves to `/mnt/sec/apps/.hermes-old-<time>`; the dot keeps it out of
 setup-recovery; never deleted). Reinstall of a container whose data is still on its disk offers the move first; Uninstall
-takes the mount off before `pct destroy` and never deletes the folder. Permissions (also after Install and a move)
-chowns to Hermes, strips ACLs, sets `go-rwx`, keeps `#!` files in `bin/` executable, turns CRLF into LF in text scripts
+takes the mount off before `pct destroy` and never deletes the folder. The permission repair
+(`hermes-data.sh fix`, run by Install, a move and every Update, with no row of its own; on Update a failure is a warning) chowns to Hermes, strips ACLs, sets `go-rwx`, keeps `#!` files in `bin/` executable, turns CRLF into LF in text scripts
 under `bin/` and `scripts/` (binaries untouched), and registers the owner rule `/etc/smb-share-autofix.d/hermes.rule`.
 
 The `autofix` block is one cron job (`/etc/cron.d/smb-share-autofix`, every 5 minutes) that reads rules at run time from

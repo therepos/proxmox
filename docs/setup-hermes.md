@@ -55,18 +55,15 @@ Hermes Agent
 ├── Browser
 ├── Settings
 │   ├── Shared folder
-│   ├── Dashboard
-│   ├── Dashboard login
-│   └── Data folder
-│       ├── Move to host
-│       ├── Permissions
-│       └── Delete old
+│   ├── Webapp login
+│   ├── Move to host
+│   └── Delete old
 ├── Reinstall
 └── Uninstall
 ```
 
 - **Status** - one line per check, then `To fix:` steps.
-- **Update** - the newest Hermes, its tools and chat commands. Sign-ins, memories and skills stay.
+- **Update** - the newest Hermes, its tools and chat commands. Sign-ins, memories and skills stay. Repairs file permissions.
 - **Models** - which AI answers.
   - **Main** - the AI model Hermes uses. Choosing another under Model switches to it at once.
   - **Local** - models on your own GPU VM. Choosing one switches to it.
@@ -83,10 +80,10 @@ Hermes Agent
   - **Outlook** - signs in to Outlook mail.
   - **GitHub** - Hermes works under its own bot account, not yours.
 - **Browser** - a web browser in a separate VM, cut off from your home network.
-- **Settings** - on/off switches, and the data folder.
+- **Settings** - what can change after Install.
   - **Shared folder** - a host folder to pass files between you and Hermes.
-  - **Dashboard** - logs, skills, memory and settings at `http://<host-ip>:9119`.
-  - **Data folder** - repairs file permissions. Move to host and Delete old are for older installs only.
+  - **Webapp login** - changes the username and password of the Webapp.
+  - **Move to host, Delete old** - only on older installs, while there is data to move or an old copy to delete.
 - **Reinstall** - rebuilds the container. Keep data keeps everything, Start fresh moves the old data aside.
 - **Uninstall** - removes the container. The data folder stays.
 
@@ -96,6 +93,9 @@ Hermes Agent
 - **Skills** - notes that tell the AI how to do something.
 - **Tools** - programs that do the work, run by the AI or a command.
 - **Jobs** - run on a timer by themselves.
+- **Webapp** - logs, skills, memory and settings in a browser, at `http://<hermes-ip>:9119`. Status shows the address.
+  - **From outside** - https through a Cloudflare tunnel, locked with Cloudflare Access. Never forward the port.
+  - **Phone and desktop apps** - with Cloudflare Access on, they need the home or Tailscale address.
 
 ## App
 
