@@ -5,10 +5,10 @@
 # =============================================================================
 # Usage:
 #   setup-firefly3.sh           menu
-#   setup-firefly3.shinstall    install, or start an existing install again
-#   setup-firefly3.shstatus     run the checks
-#   setup-firefly3.shupdate     newest Firefly and import, data and settings kept
-#   setup-firefly3.shimport     import the statements folder now
+#   setup-firefly3.sh install   install, or start an existing install again
+#   setup-firefly3.sh status    run the checks
+#   setup-firefly3.sh update    newest Firefly and import, data and settings kept
+#   setup-firefly3.sh import    import the statements folder now
 #
 # Config (env): FIREFLY_DATA_DIR (default: /mnt/sec/apps/firefly3).
 # =============================================================================
@@ -118,16 +118,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -744,7 +760,7 @@ precheck_install() {  # precheck_install <port>
     share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
     if [[ -n "$share" ]] && ! mountpoint -q "$share" 2>/dev/null; then
         warn "${share} is not mounted; Firefly's data would go on this VM's own disk"
-        echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
+        cont "To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
         read -rp "${_ASK}Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
@@ -892,9 +908,9 @@ action_install() {
     banner "Install Firefly III"
     st=$(old_statements); st="${st:-$DEF_STATEMENTS}"; port="$DEF_PORT"
     echo ""
-    echo "  Statements folder  ${st}"
-    echo "  Data folder        ${DATA_DIR}"
-    echo "  Port               ${port}"
+    cont "Statements folder  ${st}"
+    cont "Data folder        ${DATA_DIR}"
+    cont "Port               ${port}"
     if have_tty; then
         read -rp "${_ASK}Use these? [Y/n]: " c </dev/tty || c=y
         if [[ "$c" =~ ^[Nn] ]]; then
@@ -986,7 +1002,7 @@ action_status() {
     banner "Status"
     good() { ok "$1"; pass=$((pass + 1)); }
     soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
-    bad()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; fails=$((fails + 1)); fixes+=("$2"); }
+    bad()  { _put "$_CE" FAIL "$1"; fails=$((fails + 1)); fixes+=("$2"); }
 
     if ! installed; then info "Firefly is not installed. Choose Install."; return 0; fi
     if has_docker; then good "Docker is running"
@@ -1008,11 +1024,11 @@ action_status() {
     tg=$(tg_state)
     info "Telegram ${tg} · $(versions)"
     echo ""
-    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    cont "${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
     if (( ${#fixes[@]} )); then
         echo ""
-        echo "  To fix:"
-        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
+        cont "To fix:"
+        for i in "${!fixes[@]}"; do cont "  $((i + 1)). ${fixes[$i]}"; done
     fi
     echo ""
 }
@@ -1027,7 +1043,7 @@ action_import() {
     out=$(docker exec "$IMPORT" import-bankstatement run 2>&1) || rc=$?
     first=$(head -n 1 <<<"$out")
     if (( rc == 0 )); then ok "$first"; else warn "$first"; fi
-    tail -n +2 <<<"$out" | while IFS= read -r line; do [[ -n "$line" ]] && echo "       $line"; done
+    tail -n +2 <<<"$out" | while IFS= read -r line; do [[ -n "$line" ]] && cont "$line"; done
     return 0
 }
 

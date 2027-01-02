@@ -99,6 +99,36 @@ class Questions(LintCase):
         self.assertEqual(r.stdout.count("\x1b[95m"), 1, r)
 
 
+class Indent(LintCase):
+    """Text beside messages starts under their text, through cont."""
+
+    def found(self, code):
+        self.write("x.sh", f"x() {{\n{code}\n}}\n")
+        return subprocess.run(["python3", str(ROOT / "scripts/lint-indent.py"), str(self.tmp / "x.sh")],
+                              text=True, capture_output=True, check=True).stdout.count("|line ")
+
+    def test_typed_spaces_beside_a_message_are_a_problem(self):
+        for code in ('ok "Speed: 47"\necho "  GPU now: 1 %"', 'ok "a"\necho "       b"', 'info "a"\necho ""\necho "  b"',
+                     'warn "a"\nprintf "    %s\\n" b', 'warn "a"\ntail x | sed "s/^/    /"', 'ok "a"\necho "To fix:"',
+                     'echo "  Port  80"\nread -rp "${_ASK}Go on? [y/N] " a </dev/tty', 'info "a"\ncat <<EOF\n  b\nEOF'):
+            with self.subTest(code):
+                self.assertEqual(self.found(code), 1)
+
+    def test_other_text_passes(self):
+        for code in ('ok "a"\ncont "b"\ncont "  - c"', 'banner "Guide"\necho "  Open  x"', 'info "a"\nbanner "B"\necho "  c"',
+                     'info "Nothing to do"; return\necho "  a"', 'ok "a"\nx=$(y && echo "  on")', 'ok "a"\ntail x | cont',
+                     'ok "a"\ncat >f <<EOF\n  b\nEOF', 'case "$1" in\n-h|--help)\necho "  -y  yes"\n;;\n*) err "a"\nesac\nok "b"'):
+            with self.subTest(code):
+                self.assertEqual(self.found(code), 0)
+
+    def test_fix_turns_a_plain_line_into_cont_and_keeps_its_level(self):
+        self.edit(self.PART, lambda s: s + 'x() {\n    ok "a"\n    echo "  To fix:"\n    echo "    1. b"\n    echo "$c" | sed "s/^/  /"\n}\n')
+        r = self.lint("--fix")
+        self.assertIn('    cont "To fix:"\n    cont "  1. b"\n    echo "$c" | sed', (self.repo / self.PART).read_text())
+        self.assertIn("text beside messages starts under their text", r.text)
+        self.assertEqual(r.returncode, 1)
+
+
 class Wording(LintCase):
     """Text on screen never says you or your."""
 

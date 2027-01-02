@@ -8,6 +8,7 @@
 import functools
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -239,6 +240,38 @@ class Undo(Llama):
         r = self.go("action_switch b/Bar-GGUF Bar-Q4_K_M.gguf")
         self.assertEqual(r.rc, 1, r)
         self.assertTrue((self.tmp / "undo/pid").exists())
+
+
+class UpdateScreen(Llama):
+    """What an update shows when the newest build for this driver is missing from the release."""
+
+    def test_a_missing_build_leaves_no_raw_error_and_the_lines_are_aligned(self):
+        self.installed(VISION="cpu")
+        fake = '''a="$*"
+case "$a" in
+  *cuda-13.4*) [[ ! "$1" =~ ^-[a-zA-Z]*S ]] || echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
+  *cuda-12.8*) while [[ "$1" != -o ]]; do shift; done; tar -czf "$2" -C "{tmp}/opt/releases/b1" llama-server; exit 0 ;;
+  *get_weather*) echo '{{"choices":[{{"message":{{"tool_calls":[{{"function":{{"name":"get_weather"}}}}]}}}}]}}'; exit 0 ;;
+esac
+'''.format(tmp=self.tmp)
+        r = self.go("latest_tag() { echo b2; }\nvision_ask() { echo '{\"choices\":[{\"message\":{\"content\":\"Red\"}}]}'; }\n"
+                    "action_update", stubs={"curl": fake + CURL.format(tmp=self.tmp, port=self.port),
+                    "nvidia-smi": 'case "$*" in *driver_version*) echo 590.1 ;; *) echo "19832 MiB, 20475 MiB, 1 %" ;; esac'})
+        self.assertEqual(r.rc, 0, r)
+        self.assertNotIn("curl:", r.text)
+        self.assertEqual([re.sub(r" +\d:\d\d$", "", line) for line in r.text.splitlines()], [
+            "[INFO] Downloading llama.cpp b2 (CUDA 13.4, prebuilt)",
+            "[INFO] Downloading llama.cpp b2 (CUDA 12.8, prebuilt)",
+            "[ OK ] llama.cpp b2 installed (prebuilt CUDA 12.8).",
+            "[INFO] Starting the server",
+            "[ OK ] Context: 65536 tokens (Hermes needs 64,000+).",
+            "[INFO] Sending one tool-calling request...",
+            "[ OK ] Tool call works.",
+            "[INFO] Sending one image...",
+            "[ OK ] Image reading works (on the CPU).",
+            "[ OK ] Speed: ~30 tokens/sec",
+            "       GPU now: 19832 MiB, 20475 MiB, 1 %",
+        ], r)
 
 
 class Update(Llama):

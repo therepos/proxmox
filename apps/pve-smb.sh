@@ -19,7 +19,7 @@
 # Config (env): HOST_IP, SMB_USER, SMB_PASS, ASSUME_YES, SHARE_ACCESS_UIDS,
 #   SHARE_AUTOFIX_PATHS, SHARE_AUTOFIX_MINUTES, SHARE_SKIP_PATHS.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -124,16 +124,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -706,12 +722,12 @@ enum_shares() {
 # Print the client connection details for a share (the summary shown after install).
 print_connection_info() {
     local share="$1" user="$2" note="${3:-}"
-    echo "  Windows:  \\\\${HOST_IP}\\${share}"
-    echo "  Mac:      smb://${HOST_IP}/${share}"
-    echo "  Login:    ${user}  ${note}"
+    cont --whole "Windows:  \\\\${HOST_IP}\\${share}"
+    cont --whole "Mac:      smb://${HOST_IP}/${share}"
+    cont "Login:    ${user}  ${note}"
     echo ""
-    echo "  Works from any Tailscale device, provided the ${HOST_IP%.*}.0/24"
-    echo "  subnet route is approved in the Tailscale admin console."
+    cont "Works from any Tailscale device, provided the ${HOST_IP%.*}.0/24"
+    cont "subnet route is approved in the Tailscale admin console."
 }
 
 check_server() {
@@ -722,7 +738,7 @@ check_server() {
 
     # Check if Samba is running
     if systemctl is-active --quiet smbd 2>/dev/null; then
-        echo "  Samba server: running"
+        cont "Samba server: running"
         found=1
     fi
 
@@ -733,7 +749,7 @@ check_server() {
         if [[ -n "$share_name" && "$share_name" != "global" && "$share_name" != "printers" && "$share_name" != "print$" ]]; then
             local share_path
             share_path=$(sed -n "/^\[$share_name\]/,/^\[/{ /path/s/.*= *//p; }" /etc/samba/smb.conf 2>/dev/null | head -1)
-            echo "  Share: [$share_name] -> $share_path"
+            cont "Share: [$share_name] -> $share_path"
             found=1
         fi
     done < <(grep '^\[' /etc/samba/smb.conf 2>/dev/null || true)
@@ -846,15 +862,16 @@ server_autofix() {
         off) server_autofix_off ;;
         "")
             if autofix_media_on; then
-                echo "Auto-fix is ON: every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS}."
+                info "Auto-fix is ON: every ${SHARE_AUTOFIX_MINUTES} min."
+                cont "Folders: ${SHARE_AUTOFIX_PATHS}"
                 if [[ "$(askstr 'Turn it off? [y/N]: ' n)" =~ ^[yY]$ ]]; then
                     server_autofix_off
                 else
                     info "Left on."
                 fi
             else
-                echo "Auto-fix is OFF. VM users lose write access whenever a root"
-                echo "process creates a folder in the share (see SHARE_AUTOFIX_PATHS)."
+                info "Auto-fix is OFF. VM users lose write access whenever a root"
+                cont "process creates a folder in the share (see SHARE_AUTOFIX_PATHS)."
                 if [[ "$(askstr 'Turn it on? [Y/n]: ' y)" =~ ^[yY]$ ]]; then
                     server_autofix_on
                 else
@@ -894,7 +911,7 @@ server_install() {
     # prompt above rather than being the username (the old behaviour).
     for u in "${SAMBA_USERS[@]}"; do
         id "$u" &>/dev/null || useradd -m "$u"
-        (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s -a "$u"
+        (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s -a "$u" 2>&1 | cont
         usermod -aG "$SAMBA_GROUP" "$u"
         ok "User '$u' enabled for Samba."
     done
@@ -926,7 +943,7 @@ GLOBAL_EOF
         local SHARE_PATH="${ENTRY#*:}"
 
         echo ""
-        echo "--- [$SHARE_NAME] -> $SHARE_PATH ---"
+        info "Share [$SHARE_NAME] -> $SHARE_PATH"
 
         # force user = root is the key line. Clients still authenticate as
         # '$SMB_USER', but every read/write executes as root — so anything
@@ -953,10 +970,11 @@ SHARE_EOF
     done
 
     # Validate and restart
-    testparm -s "$NEW_CONF" >/dev/null || { rm -f "$NEW_CONF"; fail "Samba config invalid."; }
+    local out
+    out=$(testparm -s "$NEW_CONF" 2>&1 >/dev/null) || { rm -f "$NEW_CONF"; fail "Samba config invalid.${out:+$'\n'$out}"; }
     chmod 644 "$NEW_CONF"
     mv "$NEW_CONF" /etc/samba/smb.conf
-    systemctl enable --now smbd
+    systemctl enable --now smbd 2>&1 | cont
     systemctl restart smbd
 
     # Owner stays root (FileBrowser and force-user=root Samba create files
@@ -974,7 +992,7 @@ SHARE_EOF
 
     local SHARE1="${SHARES[0]%%:*}"
     echo ""
-    echo "=== Samba server setup complete ==="
+    ok "Samba server setup complete"
     echo ""
     print_connection_info "$SHARE1" "$SMB_USER" "(password as just set)"
     echo ""
@@ -983,9 +1001,6 @@ SHARE_EOF
 # Show running state, configured shares, Samba users, and the client
 # connection details (the same summary printed after install).
 server_status() {
-    echo "=== SMB Server Status ==="
-    echo ""
-
     if systemctl is-active --quiet smbd 2>/dev/null; then
         ok "Samba service: running"
     else
@@ -1001,11 +1016,11 @@ server_status() {
     enum_shares
     echo ""
     if [[ ${#SHARE_NAMES[@]} -eq 0 ]]; then
-        echo "  Shares: none configured"
+        cont "Shares: none configured"
     else
-        echo "  Shares:"
+        cont "Shares:"
         for i in "${!SHARE_NAMES[@]}"; do
-            printf '    [%s] -> %s\n' "${SHARE_NAMES[$i]}" "${SHARE_PATHS[$i]}"
+            cont "  [${SHARE_NAMES[$i]}] -> ${SHARE_PATHS[$i]}"
         done
     fi
 
@@ -1013,12 +1028,12 @@ server_status() {
     local users
     users=$(pdbedit -L 2>/dev/null | cut -d: -f1 | paste -sd', ' - || true)
     echo ""
-    echo "  Samba users: ${users:-none}"
+    cont "Samba users: ${users:-none}"
 
     if autofix_media_on; then
-        echo "  Auto-fix:    on (every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS})"
+        cont "Auto-fix:    on (every ${SHARE_AUTOFIX_MINUTES} min on ${SHARE_AUTOFIX_PATHS})"
     else
-        echo "  Auto-fix:    off (turn it on with the Auto-fix option)"
+        cont "Auto-fix:    off (turn it on with the Auto-fix option)"
     fi
 
     # Client connection details (per share).
@@ -1027,7 +1042,7 @@ server_status() {
         login_user=$(pdbedit -L 2>/dev/null | cut -d: -f1 | head -1 || true)
         login_user="${login_user:-${SAMBA_USERS[0]:-$SMB_USER}}"
         echo ""
-        echo "  --- Connection details ---"
+        cont "--- Connection details ---"
         echo ""
         for name in "${SHARE_NAMES[@]}"; do
             print_connection_info "$name" "$login_user" "(password as set)"
@@ -1062,7 +1077,7 @@ server_passwd() {
     # Reuse prompt_smb_pass (prompts twice, honours SMB_PASS for headless runs).
     local SMB_USER="$user" SMB_PASS="$SMB_PASS"
     prompt_smb_pass cancel || { cancelled "Password unchanged"; return 0; }
-    (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s "$user"
+    (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s "$user" 2>&1 | cont
     ok "Password updated for '$user'."
 }
 
@@ -1085,7 +1100,7 @@ server_adduser() {
     prompt_smb_pass cancel || { cancelled "No user added"; return 0; }
     getent group "$SAMBA_GROUP" &>/dev/null || groupadd "$SAMBA_GROUP"
     id "$newuser" &>/dev/null || useradd -m "$newuser"
-    (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s -a "$newuser"
+    (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s -a "$newuser" 2>&1 | cont
     usermod -aG "$SAMBA_GROUP" "$newuser"
 
     ok "User '$newuser' enabled for Samba and added to '$SAMBA_GROUP'."
@@ -1104,10 +1119,10 @@ server_repair() {
         if set_share_perms "$SHARE_PATH"; then ok "$SHARE_PATH repaired"; fi
     done
     echo ""
-    echo "=== Repair complete ==="
-    echo "Files stay owned by ${SHARE_OWNER}; group ${SAMBA_GROUP} + ACLs make"
-    echo "them read/write for VM users, containers (uid ${SHARE_ACCESS_UIDS// /, }), and SMB."
-    [[ -z "$SHARE_SKIP_PATHS" ]] || echo "Left as they were (app data keeps its own owners): ${SHARE_SKIP_PATHS}"
+    info "Repair complete"
+    cont "Files stay owned by ${SHARE_OWNER}; group ${SAMBA_GROUP} + ACLs make"
+    cont "them read/write for VM users, containers (uid ${SHARE_ACCESS_UIDS// /, }), and SMB."
+    [[ -z "$SHARE_SKIP_PATHS" ]] || cont "Left as they were (app data keeps its own owners): ${SHARE_SKIP_PATHS}"
     echo ""
     # A one-off repair does not stop the next umask-022 folder from clamping
     # the mask again, so (re)enable the cron that keeps it open.
@@ -1275,7 +1290,7 @@ check_client() {
         if mountpoint -q "$MOUNT_PATH" 2>/dev/null; then
             local fstype
             fstype=$(findmnt -n -o FSTYPE "$MOUNT_PATH" 2>/dev/null)
-            echo "  $MOUNT_PATH (mounted, $fstype)"
+            cont "$MOUNT_PATH (mounted, $fstype)"
             found=1
         fi
     done
@@ -1294,9 +1309,9 @@ check_client() {
         done
         if [[ "$already" -eq 0 ]]; then
             if mountpoint -q "$fstab_path" 2>/dev/null; then
-                echo "  $fstab_path (mounted, from fstab)"
+                cont "$fstab_path (mounted, from fstab)"
             else
-                echo "  $fstab_path (fstab entry, not currently mounted)"
+                cont "$fstab_path (fstab entry, not currently mounted)"
             fi
             found=1
         fi
@@ -1308,7 +1323,7 @@ check_client() {
         local MOUNT_PATH="${ENTRY#*:}"
         if ! mountpoint -q "$MOUNT_PATH" 2>/dev/null; then
             if grep -q "//$HOST_IP/$SHARE_NAME" /etc/fstab 2>/dev/null; then
-                echo "  $MOUNT_PATH (fstab entry, not currently mounted)"
+                cont "$MOUNT_PATH (fstab entry, not currently mounted)"
                 found=1
             fi
         fi
@@ -1345,7 +1360,7 @@ EOF
             old_path=$(echo "$line" | awk '{print $2}')
             if mountpoint -q "$old_path" 2>/dev/null; then
                 working "Unmounting $old_path..."
-                sudo umount "$old_path" || fail "$old_path is in use. Close what uses it, then try again."
+                sudo umount "$old_path" 2>/dev/null || fail "$old_path is in use. Close what uses it, then try again."
                 ok "$old_path unmounted"
             fi
         done < <(grep "//$HOST_IP/.*cifs" /etc/fstab 2>/dev/null || true)
@@ -1358,7 +1373,7 @@ EOF
         local MOUNT_PATH="${ENTRY#*:}"
 
         echo ""
-        echo "--- //$HOST_IP/$SHARE_NAME -> $MOUNT_PATH ---"
+        info "Share //$HOST_IP/$SHARE_NAME -> $MOUNT_PATH"
 
         # Create mount point
         sudo mkdir -p "$MOUNT_PATH"
@@ -1377,7 +1392,7 @@ EOF
         # Verify mount
         if mountpoint -q "$MOUNT_PATH"; then
             ok "Mount successful."
-            ls "$MOUNT_PATH" | head -10
+            ls "$MOUNT_PATH" | head -10 | cont
         else
             fail "Mount failed for $MOUNT_PATH"
         fi
@@ -1477,7 +1492,7 @@ client_uninstall() {
     for path in "${selected[@]}"; do
         if mountpoint -q "$path" 2>/dev/null; then
             working "Unmounting $path..."
-            sudo umount "$path" || fail "$path is in use. Close what uses it, then try again."
+            sudo umount "$path" 2>/dev/null || fail "$path is in use. Close what uses it, then try again."
             ok "$path unmounted"
         fi
         if grep -q "//$HOST_IP/.*[[:space:]]${path}[[:space:]].*cifs" /etc/fstab 2>/dev/null; then

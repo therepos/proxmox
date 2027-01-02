@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.14"
+SCRIPT_VERSION="2027.01.02.15"
 
 set -euo pipefail
 
@@ -119,16 +119,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -714,7 +730,7 @@ tg_api() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$1" "$2" | curl
 setup_telegram() {
     banner "Step 2 of 4 - Connect Telegram"
     echo ""
-    echo "  Hermes answers in Telegram, on any device."
+    cont "Hermes answers in Telegram, on any device."
     tg_steps
     local c
     read -p "${_ASK}Set up Telegram now? [Y/n]: " c </dev/tty
@@ -727,12 +743,12 @@ setup_telegram() {
 
 tg_steps() {
     echo ""
-    echo "  On the phone:"
-    echo "    1. Open Telegram, search for:  @BotFather"
-    echo "    2. Send:  /newbot"
-    echo "    3. Give it any display name, then a username ending in 'bot'"
-    echo "    4. BotFather replies with a token that looks like this:"
-    echo "         123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    cont "On the phone:"
+    cont "  1. Open Telegram, search for:  @BotFather"
+    cont "  2. Send:  /newbot"
+    cont "  3. Give it any display name, then a username ending in 'bot'"
+    cont "  4. BotFather replies with a token that looks like this:"
+    cont "       123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     echo ""
 }
 
@@ -784,9 +800,11 @@ tg_connect() {
         pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
     fi
     echo ""
-    echo -e "${CYAN}  Now open this link on the phone and press START:"
-    echo "      https://t.me/${TG_BOTNAME}"
-    echo -e "  Then send it any message, such as: hi${RESET}"
+    printf '%b' "$CYAN"
+    cont "Now open this link on the phone and press START:"
+    cont "    https://t.me/${TG_BOTNAME}"
+    cont "Then send it any message, such as: hi"
+    printf '%b' "$RESET"
     echo ""
     working "Waiting for the message (up to 3 minutes)..."
 
@@ -825,8 +843,8 @@ tg_connect() {
 setup_dashboard() {
     banner "Step 3 of 4 - Webapp"
     echo ""
-    echo "  The Webapp shows logs, skills, memory and settings in a browser."
-    echo "  Choose its login; Settings > Webapp login changes it later."
+    cont "The Webapp shows logs, skills, memory and settings in a browser."
+    cont "Choose its login; Settings > Webapp login changes it later."
     echo ""
     dash_login
 }
@@ -851,24 +869,24 @@ dash_login() {  # dash_login [cancel] [user now]: with cancel, no password retur
 confirm_plan() {
     banner "Step 4 of 4 - Review"
     echo ""
-    echo "  Container   : LXC named '$HOSTNAME' on $STORAGE"
-    echo "  Resources   : ${CORES} cores, $((MEMORY/1024))GB RAM, ${DISK}GB disk"
-    echo "  Data        : ${HOST_DATA}${KEEP_DATA:+ (kept)}"
-    echo "  AI provider : ${PROVIDER_LABEL:-kept}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
+    cont "Container   : LXC named '$HOSTNAME' on $STORAGE"
+    cont "Resources   : ${CORES} cores, $((MEMORY/1024))GB RAM, ${DISK}GB disk"
+    cont "Data        : ${HOST_DATA}${KEEP_DATA:+ (kept)}"
+    cont "AI provider : ${PROVIDER_LABEL:-kept}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
     if [[ -n "$KEEP_DATA" ]]; then
-        echo "  Telegram    : kept"
+        cont "Telegram    : kept"
     elif [[ -n "$TG_TOKEN" ]]; then
-        echo "  Telegram    : @${TG_BOTNAME}${TG_USERID:+  locked to ID ${TG_USERID}}"
+        cont "Telegram    : @${TG_BOTNAME}${TG_USERID:+  locked to ID ${TG_USERID}}"
     else
-        echo "  Telegram    : not configured"
+        cont "Telegram    : not configured"
     fi
-    echo "  Webapp      : on, user ${DASH_USER}"
-    echo "  Timezone    : ${TIMEZONE}"
+    cont "Webapp      : on, user ${DASH_USER}"
+    cont "Timezone    : ${TIMEZONE}"
     echo ""
-    echo "  Nothing is opened to the internet. The assistant only makes"
-    echo "  outbound connections, so no ports or tunnels are needed."
+    cont "Nothing is opened to the internet. The assistant only makes"
+    cont "outbound connections, so no ports or tunnels are needed."
     echo ""
-    echo "  This takes 5-15 minutes, mostly downloading."
+    cont "This takes 5-15 minutes, mostly downloading."
     echo ""
     local c
     read -p "${_ASK}Proceed? [Y/n]: " c </dev/tty
@@ -1055,9 +1073,9 @@ sed -i 's/127\.0\.0\.1:${DASH_PORT}:/0.0.0.0:${DASH_PORT}:/' ${DATA_DIR}/docker-
 # Turns the gateway's Webapp on (at 0.0.0.0:DASH_PORT) in config.yaml.
 webapp_config() {
     local ctid="$1"
-    hx "$ctid" config set webapp.enabled true >/dev/null \
-        && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null \
-        && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null
+    hx "$ctid" config set webapp.enabled true >/dev/null 2>&1 \
+        && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null 2>&1 \
+        && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null 2>&1
 }
 
 # Older installs start the retired dashboard (HERMES_DASHBOARD=1): move its login to the Webapp.
@@ -1085,7 +1103,7 @@ set_model() {
             || warn "Could not set model.default to ${PROVIDER_MODEL}."
     else
         info "Pick a ${PROVIDER_LABEL} model:"
-        echo "       pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
     fi
 }
 
@@ -1137,9 +1155,9 @@ smoke_test() {
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
-        echo "$out" | tail -12 | sed 's/^/    /'
+        echo "$out" | tail -12 | cont
         warn "Fix the provider: run this again and choose Models > Main, or:"
-        warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
 
@@ -1156,7 +1174,7 @@ smoke_test() {
 # --- Actions -----------------------------------------------------------------
 KEEP_DATA=""
 action_install() {
-    local keep_share="" rc=0 fresh=""
+    local keep_share="" rc=0 fresh="" out
     # Answers of an install cancelled earlier in this run
     TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""; PROVIDER_LABEL=""; PROVIDER_MODEL=""; PROVIDER_KEY=""
     if [[ -n "$EXISTING_CTID" ]]; then
@@ -1165,8 +1183,8 @@ action_install() {
         run_data reinstall || rc=$?
         (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
         if (( rc == 3 )); then
-            echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now: Settings > Move to host"
+            cont "Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
+            cont "To keep them, quit now: Settings > Move to host"
         fi
         echo ""
         local c
@@ -1210,7 +1228,7 @@ action_install() {
         --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
         --rootfs "${STORAGE}:${DISK}" \
         --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1 \
-        --password "$pw" >/dev/null || fail "Container creation failed. See $LOG_FILE"
+        --password "$pw" >/dev/null 2>>"$LOG_FILE" || fail "Container creation failed. See $LOG_FILE"
     ok "Container $ctid created"
 
     echo "$pw" > "/root/.hermes-lxc-${ctid}.pw"; chmod 600 "/root/.hermes-lxc-${ctid}.pw"
@@ -1283,7 +1301,8 @@ YAML
     run_data fix "$ctid" quiet || warn "Could not fix permissions. Choose Update to try again"
 
     working "Restarting to apply settings..."
-    pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
+    out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
+        || { busy_done; echo "$out" | tail -5 | cont; fail "Restart failed."; }
     sleep 15
 
     smoke_test "$ctid" || true
@@ -1298,21 +1317,21 @@ YAML
     hr
     echo ""
     if [[ -n "$TG_USERID" ]]; then
-        echo "  Open Telegram and message the bot:"
-        echo "      https://t.me/${TG_BOTNAME}"
+        cont "Open Telegram and message the bot:"
+        cont "    https://t.me/${TG_BOTNAME}"
         echo ""
-        echo "  Try asking:  what can Hermes do?"
+        cont "Try asking:  what can Hermes do?"
     else
-        echo "  Telegram is not paired. Run this again and choose Connector > Telegram."
+        cont "Telegram is not paired. Run this again and choose Connector > Telegram."
     fi
     echo ""
-    echo "  Container : CTID ${ctid} at ${ip:-unknown}"
-    echo "  Password  : /root/.hermes-lxc-${ctid}.pw"
-    echo "  Data      : ${HOST_DATA}"
-    echo "  Webapp    : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
-    echo "  Log file  : ${LOG_FILE}"
+    cont "Container : CTID ${ctid} at ${ip:-unknown}"
+    cont "Password  : /root/.hermes-lxc-${ctid}.pw"
+    cont "Data      : ${HOST_DATA}"
+    cont "Webapp    : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
+    cont "Log file  : ${LOG_FILE}"
     echo ""
-    echo "  Re-run this script anytime to check status, back up or update."
+    cont "Re-run this script anytime to check status, back up or update."
     echo ""
     if [[ -n "$(sandbox_vmid)" ]]; then
         # A reinstalled Hermes has a new key and maybe a new IP: reconnect the existing sandbox.
@@ -1320,7 +1339,7 @@ YAML
         run_sandbox install || warn "Sandbox reconnect stopped. To retry: Browser > Install"
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
-        echo "       cut off from the home network. Takes 5-10 minutes."
+        cont "cut off from the home network. Takes 5-10 minutes."
         local c
         read -rp "${_ASK}Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
@@ -1405,7 +1424,7 @@ app_paired() {
 # Fails when the jobs cannot be read.
 tg_jobs() {
     local text
-    text="$(pct exec "$1" -- sh -c "[ ! -e ${DATA_DIR}/data/cron/jobs.json ] || cat ${DATA_DIR}/data/cron/jobs.json")" || return 1
+    text="$(pct exec "$1" -- sh -c "[ ! -e ${DATA_DIR}/data/cron/jobs.json ] || cat ${DATA_DIR}/data/cron/jobs.json" 2>/dev/null)" || return 1
     jq -r '
         def parts: if type == "array" then . elif type == "string" then split(",") else [] end
             | map(tostring | gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
@@ -1433,10 +1452,10 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
         if [[ ! "$c" =~ ^[Yy] ]]; then
             warn "Nothing changed: alerts do not reach the Hermes app yet"
             echo ""
-            echo "  To fix:"
-            echo "    1. In the app: Settings > Notifications, tap the server, then"
-            echo "       Set up notifications. Allow them if the phone asks."
-            echo "    2. Tap Send Test. When it arrives, choose Disconnect again."
+            cont "To fix:"
+            cont "  1. In the app: Settings > Notifications, tap the server, then"
+            cont "     Set up notifications. Allow them if the phone asks."
+            cont "  2. Tap Send Test. When it arrives, choose Disconnect again."
             return 0
         fi
     else
@@ -1472,12 +1491,12 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
     if [[ -n "$up" ]]; then ok "Completed: Telegram disconnected, alerts moved: ${n}"
     else warn "Completed: Telegram disconnected, but Hermes did not start again"; fi
     echo ""
-    echo "  To fix:"
+    cont "To fix:"
     i=1
-    if [[ -z "$up" ]]; then echo "    1. Choose Update to start Hermes again."; i=2; fi
-    echo "    ${i}. In Telegram, message @BotFather, send /deletebot and choose"
-    echo "       ${1:+@}${1:-the bot made for Hermes}. This cannot be undone. Until then its token works."
-    echo "    $((i + 1)). Delete the chat with the bot."
+    if [[ -z "$up" ]]; then cont "  1. Choose Update to start Hermes again."; i=2; fi
+    cont "  ${i}. In Telegram, message @BotFather, send /deletebot and choose"
+    cont "     ${1:+@}${1:-the bot made for Hermes}. This cannot be undone. Until then its token works."
+    cont "  $((i + 1)). Delete the chat with the bot."
 }
 
 # True when the container can resolve and reach Docker Hub.
@@ -1489,11 +1508,11 @@ report_offline_container() {
     local ctid="$1" gw
     gw="$(pct exec "$ctid" -- ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
     warn "CTID $ctid cannot reach Docker Hub; Hermes is offline until fixed"
-    echo "  Gateway seen by the container: ${gw:-none}"
-    echo "  Check from this host:"
-    echo "    pct exec $ctid -- ip -4 addr show eth0"
-    echo "    pct exec $ctid -- ip route"
-    echo "    pct exec $ctid -- cat /etc/resolv.conf"
+    cont "Gateway seen by the container: ${gw:-none}"
+    cont "Check from this host:"
+    cont "  pct exec $ctid -- ip -4 addr show eth0"
+    cont "  pct exec $ctid -- ip route"
+    cont "  pct exec $ctid -- cat /etc/resolv.conf"
 }
 
 # Offers a container reboot, which renews the DHCP lease, then waits for
@@ -1701,7 +1720,7 @@ action_uninstall_silent() {
         [[ -z "$n" || -n "$(data_mount "$id")" ]] || pct set "$id" "-$n" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null 2>&1 || true
         pct start "$id" >/dev/null 2>&1 || true
         busy_done
-        [[ -z "$out" ]] || tail -n 2 <<<"$out" | sed 's/^/       /'
+        [[ -z "$out" ]] || tail -n 2 <<<"$out" | cont
         fail "CT $id was not deleted and starts again."
     fi
     rm -f "/root/.hermes-lxc-${id}.pw"
@@ -1734,11 +1753,11 @@ action_uninstall() {
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
     if data_on_host "$EXISTING_CTID"; then
-        echo "  This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
-        echo "  sessions, jobs and API keys stay in ${HOST_DATA}."
+        cont "This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
+        cont "sessions, jobs and API keys stay in ${HOST_DATA}."
     else
-        echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
-        echo "  memory, skills, sessions, scheduled jobs and saved API keys."
+        cont "This permanently deletes container $EXISTING_CTID and everything inside:"
+        cont "memory, skills, sessions, scheduled jobs and saved API keys."
     fi
     echo ""
     local c
@@ -1756,9 +1775,9 @@ action_uninstall() {
     if [[ -n "$backups" ]]; then
         echo ""
         warn "Backup files were found. These contain API keys in plain text:"
-        echo "$backups" | sed 's/^/    /'
+        echo "$backups" | cont
         echo ""
-        echo "  Keep them only to restore Hermes later."
+        cont "Keep them only to restore Hermes later."
         read -p "${_ASK}Delete these backups? [y/N]: " c </dev/tty
         if [[ "$c" =~ ^[Yy]$ ]]; then
             echo "$backups" | xargs -r rm -f
@@ -1787,23 +1806,23 @@ action_uninstall() {
     [[ -z "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
     hr
     echo ""
-    echo "  One last step, on the phone:"
+    cont "One last step, on the phone:"
     if [[ -n "$botname" ]]; then
-        echo "    Open Telegram, message @BotFather, send /deletebot"
-        echo "    and choose @${botname}."
+        cont "  Open Telegram, message @BotFather, send /deletebot"
+        cont "  and choose @${botname}."
     else
-        echo "    Open Telegram, message @BotFather, send /deletebot"
-        echo "    and choose the bot created for Hermes."
+        cont "  Open Telegram, message @BotFather, send /deletebot"
+        cont "  and choose the bot created for Hermes."
     fi
     echo ""
-    echo "  Until then, that bot token stays valid."
+    cont "Until then, that bot token stays valid."
     echo ""
-    echo "  Also consider revoking the API key that Hermes used, at the"
-    echo "  provider's website."
+    cont "Also consider revoking the API key that Hermes used, at the"
+    cont "provider's website."
     if [[ -n "$ghb_repo" ]]; then
         echo ""
-        echo "  GitHub backup: delete the 'hermes-backup' (or older 'backup-hermes') key at"
-        echo "    https://github.com/${ghb_repo}/settings/keys"
+        cont "GitHub backup: delete the 'hermes-backup' or older 'backup-hermes' key:"
+        cont --whole "  https://github.com/${ghb_repo}/settings/keys"
     fi
     echo ""
 }
@@ -1877,7 +1896,7 @@ share_on() {
         sed -i 's|^\(\( *\)- [^ ]*:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
     working "Restarting Hermes with the folder..."
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; return 1; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | cont; return 1; }
     sleep 10
     google_deps "$id" >/dev/null 2>&1 || true
     share_skill "$id" || warn "Could not write the shared-folder skill."
@@ -1900,7 +1919,7 @@ share_off() {
     working "Turning off the shared folder; Hermes restarts..."
     pct exec "$id" -- sed -i "\|- ${SHARE_CT}:${SHARE_CT}\$|d" "${DATA_DIR}/docker-compose.yml" 2>/dev/null || true
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | cont; }
     google_deps "$id" >/dev/null 2>&1 || true
     pct exec "$id" -- docker exec hermes rm -rf "$SHARE_SKILL" 2>/dev/null || true
     share_acl "$id" "$path" off || true
@@ -1946,7 +1965,7 @@ dash_change() {  # dash_change <ctid> [user now]
     write_dashboard_env "$ctid"
     working "Restarting Hermes..."
     out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { busy_done; echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
+        || { busy_done; echo "$out" | tail -5 | cont; fail "Restart failed."; }
     sleep 10
     google_deps "$ctid" >/dev/null 2>&1 || true
     if [[ -n "$user" ]]; then ok "Webapp login changed"; return 0; fi
@@ -2000,7 +2019,7 @@ action_settings() {
 ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=(); ST_NOTE=()
 st_ok()   { ok "$1"; ST_PASS=$((ST_PASS + 1)); }
 st_warn() { warn "$1"; ST_WARN=$((ST_WARN + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
-st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
+st_fail() { _put "$_CE" FAIL "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
 st_note() { info "$1"; [[ -z "${2:-}" ]] || ST_NOTE+=("$2"); }  # a switch left off: not a problem, not counted
 
 # Prints "provider<TAB>model<TAB>base_url" from config.yaml; base_url comes from providers.<provider> when model: has none.
@@ -2229,20 +2248,19 @@ status_summary() {
     (( ST_WARN )) && parts+=("${ST_WARN} warning${pl}")
     (( ST_FAIL )) && parts+=("${ST_FAIL} failed")
     echo ""
-    local IFS=','; echo "  ${parts[*]}" | sed 's/,/, /g'
+    local IFS=','; echo "${parts[*]}" | sed 's/,/, /g' | cont
     if (( ${#ST_FIX[@]} )); then
         echo ""
-        echo "  To fix:"
+        cont "To fix:"
         for fx in "${ST_FIX[@]}"; do
-            printf '    %d. %s\n' "$i" "${fx%%$'\n'*}"
-            [[ "$fx" == *$'\n'* ]] && printf '       %s\n' "${fx#*$'\n'}"
+            cont "  $i. ${fx//$'\n'/$'\n     '}"
             i=$((i + 1))
         done
     fi
     (( ${#ST_NOTE[@]} )) || return 0
     echo ""
-    echo "  Notes:"
-    for fx in "${ST_NOTE[@]}"; do printf '    %s\n' "$fx"; done
+    cont "Notes:"
+    for fx in "${ST_NOTE[@]}"; do cont "  $fx"; done
 }
 
 # --- Fallback model ----------------------------------------------------------
@@ -2335,8 +2353,8 @@ main_menu() {
     if [[ -z "$EXISTING_CTID" ]]; then
         info "Not installed"
         echo ""
-        echo "  Hermes is a personal AI assistant that answers on Telegram."
-        echo "  Have ready: an AI provider API key, and Telegram on the phone."
+        cont "Hermes is a personal AI assistant that answers on Telegram."
+        cont "Have ready: an AI provider API key, and Telegram on the phone."
         # Main menu
         menu "Install"
         case "$CHOICE" in

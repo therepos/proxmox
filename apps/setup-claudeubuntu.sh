@@ -16,7 +16,7 @@
 # Note: bookmark for a weak laptop https://<host-ip>:8444/?kasmvnc_mode_preference=image
 # Note: env CLAUDE_USER, CLAUDE_WORKDIR, CLAUDE_DESKTOP_PORT, CLAUDE_SELKIES_PORT
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -179,16 +179,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -912,8 +928,8 @@ do_static_ip() {
 
     banner "Static IP"
     warn "Use the Proxmox console, not SSH/Webmin: the IP change cuts it off"
-    echo "  Interface  ${iface}"
-    echo "  Current    ${cur_cidr}  (gateway ${gw})"
+    cont "Interface  ${iface}"
+    cont "Current    ${cur_cidr}  (gateway ${gw})"
     echo ""
     info "Pick a high address (e.g. .200-.250) the router is unlikely to hand out."
     new_ip="$(ask "Static IP" "$cur_ip")"
@@ -1544,7 +1560,7 @@ connect_github() {
     fi
     echo ""
     info "Logging '${u}' in to GitHub. Open the link below on any device,"
-    echo "       sign in, enter the one-time code shown, then come back here."
+    cont "sign in, enter the one-time code shown, then come back here."
     echo ""
     as_user "$u" gh auth login --hostname github.com --git-protocol https --web </dev/tty         || fail "GitHub login did not complete. Run Connectors again to retry."
     as_user "$u" gh auth setup-git >/dev/null 2>&1 || warn "Could not wire git to gh; 'git push' may still ask for a password."
@@ -1646,15 +1662,15 @@ desktop_connections() { # desktop_connections <lines>
 do_logs() {
     banner "Logs"
     info "${DESKTOP_SERVICE} (latest last)"
-    journalctl -u "$DESKTOP_SERVICE" -n 25 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
+    journalctl -u "$DESKTOP_SERVICE" -n 25 --no-pager -o short 2>/dev/null | cont || true
     echo ""
     if [[ -f "$SELKIES_SERVICE_FILE" ]]; then
         info "${SELKIES_SERVICE} (latest last)"
-        journalctl -u "$SELKIES_SERVICE" -n 10 --no-pager -o short 2>/dev/null | sed 's/^/       /' || true
+        journalctl -u "$SELKIES_SERVICE" -n 10 --no-pager -o short 2>/dev/null | cont || true
         echo ""
     fi
     info "Browser desktop connections (latest last)"
-    desktop_connections 25 | sed 's/^ */       /'
+    desktop_connections 25 | sed 's/^ *//' | cont
 }
 
 # Main menu status line: is the desktop, and with it the Claude app, up?

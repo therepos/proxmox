@@ -19,7 +19,7 @@
 #   CHOWN_PATH, CHOWN_UID, CHOWN_GID, SHUTDOWN_TIMEOUT, KASM_VERSION, KASM_PORT,
 #   NVIDIA_DRIVER_VERSION, VM_APPS.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -124,16 +124,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -583,10 +599,10 @@ if is_pve_host; then
     # Lists the VMs and sets PICKED to the chosen VMID; returns 1 when there is none.
     pick_vm() {
         echo ""
-        printf "  %-6s %-20s %-10s %s\n" "VMID" "NAME" "STATUS" "MEMORY"
+        cont "$(printf "%-6s %-20s %-10s %s" "VMID" "NAME" "STATUS" "MEMORY")"
         local ids list
         list="$(qm list 2>/dev/null || true)"
-        awk 'NR>1 {printf "  %-6s %-20s %-10s %s MB\n", $1, $2, $3, $4}' <<<"$list"
+        awk 'NR>1 {printf "%-6s %-20s %-10s %s MB\n", $1, $2, $3, $4}' <<<"$list" | cont
         echo ""
 
         mapfile -t ids < <(awk 'NR>1 {print $1}' <<<"$list")
@@ -609,12 +625,12 @@ if is_pve_host; then
         host_total_mb="$(free -m | awk '/^Mem:/{print $2}')"
 
         echo ""
-        echo "  Current memory : ${cur_mem} MB"
-        echo "  Ballooning     : ${cur_balloon:-not set}"
-        echo "  PCI passthrough: $( ((has_gpu)) && echo "yes (${has_gpu} device(s))" || echo no )"
-        echo "  Host total RAM : ${host_total_mb} MB"
+        cont "Current memory : ${cur_mem} MB"
+        cont "Ballooning     : ${cur_balloon:-not set}"
+        cont "PCI passthrough: $( ((has_gpu)) && echo "yes (${has_gpu} device(s))" || echo no )"
+        cont "Host total RAM : ${host_total_mb} MB"
         echo ""
-        echo "  Leave at least ~4096 MB for the Proxmox host itself."
+        cont "Leave at least ~4096 MB for the Proxmox host itself."
         echo ""
 
         local new_gb max_gb
@@ -778,7 +794,7 @@ WantedBy=multi-user.target
 EOF
 
     systemctl daemon-reload
-    systemctl enable setup-vm-resume.service
+    systemctl enable --quiet setup-vm-resume.service
     ok "Resume hook installed (will run automatically after reboot)."
 }
 
@@ -854,10 +870,7 @@ run_plan() {
             continue
         fi
 
-        echo ""
-        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        echo "  STEP ${idx}/${total}: $(step_title "$step")"
-        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        _banner "STEP ${idx}/${total}: $(step_title "$step")"
         echo ""
 
         rc=0
@@ -870,11 +883,9 @@ run_plan() {
             [[ "$step" == "nvidia" ]] && touch "$VERIFY_NVIDIA_FLAG"
             install_resume_hook
             echo ""
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            echo "  REBOOTING (required by '$(step_title "$step")')..."
-            echo "  Setup resumes automatically after reboot."
-            echo "  Progress is logged to /var/log/setup-vm.log"
-            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            info "REBOOTING (required by '$(step_title "$step")')..."
+            cont "Setup resumes automatically after reboot."
+            cont "Progress is logged to /var/log/setup-vm.log"
             echo ""
             sleep 3
             reboot
@@ -886,10 +897,10 @@ run_plan() {
             rm -rf "$STATE_DIR"
             warn "[$(step_title "$step")] failed (exit ${rc})."
             echo ""
-            echo "  Log: ${LOG_FILE}"
+            cont "Log: ${LOG_FILE}"
             echo ""
-            echo "  Fix the problem, then run this again and choose Full setup."
-            echo "  Steps that are already done are skipped."
+            cont "Fix the problem, then run this again and choose Full setup."
+            cont "Steps that are already done are skipped."
             echo ""
             exit "$rc"
         fi
@@ -914,13 +925,13 @@ vm_status() {
     row "Kasm"      "$([[ -d /opt/kasm/current ]] && echo installed || echo missing)"
     row "Root disk" "$(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" used ("$5")"}')"
     echo ""
-    print_access_block
+    print_access_block | sed 's/./  &/'
     echo ""
 }
 
 # --- Access info -------------------------------------------------------------
 # Computes everything LIVE (current IP, ports from config) so it is never stale.
-# Used both by Status and the completion summary.
+# Used both by Status and the completion summary, which indent it.
 print_access_block() {
     local ip webmin_port kasm_port
     ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
@@ -930,21 +941,21 @@ print_access_block() {
     kasm_port="$(docker port kasm_proxy 2>/dev/null | awk -F: 'NR==1{print $2}' || true)"
     [[ -n "$kasm_port" ]] || kasm_port="${KASM_PORT:-443}"
 
-    echo "  IP address   ${ip}"
+    echo "IP address   ${ip}"
     echo ""
     if dpkg -l webmin &>/dev/null 2>&1; then
-        echo "  Webmin       https://${ip}:${webmin_port}"
-        echo "               login: the system root credentials"
+        echo "Webmin       https://${ip}:${webmin_port}"
+        echo "             login: the system root credentials"
         echo ""
     fi
     if [[ -d /opt/kasm/current ]]; then
-        echo "  Kasm         https://${ip}:${kasm_port}"
-        echo "               user: admin@kasm.local   (password: the one set for Kasm)"
+        echo "Kasm         https://${ip}:${kasm_port}"
+        echo "             user: admin@kasm.local   (password: the one set for Kasm)"
         echo ""
     fi
-    echo "  VirtIO-FS    $(mountpoint -q /mnt/sec 2>/dev/null && echo '/mnt/sec (mounted)' || echo '/mnt/sec (not mounted)')"
+    echo "VirtIO-FS    $(mountpoint -q /mnt/sec 2>/dev/null && echo '/mnt/sec (mounted)' || echo '/mnt/sec (not mounted)')"
     echo ""
-    echo "  Full log     ${LOG_FILE}"
+    echo "Full log     ${LOG_FILE}"
 }
 
 # ============================================================================
@@ -964,7 +975,7 @@ full_setup() {
         working "Verifying NVIDIA driver after reboot..."
         if nvidia-smi &>/dev/null; then
             ok "NVIDIA driver is loaded!"
-            nvidia-smi
+            nvidia-smi | cont
             rm -f "$VERIFY_NVIDIA_FLAG"
         else
             remove_resume_hook
@@ -979,9 +990,9 @@ full_setup() {
     remove_resume_hook
     banner "VM Setup Complete!"
     echo ""
-    print_access_block
+    print_access_block | cont
     echo ""
-    echo "  A self-signed certificate warning is expected for the web UIs."
+    cont "A self-signed certificate warning is expected for the web UIs."
     echo ""
 
     # Cleanup state (the log at $LOG_FILE is kept — it lives outside STATE_DIR).
@@ -999,8 +1010,8 @@ vm_menu() {
         "Full setup")
             echo ""
             info "This installs $(full_summary), in that order."
-            echo "       Steps that are already done are skipped. A new NVIDIA driver restarts"
-            echo "       the VM once; setup then continues on its own."
+            cont "Steps that are already done are skipped. A new NVIDIA driver restarts"
+            cont "the VM once; setup then continues on its own."
             local c
             read -rp "${_ASK}Start? [Y/n]: " c </dev/tty || c=n
             [[ "$c" =~ ^[Nn] ]] && { cancelled "Cancelled"; return 0; }

@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.8"
+SCRIPT_VERSION="2027.01.02.9"
 
 set -euo pipefail
 
@@ -119,16 +119,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -593,7 +609,7 @@ hx() { local id="$1"; shift; pct exec "$id" -- docker exec -u "$(hermes_uid "$id
 # Restarts Hermes and returns once its Telegram gateway runs again (at most 90 seconds), not after a fixed wait.
 hermes_restart() {
     local id="$1" i
-    pct exec "$id" -- docker restart hermes >/dev/null || { busy_done; warn "Could not restart Hermes."; return 0; }
+    pct exec "$id" -- docker restart hermes >/dev/null 2>&1 || { busy_done; warn "Could not restart Hermes."; return 0; }
     if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
         sleep 5; return 0
     fi
@@ -679,9 +695,9 @@ smoke_test() {
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
-        echo "$out" | tail -12 | sed 's/^/    /'
+        echo "$out" | tail -12 | cont
         warn "Fix the provider: run this again and choose Models > Main, or:"
-        warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
 
@@ -727,7 +743,7 @@ llm_pick_vm() {
     done < <(qm list 2>/dev/null | awk 'NR>1 {print $1}')
     if (( ${#vms[@]} == 0 )); then
         warn "No VM has a GPU passed through, so there is nowhere to run a local LLM."
-        echo "       Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local."
+        cont "Create one with setup-vm.sh (choose Create VM), install Ubuntu in it, then run this again and choose Models > Local."
         return 1
     fi
     if (( ${#vms[@]} == 1 )); then LLM_VM="${vms[0]}"; return 0; fi
@@ -747,7 +763,7 @@ llm_vm_ready() {
         warn "VM $id has the QEMU guest agent off, so this host cannot reach it"
         read -rp "${_ASK}Turn it on? VM $id restarts. [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled; return 1; }
-        qm set "$id" --agent enabled=1 >/dev/null || { warn "Could not turn on the guest agent."; return 1; }
+        qm set "$id" --agent enabled=1 >/dev/null 2>&1 || { warn "Could not turn on the guest agent."; return 1; }
         if qm status "$id" 2>/dev/null | grep running >/dev/null; then
             qm reboot "$id" --timeout 300 >/dev/null 2>&1 || { warn "Could not restart VM $id. Restart it, then run this again."; return 1; }
         fi
@@ -755,14 +771,14 @@ llm_vm_ready() {
     if ! qm status "$id" 2>/dev/null | grep running >/dev/null; then
         read -rp "${_ASK}VM $id ($(vm_name "$id")) is stopped. Start it? [Y/n]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Nn] ]] && { cancelled "VM $id not started"; return 1; }
-        qm start "$id" >/dev/null || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
+        qm start "$id" >/dev/null 2>&1 || { warn "VM $id did not start. Check it in the Proxmox UI."; return 1; }
     fi
     vm_agent_up "$id" && return 0
     if ! llm_wait_agent "$id" 180; then
         warn "VM $id does not answer: its guest agent is not installed or running"
-        echo "       In the Proxmox UI open VM $id > Console, log in and run:"
-        echo "         sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
-        echo "       Then run this again and choose Models > Local."
+        cont "In the Proxmox UI open VM $id > Console, log in and run:"
+        cont --whole "  sudo apt install -y qemu-guest-agent && sudo systemctl start qemu-guest-agent"
+        cont "Then run this again and choose Models > Local."
         return 3
     fi
 }
@@ -856,7 +872,7 @@ llm_run() {
                 sleep 10
                 llm_wait_agent "$id" 300 || { warn "VM $id did not come back. Check it in the Proxmox UI."; return 1; } ;;
             *)  warn "The local LLM install stopped (exit $LLM_RC); see the messages above"
-                echo "       Run this again and choose Models > Local; finished steps are skipped."
+                cont "Run this again and choose Models > Local; finished steps are skipped."
                 return 1 ;;
         esac
     done
@@ -882,7 +898,7 @@ llm_from_vm() {
     if ! vm_exec "$id" test -f /etc/llama/env -a -f /etc/systemd/system/llama.service; then
         if ! vm_exec "$id" systemctl is-active -q hermes-llama; then
             info "No local LLM in VM $id ($(vm_name "$id")) yet."
-            echo "       It runs on the VM's GPU: 20-40 min, about 22 GB download."
+            cont "It runs on the VM's GPU: 20-40 min, about 22 GB download."
             read -rp "${_ASK}Install it now? [Y/n]: " c </dev/tty || c="n"
             [[ "$c" =~ ^[Nn] ]] && { cancelled "Nothing installed"; return 1; }
             llm_choose_model || return 1
@@ -905,7 +921,7 @@ llm_choose_model() {
     if [[ ! "$c" =~ ^[Nn] ]]; then LLM_PRESET="$rec"; return 0; fi
     while IFS='|' read -r name label _; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
     info "Models that run well on this setup:"
-    echo "       Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
+    cont "Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
     menu "--|Models" "${opts[@]}" "Back"
     case "$CHOICE" in
         Back) cancelled "Nothing installed"; return 1 ;;
@@ -913,7 +929,7 @@ llm_choose_model() {
     esac
     if [[ "$LLM_PRESET" == Uncensored ]]; then
         warn "Uncensored is a community build: refuses less, less reliable with tools"
-        echo "       Hermes can run commands, so text it reads (web pages, email) has more sway over it."
+        cont "Hermes can run commands, so text it reads (web pages, email) has more sway over it."
     fi
     ok "Model: ${LLM_PRESET}."
 }
@@ -1538,7 +1554,7 @@ llm_download() {
         Back) return 0 ;;
         "Other model")
             info "Find a model on huggingface.co (search \"GGUF\") and copy its name"
-            echo "       from the page title, for example: unsloth/gpt-oss-20b-GGUF"
+            cont "from the page title, for example: unsloth/gpt-oss-20b-GGUF"
             read -rp "${_ASK}Hugging Face repo (owner/name or link): " repo </dev/tty || repo=""
             [[ -n "$repo" ]] || { cancelled "No model chosen"; return 0; }
             out="$(llm_vm_cmd "$id" fits "$repo")" || rc=$?
@@ -1563,7 +1579,7 @@ llm_download() {
             repo="${repo#https://huggingface.co/}"; repo="${repo%%/tree/*}"; repo="${repo%%/blob/*}"; repo="${repo%/}"
             if [[ "${repo,,}" != *qwen* ]]; then
                 warn "This is not a Qwen model, so the reply settings may not suit it."
-                echo "       Hermes needs working tool calls; the test at the end shows whether they work."
+                cont "Hermes needs working tool calls; the test at the end shows whether they work."
             fi
             label="${CHOICE%.gguf}"; label="${repo##*/} (${label/-00001-of-[0-9][0-9][0-9][0-9][0-9]/})"
             args="switch ${repo} ${file}" ;;
@@ -1581,7 +1597,7 @@ llm_switch_to() {
     info "${label}"
     fb="$(backup_model_get "$EXISTING_CTID")"; main="$(cfg_model "$EXISTING_CTID")"; main="$(provider_name "${main%%|*}")"
     if [[ "$main" =~ ^[A-Zx] && "$main" != Local ]]; then info "It takes a few minutes; ${main} keeps answering meanwhile"  # a cloud main model
-    elif [[ -n "$fb" ]]; then echo "       Replies use the fallback model (${fb% (*}) for a few minutes while it switches."
+    elif [[ -n "$fb" ]]; then cont "Replies use the fallback model (${fb% (*}) for a few minutes while it switches."
     else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
     read -rp "${_ASK}Switch to this model? [Y/n]: " c </dev/tty || c="y"
     [[ "$c" =~ ^[Nn] ]] && { cancelled; return 0; }
@@ -1759,12 +1775,12 @@ llm_point_hermes() {
     echo ""
     ok "Hermes works on the local GPU for free."
     if pct exec "$ctid" -- grep -q '^ANTHROPIC_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        echo "  In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
+        cont "In any chat, put /model sonnet --once or /model opus --once before a question that needs Claude."
     fi
     if pct exec "$ctid" -- grep -q '^OPENAI_API_KEY=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-        echo "  In any chat, put /model sol --once or /model astra --once before a question that needs OpenAI."
+        cont "In any chat, put /model sol --once or /model astra --once before a question that needs OpenAI."
     fi
-    echo "  /model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main."
+    cont "/model ${pid} switches back to it. To use a cloud model for everything: choose Models > Main."
     echo ""
 }
 
@@ -1922,7 +1938,7 @@ key_enter() {
         read -rp "${_ASK}Replace the saved ${label} key? [y/N]: " c </dev/tty || c="n"
         [[ "$c" =~ ^[Yy] ]] || { cancelled; return 1; }
     fi
-    echo "  Get a key: ${where}"
+    cont "Get a key: ${where}"
     read -rsp "${_ASK}Paste the ${label} API key (typing is hidden): " key </dev/tty || key=""; echo ""
     key="${key//[[:space:]]/}"
     [[ -n "$key" ]] || { cancelled "No API key entered"; return 1; }
@@ -1955,7 +1971,7 @@ role_apply() {
         working "Restarting Hermes..."
         hermes_restart "$ctid"
         ok "Fallback: ${m} via ${label} when the main model fails"
-        [[ "$p" == openrouter ]] && echo "       Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
+        [[ "$p" == openrouter ]] && cont "Spending stops at the key's credit limit. Usage: openrouter.ai > Activity."
         return 0
     fi
     hx "$ctid" config set model.provider "$p" >/dev/null 2>&1 || fail "Could not set the main model (old config: config.yaml.bak)."
@@ -2146,8 +2162,8 @@ fallback_menu() {
         cfg_load
         if [[ -n "$R_FB_P" ]]; then ok "Fallback: ${R_FB_M} (${R_FB_P})"; else info "No fallback model. If the main model fails, the reply fails."; fi
         echo ""
-        echo "  When the main model fails during a reply, Hermes retries it on the"
-        echo "  fallback, which costs nothing until then."
+        cont "When the main model fails during a reply, Hermes retries it on the"
+        cont "fallback, which costs nothing until then."
         ROWS=(); provider_rows "$R_FB_P"
         menu "${ROWS[@]}" "Back"
         case "$CHOICE" in

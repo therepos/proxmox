@@ -18,6 +18,7 @@ proxmox
 ├── scripts
 │   ├── sync-codes.sh
 │   ├── lint.sh
+│   ├── lint-indent.py
 │   ├── lint-readme.py
 │   └── docgen-pages.py
 └── tests
@@ -30,6 +31,7 @@ proxmox
 - **sites** - public pages Cloudflare publishes on every change, such as the Hermes privacy policy.
 - **sync-codes.sh** - script with the block `# >>> name` and `# <<< name` gets the same code.
 - **lint.sh** - checks every script against `AGENTS.md` and fixes what is safe to fix.
+- **lint-indent.py** - checks that text beside messages lines up under them.
 - **lint-readme.py** - checks that every readme follows the format of this one.
 - **docgen-pages.py** - builds the script page from the top lines of each script.
 - **tests** - run parts of the scripts against stand-in commands, on every change; nothing real is touched.
