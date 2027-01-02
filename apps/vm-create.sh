@@ -14,7 +14,7 @@
 # Config (env): VMID, VM_NAME, VM_CORES, VM_MEMORY, VM_BALLOON, VM_DISK,
 #   VM_BRIDGE, VM_STORAGE, ISO_STORAGE, GPU_PCI, VM_ISO.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.3"
 
 set -euo pipefail
 
@@ -119,16 +119,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -372,12 +388,12 @@ select_gpu() {
 
     if (( ${#slots[@]} == 0 )); then info "No graphics card found. Plain VM, without passthrough"; return 0; fi
     echo ""
-    echo "  Detected GPUs:"
+    cont "Detected GPUs:"
     local i
     for i in "${!slots[@]}"; do
-        printf "    %d) %s\n" $((i+1)) "${labels[$i]}"
+        cont "  $((i+1))) ${labels[$i]}"
     done
-    printf "    %d) none (skip GPU passthrough)\n" $(( ${#slots[@]} + 1 ))
+    cont "  $(( ${#slots[@]} + 1 ))) none (skip GPU passthrough)"
     echo ""
 
     local choice; choice="$(asknum 'Select GPU' 1 $(( ${#slots[@]} + 1 )) $(( ${#slots[@]} + 1 )))" || give_up "Cancelled"
@@ -411,10 +427,10 @@ select_iso() {
 
     if (( ${#isos[@]} == 1 )); then VM_ISO="${isos[0]}"; ok "Selected ISO ${VM_ISO}"; return 0; fi
     echo ""
-    echo "  Available ISOs on '${ISO_STORAGE}':"
+    cont "Available ISOs on '${ISO_STORAGE}':"
     local i
     for i in "${!isos[@]}"; do
-        printf "    %d) %s\n" $((i+1)) "${isos[$i]}"
+        cont "  $((i+1))) ${isos[$i]}"
     done
     echo ""
 
@@ -546,21 +562,21 @@ do_create() {
 
     # --- Review screen -------------------------------------------------------
     banner "Review — VM to be created"
-    echo "  VMID / name    ${VMID} / ${VM_NAME}"
-    echo "  Cores / CPU    ${VM_CORES} / host"
-    echo "  Memory         ${VM_MEMORY} MiB (balloon floor ${VM_BALLOON} MiB)"
-    echo "  Disk           ${VM_DISK} GiB on ${VM_STORAGE}"
-    echo "  Network        virtio on ${VM_BRIDGE} (firewall=1)"
-    echo "  BIOS           ovmf (UEFI) + efidisk0"
-    echo "  Machine        q35"
+    cont "VMID / name    ${VMID} / ${VM_NAME}"
+    cont "Cores / CPU    ${VM_CORES} / host"
+    cont "Memory         ${VM_MEMORY} MiB (balloon floor ${VM_BALLOON} MiB)"
+    cont "Disk           ${VM_DISK} GiB on ${VM_STORAGE}"
+    cont "Network        virtio on ${VM_BRIDGE} (firewall=1)"
+    cont "BIOS           ovmf (UEFI) + efidisk0"
+    cont "Machine        q35"
     if [[ -n "$GPU_PCI" ]]; then
-        echo "  GPU            hostpci0=${hostpci0}"
-        [[ -z "$hostpci1" ]] || echo "                 hostpci1=${hostpci1}"
+        cont "GPU            hostpci0=${hostpci0}"
+        [[ -z "$hostpci1" ]] || cont "               hostpci1=${hostpci1}"
     else
-        echo "  GPU            none (no passthrough)"
+        cont "GPU            none (no passthrough)"
     fi
-    echo "  ISO            ${ISO_STORAGE}:iso/${VM_ISO}"
-    echo "  Autostart      onboot=1"
+    cont "ISO            ${ISO_STORAGE}:iso/${VM_ISO}"
+    cont "Autostart      onboot=1"
     echo ""
 
     local proceed; proceed="$(asknum 'Proceed?' 0 1 1)" || give_up "Cancelled"
@@ -604,7 +620,7 @@ do_create() {
     fi
 
     working "Starting VM ${VMID}..."
-    qm start "$VMID" || fail "Failed to start VM ${VMID}."
+    qm start "$VMID" >/dev/null || fail "Failed to start VM ${VMID}."
     ok "VM ${VMID} started."
 
     # --- Completion ----------------------------------------------------------
@@ -621,25 +637,23 @@ do_create() {
 # ============================================================================
 do_status() {
     echo ""
-    echo "  VM Create Status"
-    echo "  ----------------"
-    echo "  VMID:  ${VMID}"
+    cont "VMID:  ${VMID}"
     if qm status "$VMID" &>/dev/null; then
-        echo "  State: $(qm status "$VMID" | awk '{print $2}')"
+        cont "State: $(qm status "$VMID" | awk '{print $2}')"
         echo ""
-        echo "  qm config highlights:"
+        cont "qm config highlights:"
         qm config "$VMID" 2>/dev/null | grep -E \
             '^(name|cores|cpu|memory|balloon|bios|machine|efidisk0|scsi0|net0|ide2|hostpci[0-9]|onboot|agent):' \
-            | sed 's/^/    /'
+            | sed 's/.*/  &/' | cont
     else
-        echo "  State: does not exist"
+        cont "State: does not exist"
     fi
     echo ""
-    echo "  Host passthrough prereqs:"
+    cont "Host passthrough prereqs:"
     grep -qE 'intel_iommu=on|amd_iommu=on' /proc/cmdline \
-        && echo "    IOMMU:            enabled" || echo "    IOMMU:            NOT enabled"
+        && cont "  IOMMU:            enabled" || cont "  IOMMU:            NOT enabled"
     grep -rqsE 'blacklist[[:space:]]+nouveau\b' /etc/modprobe.d/ 2>/dev/null \
-        && echo "    nouveau blacklist: present" || echo "    nouveau blacklist: MISSING"
+        && cont "  nouveau blacklist: present" || cont "  nouveau blacklist: MISSING"
     echo ""
 }
 

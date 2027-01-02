@@ -61,6 +61,44 @@ class LocalCommand(LlmCase):
                 self.assertEqual(self.sh("local_wanted", dotenv=dotenv).rc, want)
 
 
+class StateLine(LlmCase):
+    """hermes-llm.sh state: what Status shows of the local model."""
+    ENV = "MODEL_LABEL='Qwen (official)'\nMODEL_ALIAS=q\nLAN_IP=10.0.0.8\nPORT=8080\nON_DEMAND=on\n"
+
+    def line(self, rc, server="", reached=True):
+        env = self.write("llama.env", self.ENV)
+        return self.sh(f'''llm_state() {{ LLM_VM=130; LLM_DATA="$(cat "$LLM_ENV")"; L_THINK=on; L_CHAT=on; return {rc}; }}
+llm_server_state() {{ echo "{server}"; }}; LLM_ENV="{env}"; llm_state_line''',
+                       stubs={"docker": f"[[ \"$*\" == *curl*10.0.0.8:8080/health ]] && exit {0 if reached else 22}"}).out.strip()
+
+    def test_each_state(self):
+        for rc, server, reached, want in ((0, "on", True, "130|on|Qwen (official)|on|on|on|10.0.0.8"),
+                                          (0, "on", False, "130|unreachable|Qwen (official)|on|on|on|10.0.0.8"),
+                                          (0, "off", False, "130|off|Qwen (official)|on|on|on|10.0.0.8"),
+                                          (0, "", False, ""), (3, "", False, ""),
+                                          (4, "", False, "130|down|Qwen (official)|on|||10.0.0.8"),
+                                          (4, "", True, "130|on|Qwen (official)|on|||10.0.0.8")):
+            with self.subTest(rc=rc, server=server, reached=reached):
+                self.assertEqual(self.line(rc, server, reached), want)
+
+    def test_the_server_is_judged_by_health_alone(self):
+        unit = self.write("llama.service", "")
+        env = self.write("env", "PORT=8080\n")
+        for active, restarts, health, busy, want in (("active", 0, 0, 3, "on"), ("active", 0, 22, 3, "loading"),
+                                                     ("active", 2, 22, 3, "failed"), ("activating", 1, 22, 3, "failed"),
+                                                     ("inactive", 0, 22, 3, "off"), ("inactive", 0, 22, 0, "loading"),
+                                                     ("failed", 0, 22, 3, "failed")):
+            with self.subTest(active=active, restarts=restarts, busy=busy):
+                r = self.sh('vm_exec() { shift; "$@"; }; llm_server_state 5',
+                            paths={"/etc/llama/env": env, "/etc/systemd/system/llama.service": unit},
+                            stubs={"curl": f"exit {health}", "systemctl": f"""case "$1" in is-active) exit {busy} ;;
+show) printf 'ActiveState={active}\\nNRestarts={restarts}\\n' ;; esac"""})
+                self.assertEqual(r.out.strip(), want, r)
+                self.assertTrue(all("/health" in c for c in r.calls if c.startswith("curl")), r)
+        self.assertEqual(self.sh('vm_exec() { shift; "$@"; }; llm_server_state 5',
+                                 paths={"/etc/systemd/system/llama.service": self.tmp / "none"}).out, "")
+
+
 class MainModel(LlmCase):
     def fields(self, config):
         r = self.sh('IFS="|" read -r p m b <<<"$(cfg_model 1)"; echo "[$p][$m][$b]"', config=config)

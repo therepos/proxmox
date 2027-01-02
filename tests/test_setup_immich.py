@@ -538,7 +538,7 @@ class GpuOut(Case):
                 r, ups = self.run_it(code, self.OLD)
                 self.assertEqual((r.rc, ups), (0, ["up 0 "]), r)
                 lines = r.out.strip().splitlines()
-                self.assertEqual(lines[-2:], ["To fix:", "  1. Restart VM (GPU driver was updated)."], r)
+                self.assertEqual(lines[-2:], ["       To fix:", "         1. Restart VM (GPU driver was updated)."], r)
                 self.assertIn("[INFO] GPU not available. Photo analysis will use CPU.", lines)
                 self.assertIn("COMPOSE_PROFILES='gpu'", self.env.read_text())
                 self.assertIn(f"IMMICH_DATA_DIR={self.data}", self.unit.read_text())

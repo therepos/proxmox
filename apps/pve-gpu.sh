@@ -53,7 +53,7 @@ cleanup_old_install() {
 }
 
 # --- Version -----------------------------------------------------------------
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.6"
 
 # --- UI ----------------------------------------------------------------------
 # Detect non-interactive mode early (full arg parsing happens in main)
@@ -160,16 +160,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -737,7 +753,7 @@ question_code() {
 # <<< question
 # Back-compat aliases used within this script:
 say()  { ok "$@"; }
-err()  { busy_done; printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$*" >&2; }   # print-only (no exit)
+err()  { busy_done; _put "$_CE" FAIL "$*" >&2; }   # print-only (no exit)
 die()  { fail "$@"; }
 
 prompt_yn() {
@@ -763,7 +779,7 @@ has_cmd() { command -v "$1" >/dev/null 2>&1; }
 run_qm() {
   # Never suppress errors.
   local rc=0
-  qm "$@" || rc=$?
+  qm "$@" 2>&1 | cont || rc=$?
   if [[ $rc -ne 0 ]]; then
     err "Command failed (exit $rc): qm $*"
     exit 1
@@ -815,7 +831,7 @@ if is_pve_host; then
   # Migrate old gpu-passthrough state if present
   if [[ -f /var/lib/gpu-passthrough/state.env ]] && [[ ! -f "$STATE_FILE" ]]; then
     cp /var/lib/gpu-passthrough/state.env "$STATE_FILE"
-    echo "[info] Migrated state from /var/lib/gpu-passthrough/"
+    info "Migrated state from /var/lib/gpu-passthrough/"
   fi
 fi
 
@@ -1017,7 +1033,7 @@ check_iommu_group_isolation() {
     warn "IOMMU group $group_num contains non-GPU devices alongside the GPU:"
     local d
     for d in "${non_gpu[@]}"; do
-      echo "  - $d ($(lspci -s "${d#0000:}" 2>/dev/null | sed -E 's/^[0-9a-fA-F:.]+ //' || echo unknown))"
+      cont "- $d ($(lspci -s "${d#0000:}" 2>/dev/null | sed -E 's/^[0-9a-fA-F:.]+ //' || echo unknown))"
     done
     warn "Passthrough may not work, or may require ACS override patch."
     warn "If the VM fails to start, this is the most likely cause."
@@ -1096,7 +1112,7 @@ refresh_boot_entries() {
       return 1
     fi
   fi
-  "${cmd[@]}" >/dev/null && return 0
+  "${cmd[@]}" 2>&1 >/dev/null | cont >&2 && return 0
   err "Boot entries not updated: '${cmd[*]}' failed."
   err "Do not reboot before that command runs without an error."
   return 1
@@ -1432,12 +1448,12 @@ start_vm_with_wait() {
   local start_output
   if ! start_output="$(qm start "$vmid" 2>&1)"; then
     err "Failed to start VM $vmid."
-    echo "$start_output" >&2
+    cont "$start_output" >&2
     echo
     err "Common causes:"
-    echo "  • Missing EFI disk (if OVMF was enabled)"
-    echo "  • IOMMU group conflict"
-    echo "  • GPU not properly bound to vfio-pci (try rebooting host)"
+    cont "• Missing EFI disk (if OVMF was enabled)"
+    cont "• IOMMU group conflict"
+    cont "• GPU not properly bound to vfio-pci (try rebooting host)"
     echo
     info "Choose Snapshot and check the output for clues."
     return 1
@@ -1468,10 +1484,6 @@ mode_status() {
   local gpu; choose_gpu || return 0; gpu="$CHOSEN_GPU"
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
-  echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough Status"
-  echo "═══════════════════════════════════"
   echo
   echo "  CPU vendor : $(cpu_vendor || echo unknown)"
   echo "  Boot method: $(boot_method_detect)"
@@ -1579,10 +1591,6 @@ mode_enable() {
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
   echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough — Enable"
-  echo "═══════════════════════════════════"
-  echo
   say "NVIDIA GPU: ${gpu#0000:} ($(gpu_model_for_addr "$gpu"))"
   info "Functions: ${FUNCS[*]}"
 
@@ -1601,11 +1609,11 @@ mode_enable() {
   # Pre-flight summary
   echo
   info "This will make the following changes:"
-  echo "  1. Add IOMMU kernel flags (if missing)"
-  echo "  2. Add VFIO modules to /etc/modules (if missing)"
-  echo "  3. Create modprobe configs to bind GPU to vfio-pci"
-  echo "  4. Blacklist nvidia/nouveau drivers on host"
-  echo "  5. Rebuild initramfs"
+  cont "1. Add IOMMU kernel flags (if missing)"
+  cont "2. Add VFIO modules to /etc/modules (if missing)"
+  cont "3. Create modprobe configs to bind GPU to vfio-pci"
+  cont "4. Blacklist nvidia/nouveau drivers on host"
+  cont "5. Rebuild initramfs"
   echo
   if ! prompt_yn "Proceed?"; then
     cancelled "No changes made"
@@ -1644,10 +1652,10 @@ mode_enable() {
     err "This usually means VT-d (Intel) or AMD-Vi is disabled in BIOS."
     echo
     info "Steps to fix:"
-    info "  1. Reboot into BIOS/UEFI setup"
-    info "  2. Enable VT-d (Intel) or IOMMU/AMD-Vi (AMD)"
-    info "  3. Save and reboot"
-    info "  4. Run this again and choose Enable"
+    cont "1. Reboot into BIOS/UEFI setup"
+    cont "2. Enable VT-d (Intel) or IOMMU/AMD-Vi (AMD)"
+    cont "3. Save and reboot"
+    cont "4. Run this again and choose Enable"
     die "IOMMU is not active."
   fi
   say "IOMMU is active"
@@ -1663,14 +1671,12 @@ mode_enable() {
   write_vfio_and_blacklist_files "${FUNCS[@]}"
   [[ "$VFIO_FILES_CHANGED" == "1" ]] && changes=1
 
-  update-initramfs -u
+  update-initramfs -u 2>&1 | cont
   say "initramfs updated"
 
   echo
   if [[ $changes -eq 1 ]]; then
-    warn "═══════════════════════════════════════════"
-    warn " REBOOT REQUIRED to complete GPU setup"
-    warn "═══════════════════════════════════════════"
+    warn "REBOOT REQUIRED to complete GPU setup"
     echo
     info "After reboot, run this script again and choose Bind."
   else
@@ -1689,10 +1695,6 @@ mode_bind() {
   local gpu; choose_gpu || return 0; gpu="$CHOSEN_GPU"
   mapfile -t FUNCS < <(sibling_functions "$gpu")
 
-  echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough — Bind to VM"
-  echo "═══════════════════════════════════"
   echo
 
   # Verify GPU functions are bound to vfio-pci
@@ -1842,9 +1844,7 @@ mode_bind() {
     add_funcs_to_vm "$target" "${FUNCS[@]}"
 
     echo
-    say "═══════════════════════════════════════"
-    say " GPU bound to VM $target successfully!"
-    say "═══════════════════════════════════════"
+    say "GPU bound to VM $target successfully!"
     echo
   fi
 
@@ -1868,8 +1868,8 @@ mode_bind() {
     else
       echo
       info "When ready, start the VM with:"
-      echo "  qm start $target"
-      echo "  (or use the Proxmox web UI)"
+      cont "qm start $target"
+      cont "(or use the Proxmox web UI)"
     fi
   fi
 
@@ -1890,15 +1890,11 @@ mode_revert() {
   load_state
 
   echo
-  echo "═══════════════════════════════════"
-  echo " GPU Passthrough — Revert"
-  echo "═══════════════════════════════════"
-  echo
   warn "This will undo ONLY what this tool added:"
-  echo "  • Remove script VFIO binding + blacklists"
-  echo "  • Remove VFIO boot module lines that this tool added"
-  echo "  • Remove IOMMU kernel flags that this tool added (if any)"
-  echo "  • Rebuild initramfs"
+  cont "• Remove script VFIO binding + blacklists"
+  cont "• Remove VFIO boot module lines that this tool added"
+  cont "• Remove IOMMU kernel flags that this tool added (if any)"
+  cont "• Rebuild initramfs"
   echo
 
   if ! prompt_yn "Proceed with revert?"; then
@@ -1965,13 +1961,11 @@ mode_revert() {
   remove_vfio_module_lines_we_added || warn "Could not clean up /etc/modules."
   remove_iommu_kernel_flags_we_added || warn "Kernel flags not removed. Fix the error above and choose Revert again."
 
-  update-initramfs -u
+  update-initramfs -u 2>&1 | cont
   say "initramfs updated"
 
   echo
-  warn "═══════════════════════════════════════════"
-  warn " REBOOT RECOMMENDED"
-  warn "═══════════════════════════════════════════"
+  warn "REBOOT RECOMMENDED"
   info "Reboot to fully return to default host behavior."
 
   # Clear state dir if nothing left to track
@@ -2143,7 +2137,7 @@ enable_graphics_ppa() {
   apt_install_if_missing add-apt-repository software-properties-common 2>/dev/null || true
   add-apt-repository -y ppa:graphics-drivers/ppa > /dev/null 2>&1 \
     || warn "Could not add the graphics-drivers PPA; using the existing sources."
-  apt-get update -qq || true
+  apt-get update -qq 2>/dev/null || true
 }
 
 # Purge every NVIDIA driver/userspace package (not the container toolkit or its
@@ -2156,7 +2150,7 @@ purge_nvidia_packages() {
   # shellcheck disable=SC2086
   apt-get purge -y -qq $pkgs > /dev/null 2>&1 || true
   [[ "${1:-}" == "keep-deps" ]] || apt-get autoremove -y -qq > /dev/null 2>&1 || true
-  ldconfig || true
+  ldconfig 2>/dev/null || true
 }
 
 # Download one profile+branch without installing it: nothing on the machine changes, so a
@@ -2356,7 +2350,7 @@ mode_driver_install() {
 
     # Checked before it is saved: an error page in this folder breaks every later apt-get update
     local tk_list
-    tk_list=$(curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+    tk_list=$(curl -fsL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' || true)
     grep -q '^deb ' <<<"$tk_list" && [[ "$tk_list" != *"<"* ]] \
       || die "Could not download the NVIDIA Container Toolkit source list."
@@ -2389,29 +2383,29 @@ mode_driver_install() {
   # Summary
   banner "Install Complete"
   echo ""
-  echo "  GPU             ${GPU_MODEL}"
+  cont "GPU             ${GPU_MODEL}"
   if [[ "${NEEDS_REBOOT}" == "true" ]]; then
-    echo "  Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
+    cont "Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
   else
-    echo "  Driver          ${CURRENT_DRIVER:-installed}"
+    cont "Driver          ${CURRENT_DRIVER:-installed}"
   fi
   if [[ "${HAS_CONTAINER_TK}" == "true" ]]; then
-    echo "  Container TK    installed"
-    echo "  Docker runtime  nvidia"
+    cont "Container TK    installed"
+    cont "Docker runtime  nvidia"
   else
-    echo "  Container TK    skipped (no Docker)"
+    cont "Container TK    skipped (no Docker)"
   fi
 
   if [[ "${NEEDS_REBOOT}" == "true" ]]; then
     echo ""
-    echo "  REBOOT REQUIRED to load the NVIDIA kernel module."
-    echo "  After reboot, verify with: nvidia-smi"
+    cont "REBOOT REQUIRED to load the NVIDIA kernel module."
+    cont "After reboot, verify with: nvidia-smi"
   else
     echo ""
-    echo "  Verify with: nvidia-smi"
+    cont "Verify with: nvidia-smi"
     if [[ "${HAS_DOCKER}" == "true" ]]; then
-      echo "  Test Docker GPU access with:"
-      echo "    docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu24.04 nvidia-smi"
+      cont "Test Docker GPU access with:"
+      cont --whole "  docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu24.04 nvidia-smi"
     fi
   fi
   echo ""
@@ -2532,10 +2526,10 @@ mode_driver_update() {
 
   banner "Update Complete"
   echo ""
-  echo "  GPU             ${GPU_MODEL}"
-  echo "  Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
+  cont "GPU             ${GPU_MODEL}"
+  cont "Driver          ${DRIVER_PKG} (REBOOT REQUIRED)"
   echo ""
-  echo "  REBOOT REQUIRED to load the updated NVIDIA kernel module."
+  cont "REBOOT REQUIRED to load the updated NVIDIA kernel module."
   info "Skipping stack verification until reboot (kernel module not yet loaded)."
   maybe_offer_reboot
 
@@ -2614,10 +2608,10 @@ except:
   if [[ "$removed_something" == "true" ]]; then
     banner "Uninstall Complete"
     echo ""
-    echo "  REBOOT RECOMMENDED to fully unload NVIDIA kernel modules."
+    warn "REBOOT RECOMMENDED to fully unload NVIDIA kernel modules."
     echo ""
   else
-    echo "Nothing to remove — no NVIDIA driver or toolkit found."
+    info "Nothing to remove — no NVIDIA driver or toolkit found."
   fi
 }
 
@@ -2653,7 +2647,7 @@ case "$MODE" in
       --desktop)   GPU_PROFILE="desktop"; mode_driver_install ;;
       --compute)   GPU_PROFILE="compute"; mode_driver_install ;;
       "")          mode_driver_install ;;
-      *) err "Unknown driver option: ${2}"; echo "Valid: --desktop | --compute | --update | --uninstall"; exit 1 ;;
+      *) err "Unknown driver option: ${2}"; cont "Valid: --desktop | --compute | --update | --uninstall"; exit 1 ;;
     esac
     ;;
   --version|-v) echo "pve-gpu.sh v${SCRIPT_VERSION}" ;;
@@ -2693,10 +2687,10 @@ case "$MODE" in
     echo "The script auto-detects whether it's running on a Proxmox host or VM."
     ;;
   *)
-    err "Unknown command: $MODE"
-    echo "Usage: pve-gpu.sh {status|snapshot|enable|bind|revert|driver}"
-    echo "Run with no arguments for interactive menu."
-    echo "Run with --help for full usage."
+    err "Unknown command: $MODE
+Usage: pve-gpu.sh {status|snapshot|enable|bind|revert|driver}
+Run with no arguments for interactive menu.
+Run with --help for full usage."
     exit 1
     ;;
 esac

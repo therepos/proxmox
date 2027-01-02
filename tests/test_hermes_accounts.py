@@ -10,7 +10,7 @@ import unittest
 from harness import Script, TempCase
 
 SH = Script("apps/hermes-accounts.sh")
-VARS = ["DATA_DIR", "GSETUP", "GO_HELPER", "GH_HELPER", "GH_APP_PAGE"]
+VARS = ["DATA_DIR", "OWN", "OUTLOOK_PY", "GSETUP", "GO_HELPER", "GH_HELPER", "GH_APP_PAGE"]
 
 
 class Accounts(TempCase):
@@ -19,6 +19,46 @@ class Accounts(TempCase):
         code = f'EXISTING_CTID=100; HUID=10000; LOG_FILE="{self.tmp}/log"; _MENU_HOME=0\n{before}\n{call}'
         stub = 'case "$*" in\n"status 100") echo "status: running" ;;\n' + pct + "\nesac"
         return SH.run(code, vars=VARS + ["OWN"], stubs={"pct": stub}, stdin=stdin, paths={"</dev/tty": ""})
+
+
+class State(Accounts):
+    """hermes-accounts.sh state: one line per account for Status, none for a service without one."""
+    ALL = "google_token.json\\ngoogle_accounts/b.json\\nscripts/outlook_auth.py\\nsecrets/github_app.json"
+    GOOGLE = '*app-check*) printf "you CONNECTED\\nb EXPIRED\\n" ;;\n'
+    OUTLOOK = ('*auth.py\\ accounts*) printf "a\\nNO_APP\\n" ;;\n*status\\ --account\\ a*) echo "CONNECTED: a@b.c" ;;\n')
+    GITHUB = '*hermes-github\\ status*) echo "CONNECTED: x[bot], 20 repos" ;;\n'
+
+    def state(self, have, pct=""):
+        r = self.act("accounts_state 100", f'*sh\\ -c\\ cd*) printf "{have}\\n"; exit 2 ;;\n{pct}*) exit 1 ;;')
+        self.assertEqual(r.rc, 0, r)
+        return r.out.splitlines()
+
+    def test_every_account(self):
+        self.assertEqual(self.state(self.ALL, self.GOOGLE + self.OUTLOOK + self.GITHUB),
+                         ["google|owner|CONNECTED", "google|b|EXPIRED", "outlook|a|CONNECTED", "github||CONNECTED|20 repos", "done"])
+
+    def test_nothing_set_up_asks_no_one(self):
+        r = self.act("accounts_state 100", "*) exit 1 ;;")
+        self.assertEqual((r.rc, r.out, len([c for c in r.calls if c.startswith("pct")])), (0, "done\n", 1), r)
+        self.assertEqual(self.state("scripts/outlook_auth.py", '*auth.py\\ accounts*) echo "NO_APP: x"; exit 2 ;;\n'), ["done"])
+
+    def test_no_answer_is_an_error_line(self):
+        self.assertEqual(self.state(self.ALL), ["google|owner|ERROR", "outlook||ERROR", "github||ERROR|", "done"])
+        self.assertEqual(self.state("google_accounts/b.json"), ["google||ERROR", "done"])
+
+    def test_an_older_install_has_the_owners_sign_in_checked(self):
+        for says, want in (("AUTHENTICATED: ok", "CONNECTED"), ("NOT_AUTHENTICATED: x", "EXPIRED")):
+            self.assertEqual(self.state("google_token.json", f'*--check*) echo "{says}" ;;\n'), [f"google|owner|{want}", "done"])
+
+    def test_github_says_which_account_only_with_several(self):
+        two = '*hermes-github\\ accounts*) printf "x off ready o\\nx-02 on empty o\\n" ;;\n'
+        one = '*hermes-github\\ accounts*) printf "x on empty o\\n" ;;\n'
+        for says, more, want in (("NOT_INSTALLED: x", one, "|NOT_INSTALLED|"), ("NOT_INSTALLED: x", two, "x-02|NOT_INSTALLED|"),
+                                 ("ERROR: GitHub returned 401", "", "|REFUSED|"), ("ERROR: GitHub returned 403", "", "|ERROR|"),
+                                 ("ERROR: URLError", two, "x-02|ERROR|")):
+            with self.subTest(says):
+                self.assertEqual(self.state("secrets/github_app.json", f'*hermes-github\\ status*) echo "{says}" ;;\n' + more),
+                                 [f"github|{want}", "done"])
 
 
 class GoogleConnect(Accounts):
@@ -132,11 +172,11 @@ class GoogleAccounts(Accounts):
         ok = "cmd /gc 1\\ncmd /gt 1\\nskill mail 1\\n"
         r = self.status(ok, ("you", "CONNECTED a@example.com"), ("primary", "CONNECTED b@example.com"))
         self.assertEqual(r.out, "[ OK ] Commands:\n         /gc\n         /gt\n[ OK ] Skills:\n         mail\n[ OK ] Accounts:\n"
-                                "         owner    a@example.com\n         primary  b@example.com\n\n  3 passed\n", r)
+                                "         owner    a@example.com\n         primary  b@example.com\n\n       3 passed\n", r)
         r = self.status(ok.replace("cmd /gt 1\\n", ""), ("you", "CONNECTED a@example.com"), ("secondary", "EXPIRED"))
         self.assertIn("[FAIL] Commands:", r.out)
         self.assertRegex(r.out, r"/gt +missing")
-        self.assertIn("         secondary  sign-in expired\n\n  1 passed, 2 failed\n\n  To fix:\n    1. Commands: ", r.out)
+        self.assertIn("         secondary  sign-in expired\n\n       1 passed, 2 failed\n\n       To fix:\n         1. Commands: ", r.out)
         self.assertIn("    2. secondary: ", r.out)
 
 
@@ -220,7 +260,7 @@ exec "$@" """
         r = self.act("outlook_connect ryan ryan-work", "ryan\nB@d\nPersonal\n", SAYS=self.STOCK)
         self.assertIn("ryan is already connected", r.text)
         self.assertIn("(e.g. personal)", r.text)
-        self.assertIn("  1. Open https://www.microsoft.com/link on any device.\n  2. Enter the code ABCD2345.\n", r.text)
+        self.assertIn("       1. Open https://www.microsoft.com/link on any device.\n       2. Enter the code ABCD2345.\n", r.text)
         self.assertIn("[ OK ] Connected personal", r.text, r)
         self.assertIn("outlook_personal.json", self.files())
 

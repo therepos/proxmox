@@ -14,7 +14,7 @@
 #   Needs HERMES_CTID and HERMES_HOST_DATA from setup-hermes.sh. Exits 20 on Back or a cancelled question.
 #   reinstall exits 0 (data safe on the host) or 3 (declined); detect 10 (keep) or 11 (fresh).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.6"
+SCRIPT_VERSION="2027.01.02.8"
 
 set -euo pipefail
 
@@ -118,16 +118,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -726,6 +742,9 @@ host_prepare() {
     mkdir -p "$HOST_DATA" && chown "$1:$1" "$HOST_DATA" && chmod 700 "$HOST_DATA"
 }
 
+# why <output>: the last lines of a failed command, under the message about it.
+why() { [[ -z "$1" ]] || cont "$(tail -n 3 <<<"$1")"; }
+
 # mp_add <ctid>: mounts the host folder at the same path (share_on's pattern in setup-hermes.sh).
 mp_add() {
     local n=0
@@ -793,11 +812,11 @@ fix_scripts() {
 
 # fix_perms <host uid> [quiet]: Hermes owns everything, nobody else can read it, scripts stay runnable.
 fix_perms() {
-    local u="$1" d="$HOST_DATA"
+    local u="$1" d="$HOST_DATA" err
     [[ -d "$d" ]] || { warn "No Hermes data in ${d}."; return 1; }
-    chown -R -h "$u:$u" "$d" || { warn "Could not change the owner in ${d}."; return 1; }
+    err="$(chown -R -h "$u:$u" "$d" 2>&1)" || { warn "Could not change the owner in ${d}."; why "$err"; return 1; }
     if command -v setfacl >/dev/null; then setfacl -bR "$d" 2>/dev/null || true; fi
-    chmod -R go-rwx,u+rwX "$d" || { warn "Could not change the modes in ${d}."; return 1; }
+    err="$(chmod -R go-rwx,u+rwX "$d" 2>&1)" || { warn "Could not change the modes in ${d}."; why "$err"; return 1; }
     fix_scripts
     write_tags
     if [[ "$d" == *[[:space:]]* ]]; then
@@ -815,11 +834,11 @@ move_undo() {
     local s="$1" old="${2:-}" id="$EXISTING_CTID"
     warn "Move failed; putting everything back."
     if (( s >= 6 )); then
-        pct exec "$id" -- sed -i "s|- ${HOST_DATA}:/opt/data\$|- ${DATA_DIR}/data:/opt/data|" "${DATA_DIR}/docker-compose.yml" || true
+        pct exec "$id" -- sed -i "s|- ${HOST_DATA}:/opt/data\$|- ${DATA_DIR}/data:/opt/data|" "${DATA_DIR}/docker-compose.yml" 2>/dev/null || true
         pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose stop" >/dev/null 2>&1 || true
     fi
     if (( s >= 5 )); then
-        pct exec "$id" -- sh -c "[ -L ${DATA_DIR}/data ] && rm -f ${DATA_DIR}/data; [ -d ${old} ] && mv ${old} ${DATA_DIR}/data" || true
+        pct exec "$id" -- sh -c "[ -L ${DATA_DIR}/data ] && rm -f ${DATA_DIR}/data; [ -d ${old} ] && mv ${old} ${DATA_DIR}/data" 2>/dev/null || true
     fi
     # The folder was empty before: only the copy made just now is removed.
     (( s >= 4 )) && { pct exec "$id" -- find "$HOST_DATA" -mindepth 1 -delete 2>/dev/null || true; }
@@ -840,7 +859,7 @@ tree_sum() {
 
 # data_move [noask]: 0 moved, 1 failed or refused (nothing changed), 2 cancelled.
 data_move() {
-    local id="$EXISTING_CTID" size avail c uid hu stamp old a b i
+    local id="$EXISTING_CTID" size avail c uid hu stamp old a b i err
     if on_host "$id"; then ok "Hermes data is already in ${HOST_DATA}."; return 0; fi
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || { warn "Container $id is stopped. Start it: pct start $id"; return 1; }
@@ -852,7 +871,7 @@ data_move() {
     [[ -d "${HOST_DATA%/*}" ]] || { warn "Folder ${HOST_DATA%/*} not found. Mount the data drive first."; return 1; }
     if [[ -n "$(ls -A "$HOST_DATA" 2>/dev/null)" ]]; then
         warn "${HOST_DATA} already holds files. Nothing changed."
-        echo "       Move them away first, or Reinstall to keep using them."
+        cont "Move them away first, or Reinstall to keep using them."
         return 1
     fi
     pct exec "$id" -- sh -c "[ -d ${DATA_DIR}/data ] && [ ! -L ${DATA_DIR}/data ]" 2>/dev/null \
@@ -877,9 +896,9 @@ data_move() {
     pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose stop" >/dev/null 2>&1 || { move_undo 3; return 1; }
     working "Copying $(mb "$size") MB..."
     # Copied inside the container, so owners map to the host by themselves.
-    pct exec "$id" -- bash -c "command -v rsync >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rsync >/dev/null 2>&1
+    err="$(pct exec "$id" -- bash -c "command -v rsync >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rsync >/dev/null 2>&1
         if command -v rsync >/dev/null; then rsync -aH --numeric-ids ${DATA_DIR}/data/ ${HOST_DATA}/
-        else cp -a ${DATA_DIR}/data/. ${HOST_DATA}/; fi" || { warn "Copy failed."; move_undo 4; return 1; }
+        else cp -a ${DATA_DIR}/data/. ${HOST_DATA}/; fi" 2>&1)" || { warn "Copy failed."; why "$err"; move_undo 4; return 1; }
     a="$(tree_sum "${DATA_DIR}/data" || true)"; b="$(tree_sum "$HOST_DATA" || true)"
     if [[ -z "$a" || "$a" != "$b" ]]; then
         warn "Copy check failed: ${a:-?} vs ${b:-?} (items bytes)."
@@ -900,7 +919,7 @@ data_move() {
             ok "Hermes data moved to ${HOST_DATA}; setup-recovery can back it up."
             [[ "${1:-}" == noask ]] && return 0
             info "Old copy kept in CT ${id}: ${old}"
-            echo "       Delete it once all is well: Settings > Delete old"
+            cont "Delete it once all is well: Settings > Delete old"
             return 0
         fi
         sleep 5
@@ -915,11 +934,11 @@ drop_old() {
     [[ -n "$list" ]] || { info "No old copy."; return 0; }
     on_host "$id" || { warn "Hermes does not run on ${HOST_DATA}: the old copy stays."; return 1; }
     for f in $list; do
-        echo "  $(pct exec "$id" -- du -sh "$f" 2>/dev/null | awk '{print $1}')  CT ${id}: ${f}"
+        cont "$(pct exec "$id" -- du -sh "$f" 2>/dev/null | awk '{print $1}')  CT ${id}: ${f}"
     done
     question c "Delete permanently? Hermes keeps running on ${HOST_DATA}. [y/N]: " || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Nothing deleted"; return 0; }
-    for f in $list; do pct exec "$id" -- rm -rf -- "$f" || warn "Could not delete ${f}."; done
+    for f in $list; do pct exec "$id" -- rm -rf -- "$f" 2>/dev/null || warn "Could not delete ${f}."; done
     menu_stay  # its row is gone
 }
 
@@ -968,12 +987,12 @@ detect() {
 
 # set_aside: old data gives way to a fresh start; never deleted.
 set_aside() {
-    local aside
+    local aside err
     [[ -n "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || return 0
     # Dot name: setup-recovery skips it, so it does not stay in every backup.
     aside="${HOST_DATA%/*}/.${HOST_DATA##*/}-old-$(date +%Y%m%d-%H%M)"
     [[ ! -e "$aside" ]] || aside+="-$(date +%S)"
-    mv -T "$HOST_DATA" "$aside" || { warn "Could not move ${HOST_DATA} aside."; return 1; }
+    err="$(mv -T "$HOST_DATA" "$aside" 2>&1)" || { warn "Could not move ${HOST_DATA} aside."; why "$err"; return 1; }
     ok "Old data moved to ${aside}; delete it by hand when sure."
 }
 

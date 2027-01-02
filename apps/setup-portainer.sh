@@ -18,7 +18,7 @@
 #   /etc/portainer-setup/portainer.env Portainer API token
 # Data: /mnt/sec/apps/portainer (Portainer's settings and stacks)
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -140,16 +140,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -836,7 +852,7 @@ exists_container(){ docker ps -a --format '{{.Names}}' | grep -x "$NAME" >/dev/n
 engine(){ # engine <action> [args]  — secrets are passed via environment, never argv
   local py rc=0; py="$(mktemp)"
   cat >"$py" <<'PY'
-import datetime, json, os, re, secrets, signal, ssl, string, subprocess, sys, threading, time
+import datetime, json, os, re, secrets, signal, ssl, string, subprocess, sys, textwrap, threading, time
 import urllib.error, urllib.request
 
 E = os.environ
@@ -845,9 +861,17 @@ GHAPI = E.get("GH_API", "https://api.github.com").rstrip("/")
 REPO = E.get("GH_REPO", "")       # compose files
 BRANCH = E.get("GH_BRANCH", "main")
 COLOR = bool(E.get("FORCE_COLOR") or sys.stdout.isatty())
+WIDE = int(E.get("SCREEN_COLS") or 79) - 7
+def under(m):    # as _wrap of the admonition block: every line of a message under its text, 7 in
+    out = []
+    for line in str(m).split("\n"):
+        gap = line[:len(line) - len(line.lstrip(" "))]
+        out += textwrap.wrap(line, WIDE, subsequent_indent=gap, break_on_hyphens=False) or [""]
+    return "\n       ".join(out)
+def cont(m, whole=False): print("       " + (m if whole else under(m)), flush=True)   # goes on from the message above it
 def c(code, tag, m, err=False):
     s = f"\033[1;{code}m{tag}\033[0m" if COLOR else tag
-    print(f"{s} {m}", file=sys.stderr if err else sys.stdout, flush=True)
+    print(f"{s} {under(m)}", file=sys.stderr if err else sys.stdout, flush=True)
 ok   = lambda m: c(32, "[ OK ]", m)
 info = lambda m: c(36, "[INFO]", m)
 warn = lambda m: c(33, "[WARN]", m, True)
@@ -1072,7 +1096,7 @@ def a_add(names):
         vars_ = compose_vars(gh_get(f"{n}-compose.yml").decode())
         env = []
         if vars_:
-            print(f"{n} (Enter = default):")
+            cont(f"{n} (Enter = default):")
             for name, cdef, hint in vars_:
                 lab, is_random = label(name, cdef, hint)
                 val = E.get(name)
@@ -1098,8 +1122,8 @@ def a_add(names):
             else: warn(f"{n}: Portainer did not say how it went; see Portainer")
         except urllib.error.HTTPError as e: failed.append(n); warn(f"{n} FAILED {e.code}: {errtext(e)}")
     if generated:
-        print("Generated values (also in Portainer → stack → Environment variables):")
-        for n, k, v in generated: print(f"  {n}: {k} = {v}")
+        cont("Generated values (also in Portainer → stack → Environment variables):")
+        for n, k, v in generated: cont(f"  {n}: {k} = {v}", whole=True)
     failed += settle(sent)
     if failed: fail(f"{len(failed)} app(s) failed: {', '.join(failed)}")
 
@@ -1144,7 +1168,7 @@ except Fail as e:
 except OSError as e:           # exit 4: no answer, so nothing is known about the login or the PAT
     c(31, "[FAIL]", f"Network error: {getattr(e, 'reason', e)}", True); sys.exit(4)
 PY
-  QUESTION="$(question_code)" PORTAINER_URL="$PORTAINER_URL" GH_REPO="$GH_REPO" GH_BRANCH="$GH_BRANCH" NAME="$NAME" python3 "$py" "$@" || rc=$?
+  QUESTION="$(question_code)" SCREEN_COLS="$_COLS" PORTAINER_URL="$PORTAINER_URL" GH_REPO="$GH_REPO" GH_BRANCH="$GH_BRANCH" NAME="$NAME" python3 "$py" "$@" || rc=$?
   if (( rc == 21 )); then question_home; rc=20; fi   # Esc at a question of its own
   rm -f "$py"
   return "$rc"
@@ -1162,38 +1186,40 @@ data_mount(){ if in_volume; then printf '%s' "$OLD_VOLUME"; else printf '%s' "$D
 BEFORE="${NAME}-before-update"   # the container a new one replaces, kept until that one answers
 WENT_BACK=0                      # 1 when run_portainer failed and the container from before runs again
 go_back(){ # go_back <data dir>: the container from before again, with its database as it was
-  local f
+  local f err
   docker container inspect "$BEFORE" >/dev/null 2>&1 || return 0
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   # A newer version may have converted the database, which the version from before then refuses
   for f in "$1/portainer.db" "$1/portainer.edb"; do [[ ! -f "$f.before-update" ]] || mv -f "$f.before-update" "$f"; done
-  docker rename "$BEFORE" "$NAME" && docker update --restart=always "$NAME" >/dev/null && docker start "$NAME" >/dev/null && WENT_BACK=1
+  err="$( { docker rename "$BEFORE" "$NAME" && docker update --restart=always "$NAME" && docker start "$NAME"; } 2>&1 >/dev/null)" \
+    || { warn "$err"; return 1; }
+  WENT_BACK=1
 }
 still_starting(){ # it runs and never crashed, so it may still be converting its database
   [[ "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$NAME" 2>/dev/null)" == "running 0" ]]
 }
 run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it does not answer
-  local src="$1" dir f sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
+  local src="$1" dir f err sock_gid; sock_gid="$(stat -c '%g' /var/run/docker.sock)"
   WENT_BACK=0
   if [[ "$src" == /* ]]; then mkdir -p "$src"; chmod 700 "$src"; dir="$src"; else dir="$(volume_dir)"; fi
   [[ -n "$dir" ]] || return 1
   if exists_container; then
     docker rm -f "$BEFORE" >/dev/null 2>&1 || true
-    docker rename "$NAME" "$BEFORE" || return 1
-    docker update --restart=no "$BEFORE" >/dev/null || true   # never two of them after a reboot
-    docker stop "$BEFORE" >/dev/null || true
+    err="$(docker rename "$NAME" "$BEFORE" 2>&1)" || { warn "$err"; return 1; }
+    docker update --restart=no "$BEFORE" >/dev/null 2>&1 || true   # never two of them after a reboot
+    docker stop "$BEFORE" >/dev/null 2>&1 || true
   else
     docker pull "$IMAGE" >/dev/null 2>&1 || true              # offline, docker run uses the image that is here
   fi
   rm -f "${dir:?}/portainer.db.before-update" "${dir:?}/portainer.edb.before-update"
   for f in "$dir/portainer.db" "$dir/portainer.edb"; do
-    [[ ! -f "$f" ]] || cp -p "$f" "$f.before-update" || { rm -f "${f:?}.before-update"; go_back "$dir"; return 1; }
+    [[ ! -f "$f" ]] || err="$(cp -p "$f" "$f.before-update" 2>&1)" || { warn "$err"; rm -f "${f:?}.before-update"; go_back "$dir"; return 1; }
   done
   local -a bind=() sec=()
   [[ -n "${HOST_BIND}" ]] && bind=(-v "${HOST_BIND}:/mnt/sec/apps")
   # Inside a Proxmox LXC, runc's Nov 2025 fix fails under AppArmor; a VM keeps the defaults.
   [[ "$(systemd-detect-virt --container 2>/dev/null)" == lxc ]] && sec=(--security-opt apparmor=unconfined)
-  docker run -d --name "${NAME}" \
+  err="$(docker run -d --name "${NAME}" \
     --restart=always \
     "${sec[@]}" \
     -p ${PORT_HTTPS}:${PORT_HTTPS} \
@@ -1202,7 +1228,7 @@ run_portainer(){ # run_portainer <data dir or volume>; returns non-zero when it 
     "${bind[@]}" \
     --group-add "${sock_gid}" \
     "${IMAGE}" \
-    -H unix:///var/run/docker.sock >/dev/null || { go_back "$dir"; return 1; }
+    -H unix:///var/run/docker.sock 2>&1 >/dev/null)" || { warn "$err"; go_back "$dir"; return 1; }
   if ! engine wait-up >/dev/null 2>&1; then
     still_starting || go_back "$dir"      # never stop a conversion halfway
     return 1
@@ -1227,7 +1253,7 @@ tree_sum(){ # tree_sum <dir> -> "<entries> <bytes>"
 }
 
 move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the volume is kept
-  local src parent tmp need free bad ts token=0
+  local src parent tmp need free bad err ts token=0
   src="$(volume_dir)"; parent="$(dirname "$DATA_DIR")"; tmp="$parent/.portainer-moving"
   [[ -n "$src" ]] && has_db "$src" || fail "No Portainer data in the Docker volume $OLD_VOLUME"
   [[ -d "$parent" ]] || fail "$parent not found on this VM"
@@ -1243,7 +1269,7 @@ move_data(){ # copy the old Docker volume to $DATA_DIR, check it, switch; the vo
   docker stop "$NAME" >/dev/null 2>&1 || true
   rm -rf "${tmp:?}"; mkdir -m 700 "$tmp"
   bad=""
-  cp -a "$src/." "$tmp/" || bad="Copy failed"
+  err="$(cp -a "$src/." "$tmp/" 2>&1)" || { bad="Copy failed"; warn "$(tail -n 1 <<<"$err")"; }
   [[ -z "$bad" && "$(tree_sum "$src")" != "$(tree_sum "$tmp")" ]] && bad="Copy does not match"
   if [[ -n "$bad" ]]; then
     rm -rf "${tmp:?}"; run_portainer "$OLD_VOLUME" || true
@@ -1315,7 +1341,7 @@ need_token(){ # ensure a working Portainer API token is stored; 1 when cancelled
     info "Portainer has no admin account yet; make one now"
     u="$(ask 'Admin username' admin)" && p="$(ask_new_secret 'Admin password (min 12 chars)' 12)" || { cancelled; return 1; }
     working "Restarting Portainer..."
-    docker restart "$NAME" >/dev/null || fail "Portainer did not restart"
+    docker restart "$NAME" >/dev/null 2>&1 || fail "Portainer did not restart"
     engine wait-up >/dev/null 2>&1 || { warn "Portainer is not reachable"; return 1; }
     busy_done
     make_admin "$u" "$p"
@@ -1536,21 +1562,21 @@ reset_password(){ # a new password for the first admin account; Portainer runs a
   working "Setting a new password..."
   docker pull "$img" >/dev/null 2>&1 || docker image inspect "$img" >/dev/null 2>&1 \
     || { warn "Could not download Portainer's password tool; nothing changed"; return 0; }
-  docker stop "$NAME" >/dev/null || true
+  docker stop "$NAME" >/dev/null 2>&1 || true
   out="$(docker run --rm -v "$(data_mount):/data" "$img" 2>&1)" || rc=$?
-  docker start "$NAME" >/dev/null || fail "Portainer did not start again"
+  docker start "$NAME" >/dev/null 2>&1 || fail "Portainer did not start again"
   if (( rc )) || [[ "$out" != *"Use the following"* ]]; then
     warn "Password not reset: $(tail -n1 <<<"$out" | cut -c1-200)"; return 0
   fi
   engine wait-up >/dev/null 2>&1 || rc=1
   busy_done
-  sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p' <<<"$out"
+  sed -n 's/.*\(Password succes.*\|Use the following.*\)/\1/p' <<<"$out" | cont
   (( ! rc )) || { warn "Portainer does not answer yet; try again in a minute"; return 0; }
   ok "Log in with the password above, then change it in Portainer (My account)"
 }
 
 menu_settings(){
-  local old opts
+  local old opts err
   while true; do
     banner "Portainer > Settings"
     shortcut_info
@@ -1569,7 +1595,7 @@ menu_settings(){
       "Delete old copy")
          info "Portainer runs from $DATA_DIR; the old Docker volume is unused"
          if yesno "Delete the old Docker volume $OLD_VOLUME?" n; then
-           if docker volume rm "$OLD_VOLUME" >/dev/null; then ok "Old copy deleted"; menu_stay; fi
+           if err="$(docker volume rm "$OLD_VOLUME" 2>&1)"; then ok "Old copy deleted"; menu_stay; else warn "$err"; fi
          else cancelled; fi ;;
       "Shortcut") shortcut_toggle; menu_stay ;;
       "Back") return 0 ;;

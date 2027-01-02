@@ -9,7 +9,7 @@
 #   setup-webmin.sh buttons         add every custom command this machine can run
 #   setup-webmin.sh update          update the custom commands that are on
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -113,16 +113,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -869,7 +885,7 @@ button_cmd() {
         "Report Network")
             ifc=$(ip route show default 2>/dev/null | awk '{ print $5; exit }' || true)
             if [[ -n "$ifc" ]]; then args=" --interface=$ifc"; note="dev $ifc"; else args=""; note="scope global"; fi
-            save_cmd network "$(printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V; else echo '[WARN] arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo 'This machine:'; ip -4 -br addr show %s" \
+            save_cmd network "$(printf "if command -v arp-scan >/dev/null 2>&1; then arp-scan --localnet%s --plain 2>/dev/null | sort -V | sed 's/^/       /'; else echo '[WARN] arp-scan is missing: run setup-webmin.sh and choose Install.'; fi; echo; echo '       This machine:'; ip -4 -br addr show %s | sed 's/^/       /'" \
                 "$args" "$note")" ;;
         "Report System")
             url="${GITHUB_BASE}/report-pve.sh"; args=""; note=""
@@ -914,7 +930,7 @@ button_cmd() {
             printf "if [ -d /etc/pve ]; then bash -c 'if src=\$(wget -qLO- \"\$0?\$(date +%%s)\"); then bash <(printf %%s \"\$src\")%s; else echo %s; fi' %s \$drive%s; else echo '[FAIL] USB Attach and USB Detach work on the Proxmox host only.'; fi" \
                 "$args" "\"[FAIL] Could not download webmin-usb.sh: check the internet connection.\"" "$url" "$([[ "$1" == "USB Detach" ]] || echo ' $vm')" ;;
         "llama.cpp Pause")
-            llm_cmd "systemctl stop llama && echo '[ OK ] Paused. Resume or a VM reboot loads the model again.'; ${gpu}" ;;
+            llm_cmd "systemctl stop llama && echo '[ OK ] Paused. Resume or a VM reboot loads the model again.'; ${gpu} | sed 's/^/       /'" ;;
         "llama.cpp Resume")
             url="${GITHUB_BASE}/setup-llama.sh"
             # shellcheck disable=SC2016  # expanded when the button runs
@@ -1155,11 +1171,11 @@ action_status() {
     elif (( on == all )); then info "Custom commands on"
     else info "Custom commands on: ${on} of ${all}"; fi
     echo ""
-    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    cont "${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
     if (( ${#fixes[@]} )); then
         echo ""
-        echo "  To fix:"
-        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
+        cont "To fix:"
+        for i in "${!fixes[@]}"; do cont "  $((i + 1)). ${fixes[$i]}"; done
     fi
     echo ""
 }

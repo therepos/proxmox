@@ -8,10 +8,11 @@
 #   hermes-accounts.sh outlook         Outlook menu
 #   hermes-accounts.sh github          GitHub menu
 #   hermes-accounts.sh google-update   refresh the Google tools (Update)
+#   hermes-accounts.sh state           every account and its sign-in, for Status
 # Note:
 #   Needs HERMES_CTID (the Hermes container) and HERMES_LOG from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.7"
+SCRIPT_VERSION="2027.01.02.10"
 
 set -euo pipefail
 
@@ -115,16 +116,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -770,18 +787,18 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     echo ""
     if [[ "$why" == replace ]]; then
         warn "Google app deleted or its secret changed; accounts can't sign in."
-        echo "  Hermes needs the app's new JSON file:"
+        cont "Hermes needs the app's new JSON file:"
     else
-        echo "  First, Hermes needs a Google OAuth client (a JSON file):"
+        cont "First, Hermes needs a Google OAuth client (a JSON file):"
     fi
-    echo "    1. https://console.cloud.google.com/apis/credentials"
-    echo "    2. Create credentials -> OAuth client ID -> Desktop app"
-    echo "       (or open the existing Desktop client and add a new secret)"
-    echo "    3. Download the JSON and copy it to this Proxmox host"
-    echo "  In the same project, enable these APIs (open each, press Enable):"
-    echo "    https://console.cloud.google.com/apis/library/gmail.googleapis.com"
-    echo "    https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
-    echo "    https://console.cloud.google.com/apis/library/people.googleapis.com"
+    cont "  1. https://console.cloud.google.com/apis/credentials"
+    cont "  2. Create credentials -> OAuth client ID -> Desktop app"
+    cont "     (or open the existing Desktop client and add a new secret)"
+    cont "  3. Download the JSON and copy it to this Proxmox host"
+    cont "In the same project, enable these APIs (open each, press Enable):"
+    cont "  https://console.cloud.google.com/apis/library/gmail.googleapis.com"
+    cont "  https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
+    cont "  https://console.cloud.google.com/apis/library/people.googleapis.com"
     echo ""
     question path "Path to the JSON on this host: " || path=""
     [[ -n "$path" ]] || { cancelled; return 1; }
@@ -789,7 +806,7 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     before="$(pct exec "$id" -- sh -c "md5sum < $f 2>/dev/null" || true)"
     pct exec "$id" -- sh -c "[ -f $f ] && cp -p $f $f.bak-\$(date +%Y%m%d%H%M)" >/dev/null 2>&1 || true
     pct push "$id" "$path" "${DATA_DIR}/data/.client_secret_upload.json" \
-        --user "$uid" --group "$uid" --perms 600 || { warn "Could not copy the file."; return 1; }
+        --user "$uid" --group "$uid" --perms 600 2>>"$LOG_FILE" || { warn "Could not copy the file."; return 1; }
     G_FRESH=1
     out="$(gsetup "$id" --client-secret /opt/data/.client_secret_upload.json 2>&1 || true)"
     pct exec "$id" -- rm -f "${DATA_DIR}/data/.client_secret_upload.json"
@@ -797,12 +814,12 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     after="$(pct exec "$id" -- sh -c "md5sum < $f 2>/dev/null" || true)"
     if [[ -z "$after" || "$out" == *ERROR* ]]; then
         warn "Hermes did not accept that file. Check it is the Desktop app JSON."
-        [[ -n "$out" ]] && echo "       $(tail -n 1 <<<"$out")"
+        [[ -n "$out" ]] && cont "$(tail -n 1 <<<"$out")"
         return 1
     fi
     if [[ "$why" == replace && "$after" == "$before" ]]; then
         warn "That is the same app file Hermes already has."
-        echo "       Download the new JSON (new client, or new secret) and try again."
+        cont "Download the new JSON (new client, or new secret) and try again."
         return 1
     fi
     ok "Google app saved."
@@ -917,14 +934,14 @@ action_google_other() {  # action_google_other <name>
     url="$(hgo "$id" auth-url --account "$name" "${extra[@]}" 2>/dev/null | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
     echo ""
-    echo "  1. Open this link and sign in with the Google account for ${name}:"
+    cont "1. Open this link and sign in with the Google account for ${name}:"
     echo ""
-    echo "$url"
+    cont --whole "$url"
     echo ""
-    echo "  2. If Google warns the app is unverified: Advanced -> Go to ... (unsafe)."
-    echo "  3. Tick every box and Continue."
-    echo "  4. The browser ends on a 'site can't be reached' page at http://localhost:1"
-    echo "     That is expected. Copy the WHOLE address from the address bar."
+    cont "2. If Google warns the app is unverified: Advanced -> Go to ... (unsafe)."
+    cont "3. Tick every box and Continue."
+    cont "4. The browser ends on a 'site can't be reached' page at http://localhost:1"
+    cont "   That is expected. Copy the WHOLE address from the address bar."
     echo ""
     question code "Paste the address here: " || code=""
     code="${code//[[:space:]]/}"
@@ -933,10 +950,10 @@ action_google_other() {  # action_google_other <name>
     G_FRESH=1
     if [[ "$out" == CONNECTED* ]]; then
         ok "Connected ${name} (${out#CONNECTED })."
-        echo "       Ask Hermes, e.g. \"show who fills ${name}'s inbox\"."
+        cont "Ask Hermes, e.g. \"show who fills ${name}'s inbox\"."
         if (( ${#extra[@]} )); then  # contacts need the People API switched on in the Google project
             if out="$(hgo "$id" contacts --account "$name" --max 1 2>&1)"; then ok "Contacts for ${name} work."
-            else warn "Contacts for ${name} don't work yet:"; echo "       ${out#ERROR }"; fi
+            else warn "Contacts for ${name} don't work yet:"; cont "${out#ERROR }"; fi
         fi
     else
         warn "Google did not connect ${name}: ${out#ERROR }"
@@ -983,14 +1000,14 @@ action_google() {
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
 
     echo ""
-    echo "  1. Open this link and sign in with the owner's Google account:"
+    cont "1. Open this link and sign in with the owner's Google account:"
     echo ""
-    echo "$url"
+    cont --whole "$url"
     echo ""
-    echo "  2. If Google warns the app is unverified: Advanced -> Go to ... (unsafe)."
-    echo "  3. Tick every box and Continue."
-    echo "  4. The browser ends on a 'site can't be reached' page at http://localhost:1"
-    echo "     That is expected. Copy the WHOLE address from the address bar."
+    cont "2. If Google warns the app is unverified: Advanced -> Go to ... (unsafe)."
+    cont "3. Tick every box and Continue."
+    cont "4. The browser ends on a 'site can't be reached' page at http://localhost:1"
+    cont "   That is expected. Copy the WHOLE address from the address bar."
     echo ""
     question code "Paste the address here: " || code=""
     code="${code//[[:space:]]/}"
@@ -1006,8 +1023,8 @@ action_google() {
     if [[ "$st" == AUTHENTICATED* && "$was" == AUTHENTICATED* ]] && { (( rc )) || [[ "$out" == *ERROR* ]]; }; then
         out="$(grep -m1 ERROR <<<"$out" || true)"
         warn "The new sign-in failed; Hermes still uses the old one."
-        [[ -z "$out" ]] || echo "       ${out#ERROR: }"
-        echo "       The address lasts minutes. Run this option again for a new link."
+        [[ -z "$out" ]] || cont "${out#ERROR: }"
+        cont "The address lasts minutes. Run this option again for a new link."
     elif [[ "$st" == AUTHENTICATED* ]]; then
         ok "Google connected. Gmail and Calendar jobs will work from the next run."
     else
@@ -1030,7 +1047,8 @@ oauth() {  # oauth <ctid> <outlook_auth.py args...>
 outlook_ready() { pct exec "$1" -- docker exec hermes test -f "$OUTLOOK_PY" 2>/dev/null; }
 
 # Account names, one a line; a status such as NO_APP or ERROR is not a name
-outlook_accounts() { oauth "$1" accounts 2>/dev/null | awk '{gsub(",", " "); print $1}' | grep -xE '[a-z0-9_-]{1,32}' | sort -u || true; }
+outlook_names() { awk '{gsub(",", " "); print $1}' | grep -xE '[a-z0-9_-]{1,32}' | sort -u || true; }
+outlook_accounts() { oauth "$1" accounts 2>/dev/null | outlook_names || true; }
 
 outlook_status() {  # outlook_status <ctid> <account>: CONNECTED... / NOT_CONNECTED... / NO_APP... / ERROR...
     oauth "$1" status --account "$2" 2>&1 | head -n 1 || true
@@ -1045,12 +1063,13 @@ outlook_check() {  # outlook_check <ctid>; 1 (and says why) when Hermes cannot s
 
 outlook_app() {  # saves the Azure app's client ID once; every account shares it
     local id="$1" cid
-    echo "  First, Hermes needs a Microsoft app (free, one time):"
-    echo "    1. https://portal.azure.com -> App registrations -> New registration"
-    echo "    2. Name: Hermes Outlook. Account types: Personal accounts only. Register."
-    echo "    3. Manage -> Authentication -> Allow public client flows: Yes -> Save"
-    echo "  If the portal says the account is not in a tenant, sign up for a free"
-    echo "  Azure account with the same address first."
+    cont "First, Hermes needs a Microsoft app (free, one time):"
+    cont "  1. https://portal.azure.com -> App registrations -> New registration"
+    cont "  2. Name: Hermes Outlook. Account types: Personal accounts only."
+    cont "     Register."
+    cont "  3. Manage -> Authentication -> Allow public client flows: Yes -> Save"
+    cont "If the portal says the account is not in a tenant, sign up for a free"
+    cont "Azure account with the same address first."
     echo ""
     question cid "Application (client) ID from the app's Overview page: " || cid=""
     cid="${cid//[[:space:]]/}"
@@ -1060,7 +1079,7 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     ok "Microsoft app saved."
 }
 
-outlook_say() { fold -s -w $(( _COLS - 2 )) <<<"${1//$'\r'/}" | sed 's/^/  /'; }  # the script's own words, never too wide
+outlook_say() { cont "${1//$'\r'/}"; }  # the script's own words, never too wide
 
 # Hermes' script prints the link and code in words of its own. With both found they show as steps; otherwise its
 # lines show as they are, under the steps that go with them.
@@ -1080,16 +1099,16 @@ outlook_login() {  # outlook_login <ctid> <account>; the script's exit code
             if [[ -n "$url" && -n "$code" ]]; then
                 busy_done; shown=1
                 echo ""
-                echo "  1. Open ${url} on any device."
-                echo "  2. Enter the code ${code}."
-                echo "  3. Sign in with the Outlook account for ${acct}, and accept."
+                cont "1. Open ${url} on any device."
+                cont "2. Enter the code ${code}."
+                cont "3. Sign in with the Outlook account for ${acct}, and accept."
                 echo ""
             elif (( rc )) && [[ -n "${all//[[:space:]]/}" ]]; then
                 busy_done; shown=1
                 echo ""
                 if (( rc > 128 )); then
-                    echo "  1. On any device, open the link below and enter the code."
-                    echo "  2. Sign in with the Outlook account for ${acct}, and accept."
+                    cont "1. On any device, open the link below and enter the code."
+                    cont "2. Sign in with the Outlook account for ${acct}, and accept."
                     echo ""
                 fi
                 outlook_say "${all%$'\n'}"
@@ -1292,12 +1311,12 @@ action_github_connect() {  # always another account; one left half done is offer
         echo ""
         banner "1. Create the app"
         echo ""
-        echo "${GH_APP_PAGE}?owner=${owner}&name=${name}"
+        cont --whole "${GH_APP_PAGE}?owner=${owner}&name=${name}"
         echo ""
-        echo "  Open the link in a browser signed in to GitHub as ${owner}."
-        echo "  Click Create on GitHub, then Create GitHub App."
-        echo "  If the name is taken, change it on GitHub first."
-        echo "  The page then shows a code. Copy it."
+        cont "Open the link in a browser signed in to GitHub as ${owner}."
+        cont "Click Create on GitHub, then Create GitHub App."
+        cont "If the name is taken, change it on GitHub first."
+        cont "The page then shows a code. Copy it."
         echo ""
         question code "Paste the code here: " || code=""
         code="${code//[^A-Za-z0-9]/}"
@@ -1313,9 +1332,9 @@ action_github_connect() {  # always another account; one left half done is offer
         echo ""
         banner "2. Choose its repositories"
         echo ""
-        echo "https://github.com/apps/${slug}/installations/new"
+        cont --whole "https://github.com/apps/${slug}/installations/new"
         echo ""
-        echo "  Pick Only select repositories and add the ones Hermes may work on."
+        cont "Pick Only select repositories and add the ones Hermes may work on."
         echo ""
         question c "Press Enter once it is installed: " \
             || { cancelled "${slug}[bot] has no repos yet. Connect finishes it later"; return 0; }
@@ -1435,7 +1454,7 @@ action_consent_pages() {
     local today; today="$(date +'%-d %B %Y')"
 
     working "Writing pages into the container..."
-    pct exec "$EXISTING_CTID" -- bash -s <<EOSH || fail "Could not write the consent pages."
+    pct exec "$EXISTING_CTID" -- bash -s 2>>"$LOG_FILE" <<EOSH || fail "Could not write the consent pages. See $LOG_FILE"
 set -e
 command -v python3 >/dev/null 2>&1 || {
     export DEBIAN_FRONTEND=noninteractive
@@ -1529,7 +1548,7 @@ EOSH
         ok "Pages are being served on port ${PAGES_PORT}."
     else
         warn "The page server did not start. Check:"
-        echo "       pct exec $EXISTING_CTID -- journalctl -u hermes-pages -n 30"
+        cont --whole "pct exec $EXISTING_CTID -- journalctl -u hermes-pages -n 30"
     fi
 
     echo ""
@@ -1572,11 +1591,11 @@ google_disconnect() {
             elif out="$(hgo "$EXISTING_CTID" remove --account "$name" --yes 2>&1)"; then
                 G_FRESH=1
                 ok "Disconnected ${label}. Their mail is untouched."
-                echo "       ${label} can also remove Hermes at myaccount.google.com/permissions."
+                cont "${label} can also remove Hermes at myaccount.google.com/permissions."
             else
                 G_FRESH=1
                 warn "Could not disconnect ${label}. The sign-in may still be there."
-                out="$(tail -n 1 <<<"$out")"; [[ -z "$out" ]] || echo "       ${out#ERROR }"
+                out="$(tail -n 1 <<<"$out")"; [[ -z "$out" ]] || cont "${out#ERROR }"
             fi
         fi
         (( _CANCELLED )) || { menu_pause; return 0; }  # a cancelled one shows the list again
@@ -1592,11 +1611,11 @@ google_disconnect_own() {
     [[ "${c,,}" == yes ]] || { cancelled; return 0; }
     G_FRESH=1
     gsetup "$id" --revoke >/dev/null 2>&1 || true
-    pct exec "$id" -- rm -f "${DATA_DIR}/data/google_token.json" \
+    pct exec "$id" -- rm -f "${DATA_DIR}/data/google_token.json" 2>>"$LOG_FILE" \
         || fail "Could not delete google_token.json."
     if [[ "$(google_status "$id")" == AUTHENTICATED* ]]; then warn "Still signed in. Check Connector > Google > Status."
     else ok "Disconnected owner. Mail and sorting rules are untouched."; fi
-    echo "       Also remove Hermes at myaccount.google.com/permissions."
+    cont "Also remove Hermes at myaccount.google.com/permissions."
 }
 
 # What Google adds to Hermes: the chat commands (plugins) and the skills.
@@ -1692,7 +1711,7 @@ google_status_screen() {  # google_status_screen <name>...
         if (( bad )); then google_check FAIL "${title}:"; failed=$((failed + 1)); fix+=("${title}: choose Update on the main menu.")
         else google_check OK "${title}:"; pass=$((pass + 1)); fi
         for name in $want; do
-            if grep -q "^$kind $name " <<<"$items"; then echo "         ${name}"; else printf '         %-16s  missing\n' "$name"; fi
+            if grep -q "^$kind $name " <<<"$items"; then cont "  ${name}"; else cont "  $(printf '%-16s  missing' "$name")"; fi
         done
     done
     if (( ! $# )); then info "Accounts: none connected"
@@ -1710,18 +1729,18 @@ google_status_screen() {  # google_status_screen <name>...
                 APP_DEAD*) line="sign-in needed"; fix+=("${name}: choose it on the Google screen; the Google app changed.") ;;
                 *) line="${line#ERROR }"; line="${line:-no answer}"; fix+=("${name}: choose it on the Google screen to sign in again.") ;;
             esac
-            printf '         %-*s  %s\n' "$w" "$name" "$line"
+            cont "  $(printf '%-*s  %s' "$w" "$name" "$line")"
         done
     fi
     line=""; (( ! pass )) || line="${pass} passed"
     (( ! failed )) || line+="${line:+, }${failed} failed"
-    printf '\n  %s\n' "$line"
+    echo ""; cont "$line"
     (( ${#fix[@]} )) || return 0
-    printf '\n  To fix:\n'
-    for line in "${fix[@]}"; do printf '    %d. %s\n' "$i" "$line"; i=$((i + 1)); done
+    echo ""; cont "To fix:"
+    for line in "${fix[@]}"; do cont "  $i. $line"; i=$((i + 1)); done
 }
 # A check's line, on the same side of the output as its items (warn and fail go to the other one)
-google_check() { if [[ "$1" == OK ]]; then ok "$2"; else printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$2"; fi; }
+google_check() { if [[ "$1" == OK ]]; then ok "$2"; else _put "$_CE" FAIL "$2"; fi; }
 
 hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
     pct exec "$1" -- docker restart hermes >/dev/null && sleep 15 \
@@ -1853,6 +1872,68 @@ github_menu() {
     done
 }
 
+# --- State, for setup-hermes.sh > Status -------------------------------------
+# hermes-accounts.sh state: "google|<name>|<state>", "outlook|<name>|<state>" and "github|<app>|<state>|<repos>", one
+# line per account and none for a service without one (GitHub: only the account that is on), then "done".
+# <state>: CONNECTED, EXPIRED, NOT_CONNECTED, APP_DEAD, NO_CLIENT, NO_APP, NOT_INSTALLED, REFUSED, or ERROR when it
+# cannot be asked. Changes nothing, and never waits long for a service that does not answer.
+accounts_state() {
+    local id="$1" have dir
+    pct() { timeout -k 5 45 pct "$@"; }
+    have="$(pct exec "$id" -- sh -c "cd ${DATA_DIR}/data && ls google_token.json google_accounts/*.json \
+        secrets/github_app.json secrets/github_app-*.json scripts/outlook_auth.py" 2>/dev/null || true)"
+    dir="$(mktemp -d)"
+    if grep -q '^google_' <<<"$have"; then google_state "$id" "$have" >"$dir/1" & fi
+    if grep -q '^scripts/' <<<"$have"; then outlook_state "$id" >"$dir/2" & fi
+    if grep -q '^secrets/' <<<"$have"; then github_state "$id" >"$dir/3" & fi
+    wait
+    cat "$dir"/[123] 2>/dev/null || true
+    rm -rf "$dir"
+    echo "done"
+}
+
+google_state() {  # google_state <ctid> <sign-in files>
+    local out own name st
+    out="$(google_app_check "$1" | while read -r name st _; do echo "google|$(google_label "$name")|${st}"; done)"
+    if [[ -n "$out" ]]; then echo "$out"; return 0; fi
+    # An install whose Google tools are older, or missing: only the owner's own sign-in can be asked about
+    grep -qx google_token.json <<<"$2" || { echo "google||ERROR"; return 0; }
+    own="$(google_status "$1")"
+    case "$own" in
+        AUTHENTICATED*) own=CONNECTED ;; NOT_AUTHENTICATED*) own=EXPIRED ;; *) own=ERROR ;;
+    esac
+    echo "google|$(google_label "$OWN")|${own}"
+}
+
+# One at a time: Hermes wrote the script, and two sign-ins renewed at once could overwrite a file they share.
+outlook_state() {
+    local out rc=0 a st
+    out="$(oauth "$1" accounts 2>/dev/null)" || rc=$?
+    if (( rc )) && [[ -z "$out" ]]; then echo "outlook||ERROR"; return 0; fi
+    while read -r a; do
+        st="$(outlook_status "$1" "$a" </dev/null)"
+        case "$st" in
+            CONNECTED*) st=CONNECTED ;; NOT_CONNECTED*) st=NOT_CONNECTED ;; NO_APP*) st=NO_APP ;; *) st=ERROR ;;
+        esac
+        echo "outlook|${a}|${st}"
+    done < <(outlook_names <<<"$out")
+}
+
+github_state() {
+    local st on="" n=""
+    st="$(github_status "$1")"
+    case "$st" in
+        CONNECTED*)     n="${st##*, }"; st=CONNECTED ;;
+        NOT_INSTALLED*) st=NOT_INSTALLED ;;
+        NO_APP*)        return 0 ;;
+        "ERROR: GitHub returned 401"|"ERROR: GitHub returned 404") st=REFUSED ;;  # key no longer valid, or app deleted
+        *)              st=ERROR ;;
+    esac
+    # Its name only where there are others: an older helper knows one account and no "accounts"
+    [[ "$st" == CONNECTED ]] || on="$(hgh "$1" accounts 2>/dev/null </dev/null | awk '$2 == "on" {a = $1} END {if (NR > 1) print a}' || true)"
+    echo "github|${on}|${st}|${n}"
+}
+
 # --- Main --------------------------------------------------------------------
 [[ -n "$EXISTING_CTID" ]] || fail "Run setup-hermes.sh and choose Connector."
 HUID="$(pct exec "$EXISTING_CTID" -- stat -L -c %u "${DATA_DIR}/data" 2>/dev/null || true)"
@@ -1862,5 +1943,6 @@ case "${1:-}" in
     outlook)       outlook_menu ;;
     github)        github_menu ;;
     google-update) google_update_tools "$EXISTING_CTID" ;;
-    *)             fail "Usage: hermes-accounts.sh google|outlook|github|google-update" ;;
+    state)         accounts_state "$EXISTING_CTID" ;;
+    *)             fail "Usage: hermes-accounts.sh google|outlook|github|google-update|state" ;;
 esac

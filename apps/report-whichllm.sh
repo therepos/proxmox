@@ -13,7 +13,7 @@
 #   report-whichllm.sh uninstall        remove whichllm (add --all to remove uv too)
 #   report-whichllm.sh <other>          passed straight through to whichllm
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -117,16 +117,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -743,7 +759,7 @@ no_gpu_note() {
     if pt=$(passthrough_vm); then
         IFS='|' read -r PT_VM PT_NAME PT_GPU <<<"$pt"
         warn "GPU ${PT_GPU} belongs to VM ${PT_VM} (${PT_NAME}), not this host"
-        echo "       To rank models for that GPU, run this script inside VM ${PT_VM}."
+        cont "To rank models for that GPU, run this script inside VM ${PT_VM}."
         return 0
     fi
     return 1
@@ -798,8 +814,8 @@ cmd_uncensored() {
     gpu_note
     hw_flags
     info "uvx whichllm@latest ${HW[*]} -n 500 --profile any --markdown"
-    echo "       (names matching abliterated / heretic / uncensored)"
-    uvx whichllm@latest "${HW[@]}" -n 500 -c "$CONTEXT" --profile any --markdown "$@" | uncensored_table
+    cont "(names matching abliterated / heretic / uncensored)"
+    uvx whichllm@latest "${HW[@]}" -n 500 -c "$CONTEXT" --profile any --markdown "$@" | uncensored_table | cont
 }
 
 # Markdown rows in, matching models out as an aligned table (Rank is whichllm's overall rank).
@@ -822,9 +838,9 @@ uncensored_table() {
             if (!n) { print "(none fit this machine)"; exit }
             split("Rank|Model|Params|Quant|Fit|Speed|Score", h, "|")
             for (j = 1; j <= 7; j++) { w[j] = length(h[j]); for (i = 1; i <= n; i++) if (length(r[i, j]) > w[j]) w[j] = length(r[i, j]) }
-            for (j = 1; j <= 7; j++) printf "  %-*s", w[j], h[j]; print ""
-            for (j = 1; j <= 7; j++) { d = sprintf("%*s", w[j], ""); gsub(/ /, "-", d); printf "  %s", d }; print ""
-            for (i = 1; i <= n; i++) { for (j = 1; j <= 7; j++) printf "  %-*s", w[j], r[i, j]; print "" }
+            for (j = 1; j <= 7; j++) printf "%s%-*s", (j > 1 ? "  " : ""), w[j], h[j]; print ""
+            for (j = 1; j <= 7; j++) { d = sprintf("%*s", w[j], ""); gsub(/ /, "-", d); printf "%s%s", (j > 1 ? "  " : ""), d }; print ""
+            for (i = 1; i <= n; i++) { for (j = 1; j <= 7; j++) printf "%s%-*s", (j > 1 ? "  " : ""), w[j], r[i, j]; print "" }
         }'
 }
 
@@ -852,7 +868,7 @@ cmd_uninstall() {
         remove_uv
     else
         info "uv left in ~/.local/bin (other tools may use it). To remove it too:"
-        echo "       choose Uninstall in the menu, or run with 'uninstall --all'"
+        cont "choose Uninstall in the menu, or run with 'uninstall --all'"
     fi
 }
 

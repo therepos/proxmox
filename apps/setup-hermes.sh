@@ -7,7 +7,7 @@
 #   setup-hermes              Interactive menu
 #   setup-hermes update       Update Hermes without the menu
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.14"
+SCRIPT_VERSION="2027.01.02.17"
 
 set -euo pipefail
 
@@ -119,16 +119,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -859,7 +875,7 @@ setup_telegram() {
         TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""
         banner "Step 2 of 4 - Connect Telegram"
         echo ""
-        echo "  Hermes answers in Telegram, on any device."
+        cont "Hermes answers in Telegram, on any device."
         tg_steps
         question c "Set up Telegram now? [Y/n]: " || { menu_back; return 1; }
         if [[ "$c" =~ ^[Nn]$ ]]; then
@@ -873,12 +889,12 @@ setup_telegram() {
 
 tg_steps() {
     echo ""
-    echo "  On the phone:"
-    echo "    1. Open Telegram, search for:  @BotFather"
-    echo "    2. Send:  /newbot"
-    echo "    3. Give it any display name, then a username ending in 'bot'"
-    echo "    4. BotFather replies with a token that looks like this:"
-    echo "         123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    cont "On the phone:"
+    cont "  1. Open Telegram, search for:  @BotFather"
+    cont "  2. Send:  /newbot"
+    cont "  3. Give it any display name, then a username ending in 'bot'"
+    cont "  4. BotFather replies with a token that looks like this:"
+    cont "       123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     echo ""
 }
 
@@ -926,9 +942,11 @@ tg_connect() {
         pct exec "$EXISTING_CTID" -- docker stop hermes >/dev/null 2>&1 || true
     fi
     echo ""
-    echo -e "${CYAN}  Now open this link on the phone and press START:"
-    echo "      https://t.me/${TG_BOTNAME}"
-    echo -e "  Then send it any message, such as: hi${RESET}"
+    printf '%b' "$CYAN"
+    cont "Now open this link on the phone and press START:"
+    cont "    https://t.me/${TG_BOTNAME}"
+    cont "Then send it any message, such as: hi"
+    printf '%b' "$RESET"
     echo ""
     working "Waiting for the message (up to 3 minutes)..."
 
@@ -968,8 +986,8 @@ tg_connect() {
 setup_dashboard() {
     banner "Step 3 of 4 - Webapp"
     echo ""
-    echo "  The Webapp shows logs, skills, memory and settings in a browser."
-    echo "  Choose its login; Settings > Webapp login changes it later."
+    cont "The Webapp shows logs, skills, memory and settings in a browser."
+    cont "Choose its login; Settings > Webapp login changes it later."
     echo ""
     dash_login
 }
@@ -993,24 +1011,24 @@ dash_login() {  # dash_login [user now]: 1 when the user went back
 confirm_plan() {
     banner "Step 4 of 4 - Review"
     echo ""
-    echo "  Container   : LXC named '$HOSTNAME' on $STORAGE"
-    echo "  Resources   : ${CORES} cores, $((MEMORY/1024))GB RAM, ${DISK}GB disk"
-    echo "  Data        : ${HOST_DATA}${KEEP_DATA:+ (kept)}"
-    echo "  AI provider : ${PROVIDER_LABEL:-kept}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
+    cont "Container   : LXC named '$HOSTNAME' on $STORAGE"
+    cont "Resources   : ${CORES} cores, $((MEMORY/1024))GB RAM, ${DISK}GB disk"
+    cont "Data        : ${HOST_DATA}${KEEP_DATA:+ (kept)}"
+    cont "AI provider : ${PROVIDER_LABEL:-kept}${PROVIDER_MODEL:+ (${PROVIDER_MODEL})}"
     if [[ -n "$KEEP_DATA" ]]; then
-        echo "  Telegram    : kept"
+        cont "Telegram    : kept"
     elif [[ -n "$TG_TOKEN" ]]; then
-        echo "  Telegram    : @${TG_BOTNAME}${TG_USERID:+  locked to ID ${TG_USERID}}"
+        cont "Telegram    : @${TG_BOTNAME}${TG_USERID:+  locked to ID ${TG_USERID}}"
     else
-        echo "  Telegram    : not configured"
+        cont "Telegram    : not configured"
     fi
-    echo "  Webapp      : on, user ${DASH_USER}"
-    echo "  Timezone    : ${TIMEZONE}"
+    cont "Webapp      : on, user ${DASH_USER}"
+    cont "Timezone    : ${TIMEZONE}"
     echo ""
-    echo "  Nothing is opened to the internet. The assistant only makes"
-    echo "  outbound connections, so no ports or tunnels are needed."
+    cont "Nothing is opened to the internet. The assistant only makes"
+    cont "outbound connections, so no ports or tunnels are needed."
     echo ""
-    echo "  This takes 5-15 minutes, mostly downloading."
+    cont "This takes 5-15 minutes, mostly downloading."
     echo ""
     local c
     question c "Proceed? [Y/n]: " || { menu_back; return 1; }
@@ -1108,8 +1126,12 @@ run_data() {
     return "$rc"
 }
 
-# Google, Outlook and GitHub live in hermes-accounts.sh (google|outlook|github menus, google-update).
+# Google, Outlook and GitHub live in hermes-accounts.sh (google|outlook|github menus, google-update, state).
 ACC_SRC=""; ACC_SKILL=0  # hermes-accounts.sh and the skill check below, once per run
+accounts_src() {
+    [[ -n "$ACC_SRC" ]] || ACC_SRC=$(wget -qLO- "${ACCOUNTS_TOOL_URL}?$(date +%s)") || ACC_SRC=""
+    [[ -n "$ACC_SRC" ]]
+}
 run_accounts() {  # run_accounts <command>
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     local rc=0 f="$SHARE_SKILL/SKILL.md"
@@ -1118,8 +1140,7 @@ run_accounts() {  # run_accounts <command>
             sh -c "test -f $f && ! grep -q therepos/proxmox $f" 2>/dev/null; then
         share_skill "$EXISTING_CTID" || true
     fi
-    [[ -n "$ACC_SRC" ]] || ACC_SRC=$(wget -qLO- "${ACCOUNTS_TOOL_URL}?$(date +%s)") || ACC_SRC=""
-    [[ -n "$ACC_SRC" ]] || { warn "Could not download hermes-accounts.sh."; return 0; }
+    accounts_src || { warn "Could not download hermes-accounts.sh."; return 0; }
     HERMES_CTID="$EXISTING_CTID" HERMES_LOG="$LOG_FILE" MENU_ROW="$_MENU_ROW" MENU_FROM="$_MENU_FROM" \
         bash <(printf '%s' "$ACC_SRC") "$@" || rc=$?
     menu_sub "$rc" || true
@@ -1197,9 +1218,9 @@ sed -i 's/127\.0\.0\.1:${DASH_PORT}:/0.0.0.0:${DASH_PORT}:/' ${DATA_DIR}/docker-
 # Turns the gateway's Webapp on (at 0.0.0.0:DASH_PORT) in config.yaml.
 webapp_config() {
     local ctid="$1"
-    hx "$ctid" config set webapp.enabled true >/dev/null \
-        && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null \
-        && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null
+    hx "$ctid" config set webapp.enabled true >/dev/null 2>&1 \
+        && hx "$ctid" config set webapp.host 0.0.0.0 >/dev/null 2>&1 \
+        && hx "$ctid" config set webapp.port "$DASH_PORT" >/dev/null 2>&1
 }
 
 # Older installs start the retired dashboard (HERMES_DASHBOARD=1): move its login to the Webapp.
@@ -1227,7 +1248,7 @@ set_model() {
             || warn "Could not set model.default to ${PROVIDER_MODEL}."
     else
         info "Pick a ${PROVIDER_LABEL} model:"
-        echo "       pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
     fi
 }
 
@@ -1279,9 +1300,9 @@ smoke_test() {
         ok "AI provider is working."
     else
         warn "The test reply did not come back as expected:"
-        echo "$out" | tail -12 | sed 's/^/    /'
+        echo "$out" | tail -12 | cont
         warn "Fix the provider: run this again and choose Models > Main, or:"
-        warn "  pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
+        cont --whole "pct exec ${ctid} -- docker exec -it -u $(hermes_uid "$ctid") hermes hermes setup model"
         return 1
     fi
 
@@ -1298,7 +1319,7 @@ smoke_test() {
 # --- Actions -----------------------------------------------------------------
 KEEP_DATA=""
 action_install() {
-    local keep_share="" rc=0 fresh=""
+    local keep_share="" rc=0 fresh="" out
     # Answers of an install cancelled earlier in this run
     TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""; PROVIDER_LABEL=""; PROVIDER_MODEL=""; PROVIDER_KEY=""
     if [[ -n "$EXISTING_CTID" ]]; then
@@ -1307,8 +1328,8 @@ action_install() {
         run_data reinstall || rc=$?
         (( rc == 0 || rc == 3 )) || { menu_sub "$rc" && return 0; fail "Reinstall stopped. Nothing was deleted."; }
         if (( rc == 3 )); then
-            echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
-            echo "  To keep them, quit now: Settings > Move to host"
+            cont "Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
+            cont "To keep them, quit now: Settings > Move to host"
         fi
         echo ""
         local c
@@ -1360,7 +1381,7 @@ action_install() {
         --net0 "name=eth0,bridge=${BRIDGE},ip=dhcp" \
         --rootfs "${STORAGE}:${DISK}" \
         --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1 \
-        --password "$pw" >/dev/null || fail "Container creation failed. See $LOG_FILE"
+        --password "$pw" >/dev/null 2>>"$LOG_FILE" || fail "Container creation failed. See $LOG_FILE"
     ok "Container $ctid created"
 
     echo "$pw" > "/root/.hermes-lxc-${ctid}.pw"; chmod 600 "/root/.hermes-lxc-${ctid}.pw"
@@ -1433,7 +1454,8 @@ YAML
     run_data fix "$ctid" quiet || warn "Could not fix permissions. Choose Update to try again"
 
     working "Restarting to apply settings..."
-    pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" >/dev/null
+    out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
+        || { busy_done; echo "$out" | tail -5 | cont; fail "Restart failed."; }
     sleep 15
 
     smoke_test "$ctid" || true
@@ -1448,21 +1470,21 @@ YAML
     hr
     echo ""
     if [[ -n "$TG_USERID" ]]; then
-        echo "  Open Telegram and message the bot:"
-        echo "      https://t.me/${TG_BOTNAME}"
+        cont "Open Telegram and message the bot:"
+        cont "    https://t.me/${TG_BOTNAME}"
         echo ""
-        echo "  Try asking:  what can Hermes do?"
+        cont "Try asking:  what can Hermes do?"
     else
-        echo "  Telegram is not paired. Run this again and choose Connector > Telegram."
+        cont "Telegram is not paired. Run this again and choose Connector > Telegram."
     fi
     echo ""
-    echo "  Container : CTID ${ctid} at ${ip:-unknown}"
-    echo "  Password  : /root/.hermes-lxc-${ctid}.pw"
-    echo "  Data      : ${HOST_DATA}"
-    echo "  Webapp    : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
-    echo "  Log file  : ${LOG_FILE}"
+    cont "Container : CTID ${ctid} at ${ip:-unknown}"
+    cont "Password  : /root/.hermes-lxc-${ctid}.pw"
+    cont "Data      : ${HOST_DATA}"
+    cont "Webapp    : http://${ip:-<container-ip>}:${DASH_PORT}  (user ${DASH_USER})"
+    cont "Log file  : ${LOG_FILE}"
     echo ""
-    echo "  Re-run this script anytime to check status, back up or update."
+    cont "Re-run this script anytime to check status, back up or update."
     echo ""
     if [[ -n "$(sandbox_vmid)" ]]; then
         # A reinstalled Hermes has a new key and maybe a new IP: reconnect the existing sandbox.
@@ -1470,7 +1492,7 @@ YAML
         run_sandbox install || warn "Sandbox reconnect stopped. To retry: Browser > Install"
     else
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
-        echo "       cut off from the home network. Takes 5-10 minutes."
+        cont "cut off from the home network. Takes 5-10 minutes."
         local c
         question c "Set up the sandbox now? [Y/n]: " || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
@@ -1544,10 +1566,11 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     fi
 }
 
-# True when a phone with the Hermes app is paired for alerts, read from Hermes' own status, never from the pairing.
-app_paired() {
+# The Hermes app's state as Hermes itself reports it, never read from the pairing: connected once a phone is paired for
+# alerts, retrying or fatal when it cannot connect, anything else (or nothing) without a paired phone.
+app_state() {
     pct exec "$1" -- cat "${DATA_DIR}/data/gateway_state.json" 2>/dev/null \
-        | jq -e '.platforms.push.state == "connected"' >/dev/null 2>&1
+        | jq -r '.platforms.push.state // ""' 2>/dev/null || true
 }
 
 # Scheduled jobs that report to Telegram, paused ones too, as "id<TAB>new target<TAB>new target for failures" with the
@@ -1555,7 +1578,7 @@ app_paired() {
 # Fails when the jobs cannot be read.
 tg_jobs() {
     local text
-    text="$(pct exec "$1" -- sh -c "[ ! -e ${DATA_DIR}/data/cron/jobs.json ] || cat ${DATA_DIR}/data/cron/jobs.json")" || return 1
+    text="$(pct exec "$1" -- sh -c "[ ! -e ${DATA_DIR}/data/cron/jobs.json ] || cat ${DATA_DIR}/data/cron/jobs.json" 2>/dev/null)" || return 1
     jq -r '
         def parts: if type == "array" then . elif type == "string" then split(",") else [] end
             | map(tostring | gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
@@ -1584,10 +1607,10 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
         if [[ ! "$c" =~ ^[Yy] ]]; then
             warn "Nothing changed: alerts do not reach the Hermes app yet"
             echo ""
-            echo "  To fix:"
-            echo "    1. In the app: Settings > Notifications, tap the server, then"
-            echo "       Set up notifications. Allow them if the phone asks."
-            echo "    2. Tap Send Test. When it arrives, choose Disconnect again."
+            cont "To fix:"
+            cont "  1. In the app: Settings > Notifications, tap the server, then"
+            cont "     Set up notifications. Allow them if the phone asks."
+            cont "  2. Tap Send Test. When it arrives, choose Disconnect again."
             return 0
         fi
     else
@@ -1623,12 +1646,12 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
     if [[ -n "$up" ]]; then ok "Completed: Telegram disconnected, alerts moved: ${n}"
     else warn "Completed: Telegram disconnected, but Hermes did not start again"; fi
     echo ""
-    echo "  To fix:"
+    cont "To fix:"
     i=1
-    if [[ -z "$up" ]]; then echo "    1. Choose Update to start Hermes again."; i=2; fi
-    echo "    ${i}. In Telegram, message @BotFather, send /deletebot and choose"
-    echo "       ${1:+@}${1:-the bot made for Hermes}. This cannot be undone. Until then its token works."
-    echo "    $((i + 1)). Delete the chat with the bot."
+    if [[ -z "$up" ]]; then cont "  1. Choose Update to start Hermes again."; i=2; fi
+    cont "  ${i}. In Telegram, message @BotFather, send /deletebot and choose"
+    cont "     ${1:+@}${1:-the bot made for Hermes}. This cannot be undone. Until then its token works."
+    cont "  $((i + 1)). Delete the chat with the bot."
 }
 
 # True when the container can resolve and reach Docker Hub.
@@ -1640,11 +1663,11 @@ report_offline_container() {
     local ctid="$1" gw
     gw="$(pct exec "$ctid" -- ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
     warn "CTID $ctid cannot reach Docker Hub; Hermes is offline until fixed"
-    echo "  Gateway seen by the container: ${gw:-none}"
-    echo "  Check from this host:"
-    echo "    pct exec $ctid -- ip -4 addr show eth0"
-    echo "    pct exec $ctid -- ip route"
-    echo "    pct exec $ctid -- cat /etc/resolv.conf"
+    cont "Gateway seen by the container: ${gw:-none}"
+    cont "Check from this host:"
+    cont "  pct exec $ctid -- ip -4 addr show eth0"
+    cont "  pct exec $ctid -- ip route"
+    cont "  pct exec $ctid -- cat /etc/resolv.conf"
 }
 
 # Offers a container reboot, which renews the DHCP lease, then waits for
@@ -1771,32 +1794,12 @@ ghb_remove() {  # ghb_remove <ctid>: delete the old job, its settings and deploy
 }
 
 # --- Google (Gmail, Calendar) -------------------------------------------------
-# The Google, Outlook and GitHub screens live in hermes-accounts.sh; Install, Update and Status need these.
+# The Google, Outlook and GitHub screens live in hermes-accounts.sh; Install and Update need this.
 # Hermes' google-workspace skill signs in with OAuth. The browser lands on an
 # unreachable http://localhost:1/?code=... page; the user pastes that address
 # back and setup.py exchanges it for a token. Everything runs as the Hermes
 # user so the token stays writable for the hourly refresh.
 GSETUP="/opt/data/skills/productivity/google-workspace/scripts/setup.py"
-
-gsetup() {  # gsetup <ctid> <setup.py args...>
-    local id="$1"; shift
-    pct exec "$id" -- docker exec -u "$(hermes_uid "$id")" hermes python "$GSETUP" "$@"
-}
-
-google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavailable
-    local o; o="$(gsetup "$1" --check 2>&1 || true)"
-    grep -m1 -E '^(NOT_)?AUTHENTICATED' <<<"$o" || head -n 1 <<<"$o"
-}
-
-# Other people's Gmail (apps/hermes-google.py in the container); Status reads its app-check.
-GO_HELPER="/opt/data/bin/hermes-google"
-hgo() {  # hgo <ctid> <hermes-google args...>
-    local id="$1"; shift
-    pct exec "$id" -- docker exec -i -u "$(hermes_uid "$id")" -e HOME=/opt/data hermes python "$GO_HELPER" "$@"
-}
-
-# Every sign-in and its state, one per line: "<name> CONNECTED|EXPIRED|APP_DEAD|NOT_CONNECTED|ERROR ...".
-google_app_check() { hgo "$1" app-check 2>/dev/null || true; }
 
 # The image's venv has no pip. Some Hermes versions pin exact Google library
 # versions and install them with pip, so --check fails even when (newer)
@@ -1852,7 +1855,7 @@ action_uninstall_silent() {
         [[ -z "$n" || -n "$(data_mount "$id")" ]] || pct set "$id" "-$n" "${HOST_DATA},mp=${HOST_DATA}" >/dev/null 2>&1 || true
         pct start "$id" >/dev/null 2>&1 || true
         busy_done
-        [[ -z "$out" ]] || tail -n 2 <<<"$out" | sed 's/^/       /'
+        [[ -z "$out" ]] || tail -n 2 <<<"$out" | cont
         fail "CT $id was not deleted and starts again."
     fi
     rm -f "/root/.hermes-lxc-${id}.pw"
@@ -1886,11 +1889,11 @@ action_uninstall() {
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
     if data_on_host "$EXISTING_CTID"; then
-        echo "  This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
-        echo "  sessions, jobs and API keys stay in ${HOST_DATA}."
+        cont "This permanently deletes container $EXISTING_CTID. Hermes' memory, skills,"
+        cont "sessions, jobs and API keys stay in ${HOST_DATA}."
     else
-        echo "  This permanently deletes container $EXISTING_CTID and everything inside:"
-        echo "  memory, skills, sessions, scheduled jobs and saved API keys."
+        cont "This permanently deletes container $EXISTING_CTID and everything inside:"
+        cont "memory, skills, sessions, scheduled jobs and saved API keys."
     fi
     echo ""
     local c
@@ -1911,9 +1914,9 @@ action_uninstall() {
     if [[ -n "$backups" ]]; then
         echo ""
         warn "Backup files were found. These contain API keys in plain text:"
-        echo "$backups" | sed 's/^/    /'
+        echo "$backups" | cont
         echo ""
-        echo "  Keep them only to restore Hermes later."
+        cont "Keep them only to restore Hermes later."
         question c "Delete these backups? [y/N]: " || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then
             echo "$backups" | xargs -r rm -f
@@ -1942,23 +1945,23 @@ action_uninstall() {
     [[ -z "$(ls -A "$HOST_DATA" 2>/dev/null)" ]] || info "Its data stays in ${HOST_DATA}; Install offers to keep it."
     hr
     echo ""
-    echo "  One last step, on the phone:"
+    cont "One last step, on the phone:"
     if [[ -n "$botname" ]]; then
-        echo "    Open Telegram, message @BotFather, send /deletebot"
-        echo "    and choose @${botname}."
+        cont "  Open Telegram, message @BotFather, send /deletebot"
+        cont "  and choose @${botname}."
     else
-        echo "    Open Telegram, message @BotFather, send /deletebot"
-        echo "    and choose the bot created for Hermes."
+        cont "  Open Telegram, message @BotFather, send /deletebot"
+        cont "  and choose the bot created for Hermes."
     fi
     echo ""
-    echo "  Until then, that bot token stays valid."
+    cont "Until then, that bot token stays valid."
     echo ""
-    echo "  Also consider revoking the API key that Hermes used, at the"
-    echo "  provider's website."
+    cont "Also consider revoking the API key that Hermes used, at the"
+    cont "provider's website."
     if [[ -n "$ghb_repo" ]]; then
         echo ""
-        echo "  GitHub backup: delete the 'hermes-backup' (or older 'backup-hermes') key at"
-        echo "    https://github.com/${ghb_repo}/settings/keys"
+        cont "GitHub backup: delete the 'hermes-backup' or older 'backup-hermes' key:"
+        cont --whole "  https://github.com/${ghb_repo}/settings/keys"
     fi
     echo ""
 }
@@ -2032,7 +2035,7 @@ share_on() {
         sed -i 's|^\(\( *\)- [^ ]*:/opt/data\)\$|\1\n\2- ${SHARE_CT}:${SHARE_CT}|' ${DATA_DIR}/docker-compose.yml"
     working "Restarting Hermes with the folder..."
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; return 1; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | cont; return 1; }
     sleep 10
     google_deps "$id" >/dev/null 2>&1 || true
     share_skill "$id" || warn "Could not write the shared-folder skill."
@@ -2055,7 +2058,7 @@ share_off() {
     working "Turning off the shared folder; Hermes restarts..."
     pct exec "$id" -- sed -i "\|- ${SHARE_CT}:${SHARE_CT}\$|d" "${DATA_DIR}/docker-compose.yml" 2>/dev/null || true
     out="$(pct exec "$id" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { warn "Restart failed."; echo "$out" | tail -5 | sed 's/^/       /'; }
+        || { warn "Restart failed."; echo "$out" | tail -5 | cont; }
     google_deps "$id" >/dev/null 2>&1 || true
     pct exec "$id" -- docker exec hermes rm -rf "$SHARE_SKILL" 2>/dev/null || true
     share_acl "$id" "$path" off || true
@@ -2101,7 +2104,7 @@ dash_change() {  # dash_change <ctid> [user now]
     write_dashboard_env "$ctid"
     working "Restarting Hermes..."
     out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \
-        || { busy_done; echo "$out" | tail -5 | sed 's/^/       /'; fail "Restart failed."; }
+        || { busy_done; echo "$out" | tail -5 | cont; fail "Restart failed."; }
     sleep 10
     google_deps "$ctid" >/dev/null 2>&1 || true
     if [[ -n "$user" ]]; then ok "Webapp login changed"; return 0; fi
@@ -2151,12 +2154,12 @@ action_settings() {
     done
 }
 
-# Status: one check per line (status only), a count, then "To fix:" steps and "Notes:" for switches left off.
-ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=(); ST_NOTE=()
+# Status: one check per line for what is set up (status only), a count, then "To fix:" steps. What was never set up, or
+# is switched off, gets no line.
+ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
 st_ok()   { ok "$1"; ST_PASS=$((ST_PASS + 1)); }
 st_warn() { warn "$1"; ST_WARN=$((ST_WARN + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
-st_fail() { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
-st_note() { info "$1"; [[ -z "${2:-}" ]] || ST_NOTE+=("$2"); }  # a switch left off: not a problem, not counted
+st_fail() { _put "$_CE" FAIL "$1"; ST_FAIL=$((ST_FAIL + 1)); [[ -z "${2:-}" ]] || ST_FIX+=("$2"); }
 
 # Prints "provider<TAB>model<TAB>base_url" from config.yaml; base_url comes from providers.<provider> when model: has none.
 # Runs an awk program on config.yaml; uses CFG_TEXT when the caller has read the file already.
@@ -2198,9 +2201,8 @@ action_status() {
     local raw=""  # hermes doctor's output: run once per visit, Report shows the same text
     while true; do
         [[ -z "$EXISTING_CTID" ]] && { info "Hermes is not installed."; return; }
-        local id="$EXISTING_CTID" ip up doc line prov model base host pname fb fbname api mark text n f
-        local -A apis=()
-        ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=(); ST_NOTE=()
+        local id="$EXISTING_CTID" ip up doc names accounts llm guard dir pids=()
+        ST_PASS=0; ST_WARN=0; ST_FAIL=0; ST_FIX=()
         banner "Hermes Status"
         ip="$(ct_ip "$id")"
 
@@ -2214,97 +2216,29 @@ action_status() {
         if [[ "$up" == Up* ]]; then st_ok "Hermes running (${up/Up /up })"
         else st_fail "Hermes not running" "Hermes: choose Logs to see why, then Update to restart it."; status_summary; return; fi
 
-        if [[ -z "$raw" ]]; then busy "Checking (about 20 seconds)..."; raw="$(hx "$id" doctor 2>&1 || true)"; busy_done; fi
+        # The slow reads run side by side with the doctor, so they add little to its 20 seconds
+        llm_prefetch_wait  # it downloads hermes-llm.sh
+        if [[ -z "$raw" ]]; then busy "Checking (about 20 seconds)..."; else busy "Checking..."; fi
+        dir="$(mktemp -d)"
+        if accounts_src; then
+            HERMES_CTID="$id" HERMES_LOG="$LOG_FILE" bash <(printf '%s' "$ACC_SRC") state >"$dir/accounts" 2>/dev/null </dev/null &
+            pids+=($!)
+        fi
+        run_llm state >"$dir/llm" 2>/dev/null </dev/null & pids+=($!)
+        run_llm guard >"$dir/guard" 2>/dev/null </dev/null & pids+=($!)
+        [[ -n "$raw" ]] || raw="$(hx "$id" doctor 2>&1 </dev/null || true)"
+        wait "${pids[@]}" || true
+        accounts="$(cat "$dir/accounts" 2>/dev/null || true)"; llm="$(tail -n 1 "$dir/llm")"; guard="$(tail -n 1 "$dir/guard")"
+        rm -rf "$dir"
+        names="$(pct exec "$id" -- sed -nE 's/^([A-Z_]+)=.+/\1/p' "${DATA_DIR}/data/.env" 2>/dev/null || true)"
+        busy_done
         doc="$(doctor_lines "$raw")"
-        while IFS=$'\t' read -r _ mark text; do
-            api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
-        done < <(grep -P '^API Connectivity\t' <<<"$doc" | grep -v 'IPv6' || true)
 
-        if ! pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            if app_paired "$id"; then st_ok "Hermes app connected, Telegram off"
-            else st_warn "Telegram not set up" "Telegram: connect the bot in Connector > Telegram."; fi
-        elif ! pct exec "$id" -- grep -q '^TELEGRAM_ALLOWED_USERS=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-            st_warn "Telegram not paired" "Telegram: finish pairing in Connector > Telegram."
-        elif [[ "$(hx "$id" gateway status 2>&1 || true)" == *"ateway is running"* ]]; then
-            st_ok "Telegram connected"
-        else
-            st_fail "Telegram gateway not running" "Telegram: choose Logs to see why, then Update to restart Hermes."
-        fi
-
-        IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
-        fb="$(backup_model_get "$id")"
-        if [[ -n "$base" ]]; then
-            if curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
-                host="${base#*://}"; st_ok "Main model answers (${model}, local at ${host%%[:/]*})"
-            elif [[ -n "$fb" ]]; then
-                st_warn "Main model not answering (${model}, local); replies use the fallback" \
-                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local."
-            else
-                st_fail "Main model not answering (${model}, local)" \
-                    "Main model: resume it in setup-llama.sh on the GPU VM, or repair it in Models > Local."
-            fi
-        else
-            pname="$(provider_name "$prov")"
-            line=""; [[ -z "$pname" ]] || line="${apis[${pname,,}]:-}"  # an empty key ends the script
-            if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
-            elif [[ "$line" == x\|* ]]; then
-                st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main."
-            else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
-            [[ -n "$pname" ]] && unset "apis[${pname,,}]"
-        fi
-
-        if [[ -n "$fb" ]]; then
-            fbname="${fb##*(}"; fbname="$(provider_name "${fbname%)}")"
-            line=""; [[ -z "$fbname" ]] || line="${apis[${fbname,,}]:-}"
-            if [[ "$line" == x\|* ]]; then
-                st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback."
-            else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
-            [[ -z "$fbname" ]] || unset "apis[${fbname,,}]"
-        elif [[ -n "$base" ]]; then
-            st_warn "No fallback model" "Fallback model: add one in Models > Fallback, so replies work while the local model is off."
-        fi
-
-        for api in "${!apis[@]}"; do
-            line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
-            text="${line#x|}"; pname="${text%% API*}"
-            st_fail "${pname} API key rejected" \
-                "${pname} API key: replace it in Models > Main"$'\n'"(skip if ${pname} is no longer used directly)."
-        done
-
-        line="$(google_status "$id")"
-        if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
-        elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
-            if grep -q ' APP_DEAD' <<<"$(google_app_check "$id")"; then
-                st_fail "Google app deleted or secret changed" "Google: choose an account in Connector > Google and give the new JSON."
-            else
-                st_fail "Google sign-in expired" "Google: choose owner in Connector > Google to sign in again."
-            fi
-        fi
-
-        local jobs=0 bad=()
-        while IFS=$'\t' read -r n f; do
-            jobs=$((jobs + 1))
-            [[ -z "$f" || "${f,,}" == ok* || "${f,,}" == never* ]] || bad+=("$n")
-        done < <(hx "$id" cron list 2>/dev/null | awk '
-            /Name:/     { sub(/^.*Name: */, ""); name = $0 }
-            /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  "); print name "\t" a[2] }' || true)
-        if (( ${#bad[@]} )); then
-            st_warn "Scheduled jobs: ${jobs}, ${#bad[@]} failed (${bad[*]})" "Scheduled jobs: choose Logs to see why they failed."
-        elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
-
-        local size cfgbad
-        size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data/" 2>/dev/null | awk '{print $1}' || true)"
-        cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$doc" | cut -f3 | head -n 1 || true)"
-        if [[ -n "$cfgbad" ]]; then
-            st_fail "Config, memory or sessions: ${cfgbad}" "Config: see Report; Update often repairs it."
-        else st_ok "Config, memory and sessions OK${size:+ (${size}B)}"; fi
-        if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
-            st_ok "Data in ${HOST_DATA}"
-        else st_warn "Data on the container's disk" "Data: Settings > Move to host, so setup-recovery has it."; fi
-
-        ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
-
-        status_switches "$id" "$ip" "$fb" "$base"
+        status_chat "$id" "${ip:-<container-ip>}" "$names"
+        status_browser "$id"
+        status_accounts "$accounts"
+        status_models "$id" "$doc" "$llm" "$guard" "$names"
+        status_data "$id" "$doc"
         status_summary
 
         menu "Report" "Back"
@@ -2315,66 +2249,236 @@ action_status() {
     done
 }
 
-# One check for each switch in Settings that is on; one that is off is a note, or shares the info line.
-status_switches() {
-    local id="$1" ip="${2:-<container-ip>}" fb="$3" base="$4" vm think chat demand guard path code url u prefs=()
-    busy "Checking switches..."
-    read -r vm think chat demand <<<"$(run_llm state 2>/dev/null)"
-    guard="$(run_llm guard 2>/dev/null)"
-    busy_done
-    case "$guard" in
-        on)      st_ok "Uncensored models: the web and one folder only" ;;
-        waiting) st_warn "Uncensored rules not loaded by Hermes yet" "Uncensored rules: choose Update, then check Status again." ;;
-        *)       st_warn "Uncensored rules missing or outdated" "Uncensored rules: choose Update to add them." ;;
+# The ways to chat. With none at all nobody can reach Hermes, so that is a problem of its own.
+status_chat() {  # status_chat <ctid> <ip> <names in .env>
+    local id="$1" url="http://${2}:${DASH_PORT}" code app any=0
+    if [[ -n "$(dash_user "$id")" ]]; then
+        any=1
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || true)"
+        if [[ -n "$code" && "$code" != 000 ]]; then st_ok "Webapp: ${url}"
+        else st_fail "Webapp not answering (${url})" "Webapp: choose Logs to see why, then Update to restart Hermes."; fi
+    fi
+    app="$(app_state "$id")"
+    case "$app" in
+        connected)      any=1; st_ok "Hermes app connected" ;;
+        retrying|fatal) any=1; st_warn "Hermes app not connected" "Hermes app: set up notifications again in the app." ;;
     esac
-    if [[ "$think" == unreachable ]]; then
-        st_note "Local model not checked: VM ${vm} not answering" \
-            "Local model: start VM ${vm} to check its switches and /local."
-    elif [[ -n "$vm" ]]; then
-        prefs+=("Local thinking ${think}" "Local model $([[ "$demand" == on ]] && echo "on demand" || echo "always on GPU")")
-        case "$chat" in
-            on)   st_ok "/local reaches the local model" ;;
-            down) st_fail "/local: Hermes cannot reach VM ${vm}" "/local: check VM ${vm}'s firewall, then choose Update." ;;
-            *)    if pct exec "$id" -- grep -q '^TELEGRAM_BOT_TOKEN=.' "${DATA_DIR}/data/.env" 2>/dev/null; then
-                      st_warn "/local not set up" "/local: choose Update to add it."
-                  fi ;;
-        esac
-        # Without a fallback model a failed /local says only what to check (a local main model warns already).
-        if [[ "$chat" != off && -z "$fb" && -z "$base" ]]; then
-            st_note "No fallback model to explain failed loads" \
-                "Fallback model: add one in Models > Fallback, so a failed /local is explained."
+    if grep -qx TELEGRAM_BOT_TOKEN <<<"$3"; then
+        any=1
+        if ! grep -qx TELEGRAM_ALLOWED_USERS <<<"$3"; then
+            st_warn "Telegram not paired" "Telegram: finish pairing in Connector > Telegram."
+        elif [[ "$(hx "$id" gateway status 2>&1 </dev/null || true)" == *"ateway is running"* ]]; then
+            st_ok "Telegram connected"
+        else
+            st_fail "Telegram gateway not running" "Telegram: choose Logs to see why, then Update to restart Hermes."
         fi
     fi
+    (( any )) || st_warn "Nothing set up to chat with" "Chat: set a login in Settings > Webapp login, or connect Telegram in Connector."
+}
+
+# The browser is the sandbox VM; Browser > Status has the full test.
+status_browser() {
+    local vm url out
+    vm="$(sandbox_vmid || true)"
+    [[ -n "$vm" ]] || return 0
+    url="$(pct exec "$1" -- sed -nE 's|^[[:space:]]+cdp_url:[^h]*(https?://[0-9A-Za-z.:-]+).*|\1|p' "${DATA_DIR}/data/config.yaml" 2>/dev/null \
+        | head -n 1 || true)"
+    if [[ -z "$url" ]]; then
+        st_warn "Browser not set up in Hermes (sandbox VM ${vm})" "Browser: choose Install in Browser to connect it."; return 0
+    fi
+    out="$(pct exec "$1" -- docker exec hermes curl -fs --max-time 5 "${url}/json/version" 2>/dev/null </dev/null || true)"
+    if [[ "$out" == *Browser* ]]; then st_ok "Browser reachable (sandbox VM ${vm})"
+    elif [[ "$(qm status "$vm" 2>/dev/null)" != *running* ]]; then
+        st_fail "Browser not reachable (sandbox VM ${vm} is stopped)" "Browser: start it with: qm start ${vm}"
+    else st_fail "Browser not reachable (sandbox VM ${vm})" "Browser: choose Install in Browser to repair it."; fi
+}
+
+# Google, Outlook and GitHub, from the lines of hermes-accounts.sh state: nothing for one without an account.
+status_accounts() {
+    local line name state repos
+    status_sign_ins Google "$1"
+    status_sign_ins Outlook "$1"
+    line="$(grep -m1 '^github|' <<<"$1" || true)"
+    if [[ -n "$line" ]]; then
+        IFS='|' read -r _ name state repos <<<"$line"
+        case "$state" in
+            CONNECTED)     st_ok "GitHub connected: ${repos}" ;;
+            NOT_INSTALLED) st_warn "GitHub app on no repository yet${name:+: ${name}}" "GitHub: choose Connect in Connector > GitHub to finish it." ;;
+            REFUSED)       st_fail "GitHub sign-in refused${name:+: ${name}}" "GitHub: disconnect it in Connector > GitHub, then connect it again." ;;
+            *)             st_fail "GitHub not answering${name:+: ${name}}" "GitHub: check the internet connection, then open Status again." ;;
+        esac
+    fi
+    grep -qx "done" <<<"$1" \
+        || st_warn "Google, Outlook and GitHub not checked" "Accounts: check the internet connection, then open Status again."
+}
+
+status_sign_ins() {  # status_sign_ins Google|Outlook <lines>
+    local svc="$1" name state n=0 good=0 app=0 old=() silent=() s="s"
+    while IFS='|' read -r _ name state; do
+        n=$((n + 1))
+        case "$state" in
+            CONNECTED)                 good=$((good + 1)) ;;
+            APP_DEAD|NO_CLIENT|NO_APP) app=1 ;;
+            EXPIRED|NOT_CONNECTED)     old+=("$name") ;;
+            *)                         silent+=("$name") ;;
+        esac
+    done < <(grep "^${svc,,}|" <<<"$2" || true)
+    (( good != 1 )) || s=""
+    (( ! good )) || st_ok "${svc} connected: ${good} account${s}"
+    if (( app )) && [[ "$svc" == Google ]]; then
+        st_fail "Google app deleted or secret changed" "Google: choose an account in Connector > Google and give the new JSON."
+    elif (( app )); then
+        st_fail "Outlook app missing" "Outlook: choose an account in Connector > Outlook and give the app's ID."
+    fi
+    if (( ${#old[@]} )); then
+        st_fail "${svc} sign-in expired$(st_names "$n" "${old[@]}")" "${svc}: sign in again in Connector > ${svc}."
+    fi
+    if (( ${#silent[@]} )); then
+        st_fail "${svc} not answering$(st_names "$n" "${silent[@]}")" \
+            "${svc}: check the internet connection. If it stays, sign in again in Connector > ${svc}."
+    fi
+}
+
+# Which accounts failed: nothing for the only one, a count when it is all of them, else their names.
+st_names() {  # st_names <accounts in all> <failed>...
+    local all="$1" list; shift
+    (( all > 1 )) || return 0
+    if (( $# == all )); then echo ": all ${all} accounts"; return 0; fi
+    printf -v list '%s, ' "$@"
+    echo ": ${list%, }"
+}
+
+# Main, fallback and local model. The local one has a line of its own only when it is neither of the other two.
+status_models() {  # status_models <ctid> <doctor lines> <hermes-llm.sh state> <guard> <names in .env>
+    local id="$1" vm srv label demand think chat addr prov model base host pname line fb fbname api mark text shown=0
+    local -A apis=()
+    IFS='|' read -r vm srv label demand think chat addr <<<"$3"
+    while IFS=$'\t' read -r _ mark text; do
+        api="${text%% API*}"; apis["${api,,}"]="$mark|$text"
+    done < <(grep -P '^API Connectivity\t' <<<"$2" | grep -v 'IPv6' || true)
+
+    IFS=$'\t' read -r prov model base <<<"$(cfg_model "$id")"
+    fb="$(backup_model_get "$id")"; fbname="${fb##*(}"; fbname="${fbname%)}"
+    if [[ -n "$base" ]]; then
+        host="${base#*://}"; host="${host%%[:/]*}"
+        if [[ -n "$vm" && ( "$prov" == local || "$host" == "$addr" ) ]]; then
+            shown=1; st_local "Main model" "$fb" "$vm" "$srv" "$label" "$demand"
+        elif curl -fsS --max-time 5 "${base%/v1}/health" >/dev/null 2>&1; then
+            st_ok "Main model reachable (${model}, local at ${host})"
+        elif [[ -n "$fb" ]]; then
+            st_warn "Main model not reachable (${model}, local); replies use the fallback" \
+                "Main model: repair it in Models > Local, or choose another in Models > Main."
+        else
+            st_fail "Main model not reachable (${model}, local)" \
+                "Main model: repair it in Models > Local, or choose another in Models > Main."
+        fi
+    else
+        pname="$(provider_name "$prov")"
+        line=""; [[ -z "$pname" ]] || line="${apis[${pname,,}]:-}"  # an empty key ends the script
+        if [[ "$line" == v\|* ]]; then st_ok "Main model reachable (${model:-?} via ${pname})"
+        elif [[ "$line" == x\|* ]]; then
+            st_fail "Main model: ${pname} API key rejected" "${pname} API key: replace it in Models > Main."
+        else st_ok "Main model set (${model:-?} via ${pname:-?})"; fi
+        [[ -n "$pname" ]] && unset "apis[${pname,,}]"
+    fi
+
+    if [[ "$fbname" == local && -n "$vm" ]]; then
+        shown=1; st_local "Fallback model" "" "$vm" "$srv" "$label" "$demand"
+    elif [[ "$fbname" == local ]]; then
+        st_fail "Fallback model: no local model found" "Fallback model: choose another in Models > Fallback."
+    elif [[ -n "$fb" ]]; then
+        fbname="$(provider_name "$fbname")"
+        line=""; [[ -z "$fbname" ]] || line="${apis[${fbname,,}]:-}"
+        if [[ "$line" == x\|* ]]; then
+            st_fail "Fallback model: ${fbname} API key rejected" "Fallback model: replace the key in Models > Fallback."
+        else st_ok "Fallback model reachable (${fb% (*} via ${fbname})"; fi
+        [[ -z "$fbname" ]] || unset "apis[${fbname,,}]"
+    fi
+
+    if [[ -n "$vm" ]] && (( ! shown )); then st_local "Local model" "" "$vm" "$srv" "$label" "$demand"
+    elif [[ -z "$vm$LLM_SRC" && ! -s "${HERMES_LLM_CACHE%/llm}/hermes-llm.sh" && -n "$(local_model_get "$id")" ]]; then
+        st_warn "Local model not checked" "Local model: check the internet connection, then open Status again."
+    fi
+    [[ "$think" != on || ( "$srv" != on && "$srv" != loading ) ]] || info "Local thinking on"
+    # /local and the uncensored rules come with the models: a line only when something is wrong
+    if [[ "$srv" == on && "$chat" == down ]]; then
+        st_fail "/local: Hermes cannot reach VM ${vm}" "/local: check VM ${vm}'s firewall, then choose Update."
+    elif [[ -n "$vm" && "$chat" == off ]] && grep -qx TELEGRAM_BOT_TOKEN <<<"$5"; then
+        st_warn "/local not set up" "/local: choose Update to add it."
+    fi
+    if [[ -n "$vm$base" ]] || grep -qx VENICE_API_KEY <<<"$5"; then
+        case "$4" in
+            on)      ;;
+            waiting) st_warn "Uncensored rules not loaded by Hermes yet" "Uncensored rules: choose Update, then check Status again." ;;
+            *)       st_warn "Uncensored rules missing or outdated" "Uncensored rules: choose Update to add them." ;;
+        esac
+    fi
+
+    for api in "${!apis[@]}"; do
+        line="${apis[$api]}"; [[ "$line" == x\|* ]] || continue
+        text="${line#x|}"; pname="${text%% API*}"
+        st_fail "${pname} API key rejected" \
+            "${pname} API key: replace it in Models > Main"$'\n'"(skip if ${pname} is no longer used directly)."
+    done
+}
+
+# The line of the model in the GPU VM, in the role it has. Switched off is a choice, so no fault unless nothing answers.
+st_local() {  # st_local <role> <fallback, for the main model> <vm> <server> <model> <on demand>
+    local role="$1" fb="$2" vm="$3" what="$5" fix bad=st_fail more="" how="always on the GPU"
+    [[ "$role" == "Local model" ]] || what+=", local"
+    [[ "$6" != on ]] || how="on demand"
+    if [[ "$role" == "Main model" && -n "$fb" ]]; then bad=st_warn; more="; replies use the fallback"; fi
+    case "$4" in
+        on)      st_ok "${role} reachable (${what}, ${how})"; return 0 ;;
+        loading) info "${role} loading (${what})"; return 0 ;;
+        off)
+            if [[ "$role" == "Local model" ]]; then info "Local model off"; return 0; fi
+            if [[ "$role" != "Main model" || -n "$fb" ]]; then info "${role} off (${what})${more}"; return 0; fi
+            st_fail "Main model off (${what})" "Main model: turn on Server in Models > Local > Configure llama.cpp."; return 0 ;;
+        failed)  fix="choose Repair in Models > Local > Configure llama.cpp." ;;
+        down)    fix="start VM ${vm}, then open Status again." ;;
+        *)       fix="check VM ${vm}'s firewall, then open Status again." ;;
+    esac
+    "$bad" "${role} not reachable (${what})${more}" "${role}: ${fix}"
+}
+
+# Jobs, Hermes' own files and the folders it uses.
+status_data() {  # status_data <ctid> <doctor lines>
+    local id="$1" n f u path size cfgbad jobs=0 bad=()
+    while IFS=$'\t' read -r n f; do
+        jobs=$((jobs + 1))
+        [[ -z "$f" || "${f,,}" == ok* || "${f,,}" == never* ]] || bad+=("$n")
+    done < <(hx "$id" cron list 2>/dev/null </dev/null | awk '
+        /Name:/     { sub(/^.*Name: */, ""); name = $0 }
+        /Last run:/ { sub(/^.*Last run: */, ""); split($0, a, "  "); print name "\t" a[2] }' || true)
+    if (( ${#bad[@]} )); then
+        st_warn "Scheduled jobs: ${jobs}, ${#bad[@]} failed (${bad[*]})" "Scheduled jobs: choose Logs to see why they failed."
+    elif (( jobs )); then st_ok "Scheduled jobs: ${jobs}, last runs OK"; fi
+
+    cfgbad="$(grep -P '^(Python Environment|Required Packages|Configuration Files|Directory Structure)\tx\t' <<<"$2" | cut -f3 | head -n 1 || true)"
+    if [[ -n "$cfgbad" ]]; then
+        st_fail "Config, memory and sessions: ${cfgbad}" "Config, memory and sessions: see Report; Update often repairs it."
+    else st_ok "Config, memory and sessions: no errors"; fi
+
+    size="$(pct exec "$id" -- du -sh "${DATA_DIR}/data/" 2>/dev/null | awk '{print $1}' || true)"
+    if pct exec "$id" -- grep -qF -- "- ${HOST_DATA}:/opt/data" "${DATA_DIR}/docker-compose.yml" 2>/dev/null; then
+        st_ok "Data folder: ${HOST_DATA}${size:+, ${size}B}"
+    else
+        st_warn "Data folder: on the container's disk${size:+, ${size}B}" \
+            "Data folder: Settings > Move to host, so setup-recovery has it."
+    fi
+    ghb_on "$id" && st_warn "Old GitHub backup still set up" "Backup: choose Update to remove the old GitHub backup."
 
     path="$(share_path "$id")"
-    if [[ -z "$path" ]]; then
-        st_note "Shared folder off" "Shared folder: off. Turn on in Settings to pass files to and from Hermes."
+    [[ -n "$path" ]] || return 0
+    u="$(hermes_uid "$id")"
+    if pct exec "$id" -- docker exec -u "$u" hermes test -w "$SHARE_CT" 2>/dev/null; then
+        st_ok "Shared folder: ${path}, read and write"
+    elif pct exec "$id" -- docker exec -u "$u" hermes test -r "$SHARE_CT" 2>/dev/null; then
+        st_warn "Shared folder: ${path}, read only" "Shared folder: turn it off and on in Settings to repair access."
     else
-        u="$(hermes_uid "$id")"
-        if pct exec "$id" -- docker exec -u "$u" hermes test -w "$SHARE_CT" 2>/dev/null; then
-            st_ok "Shared folder: ${path}, read and write"
-        elif pct exec "$id" -- docker exec -u "$u" hermes test -r "$SHARE_CT" 2>/dev/null; then
-            st_warn "Shared folder read only (${path})" "Shared folder: turn it off and on in Settings to repair access."
-        else
-            st_fail "Shared folder not mounted in Hermes" "Shared folder: turn it off and on in Settings."
-        fi
+        st_fail "Shared folder: not mounted in Hermes" "Shared folder: turn it off and on in Settings."
     fi
-
-    if [[ -n "$(dash_user "$id")" ]]; then
-        url="http://${ip}:${DASH_PORT}"
-        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || true)"
-        if [[ -n "$code" && "$code" != 000 ]]; then
-            st_ok "Webapp: ${url}"
-            info "With Cloudflare Access on, the phone app needs the Tailscale address"
-        else st_fail "Webapp not answering (${url})" "Webapp: choose Logs to see why, then Update to restart Hermes."; fi
-    else
-        st_note "Webapp off" "Webapp: off. Setting a login in Settings > Webapp login turns it on."
-    fi
-
-    local sb; sb="$(sandbox_vmid)"
-    prefs+=("Sandbox ${sb:+VM }${sb:-none}")
-    local line; line="$(printf '%s · ' "${prefs[@]}")"
-    info "${line% · }"
 }
 
 status_summary() {
@@ -2384,20 +2488,14 @@ status_summary() {
     (( ST_WARN )) && parts+=("${ST_WARN} warning${pl}")
     (( ST_FAIL )) && parts+=("${ST_FAIL} failed")
     echo ""
-    local IFS=','; echo "  ${parts[*]}" | sed 's/,/, /g'
-    if (( ${#ST_FIX[@]} )); then
-        echo ""
-        echo "  To fix:"
-        for fx in "${ST_FIX[@]}"; do
-            printf '    %d. %s\n' "$i" "${fx%%$'\n'*}"
-            [[ "$fx" == *$'\n'* ]] && printf '       %s\n' "${fx#*$'\n'}"
-            i=$((i + 1))
-        done
-    fi
-    (( ${#ST_NOTE[@]} )) || return 0
+    local IFS=','; echo "${parts[*]}" | sed 's/,/, /g' | cont
+    (( ${#ST_FIX[@]} )) || return 0
     echo ""
-    echo "  Notes:"
-    for fx in "${ST_NOTE[@]}"; do printf '    %s\n' "$fx"; done
+    cont "To fix:"
+    for fx in "${ST_FIX[@]}"; do
+        cont "  $i. ${fx//$'\n'/$'\n     '}"
+        i=$((i + 1))
+    done
 }
 
 # --- Fallback model ----------------------------------------------------------
@@ -2490,8 +2588,8 @@ main_menu() {
     if [[ -z "$EXISTING_CTID" ]]; then
         info "Not installed"
         echo ""
-        echo "  Hermes is a personal AI assistant that answers on Telegram."
-        echo "  Have ready: an AI provider API key, and Telegram on the phone."
+        cont "Hermes is a personal AI assistant that answers on Telegram."
+        cont "Have ready: an AI provider API key, and Telegram on the phone."
         # Main menu
         menu "Install"
         case "$CHOICE" in

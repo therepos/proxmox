@@ -11,7 +11,7 @@
 #
 # Config (env): IMMICH_DATA_DIR (default: /mnt/sec/apps/immich).
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.6"
 
 set -euo pipefail
 
@@ -117,16 +117,32 @@ _screen() {
 }
 _screen
 # _put <colour> <tag> <text>: a message. Text wider than the screen goes on under itself, cut at a space.
-_put() {
-  local text="$3" w=$(( _COLS - 7 )) cut
-  printf '%s[%s]%s ' "$1" "$2" "$_C0"
-  while (( ${#text} > w )); do
-    cut="${text:0:w+1}"
-    if [[ "$cut" == *' '* ]]; then cut="${cut% *}"; else cut="${text:0:w}"; fi
-    printf '%s\n       ' "$cut"
-    text="${text:${#cut}}"; text="${text# }"
-  done
-  printf '%s\n' "$text"
+_put() { printf '%s[%s]%s ' "$1" "$2" "$_C0"; _wrap "$3"; }
+# _wrap <text>: text that starts under a message's text, 7 in. A line of its own in the text starts there too, and what
+# a line goes on with sits under its text: past the spaces in front of it and the "1. " or "- " of a list.
+_wrap() {
+  local text w=$(( _COLS - 7 )) cut in gap='' item='^ *([0-9]+\. +|[-•] +)?'
+  while IFS= read -r text; do
+    printf '%s' "$gap"; gap='       '; in=''
+    if (( ${#text} > w )) && [[ "$text" =~ $item ]] && (( ${#BASH_REMATCH[0]} < w / 2 )); then printf -v in '%*s' "${#BASH_REMATCH[0]}" ''; fi
+    while (( ${#text} > w )); do
+      cut="${text:0:w+1}"; cut="${cut% *}"
+      if (( ${#cut} > w || ${#cut} <= ${#in} )); then cut="${text:0:w}"; fi
+      printf '%s\n       ' "$cut"
+      text="${text:${#cut}}"; text="$in${text# }"
+    done
+    printf '%s\n' "$text"
+  done <<<"$1"
+}
+# A line that goes on from the message above it, under its text: ok "3 disks found"; cont "Largest: sda". A list under
+# a message too (cont "  - sda"). --whole: never cut, for a command or address to copy. Without text it indents what
+# is piped in: tail -n 5 "$log" | cont
+# shellcheck disable=SC2120  # the text is optional
+cont() {
+  if (( $# == 0 )); then sed -u 's/^/       /'; return 0; fi
+  busy_done
+  if [[ "$1" == --whole ]]; then printf '       %s\n' "$2"; return 0; fi
+  printf '       '; _wrap "$*"
 }
 # The main menu's title shows SCRIPT_VERSION: the title menu draws without Back (_MENU_MAIN), or before that the
 # first title without " > " in a script not started from a menu
@@ -895,8 +911,8 @@ up_stack() {
 gpu_todo() {  # what is left to do, as the last lines
     [[ -e "$GPU_WAIT" ]] || return 0
     echo ""
-    echo "To fix:"
-    echo "  1. $(gpu_fix)"
+    cont "To fix:"
+    cont "  1. $(gpu_fix)"
 }
 # Run by the service after a restart, tried again for a while.
 action_gpu() {
@@ -986,7 +1002,7 @@ precheck_install() {  # precheck_install <port> <status port>
     share=$(awk -F/ '$2 == "mnt" && $3 != "" {print "/mnt/" $3}' <<<"$DATA_DIR")
     if [[ -n "$share" ]] && ! mountpoint -q "$share" 2>/dev/null; then
         warn "${share} is not mounted; Immich's data would go on this VM's own disk"
-        echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
+        cont "To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
         question c "Use this VM's disk anyway? [y/N]: " || c=n
         (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }
@@ -1284,12 +1300,12 @@ action_install() {
     if has_gpu || gpu_updated; then gpu=1; fi
     cangpu=$gpu
     echo ""
-    echo "  Photo folder  ${ph:-none (photos come from the phone app)}"
-    echo "  Data folder   ${DATA_DIR}"
-    echo "  Port          ${port}"
-    if (( gpu )) && has_model; then echo "  GPU           from ${DEF_BATCH} photos in a row (pauses the local model)"
-    elif (( gpu )); then            echo "  GPU           from ${DEF_BATCH} photos in a row"
-    else                            echo "  GPU           none found: everything runs on the CPU"; fi
+    cont "Photo folder  ${ph:-none (photos come from the phone app)}"
+    cont "Data folder   ${DATA_DIR}"
+    cont "Port          ${port}"
+    if (( gpu )) && has_model; then cont "GPU           from ${DEF_BATCH} photos in a row (pauses the local model)"
+    elif (( gpu )); then            cont "GPU           from ${DEF_BATCH} photos in a row"
+    else                            cont "GPU           none found: everything runs on the CPU"; fi
     if have_tty; then
         question c "Use these? [Y/n]: " || { (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }; c=y; }
         if [[ "$c" =~ ^[Nn] ]]; then
@@ -1430,7 +1446,7 @@ action_status() {
     banner "Status"
     good() { ok "$1"; pass=$((pass + 1)); }
     soso() { warn "$1"; warns=$((warns + 1)); fixes+=("$2"); }
-    bad()  { printf '%s[FAIL]%s %s\n' "$_CE" "$_C0" "$1"; fails=$((fails + 1)); fixes+=("$2"); }
+    bad()  { _put "$_CE" FAIL "$1"; fails=$((fails + 1)); fixes+=("$2"); }
 
     if ! installed; then info "Immich is not installed. Choose Install."; return 0; fi
     if has_docker; then good "Docker is running"
@@ -1472,11 +1488,11 @@ action_status() {
     else bad "Photo folder is missing: ${ph}" "Choose Settings > Photo folder."; fi
     info "$(gpu_line) · $(versions)"
     echo ""
-    echo "  ${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
+    cont "${pass} passed, ${warns} warning$( ((warns == 1)) || echo s), ${fails} failed"
     if (( ${#fixes[@]} )); then
         echo ""
-        echo "  To fix:"
-        for i in "${!fixes[@]}"; do echo "    $((i + 1)). ${fixes[$i]}"; done
+        cont "To fix:"
+        for i in "${!fixes[@]}"; do cont "  $((i + 1)). ${fixes[$i]}"; done
     fi
     echo ""
 }

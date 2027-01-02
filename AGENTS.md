@@ -138,13 +138,18 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   title (`Portainer  v2026.12.20.1`), so a rerun shows whether the latest copy came from GitHub.
 - Then `set -euo pipefail` and the shared blocks; the `root` block, with `SCRIPT_URL` above it, is the root check.
 - Shared blocks: the regions between `# >>> <name>` and `# <<< <name>` are copies of the blocks in
-  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `shortcut` = below,
+  `scripts/sync-codes.sh` (`admonition` = ok/info/warn/fail, banner, the live line (`live_line`, `busy`/`busy_done`) and the machine check `need_host`/`need_vm`, `menu` = the menu helper, `question` = below, `shortcut` = below,
   `steps` = the steps of long installs, `autofix` = the permission auto-fix cron job, `root` = below). Never edit inside the
   markers; edit the block in `sync-codes.sh`, then run it or `scripts/lint.sh --fix`. Per-script code goes outside.
   Shared look and behaviour belongs in a block, so changing it never touches a script's features.
 - Status and instruction lines are terse: no filler such as "the copy of" or "then Enter" (`Restore paperless 2026-12-01`,
   `A key opens an item. Space marks several`).
-- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). Continuation lines indent 7 spaces. Each message
+- Output only through `ok`, `info`, `warn`, `fail` (`fail` exits). On a screen with messages all other text (a line that
+  goes on, a list, a summary before a question, log lines) starts under the message text, 7 in, through `cont`
+  (admonition block), never typed spaces (lint checks, `--fix` turns plain lines into it): `cont "  - item"` for a list,
+  `cont --whole "<command or address>"` for what is copied, `<command> | cont` for output of a program. Only a page that is
+  a title and plain text (Guide, `--help`) keeps its 2 in. A command that has a fallback or a message for its failure
+  prints no error of its own (`curl -fsL`, without `-S`), and a message names what was done, not what was tried first. Each message
   is one line of at most 72 characters after the tag (lint checks the literal text): a summary, not a list of items
   (`USB drive: 5 items saved, 5.0 MB new`); details go to History, a log or a `Full report` option.
 - A screen is 79 wide: the 7 of the tag and the 72 of a message. The rules of a title and of a menu are that wide, so
@@ -178,6 +183,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
 - A Status screen is a list of checks: one `ok`/`warn`/fail line per check stating only the result, then a count
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
+  It shows only what is set up: a part that was never set up, or is switched off, gets no line, warning or note (never
+  `Telegram off` or `Sandbox none`). Half set up, expired or not reachable is a problem, with its step under `To fix:`.
+  Advice goes in the guide. A check whose result is a value names it first: `Shared folder: /mnt/x, read and write`.
   A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
   Google > Status is the one exception, in the owner's own layout: each check is a heading (`[ OK ] Accounts:`) with its items under
   it, 9 in, and a second column for an address or what is wrong (`sign-in expired`, `missing`), which turns the heading to `[FAIL]`.
@@ -252,13 +260,25 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   destination in `setup-recovery.sh`) calls `menu_pause` after its output for the same stop; one that goes straight on
   to a screen whose status line says what happened (setting up a destination opens its screen) calls `menu_back`.
   A banner inside an action is a plain heading.
-- Confirm destructive actions with a typed `[y/N]` (`read -rp`, needs Enter); menus never need Enter.
+- Confirm destructive actions with a typed `[y/N]` (`question`, needs Enter); menus never need Enter.
 - A question is one short line of at most 72 characters that gives a count, never a list of names (lint checks):
   `Remove all 9 commands? [y/N]`. The names are on the screen it came from.
-- Every question and typed value starts with the `[ASK?]` tag, so its text lines up with the messages and the tag
-  column is never empty (lint checks): `read -rp "${_ASK}Port [8080]: "`, `_ASK` being the tag in Magenta from the
-  admonition block. A helper (`ask`, `yesno`, `askyn`) adds the tag; its callers pass neither tag nor spaces. `Choose
-  0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
+- Every question and typed value goes through `question [-s] <var> "Port [8080]: "` (question block; lint checks), `-s` for
+  a hidden value, never `read </dev/tty`, `rm -i` or a prompt of Python's own. It puts the `[ASK?]` tag in front, so its
+  text lines up with the messages; neither it nor a helper over it (`ask`, `yesno`, `askyn`) is given the tag or spaces.
+  `Choose 0-N` under a menu keeps its 2 spaces. An entry to correct is a `warn`, never a plain `echo`.
+- No question is a dead end. Under it, after an empty line, stand the rows `<  Back` and `Esc  Main menu`, drawn as on a
+  menu and gone once it is answered; a `[y/N]` or `[Y/n]` question shows no rows, but both keys work there too. `<` with
+  nothing typed goes back to the screen the question came from, Esc to the main menu, from a supporting script too; in a
+  script with no main menu (a plain run from the shell) Esc is Back and only that row shows. Enter alone keeps the value in
+  brackets, or what the text says Enter does (`(Enter leaves it empty)`), and is Back where there is neither. So never
+  `(Enter cancels)` in the text (lint checks).
+- `question` returns 1 for Back and Esc (`_BACK=1`) and 2 with no terminal, and every call says what happens then (lint checks):
+  `|| { cancelled; return 0; }`. Back changes nothing: ask before the first change, undo what was made for the answer, or say
+  what stays. It is never yes: where no terminal means yes, tell them apart with `_BACK`. Steps of a wizard go one step back.
+  Once Esc was pressed every later `question` and menu returns at once until the main menu shows, so a loop that asks
+  again must end on it. Inside `$( )` use the exit code, as `_BACK` is lost there. A Python part asks through the same
+  function, its source passed in `QUESTION="$(question_code)"` (`setup-portainer.sh`, `setup-recovery.sh`).
 - What the owner has left to do after a job that worked comes last, under `To fix:` after `Completed:`; the start only
   states the fact (`GPU not available. Photo analysis will use CPU.`), never an instruction while the job still runs.
 - Status messages follow one standard here and in therepos/windows; change both together. Five tags, each 6 wide: `[ OK ]` done or
@@ -286,7 +306,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   own, `step_skip "Label"` (`not needed`) for one that turned out unnecessary. A wait longer
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
-- Read input with `</dev/tty`; with no tty, take the safe default.
+- With no terminal a question takes the safe default. Only a wait for any key reads `</dev/tty` itself (`read -rsn1`).
 - The example name of an account is `personal` everywhere, in prompts, messages and skills (`Account name (e.g. personal): `),
   never a family member.
 - Text on screen never says `you` or `your` (lint checks): `point the Cloudflare tunnel at that address`. The Google
@@ -465,9 +485,14 @@ feature's menu. The exception is a switch that holds for the local models only (
 Models > Local and Models > Main > Local, since under Settings it read as a setting for every model. Webapp login changes the login; the Webapp itself
 has no switch. Older installs also get Move to host and Delete old there (`hermes-data.sh`), each only while there is
 something to move or delete (`data_left`).
-Status gives each switch that is on a check that it works; one left off is `st_note`: an `[INFO]` line plus a line under
-`Notes:`, not counted, since it may be off on purpose. Real problems stay under `To fix:`. Preferences that are neither
-(the local model's two switches, Sandbox) share the one `[INFO]` line.
+Status of `setup-hermes.sh` runs in this order: container and Hermes, then what it is connected to (Webapp, Hermes app,
+Telegram, Browser, Google, Outlook, GitHub), the models, and last the jobs, Hermes' files and its folders. With no way to
+chat at all (an older install without the Webapp) it says so. The accounts come from `hermes-accounts.sh state` and the
+local model from `hermes-llm.sh state`, both read while `hermes doctor` runs, so they add hardly any wait. An account that
+fails is named unless it is the only one or all of them fail. The local model has one line, in the role it has (main, fallback, else
+`Local model`), and is asked only through `/health`, which leaves a sleeping model asleep; stopped with `/local off` it is
+an `[INFO]` line, as that is a choice. `/local` and the uncensored rules show only when something is wrong with them; the rules
+are also checked with a Venice key, whose models they limit too.
 
 `setup-hermes.sh` sets two chat defaults at Install, and once at Update for older installs (marker
 `/opt/hermes/.chat-defaults-1`, so later changes by the owner stay): `display.tool_progress off` (Telegram shows replies,
@@ -486,14 +511,14 @@ that reports to Telegram moved with `hermes cron edit --deliver push` (never by 
 made in Telegram would fail without the bot), a second read that none is left, and only then the `TELEGRAM_` lines out of
 `.env`, `platforms.telegram.enabled false` and a restart. Anything that fails before that leaves Telegram connected.
 The script never deletes the bot, only says how. Whether a phone is paired is read from `gateway_state.json`
-(`app_paired`, for Status), never from the pairing file, which holds keys.
+(`app_state`, for Status), never from the pairing file, which holds keys.
 
 The Webapp of `setup-hermes.sh` is the gateway's Hermes Webapp (always called Webapp, never Dashboard, in what the owner
 reads; the file and variable names stay, as Hermes reads them). Install always turns it on and asks only for its login;
 an older install that has it off keeps it off, also on Update, until Settings > Webapp login sets one.
 Its port stays fixed (the owner agreed), so there is no setting for it. Status and the end of Install show the address,
-with no line on tunnels or https (the owner knows). Hermes' phone and desktop apps cannot pass Cloudflare Access; the script cannot see whether it is
-used, so the line about it in Status is a condition.
+with no line on tunnels or https (the owner knows). Hermes' phone and desktop apps cannot pass Cloudflare Access; that is in the guide
+(Parts > Webapp), not in Status.
 It is `webapp.enabled/host/port` in `config.yaml`, set through
 `hermes config set` as Hermes' user: `0.0.0.0` and `DASH_PORT` 9119, not the retired `hermes dashboard` s6 service.
 `dashboard.env` (the compose `env_file`) holds only the `HERMES_DASHBOARD_BASIC_AUTH_*` login, which the Webapp's
@@ -749,7 +774,7 @@ AI fix (no switch; `hermes-models install` deletes the old `/opt/data/state/llm_
 switch, when Hermes has a fallback model with an API key, the `watch` sends `GET /diag` (the switch's output and llama-server's tune log, the API key masked) to Hermes'
 first fallback model with an API key, called straight over HTTP with no tools (Anthropic, OpenAI, OpenRouter, Google),
 and asks for JSON (`cause`, `fix` flags|none, `flags`, `advice`); without one it tells the owner where to look
-(setup-llama.sh > Status) and how to add one, and Status notes it while `/local` is there. Flags it suggests are checked against `EXTRA_FLAGS`
+(setup-llama.sh > Status) and how to add one. Flags it suggests are checked against `EXTRA_FLAGS`
 (the same list in `setup-llama.sh` and `hermes-models.py`; no spaces, quotes, `$`, `%`, `*` or `?`), saved in
 `/opt/data/state/llm_fix.json` for 7 days, and tried only after the owner's Try it on `/local fix` (`POST /switch` with
 `extra`, which the runner passes as `LLM_EXTRA`). setup-llama saves a model's flags in `/etc/llama/extra` only when it

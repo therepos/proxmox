@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage:
 #   scripts/lint.sh                    check all scripts, change nothing
-#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, SCRIPT_VERSION, readme notes
+#   scripts/lint.sh --fix              also fix bootstrap, shared blocks, text indent, SCRIPT_VERSION, readme notes
 #   scripts/lint.sh --changed <base>   only scripts changed since <base>
 # =============================================================================
 set -uo pipefail
@@ -151,6 +151,7 @@ if (( FIX )); then
         fi
     done
     scripts/sync-codes.sh | sed -n 's/^updated: /[FIX ] shared blocks: /p'
+    python3 scripts/lint-indent.py --fix "${APPS[@]}" | grep '^\[FIX \]'
     for f in "${APPS[@]}"; do
         [[ -f "$f" ]] && ver_stale "$f" || continue
         v="$(ver_next "$f")"
@@ -250,7 +251,7 @@ read_found() {
 found="$(python3 - "${APPS[@]}" <<'PY'
 import re, sys
 block = re.compile(r"# >>> (\w+)\n.*?# <<< \1", re.S)
-call = re.compile(r'(?<![\w$"./-])question\s+(?:-\w+\s+)*[\w\[\]$]+\s+"((?:[^"\\]|\\.|\$\([^()]*\))*)"([^\n]*)')
+call = re.compile(r'(?<![\w$"./-])question\s+(?:-\w+\s+)*[\w\[\]$]+\s+"((?:\$\([^()]*\)|[^"\\]|\\.)*)"([^\n]*)')
 for f in sys.argv[1:]:
     whole = open(f, encoding="utf-8").read()
     src = block.sub(lambda m: "\n" * m.group(0).count("\n"), whole)
@@ -281,7 +282,7 @@ PY
 found="$(python3 - "${APPS[@]}" <<'PY'
 import re, sys
 pat = re.compile(r'\b(ok|info|warn|fail|working)\s+"((?:[^"\\]|\\.)*)"')
-ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm)|(?<![$"\w])question\s(?:-\w+\s+)*\w+)\s+"((?:[^"\\]|\\.)*)"')
+ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm)|(?<![$"\w])question\s(?:-\w+\s+)*\w+)\s+"((?:\$\([^()]*\)|[^"\\]|\\.)*)"')
 names = re.compile(r'(?<![$"\w])question\s(?:-\w+\s+)*\w+\s+".*\[\*\]')
 # A question starts with the [ASK?] tag, ${_ASK} of the admonition block. The helpers add it, so their callers pass none.
 prompt = re.compile(r"""\bread\s(?:-\w+\s+)*-\w*p\s+(?!"\$\{_ASK\}[^ ])["']""")
@@ -328,6 +329,9 @@ for f in sys.argv[1:]:
             print(f"{f}|line {n}: own live line or tick: use step, busy or live_line, and ok/fail")
 PY
 )"; read_found $? "status message"
+
+# --- Text beside messages: under their text, through cont (shared block), never typed spaces ---
+found="$(python3 scripts/lint-indent.py "${APPS[@]}")"; read_found $? "text indent"
 
 # --- Text on screen: no "you" or "your" -----------------------------------------
 found="$(python3 - "${APPS[@]}" <<'PY'
