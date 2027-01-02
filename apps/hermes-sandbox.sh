@@ -10,7 +10,7 @@
 # Note:
 #   Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.1"
+SCRIPT_VERSION="2027.01.02.2"
 
 set -euo pipefail
 
@@ -1304,8 +1304,8 @@ action_guide() {
     echo "       Uninstall, then Install and answer n to the recommended settings to pick a new name."
     echo "       It takes about 5 minutes; the sandbox holds nothing worth keeping."
     echo ""
-    info "Hermes dashboard password"
-    echo "       Run setup-hermes.sh and choose Settings > Dashboard login."
+    info "Hermes Webapp password"
+    echo "       Run setup-hermes.sh and choose Settings > Webapp login."
     echo ""
 }
 
