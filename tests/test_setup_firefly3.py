@@ -51,6 +51,16 @@ class Settings(Case):
         self.assertEqual(self.env.read_text(), before, r)
         self.assertNotIn("went on", r.out)
 
+    def test_the_statements_row_shows_the_short_path(self):
+        self.kept("STATEMENTS_DIR='/mnt/sec/media/shared/@apphub/firefly3/statements'")
+        r = self.go('menu() { echo "MENU $*"; CHOICE=Back; }; info() { echo "INFO $*"; }; settings_menu')
+        self.assertIn("MENU Statements folder|@apphub/firefly3/statements Telegram|", r.out)
+        self.assertNotIn("Statements:", r.out)
+
+    def test_a_short_or_full_path_means_the_same_folder(self):
+        r = self.go("full_path @apphub/x/; echo; full_path /srv/y/; echo; short_path /mnt/sec/media/shared/@apphub/x")
+        self.assertEqual(r.out, "/mnt/sec/media/shared/@apphub/x\n/srv/y\n@apphub/x", r)
+
     def test_env_set_replaces_and_removes(self):
         self.kept("TZ='UTC'", "AI_MODEL='m $x'")
         r = self.go("env_set TZ Asia/Tokyo; env_get TZ; env_set TZ ''; env_get TZ; env_get AI_MODEL")

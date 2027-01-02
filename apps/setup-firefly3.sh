@@ -933,6 +933,8 @@ last_line() {
 # The statements folder of an earlier install or of the backup, when it is on this VM.
 old_statements() { local p; p=$(env_get STATEMENTS_DIR); [[ ! -d "$p" ]] || printf '%s' "$p"; }
 short_path() { local p="${1%/}"; printf '%s' "${p#/mnt/sec/media/shared/}"; }
+# A folder as typed on a row: a short path like short_path shows is inside the shared folder
+full_path() { local p="${1%/}"; [[ "$p" == /* ]] && printf '%s' "$p" || printf '/mnt/sec/media/shared/%s' "$p"; }
 
 # --- Prechecks ---------------------------------------------------------------
 ensure_docker() {
@@ -1022,7 +1024,7 @@ statements_ok() {  # statements_ok <path>
 # A row of the Install screen: can Install use this value (menu's MENU_EDIT check)
 install_ok() {  # install_ok <row> <value>
     case "$1" in
-        "Statements folder") statements_ok "${2%/}" ;;
+        "Statements folder") statements_ok "$(full_path "$2")" ;;
         "Data folder")       check_data "${2%/}" ;;
         Port) [[ "$2" =~ ^[0-9]+$ ]] && (( $2 > 0 && $2 < 65536 )) || { warn "The port is a number from 1 to 65535."; return 1; } ;;
     esac
@@ -1135,11 +1137,11 @@ action_install() {
             banner "$_TOP > Install"
             info "Enter installs. Choose a setting to change it"
             MENU_DEFAULT=Install; MENU_EDIT=install_ok
-            menu "Install" "Statements folder|${st}" "Data folder|${DATA_DIR}" "Port|${port}" "Back"
+            menu "Install" "Statements folder|$(short_path "$st")" "Data folder|${DATA_DIR}" "Port|${port}" "Back"
             case "$CHOICE" in
                 Install) break ;;
                 Back)    return 0 ;;
-                "Statements folder") menu_value install_ok "$CHOICE" "$st" && { st="${MENU_VALUE%/}"; chosen=1; } ;;
+                "Statements folder") menu_value install_ok "$CHOICE" "$(short_path "$st")" && { st="$(full_path "$MENU_VALUE")"; chosen=1; } ;;
                 "Data folder")       menu_value install_ok "$CHOICE" "$DATA_DIR" && { DATA_DIR="${MENU_VALUE%/}"; set_paths; } ;;
                 Port)                menu_value install_ok "$CHOICE" "$port" && port="$MENU_VALUE" ;;
             esac
@@ -1147,7 +1149,7 @@ action_install() {
         banner "$_TOP > Install"   # in place of "Install > Install": the screens after it go on from here
     else
         banner "$_TOP > Install"
-        cont "Statements folder  ${st}"
+        cont "Statements folder  $(short_path "$st")"
         cont "Data folder        ${DATA_DIR}"
         cont "Port               ${port}"
     fi
@@ -1315,12 +1317,12 @@ action_uninstall() {
 }
 
 # --- Settings ----------------------------------------------------------------
-settings_ok() { statements_ok "${2%/}"; }   # settings_ok <row> <value>: the Statements folder row (MENU_EDIT)
+settings_ok() { statements_ok "$(full_path "$2")"; }   # settings_ok <row> <value>: the Statements folder row (MENU_EDIT)
 set_statements() {
     local c st
     st=$(env_get STATEMENTS_DIR)
-    menu_value settings_ok "Statements folder" "$st" || return 0
-    c="${MENU_VALUE%/}"
+    menu_value settings_ok "Statements folder" "$(short_path "$st")" || return 0
+    c="$(full_path "$MENU_VALUE")"
     [[ "$c" != "$st" ]] || { cancelled "Statements folder unchanged"; return 0; }
     check_folder "$c" || return 0
     env_set STATEMENTS_DIR "$c"
@@ -1351,7 +1353,7 @@ settings_menu() {
         banner "$_TOP > Settings"
         info "Changes apply at once"
         MENU_EDIT=settings_ok
-        menu "Statements folder|$(env_get STATEMENTS_DIR)" "Telegram|[$(tg_state)]" "Shortcut|[$(shortcut_state)]" "Back"
+        menu "Statements folder|$(short_path "$(env_get STATEMENTS_DIR)")" "Telegram|[$(tg_state)]" "Shortcut|[$(shortcut_state)]" "Back"
         case "$CHOICE" in
             "Statements folder") set_statements; menu_stay ;;
             Telegram)            toggle_telegram; menu_stay ;;

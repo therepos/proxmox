@@ -26,7 +26,7 @@ Firefly III
 - **Import now** - reads the statements folder at once. It also runs every hour.
 - **Update** - the newest Firefly III and import. Data stays.
 - **Settings** - where statements are read from and messages about them. Changes apply at once.
-  - **Statements folder** - where you drop bank statements. Change it on its row.
+  - **Statements folder** - where you drop bank statements. Change it on its row; a path under the shared folder is enough.
   - **Telegram** - a message after each import. Needs a bot token and chat ID.
   - **Shortcut** - adds the `setup-firefly3` command.
 - **Uninstall** - removes the containers. Data stays unless you type `DELETE`.
