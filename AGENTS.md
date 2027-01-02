@@ -608,16 +608,18 @@ with spare memory, else `--no-mmproj-offload`. It saves `VISION=gpu|cpu|off`; se
 `agent.image_input_mode` to `native` for gpu/cpu (Hermes cannot detect vision on a custom endpoint) and back to `auto`
 when another provider becomes the main model.
 Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
-`<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Local makes the local model main
-(`LLM_MAIN=1`). A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
-`Set as main` (always that name; chosen when already so, it says so and changes nothing; uses the Model row), or on
-Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while on, a new Model applies at once; no separate Remove), `Model` (`pick_fallback_model`, kept per role and
-provider for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
+`<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Under Main there is no separate step to
+make a model main: the one chosen under `Model` is, at once, and the status line `Main now: <model> (<provider>)` says which
+it is (`[ OK ]` on the screen of the provider in use, `[INFO]` on the others, whose Model row says `choose to switch`).
+Local's `Model` lists the downloaded models (`LLM_MAIN=1`: the running one only becomes main, another is switched to
+first). Choosing the model in use changes nothing. A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
+on Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while on, a new Model applies at once; no separate Remove), `Model` (`pick_fallback_model`; for a Fallback that
+is off the pick is kept for the run), `API key` (`key_enter`: `[y/N]` before replacing, saved once the provider accepts it or cannot be
 reached, Hermes restarted when in use) and `Remove key` (only while neither role uses it). Never print a key, only its
 last 4 characters. Main sets `model.provider` and `model.default` and drops `model.context_length`.
 `cloud_aliases` lists the `/model` shortcuts, three for an Anthropic key, two for an OpenAI key and two for a Venice key
 (a cheap model and an uncensored one); `cloud_shortcuts` writes those that are missing or name another model, on Update,
-Set as main, a new Venice key and every local model change. `fallback_models` puts the small daily model first for Main
+a new main model, a new Venice key and every local model change. `fallback_models` puts the small daily model first for Main
 and the stronger one first for Fallback. Hermes has no Venice of its own: `venice_provider` adds `providers.venice`.
 Its model list keeps only private models that can use tools.
 Mail goes to Anthropic or the local model, never to another company. The Gmail action items job is the owner's, written
