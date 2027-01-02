@@ -671,6 +671,7 @@ question() {
   [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
   # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
   _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  (( ! ${_MENU_SIG:-0} )) || _qstop=1   # a Ctrl+C that came while the menu before it still had the terminal
   stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
   _q_draw
   while [[ -z "$_qe" ]]; do
