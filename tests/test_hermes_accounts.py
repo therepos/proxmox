@@ -34,7 +34,7 @@ class GoogleConnect(Accounts):
 
     def reconnect(self, exchange):
         return self.act("action_google", self.IN + self.LINK + f"*--auth-code*) {exchange} ;;",
-                        stdin="y\nhttp://localhost:1/?code=abc\n", before=self.READY)
+                        stdin="http://localhost:1/?code=abc\n", before=self.READY)
 
     def test_a_failed_reconnect_is_not_called_connected(self):
         for exchange in ('echo "ERROR: Token exchange failed: expired"; exit 1', 'echo "ERROR: Token exchange failed: expired"',
@@ -58,20 +58,86 @@ class GoogleConnect(Accounts):
         self.assertIn("[ OK ]", r.text)
 
 
-class GoogleRemove(Accounts):
-    PICK = "choose_long(){ CHOICE=mum; }"
+class GoogleAccounts(Accounts):
+    """The owner's own sign-in is stored as you and shown as owner."""
+
+    CHECK = '*app-check) printf "you CONNECTED\\nprimary CONNECTED\\nsecondary EXPIRED\\n" ;;\n'
+    IN = '*--check*) echo "AUTHENTICATED: ok" ;;\n'
+    OUT = '*--check*) echo "NOT_AUTHENTICATED: no token" ;;\n'
+    FILE = "*google_client_secret.json) ;;\n"
+    SIGN_IN = "google_sign_in(){ echo \"SIGN IN $1\"; }; google_app_upload(){ echo \"UPLOAD $2\"; }"
+
+    def act(self, call, pct, stdin="", before=""):
+        return super().act(f"G_ST=''; G_FRESH=0; GO_FRESH=1; declare -A G_STATE=(); G_NAMES=(); GO_CMDS='gc gt'; GO_SKILLS='mail'\n"
+                           f"menu_pause(){{ :; }}\n{before}\n{call}", pct, stdin)
+
+    def rows(self, pct):
+        return self.act('google_read 100; google_rows; printf "%s\\n" "${G_ROWS[@]}"', pct).out.splitlines()
+
+    def test_the_list_names_the_owner_and_what_needs_a_sign_in(self):
+        self.assertEqual(self.rows(self.IN + self.CHECK), ["owner", "primary", "secondary|sign-in expired"])
+        self.assertEqual(self.rows(self.OUT + self.CHECK), ["owner|sign-in expired", "primary", "secondary|sign-in expired"])
+        self.assertEqual(self.rows(self.OUT + "*app-check) ;;"), ["owner|not connected"])
+        self.assertEqual(self.rows(self.IN + "*app-check) exit 1 ;;\n*accounts) echo 'primary  x@example.com' ;;"), ["owner", "primary"])
+
+    def test_an_account_named_owner_is_not_the_owner(self):
+        r = self.act('google_label you; google_label owner; google_name "$(google_label owner)"; google_name owner', "")
+        self.assertEqual(r.out.splitlines(), ["owner", "owner (other)", "owner", "you"])
+
+    def test_connect_adds_and_a_letter_signs_in_again(self):
+        pct = self.IN + self.CHECK + self.FILE
+        r = self.act("google_read 100; google_connect", pct, "primary\nme\nB@d\nPersonal\n", self.SIGN_IN)
+        self.assertIn("primary is already connected", r.text)
+        self.assertIn("owner is already connected", r.text)
+        self.assertIn("SIGN IN personal", r.out)
+        r = self.act("google_read 100; google_connect", self.OUT + "*app-check) ;;\n" + self.FILE, "owner\n", self.SIGN_IN)
+        self.assertIn("SIGN IN you", r.out)
+        self.assertNotIn("SIGN IN", self.act("google_read 100; google_again primary", pct, "n\n", self.SIGN_IN).out)
+        self.assertIn("SIGN IN primary", self.act("google_read 100; google_again primary", pct, "y\n", self.SIGN_IN).out)
+        self.assertIn("SIGN IN secondary", self.act("google_read 100; google_again secondary", pct, "", self.SIGN_IN).out)
+
+    def test_a_dead_app_is_replaced_from_both(self):
+        pct = self.IN + "*app-check) echo 'primary APP_DEAD' ;;\n" + self.FILE
+        for call in ("google_connect", "google_again primary"):
+            with self.subTest(call):
+                self.assertIn("UPLOAD replace", self.act(f"google_read 100; {call}", pct, "personal\n", self.SIGN_IN).out)
+
+    def remove(self, name, answer, pct):
+        return self.act(f"google_read 100; choose_long(){{ CHOICE={name}; }}; google_disconnect", self.IN + self.CHECK + pct, answer)
 
     def test_a_failed_removal_warns(self):
-        r = self.act("google_remove mum", '*"remove --account mum"*) echo "ERROR disk full"; exit 1 ;;', "y\n", self.PICK)
+        r = self.remove("primary", "y\n", '*"remove --account primary"*) echo "ERROR disk full"; exit 1 ;;')
         self.assertIn("[WARN]", r.text)
         self.assertIn("disk full", r.text)
         self.assertNotIn("[ OK ]", r.text)
 
-    def test_a_removal_is_confirmed_and_no_keeps_the_account(self):
-        r = self.act("google_remove mum", '*"remove --account mum"*) echo "REMOVED mum" ;;', "y\n", self.PICK)
-        self.assertIn("[ OK ]", r.text)
-        r = self.act("google_remove mum", "", "n\n", self.PICK + "\ncancelled(){ :; }")
-        self.assertEqual([c for c in r.calls if "remove" in c], [])
+    def test_a_removal_is_confirmed(self):
+        r = self.remove("primary", "y\n", '*"remove --account primary"*) echo "REMOVED primary" ;;')
+        self.assertIn("[ OK ] Disconnected primary", r.text, r)
+        r = self.act("google_read 100; n=0; choose_long(){ (( n++ )) && CHOICE=Back || CHOICE=primary; }; google_disconnect",
+                     self.IN + self.CHECK, "n\n")
+        self.assertEqual(([c for c in r.calls if "remove" in c], r.rc), ([], 0), r)
+
+    def test_the_owner_needs_a_typed_yes(self):
+        r = self.remove("owner", "yes\n", "*google_token.json) ;;")
+        self.assertTrue([c for c in r.calls if "rm -f" in c and "google_token.json" in c], r)
+        self.assertEqual([c for c in r.calls if "remove --account" in c], [])
+
+    def status(self, items, *states):
+        say = "".join(f'*"status --account {n}") echo "{s}" ;;\n' for n, s in states)
+        names = " ".join(n for n, _ in states)
+        return self.act(f"google_read 100; google_status_screen {names}", self.IN + self.CHECK + say + f"*md5sum*) printf '{items}' ;;")
+
+    def test_status_lists_each_check_and_counts_them(self):
+        ok = "cmd /gc 1\\ncmd /gt 1\\nskill mail 1\\n"
+        r = self.status(ok, ("you", "CONNECTED a@example.com"), ("primary", "CONNECTED b@example.com"))
+        self.assertEqual(r.out, "[ OK ] Commands:\n         /gc\n         /gt\n[ OK ] Skills:\n         mail\n[ OK ] Accounts:\n"
+                                "         owner    a@example.com\n         primary  b@example.com\n\n  3 passed\n", r)
+        r = self.status(ok.replace("cmd /gt 1\\n", ""), ("you", "CONNECTED a@example.com"), ("secondary", "EXPIRED"))
+        self.assertIn("[FAIL] Commands:", r.out)
+        self.assertRegex(r.out, r"/gt +missing")
+        self.assertIn("         secondary  sign-in expired\n\n  1 passed, 2 failed\n\n  To fix:\n    1. Commands: ", r.out)
+        self.assertIn("    2. secondary: ", r.out)
 
 
 class Outlook(TempCase):

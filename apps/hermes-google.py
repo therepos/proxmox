@@ -269,7 +269,7 @@ def _own():
     scopes = tok.get("scopes") or tok.get("scope") or []
     scopes = scopes.split() if isinstance(scopes, str) else scopes
     if scopes and not any(x in scopes for x in GMAIL_SCOPES):
-        raise Fail("your Google sign-in has no permission to change Gmail; reconnect it (Connector > Google > Connect)")
+        raise Fail("the owner's Google sign-in has no permission to change Gmail; sign in again (Connector > Google > owner)")
     return tok
 
 
@@ -372,7 +372,7 @@ class Gmail:
 # --- sign-in -----------------------------------------------------------------
 def _not_own(a):
     if a.account == OWN:
-        raise Fail("your own Google sign-in is managed in setup-hermes.sh: Connector > Google > Connect, then Enter")
+        raise Fail("the owner's Google sign-in is managed in setup-hermes.sh: Connector > Google > owner")
 
 
 def cmd_auth_url(a):
@@ -1092,7 +1092,7 @@ def _people(name, method, path, data=None):
         return _http(method, PEOPLE + path, data, {"Authorization": f"Bearer {access_token(name)}"})
     except Fail as e:
         if "HTTP 403" in str(e) and "scope" in str(e).lower():
-            raise Fail(f"{name} was connected without Contacts; Connector > Google > Connect again and answer y to contacts")
+            raise Fail(f"{name} was connected without Contacts; choose {name} in Connector > Google and answer y to contacts")
         e.account = name  # so main names the account whose sign-in failed, not the first one of the command
         raise
 
@@ -2207,7 +2207,7 @@ class Calendar:
         scopes = scopes.split() if isinstance(scopes, str) else scopes
         if scopes and not any("/auth/calendar" in x for x in scopes):
             raise Fail("Your Google sign-in has no Calendar permission. On the Proxmox host run setup-hermes.sh: "
-                       "Connector > Google > Connect, then Enter.")
+                       "Connector > Google > owner.")
         self.tok = access_token(OWN)
         self.cals = None
 
@@ -2938,7 +2938,7 @@ CONTACTS_REF_TEXT = r"""# Maintaining the contacts tool (not needed for day-to-d
 - Every sign-in hangs off one Desktop OAuth client (`google_client_secret.json`). Hermes uses no API key.
   Disabling an API breaks only that feature. A new client secret: Hermes needs the new JSON, sign-ins stay valid.
   A deleted client or project: new JSON, then reconnect every account. `hermes-google app-check` shows
-  `APP_DEAD` for both; setup-hermes.sh > Connector > Google > Connect then asks for the new JSON and runs `app-sync`.
+  `APP_DEAD` for both; choosing an account in setup-hermes.sh > Connector > Google then asks for the new JSON and runs `app-sync`.
 
 ## Changing the tool
 
@@ -3566,15 +3566,17 @@ def main(argv):
     except Fail as e:
         who = next((x for x in (getattr(e, "account", None), getattr(a, "account", None), getattr(a, "source", None))
                     if isinstance(x, str)), "")
+        who = "owner" if who == OWN else who  # its name on the Google screen
         e = str(e)
-        fix = "On the Proxmox host run setup-hermes.sh: Connector > Google > Connect"
+        menu = "On the Proxmox host run setup-hermes.sh: Connector > Google"
+        fix = f"{menu} > Connect"
         if e == "APP_DEAD":
-            print(f"Hermes' Google app was deleted or its secret changed. {fix}, and give it the new JSON.")
+            print(f"Hermes' Google app was deleted or its secret changed. {menu}, pick an account and give it the new JSON.")
         elif e == "NOT_CONNECTED":
             print((f"The Google account {who} is not" if who else "A Google account Hermes needs is not")
                   + f" connected to Hermes. {fix}.")
         elif e == "EXPIRED":
-            print(f"The Google sign-in for {who or 'this account'} has expired. {fix} and pick it to sign in again.")
+            print(f"The Google sign-in for {who or 'this account'} has expired. {menu}, and pick it to sign in again.")
         elif e == "NO_CLIENT":
             print(f"Hermes has no Google app yet. {fix}.")
         elif e.startswith("API_OFF "):

@@ -43,11 +43,10 @@ Hermes Agent
 │   │   ├── Connect
 │   │   └── Disconnect
 │   ├── Google
-│   │   ├── Status
 │   │   ├── Connect
-│   │   ├── Remove account
-│   │   ├── Consent pages
-│   │   └── Update tools
+│   │   ├── Disconnect
+│   │   ├── Status
+│   │   └── Consent pages
 │   ├── Outlook
 │   │   ├── Connect
 │   │   └── Disconnect
@@ -78,7 +77,7 @@ Hermes Agent
 - **Connector** - the apps and accounts Hermes can use.
   - **Telegram** - connects the bot you chat with.
     - **Disconnect** - for the Hermes app instead: alerts move to your phone, then the bot's key is removed.
-  - **Google** - Gmail, Calendar, Tasks and Contacts, for you and family members.
+  - **Google** - Gmail, Calendar, Tasks and Contacts. Choosing an account signs it in again; yours is `owner`.
   - **Outlook** - Outlook mail, one or more accounts. Choosing one in the list signs it in again.
   - **GitHub** - Hermes works under its own bot account, not yours.
 - **Browser** - a web browser in a separate VM, cut off from your home network.

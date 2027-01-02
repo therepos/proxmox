@@ -2120,9 +2120,9 @@ action_status() {
         if [[ "$line" == AUTHENTICATED* ]]; then st_ok "Google connected (Gmail, Calendar)"
         elif pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null; then
             if grep -q ' APP_DEAD' <<<"$(google_app_check "$id")"; then
-                st_fail "Google app deleted or secret changed" "Google: give the new JSON in Connector > Google > Connect."
+                st_fail "Google app deleted or secret changed" "Google: choose an account in Connector > Google and give the new JSON."
             else
-                st_fail "Google sign-in expired" "Google: sign in again in Connector > Google > Connect."
+                st_fail "Google sign-in expired" "Google: choose owner in Connector > Google to sign in again."
             fi
         fi
 
