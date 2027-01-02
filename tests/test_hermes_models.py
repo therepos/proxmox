@@ -149,8 +149,17 @@ class OnOff(unittest.TestCase):
         self.assertIn("did not start: Qwen. Another app may be using the GPU.", self.plugin._local("status"))
 
     def test_the_list_offers_every_model_while_it_is_off(self):
-        self.assertIn("1. Qwen\n2. Gemma", self.plugin._local(""))
+        self.assertIn("1. Qwen\n2. Gemma", self.plugin._local("list"))
         self.assertEqual([c["label"] for c in self.asked[0][1]], ["Qwen", "Gemma", "Cancel"])
+
+    def test_alone_it_shows_its_commands_and_asks_nothing(self):
+        self.plugin._run = lambda *a: self.fail("ran " + " ".join(a))
+        for word in ("", "  ", "help", "?"):
+            self.assertEqual(self.plugin._local(word), "u")
+        self.assertEqual(self.asked, [])
+        lines = [ln for ln in self.mod._help_usage().splitlines() if ln.startswith("/local")]
+        self.assertEqual(lines, ["/local <action> <item>", "/local list", "/local <number>", "/local on", "/local off",
+                                 "/local status", "/local add", "/local fix"])
 
     def test_picking_a_model_turns_it_on(self):
         self.server = (200, {"running": True, "on": True, "changed": True, "label": "Qwen"})
