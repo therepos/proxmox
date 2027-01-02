@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # Run by setup-hermes.sh, menu options "Install", "Update" and "Telegram". Not run directly.
 # Name: Hermes Models
-# Purpose: Load the GPU VM's local model from chat (/local) and limit uncensored models to the web and one folder.
+# Purpose: Load the GPU VM's local model or turn it off from chat (/local), and limit uncensored models to the web and one folder.
 # =============================================================================
 # Usage:
 #   hermes-models list                               downloaded local models, numbered, and how the loaded one runs
 #   hermes-models choices                            the same as JSON, for the command's buttons
 #   hermes-models status                             the loaded model, or how far a switch has got
+#   hermes-models on                                 start the model server in the GPU VM
+#   hermes-models off [now]                          stop it, so the GPU is free; now: also while it answers
 #   hermes-models use <name|number> [--to TARGET]    start a switch; with --to, message TARGET as it goes and when it ends
 #   hermes-models fits <repo>                        GGUF files of a Hugging Face repo that fit the VM, as JSON
 #   hermes-models add <repo> [file|number] [--to T]  add a new model (download, tune, switch); no file: the list
@@ -21,6 +23,7 @@
 #                                                    none (no such job), nokey, done, moved or unknown (left alone)
 # Exit codes:
 #   0  done   1  failed   2  usage error   3  not reachable   4  refused (wrong key, busy, unknown model)
+#   5  off: the model is answering, so nothing changed
 # =============================================================================
 import ast
 import hashlib
@@ -205,23 +208,33 @@ def _loaded_lines(cfg):
     if st.get("busy"):
         how = st.get("step") or "starting"
         return st, [f'Switching: {how}{" " + st["progress"] if st.get("progress") else ""}. Now loaded: {label}.']
-    if st.get("server") != "running":
-        return st, [f"Stopped: {label}. {FIX} > Repair."]
+    state = st.get("state") or ("on" if st.get("server") == "running" else "off")  # an older service gives no state
+    if state == "off":
+        return st, [f"Local model is off: {label}.", TURN_ON]
+    if state == "failed":
+        return st, [f"Local model did not start: {label}. Another app may be using the GPU.",
+                    f"Try again with /local on, or leave it with /local off. If it keeps failing: {FIX} > Repair."]
+    if state == "loading":
+        return st, [f"Local model is on: {label}. It is still loading."]
     detail = _detail(st["model"], _effort_name(cfg, st["model"].get("model_alias") or ""))
     how = f"Ready: {label}. It loads on the GPU with your next message to it." if st["model"].get("asleep") \
         else f"Loaded now: {label}"
     return st, [how] + ([detail] if detail else [])
 
 
+def _is_off(st):
+    return st.get("server") != "running"
+
+
 def cmd_list(_args):
     cfg = _config()
     models, busy = _models(cfg)
-    lines = _loaded_lines(cfg)[1]
+    st, lines = _loaded_lines(cfg)
     if busy:
         print("\n".join(lines))
         return 0
     rows = _downloaded(models)
-    lines += [""] + [f'{i}. {m["label"]}{_note(m)}{" - in use" if m["state"] == "running" else ""}'
+    lines += [""] + [f'{i}. {m["label"]}{_note(m)}{" - in use" if m["state"] == "running" and not _is_off(st) else ""}'
                      for i, m in enumerate(rows, 1)]
     lines.append("Load one: /local <number>" if len(rows) > 1 else "Get another: /local add <repo>")
     print("\n".join(lines))
@@ -231,9 +244,10 @@ def cmd_list(_args):
 def cmd_choices(_args):
     cfg = _config()
     models, busy = _models(cfg)
+    st, lines = ({}, []) if busy else _loaded_lines(cfg)
     rows = [] if busy else [{"value": m["name"], "label": m["label"] + _note(m)}
-                            for m in _downloaded(models) if m["state"] != "running"]
-    head = "\n".join(_loaded_lines(cfg)[1]) if rows else ""
+                            for m in _downloaded(models) if m["state"] != "running" or _is_off(st)]
+    head = "\n".join(lines) if rows else ""
     print(json.dumps({"head": head, "choices": rows}))
     return 0
 
@@ -280,13 +294,14 @@ def _target_of(rest):
     return ""
 
 
-def _started(cfg, label, downloaded, target, want=None):
+def _started(cfg, label, downloaded, target, want=None, was_off=False):
     how = "It's downloaded, so this takes a few minutes." if downloaded else \
         "It needs a download first, so this can take 20 to 40 minutes."
     who = "Your fallback model answers until then." if _has_fallback(cfg) else \
         "I can't reply until then (no fallback model)."
     tell = " I'll message you as it goes and when it's ready." if target else ""
-    print(f"Switching to {label}. {how} {who}{tell}")
+    on = " This turns the local model on again." if was_off else ""
+    print(f"Switching to {label}.{on} {how} {who}{tell}")
     if target:
         subprocess.Popen([sys.executable, os.path.realpath(__file__), "watch", "--to", target,
                           "--want", json.dumps(want or {})],
@@ -314,11 +329,11 @@ def cmd_add(args):
         raise Fail(f'{want} is not a file in {repo} that fits. Send "/local add {repo}" to see them.', 4)
     code, out = _api(cfg, "POST", "/switch", {"repo": repo, "file": pick["file"]}, timeout=150)  # 409 when busy
     if code == 409:
-        raise Fail("A switch is already running: /local status shows how far it is.", 4)
+        raise Fail(BUSY, 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start it ({out.get("error") or code}).', 1)
     _started(cfg, pick["file"].rsplit("/", 1)[-1].replace(".gguf", ""), False, target,
-             {"repo": repo, "file": pick["file"]})
+             {"repo": repo, "file": pick["file"]}, out.get("was_off"))
     return 0
 
 
@@ -334,26 +349,81 @@ def cmd_use(args):
     cfg = _config()
     models, busy = _models(cfg)
     if busy:
-        raise Fail("A switch is already running: /local status shows how far it is.", 4)
+        raise Fail(BUSY, 4)
     m = _pick(_downloaded(models), " ".join(rest))
     if not m:
         raise Fail(f'No downloaded model called "{" ".join(rest)}". Send "/local" to see them.', 4)
     code, out = _api(cfg, "POST", "/switch", {"model": m["name"]})
     if code == 200 and out.get("running"):
-        print(f'{m["label"]} is already running.')
+        print(_on_text({**out, "label": m["label"]}) if out.get("changed") else f'{m["label"]} is already running.')
         return 0
     if code == 409:
-        raise Fail("A switch is already running: /local status shows how far it is.", 4)
+        raise Fail(BUSY, 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start the switch ({out.get("error") or code}).', 1)
-    _started(cfg, m["label"], out.get("downloaded"), target, {"model": m["name"]})
+    _started(cfg, m["label"], out.get("downloaded"), target, {"model": m["name"]}, out.get("was_off"))
+    return 0
+
+
+TURN_ON = "Turn it on again with /local on."
+BUSY = "A switch is already running: /local status shows how far it is."
+
+
+def _server(cfg, body):
+    """Asks the VM to start or stop the model server: (HTTP code, answer)."""
+    code, out = _api(cfg, "POST", "/server", body, timeout=130)  # a stop may wait for the server to end
+    if code == 404:
+        raise Fail("The GPU VM has an older version that can't turn the local model on or off. "
+                   "On the Proxmox host run setup-hermes.sh > Update.", 4)
+    if out.get("error") == "busy":
+        raise Fail(BUSY, 4)
+    return code, out
+
+
+def _on_text(out):
+    label = out.get("label") or "the local model"
+    if out.get("changed"):
+        return f"Local model is on: {label}.\nIt is loading now. /local status shows when it is ready."
+    if out.get("state") == "loading":
+        return f"Local model is already on: {label}. It is still loading."
+    return f"Local model is already on: {label}."
+
+
+def cmd_on(_args):
+    cfg = _config()
+    code, out = _server(cfg, {"on": True})
+    if code != 200:
+        raise Fail(f"The local model did not start. Try again, or {FIX} > Repair.", 1)
+    if out.get("state") == "failed":
+        print("\n".join(_loaded_lines(cfg)[1]))
+        return 1
+    print(_on_text(out))
+    return 0
+
+
+def cmd_off(args):
+    cfg = _config()
+    now = [a.lower() for a in args] == ["now"]
+    if args and not now:
+        raise Fail("Say /local off, or /local off now.", 2)
+    code, out = _server(cfg, {"on": False, "now": now})
+    if out.get("error") == "answering":
+        print(f'The local model {"is still" if out.get("sure") else "may still be"} answering. '
+              "Turning it off now cuts that reply.\nTo turn it off anyway: /local off now")
+        return 5
+    if code != 200:
+        raise Fail(f"The local model did not stop. Try again, or {FIX} > Configure llama.cpp.", 1)
+    lines = ["Local model is off. The GPU is free." if out.get("changed") else "Local model is already off.", TURN_ON]
+    if not _has_fallback(cfg):
+        lines.append("There is no fallback model, so a chat on the local model gets no answer until then.")
+    print("\n".join(lines))
     return 0
 
 
 def cmd_status(_args):
     cfg = _config()
     st, lines = _loaded_lines(cfg)
-    if not st.get("busy") and st.get("server") == "running":
+    if not st.get("busy") and st.get("server") == "running" and st.get("state") != "loading":
         if st.get("rc") not in (None, 0) and st.get("last"):
             lines.append(f'The last switch failed: {st["last"]}')
         # Pointing Hermes at the model asks it for a token, which would load one that has left the GPU
@@ -711,18 +781,18 @@ def cmd_fix(args):
     code, out = _api(cfg, "POST", "/switch", {**{k: want[k] for k in ("model", "repo", "file") if want.get(k)},
                                               "extra": fix["flags"]}, timeout=150)
     if code == 409:
-        raise Fail("A switch is already running: /local status shows how far it is.", 4)
+        raise Fail(BUSY, 4)
     if code != 202:
         raise Fail(f'The GPU VM didn\'t start it ({out.get("error") or code}).', 1)
     os.remove(FIX_FILE)
-    _started(cfg, f"{name} with the fix", True, target, want)  # its files came down on the failed try
+    _started(cfg, f"{name} with the fix", True, target, want, out.get("was_off"))  # its files came down on the failed try
     return 0
 
 
 # --- install -----------------------------------------------------------------
 SKILL_TEXT = """---
 name: local-model
-description: "Use for questions about the local model: which one runs, its GPU/RAM split, speed, context, thinking or images."
+description: "Use for questions about the local model: which one runs, whether it is on, its GPU/RAM split, speed, context, thinking or images."
 version: 1.0.0
 author: therepos/proxmox (hermes-models install)
 license: MIT
@@ -738,9 +808,10 @@ The local model runs in llama.cpp on a separate GPU VM, not in this container: t
 nvidia-smi, free or ps here say nothing about it. For any question about the local model, run
 `/opt/data/bin/hermes-models status` and answer from its output. It prints the running model, then one line
 with its GPU/RAM split (MoE layers kept on the CPU), speed, context, thinking, whether it is on the GPU only when
-used, and image reading, or how far a switch has got. `/opt/data/bin/hermes-models list` lists the models the VM has.
+used, and image reading, or that it is off, or how far a switch has got. `/opt/data/bin/hermes-models list` lists the models the VM has.
 
-Never switch, add or fix a model yourself: the owner does that with /local.
+Never switch, add or fix a model, or turn it on or off, yourself: the owner does that with /local. Off is often on
+purpose, as another app needs the GPU.
 
 ## Changing the tool
 
@@ -1046,8 +1117,8 @@ def register(ctx):
 
 
 PLUGIN_YAML = """name: local
-version: 1.0.0
-description: "/local command: load another model on your own GPU, picked from the downloaded ones (no model)."
+version: 1.1.0
+description: "/local command: load another local model, or turn it off to free the GPU (no model)."
 author: therepos/proxmox (hermes-models install)
 """
 
@@ -1057,6 +1128,8 @@ Written by `hermes-models install` (apps/hermes-models.py in therepos/proxmox); 
     /local                 -> the loaded model and buttons with the other downloaded ones (a numbered list where
                               the chat has no buttons)
     /local <number>        -> hermes-models use <number> --to <this chat>: switches, then messages the chat
+    /local on | off        -> hermes-models on | off: starts or stops the model server; while it answers, off asks
+                              first (Turn it off / Leave it on buttons, or /local off now)
     /local status          -> hermes-models status
     /local fix             -> the fix the fallback model suggested after a failed switch, with Try it / Not now buttons
     /local add <repo>      -> buttons with the files that fit (the list where the chat has no buttons), then
@@ -1157,6 +1230,14 @@ def _llm(rest, to):
         if pick == "cancel":
             return "Nothing changed."
         return _run("use", pick, *to)[1] if pick else _run("list")[1]
+    if action == "on" and not item:
+        return _run("on")[1]
+    if action == "off" and item.lower() in ("", "now"):
+        rc, out = _run("off", *item.lower().split())
+        if rc != 5:
+            return out
+        pick = _ask(out.split("\\n")[0], [{"value": "now", "label": "Turn it off"}, {"value": "no", "label": "Leave it on"}])
+        return _run("off", "now")[1] if pick == "now" else "Nothing changed. The local model stays on." if pick else out
     if action == "status" and not item:
         return _run("status")[1]
     if action == "fix":
@@ -1190,8 +1271,8 @@ def _local(raw_args: str = "", source=None, platform: str = "", **_kw):
 def register(ctx):
     global CTX
     CTX = ctx
-    ctx.register_command("local", _local, description="Load another local model on your GPU",
-                         args_hint="[number | status | add <repo> | fix]")
+    ctx.register_command("local", _local, description="Load another local model, or turn it on or off",
+                         args_hint="[number | on | off | status | add <repo> | fix]")
 '''
 
 
@@ -1221,7 +1302,7 @@ def _help_usage():
             loader = importlib.machinery.SourceFileLoader("hermes_help", path)
             mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("hermes_help", loader))
             loader.exec_module(mod)
-            return mod.usage("local", "<action> <item>", ["<number>", "status", "add", "fix"])
+            return mod.usage("local", "<action> <item>", ["<number>", "on", "off", "status", "add", "fix"])
     raise Fail("hermes-help is missing; run setup-hermes.sh > Update.", 2)
 
 
@@ -1530,7 +1611,7 @@ def _help():
     return "\n".join(lines)
 
 
-COMMANDS = {"list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
+COMMANDS = {"on": cmd_on, "off": cmd_off, "list": cmd_list, "choices": cmd_choices, "status": cmd_status, "use": cmd_use, "point": cmd_point,
             "fits": cmd_fits, "add": cmd_add, "fix": cmd_fix,
             "watch": cmd_watch, "install": cmd_install, "guard": cmd_guard, "mail-job": cmd_mail_job}
 
@@ -1541,7 +1622,7 @@ def main(argv):
         return 0 if argv else 2
     func = COMMANDS.get(argv[0])
     if not func:
-        raise Fail(f"hermes-models: say list, use, add, fix, status or point (not {argv[0]}). "
+        raise Fail(f"hermes-models: say list, use, on, off, add, fix, status or point (not {argv[0]}). "
                    "Run 'hermes-models --help' for usage.", 2)
     return func(argv[1:])
 
