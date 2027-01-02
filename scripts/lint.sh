@@ -267,7 +267,7 @@ for f in sys.argv[1:]:
         for m in call.finditer(line):
             used = True
             text, rest = m.groups()
-            if not re.match(r"\s*(?:\|\||&&)", rest) and not re.search(r"\b(?:if|while|until|!)\s+$", line[:m.start()]):
+            if not re.match(r"\s*(?:\|\||&&)", rest) and not re.search(r"(?:\b(?:if|while|until)|!)\s+$", line[:m.start()]):
                 print(f"{f}|'{text[:60]}': say what Back does: question ... || {{ cancelled; return 0; }}")
             if "[Y/n]" in text and "_BACK" not in rest and re.match(r"""\s*\|\|\s*\w+=(?:["']?[Yy]|["']{2}|;|\s|$)""", rest):
                 print(f"{f}|'{text[:60]}': Back would count as yes here: cancel when (( _BACK ))")
@@ -286,7 +286,7 @@ ask = re.compile(r'(?:\bread\s(?:-\w+\s+)*-\w*p|\b(?:ask_?yn|confirm)|(?<![$"\w]
 names = re.compile(r'(?<![$"\w])question\s(?:-\w+\s+)*\w+\s+".*\[\*\]')
 # A question starts with the [ASK?] tag, ${_ASK} of the admonition block. The helpers add it, so their callers pass none.
 prompt = re.compile(r"""\bread\s(?:-\w+\s+)*-\w*p\s+(?!"\$\{_ASK\}[^ ])["']""")
-passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn|question(?:\s+-\w+)*\s+\w+)\s+["'](?:\s|\\n|\$\{_ASK)""")
+passed = re.compile(r"""(?:\$\(|\b(?:if|while|then|&&|\|\|)\s+|^\s*)(?:ask\w*|confirm|yesno|yes_no|no_yes|prompt_yn)\s+["'](?:\s|\\n)|(?<![$"\w])question\s+(?:-\w+\s+)*\w+\s+["'](?:\s|\\n|\$\{_ASK)""")
 for f in sys.argv[1:]:
     for n, line in enumerate(open(f, encoding="utf-8"), 1):
         for m in pat.finditer(line):
