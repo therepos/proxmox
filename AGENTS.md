@@ -179,6 +179,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
   A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
+  Google > Status is the one exception, in the owner's own layout: each check is a heading (`[ OK ] Accounts:`) with its items under
+  it, 9 in, and a second column for an address or what is wrong (`sign-in expired`, `missing`), which turns the heading to `[FAIL]`.
 - Menus use the helper: `menu "Install" "Status" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
   Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
@@ -285,8 +287,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.
+- The example name of an account is `personal` everywhere, in prompts, messages and skills (`Account name (e.g. personal): `),
+  never a family member.
 - Text on screen never says `you` or `your` (lint checks): `point the Cloudflare tunnel at that address`. The Google
-  account name `you` stays: it is a word that is typed and matched.
+  account stored as `you` shows as `owner`.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
   (`Alerts go to <address>.`, not `(settings shared with setup-recovery)`). Show the recommended settings with one
@@ -536,14 +540,25 @@ Reinstall keeps it; turning it off or Uninstall removes the mount, the skill and
 script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
 names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
-waits for the sign-in (device-code flow, so nothing has to reach the container).
+waits for the sign-in (device-code flow, so nothing has to reach the container). The screen lists the accounts as letters
+under `Accounts`, below Connect and Disconnect: Connect only adds one (`Account name (e.g. personal):`), a letter signs that one
+in again. `outlook_login` shows the link and code it finds in the script's words as numbered steps, or those words as they are.
+The script has no command to remove an account, so Disconnect (`outlook_remove`) looks for the account's own sign-in
+file (Outlook in its path, no other word than the name, a refresh token inside), sets it aside and deletes it only when `accounts` then lists
+all the others and not this one and `status` says `NOT_CONNECTED`. Otherwise the file goes back and the screen says it is still
+connected. It never says an account is gone without that second read, and never edits a file several accounts share.
 
-`setup-hermes.sh` > Connector > Google > Connect: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
-(one account, Gmail and Calendar); any other short name (`mum`) signs that person in through `apps/hermes-google.py`,
+`setup-hermes.sh` > Connector > Google lists the accounts as letters, as Outlook does (`account_rows`): a letter signs that one in again,
+Connect only adds one. The owner's own sign-in is stored and matched as `you` (`google_token.json`, `you.rules`, `--account you`) and
+always listed first as `owner` (`google_label`, `google_name`), with `not connected` beside it until it is signed in: choosing it, or
+typing `owner` at Connect, signs in the owner through Hermes' google-workspace skill
+(one account, Gmail and Calendar); any other name (`personal`) signs that account in through `apps/hermes-google.py`,
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
-Gmail. Google > Remove account lists the others, then `you` last: removing the owner's sign-in warns what stops
+Gmail. Beside a name stands only what needs the user (`sign-in expired`), from one `app-check` per visit (`google_read`). Both ways in run
+`google_prepare` first: the latest tools once per run, and a new app file when the Google app is gone.
+Google > Disconnect lists the accounts with a sign-in: disconnecting `owner` warns what stops
 (Gmail sorting, Calendar, Tasks, Drive), needs a typed `yes`, revokes it through the skill's `setup.py --revoke` when
 that works and deletes `google_token.json`; the Google app and `you.rules` stay. Keep its interface or change both together: `accounts` (first word of each line = the name, then the address
 and "same mailbox as you" when it is), `status --account <n>` (`CONNECTED <email>` and exit 0; `NOT_CONNECTED`,
@@ -563,7 +578,7 @@ mail by the person's saved rules (`<name>.rules`; first match wins, or `"match":
 `stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
 mail stays in the inbox);
 approved rules are the one standing yes: `organize --yes` without a code, for the scheduled job. The Google menu installs the helper and
-skills when it opens only if a part is missing; Google > Update tools and the main Update refresh them (`google_update_tools`)
+skills when it opens only if a part is missing; the first sign-in of a run and the main Update refresh them (`google_update_tools`)
 and restart Hermes when a command or skill changed, so existing installs get new commands. It also installs `apps/hermes-time.py` as `/opt/data/bin/hermes-time`
 (the owner's words to exact times in Hermes' `timezone` setting, else the system zone; refuses numeric dates like 18/12 and
 times a clock change skips), which hermes-google loads for `calendar list|add|move|delete` (account `you` only; changes take
