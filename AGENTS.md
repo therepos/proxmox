@@ -160,8 +160,9 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   Yellow, `[FAIL]` Red, `[ OK ]` Green, `[ASK?]` Magenta (bright, so a question stands out; never
   the amber of `[WARN]`), rules and dimmed options DarkGray.
 - Screen titles use `banner "Title"` (admonition block): a `====` line, the title, a `====` line. A menu screen is
-  `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory, with no remark
-  column (`"Status|what it shows"`); group related options in a submenu instead. The one exception: an option that
+  `banner`, one status line (`ok`/`info`), then `menu`. Option titles are short and self-explanatory.
+  A note beside an option stays only when it helps the user decide. A current value (`"Port|8080"`) or what a choice costs
+  (`always on the GPU`) does; what an option is or does (`smarter, slower`) does not. Group related options in a submenu instead. An option that
   turns something on or off shows its state beside its name (`"Shortcut|[on]"`, the helper draws `[on]` green and
   `[off]` dimmed); choosing it flips it on the same screen: the
   row shows the result, so its branch ends with `menu_stay` (menu block; lint checks), which shows the menu again at once
@@ -178,7 +179,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
   A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
-- Menus use the helper: `menu "Install" "Status|what it shows" "Back"`, then
+- Menus use the helper: `menu "Install" "Status" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
   Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
   is `More`, `0` exits the script (from a supporting script too) and Esc goes to the main menu. Every screen but the
@@ -659,8 +660,10 @@ into `HERMES_LLM_CACHE` (a temp file, removed on exit): VM, running model, its t
 list, each read the first time its screen shows. Every later screen reads that file (setup-hermes directly, without
 starting hermes-llm.sh). Only an action changes it, and only what it changed: a switch, Repair or Update reads the VM
 again as its last step (`llm_refresh`), Remove takes the model off the kept list, Server, Load on demand and Thinking mode
-set their one value. A screen never drops it; a first install or a VM that stopped answering does. Status is the one live check
-(`state`). Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
+set their one value. A screen never drops it; a first install or a VM that stopped answering does. Two checks are live: Status
+(`state`) and the status line of Models > Local (`llm_gpu`, one read each time the screen shows, not for another page), as the model
+leaves the GPU by itself: `GPU free: Local model loads at the next message`, `On the GPU: Local model on llama.cpp in VM <id>`,
+or `Not answering yet` when the server cannot be asked, never a guess. The line names no model; the list below marks it `[on]`. Switch, Repair and Download keep a cloud main model: `llm_point_hermes`
 sets `model:` only with `LLM_MAIN=1`, when the local model is already main or nothing is, or after a `[Y/n]` on a first install.
 Models > Local registers the server as the named provider `local` under `providers:`, with a `/model local`
 alias pointing at the current server name, and removes `model.base_url`,

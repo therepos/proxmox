@@ -30,7 +30,7 @@
 #   faster, slightly less accurate)  LLM_THINKING=off (default, faster) or on (smarter, slower)  VIRTIOFS_TAG=sec  MOUNT_POINT=/mnt/sec
 # Hermes needs at least 64K context; do not lower LLM_CTX below 65536.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -2244,7 +2244,6 @@ settings_menu() {
         load_env
         banner "Local LLM > Settings"
         think=on; [[ "${THINKING:-off}" == on ]] || think=off
-        if [[ "$think" == on ]]; then info "Replies: smarter, slower"; else info "Replies: faster, less careful"; fi
         demand=on; [[ "$(get_env ON_DEMAND)" == on ]] || demand=off
         menu "Load on demand|[${demand}]" "Thinking mode|[${think}]" "GPU/RAM split" "New API key" "Back"
         case "$CHOICE" in

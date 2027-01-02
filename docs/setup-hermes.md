@@ -153,7 +153,7 @@ proxmox
 ## Commands
 
 ```
-Telegram
+Hermes chat
 ├── /menu
 ├── /local
 │   ├── <number>
@@ -206,5 +206,5 @@ Telegram
   - **dob** - who has a birthday in that time, and the age they turn.
   - **sync, load** - copies a person from the primary to the secondary account, and back.
 - **ok, no** - answers a preview. Nothing changes until you say `ok`.
-- **Fresh chat** - your first message after 4 am starts a new chat. Memories stay. `/new` does the same any time.
+- **Fresh chat** - in Telegram, your first message after 4 am starts a new chat. Memories stay. `/new` does the same any time.
 - **Uncensored models** - can only use the web, look at pictures, and read and write `@apphub/hermes` in the shared folder.
