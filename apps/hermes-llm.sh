@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.7"
+SCRIPT_VERSION="2027.01.02.8"
 
 set -euo pipefail
 
@@ -327,7 +327,7 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
-    if (( _MENU_HD && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+    if (( _MENU_HD > 1 && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
       printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
       _MENU_LINES=$((_MENU_LINES + 3))
     elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a space, so they are not part of that list
@@ -390,8 +390,8 @@ menu() {
   MENU_DEFAULT=""; MENU_MULTI=""; MENU_QUICK=""
   # A range picked last time stays highlighted when the caller shows the menu again
   [[ -n "$multi" ]] && (( cur && anc != cur )) || anc=0
-  # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
-  (( cur || ! dflt )) || cur=1
+  # A checklist starts on its first item, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
+  (( cur || ! dflt )) || cur=$(( _MENU_HD ? _MENU_HD : 1 ))
   # The range leaves out Back and More (shown as < and >)
   if (( _MENU_HD )); then
     range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
@@ -466,25 +466,28 @@ menu() {
   return 0
 }
 # menu_per <other options>: how many rows of a long list fit on one page beside that many other options, so the
-# banner, status line and prompt stay on screen: 5 to 30, 30 without a terminal
+# banner, status line and prompt stay on screen: 5 to 26 (one letter each), 26 without a terminal. A heading above
+# the list counts as 4 options, a list of letters without one as 1 (the spaces and the line).
 menu_per(){
   local s; s="$(stty size </dev/tty 2>/dev/null || true)"; s="${s%% *}"
-  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 30; return 0; fi
+  if [[ ! "$s" =~ ^[0-9]+$ ]] || (( s == 0 )); then echo 26; return 0; fi
   s=$(( s - 10 - ${1:-0} ))
-  if (( s < 5 )); then s=5; elif (( s > 30 )); then s=30; fi
+  if (( s < 5 )); then s=5; elif (( s > 26 )); then s=26; fi
   echo "$s"
 }
-# choose_long <status> <option>...: like menu … "Back" for a list of any length: a page fits the terminal
-# (menu_per), More for the next, Back to the previous page; the status line shows the page. Menus hold at most 35 options.
+# choose_long <status> [<fixed option>... "--|<Heading>"] <option>...: like menu … "Back" for a list of any length,
+# keyed a, b, c: a page fits the terminal (menu_per), More for the next, Back to the previous page; the status line
+# shows the page. Fixed options come first, numbered, on every page.
 choose_long(){
-  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=(); shift
-  _cn=$(menu_per 2)
-  local _ca=("$@"); _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
+  local _cs="$1" _ct="$_MENU_TITLE" _cn _cp=0 _cq _co=() _cf=() _ca=() _o; shift
+  for _o in "$@"; do if [[ "$_o" == "--|"* ]]; then _cf=("${_ca[@]}" "$_o"); _ca=(); else _ca+=("$_o"); fi; done
+  if (( ${#_cf[@]} > 1 )); then _cn=$(menu_per $(( ${#_cf[@]} + 5 ))); else _cf=("--|"); _cn=$(menu_per 3); fi
+  _cq=$(( (${#_ca[@]} + _cn - 1) / _cn ))
   while true; do
     _co=("${_ca[@]:_cp*_cn:_cn}"); if (( _cp + 1 < _cq )); then _co+=("More"); fi
     menu_back; banner "$_ct"
     if (( _cq > 1 )); then info "$_cs. Page $((_cp + 1)) of $_cq"; else info "$_cs"; fi
-    menu "${_co[@]}" "Back"
+    menu "${_cf[@]}" "${_co[@]}" "Back"
     case "$CHOICE" in
       "More") _cp=$((_cp + 1)) ;;
       "Back") if (( _cp && ! _MENU_HOME )); then _cp=$((_cp - 1)); else return 0; fi ;;
@@ -871,7 +874,7 @@ llm_pick_vm() {
     if (( ${#vms[@]} == 1 )); then LLM_VM="${vms[0]}"; return 0; fi
     for id in "${vms[@]}"; do opts+=("VM $id|$(vm_name "$id")"); done
     info "Which VM runs the local LLM?"
-    menu "${opts[@]}" "Back"
+    menu "--|VMs" "${opts[@]}" "Back"
     case "$CHOICE" in
         Back) cancelled; return 1 ;;
         *)    LLM_VM="${CHOICE#VM }" ;;
@@ -1045,7 +1048,7 @@ llm_choose_model() {
     while IFS='|' read -r name label _; do [[ -n "$name" ]] && opts+=("${name}|${label}"); done <<<"$list"
     info "Models that run well on this setup:"
     echo "       Others (any GGUF file): after the install, run setup-llama.sh in the VM and choose Model."
-    menu "${opts[@]}" "Back"
+    menu "--|Models" "${opts[@]}" "Back"
     case "$CHOICE" in
         Back) cancelled "Nothing installed"; return 1 ;;
         *)    LLM_PRESET="$CHOICE" ;;
@@ -1247,7 +1250,7 @@ local_model_menu() {
             else opts+=("${mlabel}|[off]  ${gb} GB"); fi
         done <<<"$S_LIST"
         # The models come under the fixed options as letters, a page at a time when the window is too low for all
-        per=$(menu_per 11); (( per <= 26 )) || per=26
+        per=$(menu_per 11)
         pages=$(( (${#opts[@]} + per - 1) / per )); (( page < pages )) || page=$(( pages ? pages - 1 : 0 ))
         if (( pages > 1 )); then
             opts=("--|Models, page $((page + 1)) of ${pages}" "${opts[@]:page*per:per}")
@@ -1366,9 +1369,9 @@ llm_remove() {
         fi
         banner "Models > Local > Remove a model"
         c="models"; (( n == 1 )) && c="model"
-        info "${n} ${c} can be removed, ${total} GB"
-        (( n > 1 )) && opts+=("Remove all")
-        menu "${opts[@]}" "Back"
+        (( n < 2 )) || opts=("Remove all" "--|Models" "${opts[@]}")
+        _MENU_TITLE="Models > Local > Remove a model"
+        choose_long "${n} ${c} can be removed, ${total} GB" "${opts[@]}"
         pick=()
         case "$CHOICE" in
             Back) return 0 ;;
@@ -1673,8 +1676,7 @@ llm_download() {
     while IFS='|' read -r name label state; do
         [[ -n "$name" && -z "$state" ]] && opts+=("${label}")
     done <<<"$list"
-    info "Built-in models not downloaded yet, or any GGUF from Hugging Face"
-    menu "${opts[@]}" "Other model" "Back"
+    choose_long "Built-in models not downloaded yet, or any GGUF from Hugging Face" "Other model" "--|Models" "${opts[@]}"
     case "$CHOICE" in
         Back) return 0 ;;
         "Other model")
@@ -2133,8 +2135,7 @@ provider_screen() {
         if [[ "$role" == main ]]; then cp="$R_MAIN_P"; cm="$R_MAIN_M"; else cp="$R_FB_P"; cm="$R_FB_M"; fi
         m="${PICK[$role:$p]:-}"
         [[ -n "$m" || "$cp" != "$p" ]] || m="$cm"
-        if [[ -z "$m" && "$role" == main ]]; then m="choose to switch"
-        elif [[ -z "$m" ]]; then m="$(fallback_models "$p" "$role" | awk '{print $1}')"; fi
+        if [[ -z "$m" && "$role" != main ]]; then m="$(fallback_models "$p" "$role" | awk '{print $1}')"; fi
         if [[ -z "$key" ]]; then info "No key: get one at ${where%% >*}"
         else
             if (( ! checked )); then
@@ -2150,8 +2151,9 @@ provider_screen() {
         if [[ "$role" == main ]]; then main_now "$p"; opts=()
         elif [[ "$cp" == "$p" ]]; then opts=("Fallback|[on]")
         else opts=("Fallback|[off]"); fi
-        if [[ -n "$key" ]]; then opts+=("Model|${m}" "API key|ends ${key: -4}"); else opts+=("Model|${m}" "API key|none"); fi
+        if [[ -n "$key" ]]; then opts+=("Model${m:+|${m}}" "API key|ends ${key: -4}"); else opts+=("Model${m:+|${m}}" "API key|none"); fi
         [[ -n "$key" && "$R_MAIN_P" != "$p" && "$R_FB_P" != "$p" ]] && opts+=("Remove key")
+        # Fixed options
         menu "${opts[@]}" "Back"
         [[ "$CHOICE" == Back ]] || CFG_FRESH=1
         case "$CHOICE" in
@@ -2216,9 +2218,9 @@ local_main_screen() {
         elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Configure llama.cpp starts it"
         else warn "GPU VM not answering"; fi
         main_now local
-        m="choose to switch"; [[ "$R_MAIN_P" == local ]] && m="$R_MAIN_M"
+        m=Model; [[ "$R_MAIN_P" != local ]] || m="Model|${R_MAIN_M}"
         ROWS=(); [[ -z "$S_VM" ]] || switch_rows
-        menu "Model|${m}" "${ROWS[@]}" "Back"
+        menu "$m" "${ROWS[@]}" "Back"
         case "$CHOICE" in
             Back)  return 0 ;;
             "Load on demand") llm_demand_toggle "$S_VM"; menu_stay; continue ;;
@@ -2229,8 +2231,8 @@ local_main_screen() {
         if [[ -n "$S_VM" ]]; then
             while IFS='|' read -r name mlabel state gb; do
                 [[ -n "$name" ]] || continue
-                if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB")
-                else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); fi
+                if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   ${gb} GB")
+                else opts+=("${mlabel}|[off]  ${gb} GB"); fi
             done <<<"$S_LIST"
             state=running
         fi

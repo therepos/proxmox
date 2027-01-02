@@ -22,7 +22,7 @@
 # The report aims for signal over volume: package lists, PCI bridges, CPU flag
 # strings, device-mapper duplicates and repeated log lines are filtered out.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.3"
+SCRIPT_VERSION="2027.01.02.4"
 
 set -euo pipefail
 
@@ -399,14 +399,14 @@ _secret_files() {
     # apps' own token and key files: Hermes (Google, GitHub), Firefly, and any "secrets" folder
     find /root /opt /srv /home /mnt/sec/apps -maxdepth 4 \( "${_PRUNE[@]}" \) -prune -o -type f \
         \( -name google_token.json -o -name google_client_secret.json -o -path '*/google_accounts/*.json' -o -name firefly-token \
-           -o -path '*/secrets/*' ! -name github_app.json \) -print 2>/dev/null | sort |
+           -o -path '*/secrets/*' ! -name github_app_on \( ! -name 'github_app*.json' -o -name '*_token.json' \) \) -print 2>/dev/null | sort |
         while IFS= read -r f; do
             case "$f" in
                 */google_client_secret.json) what="Google app secret" ;;
                 */google_token.json)         what="Google sign-in" ;;
                 */google_accounts/*)         what="Google sign-in" ;;
-                */github_app.pem)            what="GitHub App private key" ;;
-                */github_app_token.json)     what="GitHub token" ;;
+                */github_app*.pem)           what="GitHub App private key" ;;
+                */github_app*_token.json)    what="GitHub token" ;;
                 */firefly-token)             what="Firefly access token" ;;
                 */app_key)                   what="app encryption key" ;;
                 *)                           what="secret file" ;;
@@ -1516,7 +1516,12 @@ if os.path.exists(ol):
         print(f"outlook ({n}):", run(py, ol, "status", "--account", n)[0])
 else:
     print("outlook: not set up")
-print("github:", run(py, gh, "status")[0] if os.path.exists(gh) else "not set up")
+if os.path.exists(gh):  # an older helper has no "accounts": its one account is the one that is on
+    bots = [x.split()[:2] for x in run(py, gh, "accounts") if re.fullmatch(r"[a-z0-9-]+ (on|off) (ready|empty) \S+", x)]
+    for n, on in bots or [("", "on")]:
+        print(f"github ({on}):", run(py, gh, "status", *([n] if n else []))[0])
+else:
+    print("github: not set up")
 PY_ACCOUNTS
     fi
     echo ""

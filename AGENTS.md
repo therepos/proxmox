@@ -179,6 +179,8 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   (`8 passed, 1 warning, 1 failed`), then `To fix:` with one numbered step per problem. Raw diagnostics go behind a
   `Full health report` option. Settings that are neither right nor wrong share one `info` line.
   A group of switches is one state, never its names: `Custom commands on`, `Custom commands on: 7 of 9`.
+  Google > Status is the one exception, in the owner's own layout: each check is a heading (`[ OK ] Accounts:`) with its items under
+  it, 9 in, and a second column for an address or what is wrong (`sign-in expired`, `missing`), which turns the heading to `[FAIL]`.
 - Menus use the helper: `menu "Install" "Status" "Back"`, then
   `case "$CHOICE" in Install) ...;; Status) ...;; Back) ...;; esac`, matching on names, never numbers.
   Four keys are the same on every screen, so users learn them once: `<` or Left arrow is `Back`, `>` or Right arrow
@@ -199,7 +201,7 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   1, 2, 3 ... skipping them, so the range leaves them out (`Choose 0-2`). `MENU_DEFAULT=<option>` on the line before `menu` makes Enter pick that option instead while the
   highlight is on a checklist item (`[on]`/`[off]`) or nowhere, so in a checklist Space toggles the highlighted item
   and Enter finishes, and Enter on another row (`All`, `Add a folder`) picks that row; after `menu`, `_MENU_VIA` is `key`, `space` or
-  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on row 1 when there is
+  `enter`, for a list where a key opens a row and Space marks it (Restore in `setup-recovery.sh`); there the highlight starts on the first item when there is
   no last choice, so Space works at once. After a pick the helper waits 0.3 s to drop an
   Enter typed out of habit, so it never answers a prompt; `Back`, `More`, Space and the on/off rows of a checklist go on
   at once and the next menu ignores that Enter instead (`MENU_QUICK=1` on the line before `menu` does the same for a list
@@ -213,16 +215,20 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   The option `"--|Models"` does that: it draws a space, the heading and a line, and the rows after it are keyed a, b, c
   (at most 26, with at most 9 before it: one key each), with a space above `More` and `Back`. The prompt follows what is
   shown (`Choose 0-5 or a-b`). A fixed option keeps its number: it always shows, and says so when it has nothing to do.
-  Models > Local has this; older screens that mix the two change when the owner asks. What follows a switch (`always on the GPU`) and a size in
+  First of all, with no fixed option before it, it gives the letters alone and no heading is drawn. `choose_long` gives
+  letters by itself and takes fixed options and a heading too (`choose_long "<status>" "New account" "--|Accounts"
+  "${opts[@]}"`). Lint refuses a list picked from without it (`# Fixed options` above the menu for one that cannot grow,
+  such as the cloud providers). What follows a switch (`always on the GPU`) and a size in
   the same menu start in one column: no padding in front of the size.
-  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options:
+  A generated option list (`menu "${opts[@]}" "Back"`) is handled by a `*)` branch. Menus hold at most 35 options (26 as letters):
   a list that can grow (accounts, items, copies) goes through `choose_long "<status>" "${opts[@]}"` (menu block)
-  instead, which pages it to fit the terminal (`menu_per`, at most 30 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
+  instead, which pages it to fit the terminal (`menu_per`, at most 26 per page) with `More` for the next page, `Back` to the previous one and `Page 1 of 2` on
   the status line; never split a list into ranges. Never print a menu by hand
   (lint checks); a picker inside a `$( )` cannot use it, so set a global instead.
 - Picking several items from a list is a checklist, never a run of questions or a value stepped through more than two
   states: its key, or Space on the highlighted row, turns one item on or off (`"name|[on]  size"`) and redraws the
-  list with the highlight kept on it, `All` and `None` change every item (the standard names, the same in therepos/windows; never `All on`/`All off` or `Add all`/`Remove all`), the status line counts what is on (with
+  list with the highlight kept on it; `All`, `None` and `Done` come first as 1, 2 and 3 and the items after them as
+  letters. `All` and `None` change every item (the standard names, the same in therepos/windows; never `All on`/`All off` or `Add all`/`Remove all`), the status line counts what is on (with
   nothing on, it says Space or a key turns an item on or off and Enter is done), and `MENU_DEFAULT=Done` on the line
   before `menu` makes Enter finish. With `MENU_MULTI=1` too, Shift+Up/Down marks a range and Space turns all of it on,
   or off when all of it was on.
@@ -281,8 +287,10 @@ Each script is standalone: it runs via `bash <(wget ...)` and sources nothing.
   than a few seconds in anything a button runs is a step. A job that runs other scripts counts all their steps in one
   total: it passes `STEPS_OF` (all steps) and `STEPS_DONE` (those before it), and ends with a line that says it is finished.
 - Read input with `</dev/tty`; with no tty, take the safe default.
+- The example name of an account is `personal` everywhere, in prompts, messages and skills (`Account name (e.g. personal): `),
+  never a family member.
 - Text on screen never says `you` or `your` (lint checks): `point the Cloudflare tunnel at that address`. The Google
-  account name `you` stays: it is a word that is typed and matched.
+  account stored as `you` shows as `owner`.
 - Users are non-technical: ask only what has no safe default. Messages say what happens or what is asked, without
   self-evident advice (where to keep a password) and without naming another script that shares a setting
   (`Alerts go to <address>.`, not `(settings shared with setup-recovery)`). Show the recommended settings with one
@@ -429,7 +437,7 @@ Long lists (Restore's items and copies) go through `choose_long` (status line `3
 from (`USB  <last backup>`, `OneDrive  <last backup>`; an unplugged USB drive is left out, and with one connected it
 is not asked), then reads only that destination's snapshot list, once (engine `backed-up <dest>`): looking in every
 destination, or running restic once per item, is too slow on OneDrive. Its list is a paged checklist
-(`name  [off]  <latest copy>`, `More`, `All`, `None`, `Done`, `Back`; status `A key opens an item. Space marks several`,
+(`All`, `None`, `Done`, then `name  [off]  <latest copy>` as letters, `More`, `Back`; status `A key opens an item. Space marks several`,
 then `2 marked: a, b`): a key opens that one item at once (the common case, `_MENU_VIA`), Space or a Shift range marks
 items, and Enter or `Done` goes on with the marked ones (title `> N items`); after `All`/`None` Enter is Done again.
 Back from the next screens returns to the list with the marks kept. One item shows `Latest copy of <item>: <time>`,
@@ -532,14 +540,25 @@ Reinstall keeps it; turning it off or Uninstall removes the mount, the skill and
 script; the menu says so when it is missing). Keep its interface or change both together: `accounts` lists account
 names, `status --account <name>` prints one line starting `CONNECTED`, `NOT_CONNECTED`, `NO_APP` or `ERROR`,
 `setup <client_id>` saves the shared Azure app ID, and `login --account <name>` prints the microsoft.com/link code and
-waits for the sign-in (device-code flow, so nothing has to reach the container).
+waits for the sign-in (device-code flow, so nothing has to reach the container). The screen lists the accounts as letters
+under `Accounts`, below Connect and Disconnect: Connect only adds one (`Account name (e.g. personal):`), a letter signs that one
+in again. `outlook_login` shows the link and code it finds in the script's words as numbered steps, or those words as they are.
+The script has no command to remove an account, so Disconnect (`outlook_remove`) looks for the account's own sign-in
+file (Outlook in its path, no other word than the name, a refresh token inside), sets it aside and deletes it only when `accounts` then lists
+all the others and not this one and `status` says `NOT_CONNECTED`. Otherwise the file goes back and the screen says it is still
+connected. It never says an account is gone without that second read, and never edits a file several accounts share.
 
-`setup-hermes.sh` > Connector > Google > Connect: Enter (or `you`) signs in the owner through Hermes' google-workspace skill
-(one account, Gmail and Calendar); any other short name (`mum`) signs that person in through `apps/hermes-google.py`,
+`setup-hermes.sh` > Connector > Google lists the accounts as letters, as Outlook does (`account_rows`): a letter signs that one in again,
+Connect only adds one. The owner's own sign-in is stored and matched as `you` (`google_token.json`, `you.rules`, `--account you`) and
+always listed first as `owner` (`google_label`, `google_name`), with `not connected` beside it until it is signed in: choosing it, or
+typing `owner` at Connect, signs in the owner through Hermes' google-workspace skill
+(one account, Gmail and Calendar); any other name (`personal`) signs that account in through `apps/hermes-google.py`,
 installed as `/opt/data/bin/hermes-google` with the `gmail-accounts` skill it writes. It reuses the skill's Google app
 (`google_client_secret.json`), keeps one Gmail sign-in per name in `/opt/data/google_accounts/<name>.json` (600, refresh
 token and email only) and uses the same paste-the-localhost-address step, as Google allows no device-code sign-in for
-Gmail. Google > Remove account lists the others, then `you` last: removing the owner's sign-in warns what stops
+Gmail. Beside a name stands only what needs the user (`sign-in expired`), from one `app-check` per visit (`google_read`). Both ways in run
+`google_prepare` first: the latest tools once per run, and a new app file when the Google app is gone.
+Google > Disconnect lists the accounts with a sign-in: disconnecting `owner` warns what stops
 (Gmail sorting, Calendar, Tasks, Drive), needs a typed `yes`, revokes it through the skill's `setup.py --revoke` when
 that works and deletes `google_token.json`; the Google app and `you.rules` stay. Keep its interface or change both together: `accounts` (first word of each line = the name, then the address
 and "same mailbox as you" when it is), `status --account <n>` (`CONNECTED <email>` and exit 0; `NOT_CONNECTED`,
@@ -559,7 +578,7 @@ mail by the person's saved rules (`<name>.rules`; first match wins, or `"match":
 `stop`; `keep`, `fallback`, an explicit `any` catch-all and `sweep` cover the owner's style; without them unmatched
 mail stays in the inbox);
 approved rules are the one standing yes: `organize --yes` without a code, for the scheduled job. The Google menu installs the helper and
-skills when it opens only if a part is missing; Google > Update tools and the main Update refresh them (`google_update_tools`)
+skills when it opens only if a part is missing; the first sign-in of a run and the main Update refresh them (`google_update_tools`)
 and restart Hermes when a command or skill changed, so existing installs get new commands. It also installs `apps/hermes-time.py` as `/opt/data/bin/hermes-time`
 (the owner's words to exact times in Hermes' `timezone` setting, else the system zone; refuses numeric dates like 18/12 and
 times a clock change skips), which hermes-google loads for `calendar list|add|move|delete` (account `you` only; changes take
@@ -585,13 +604,25 @@ holding `therepos/proxmox` in the front matter), and skills neither bundled with
 nor from its hub (`skills/.hub/lock.json`). Every plugin or skill the repo writes carries that mark. It never takes
 over Hermes' `/help`.
 
-`setup-hermes.sh` > Connector > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its commits and pull
-requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is `apps/hermes-github.py`,
-downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh` wrapper and git, and never
-prints secrets. Connect links to `github-app.html` on the script page (written by `scripts/docgen-pages.py`), which posts
-the app manifest (GitHub only takes it from a form) and shows the returned code; the helper exchanges it inside the
-container, so the private key never touches the host. The app has no Administration permission and the menu sets no
-branch rules; `protect main` rulesets added by older versions stay on their repos (`hermes-github repos` still shows them).
+`setup-hermes.sh` > Connector > GitHub makes Hermes work on GitHub as its own GitHub App (`<name>[bot]`), so its
+commits and pull requests show as Hermes, not the owner. The container helper `/opt/data/bin/hermes-github` is
+`apps/hermes-github.py`, downloaded and rewritten on each GitHub action; it mints installation tokens for the `gh`
+wrapper and git, and never prints secrets. Connect links to `github-app.html` on the script page (written by
+`scripts/docgen-pages.py`), which posts the app manifest (GitHub only takes it from a form) and shows the returned
+code; the helper exchanges it inside the container, so the private key never touches the host. Each account is an app
+of its own and one is on: `gh` and git use its token and its name on commits. They sit in `/opt/data/secrets`: the
+first as `github_app.json`, `.pem` and `_token.json` (the names from when there was one; never moved, so an old
+install needs no step), the others as `github_app-<app>.*`, each with its own saved token, and `github_app_on` names
+the one that is on (without it, the first). The screen is Connect, Disconnect and Repair, then the accounts as
+letters; a letter switches (`use`, which first asks GitHub, so a switch that fails changes nothing). Connect always
+adds one, with a free name from `new-name`, and leaves it off unless no other works; an app created but on no repo yet
+shows `no repos yet`, and Connect offers to finish it. Disconnect asks which one when there are several, and removing
+the one that is on turns on the oldest other that has repos. Repair downloads the helper and `gh` again and redoes the
+git setup. Keep the helper's interface or change both together: `accounts` (`<app> on|off ready|empty <owner>` a line;
+an older helper fails on it and is replaced), `status [app]`, `use <app>`, `disconnect [app]` (ends with `NOW <app>`
+when another took over). `report-pve.sh` reads `accounts` and `status`. The app has no Administration permission and
+the menu sets no branch rules; `protect main` rulesets added by older versions stay on their repos (`hermes-github
+repos` still shows them).
 
 `setup-hermes.sh` > Models > Local runs `hermes-llm.sh` (with `HERMES_CTID`; exit 20 means Back, so setup-hermes
 shows Models again), which holds all local-model code and repeats the few Hermes helpers it needs. It runs the latest
@@ -639,7 +670,7 @@ when another provider becomes the main model.
 Models > Main (`hermes-llm.sh main`) and Models > Fallback (`hermes-llm.sh fallback`) list their providers as
 `<Label>|[on]  key ends 1a2b` (`[on]` = in use, `no key` without one; Main adds Local). Under Main there is no separate step to
 make a model main: the one chosen under `Model` is, at once, and the status line `Main now: <model> (<provider>)` says which
-it is (`[ OK ]` on the screen of the provider in use, `[INFO]` on the others, whose Model row says `choose to switch`).
+it is (`[ OK ]` on the screen of the provider in use, `[INFO]` on the others, whose Model row names no model).
 Local's `Model` lists the downloaded models (`LLM_MAIN=1`: the running one only becomes main, another is switched to
 first). Choosing the model in use changes nothing. A provider opens `provider_screen`: status checks the key once per visit (`fb_list_models`), then
 on Fallback the switch `Fallback|[on]` (off asks `[y/N]` and keeps the key; while on, a new Model applies at once; no separate Remove), `Model` (`pick_fallback_model`; for a Fallback that
