@@ -330,6 +330,77 @@ class Notes(ContactsCase):
         self.assertEqual(self.m.merge_notes(new, "# Work:\n- back door\n# Pets:\n- a cat"), (new, []))
 
 
+class AddNote(ContactsCase):
+    NOTE = "=====\n# drinks:\n- koi\n-----\n# food:\n- crab\n- abacus seed\n- no: vege\n- no: ginseng\n-----\n# about:\nlikes  quiet \n"
+
+    def setUp(self):
+        super().setUp()
+        self.p = self.person("secondary", "Ann Tan", ["91234567"], note=self.NOTE)
+
+    def add(self, text):
+        return self.run_cmd("contacts-note", "--account", "secondary", "--text", text)
+
+    def note(self):
+        return self.p["biographies"][0]["value"]
+
+    def test_one_line_goes_in_the_right_place_and_the_rest_stays(self):
+        for words, old, new in (("ann > Food > laksa", "- abacus seed\n", "- abacus seed\n- laksa\n"),
+                                ("ann > food > no: durian", "- no: ginseng\n", "- no: ginseng\n- no: durian\n"),
+                                ("ann > drinks > - tea > milk", "- koi\n", "- koi\n- tea > milk\n"),
+                                ("ann > about > early bird", "quiet \n", "quiet \nearly bird\n")):
+            with self.subTest(words):
+                self.p["biographies"] = [{"value": self.NOTE}]
+                self.log.clear()
+                self.assertTrue(self.add(words).rstrip().endswith("OK to go ahead?"))
+                self.assertEqual((self.log, self.note()), ([], self.NOTE))
+                self.assertIn("Done", self.reply("ok"))
+                self.assertEqual(self.note(), self.NOTE.replace(old, new))
+
+    def test_nothing_to_add_or_not_clear_writes_nothing(self):
+        for words, said in (("ann > food > CRAB", "already"), ("ann > food", "name > heading > item"),
+                            ("ann > food > ", "name > heading > item"), ("bob > food > laksa", "No contact")):
+            with self.subTest(words):
+                self.assertIn(said, self.add(words))
+                self.reply("ok")
+                self.assertEqual(self.log, [])
+
+    def test_it_lands_under_the_heading_asked_for_and_as_typed(self):
+        for note, words, new in (
+                ("# drinks:\n- koi\n# food\n- crab", "ann > drinks > tea", "# drinks:\n- koi\n- tea\n# food\n- crab"),
+                ("# drinks:\n- koi\n# food: crab\n- rice", "ann > drinks > tea", "# drinks:\n- koi\n- tea\n# food: crab\n- rice"),
+                ("# diet:\n- rice", "ann > diet > -5 kg", "# diet:\n- rice\n- -5 kg"),
+                ("# diet:\n-5 kg", "ann > diet > tea", "# diet:\n-5 kg\ntea"),
+                ("# food:\nlikes it hot\n- crab", "ann > food > laksa", "# food:\nlikes it hot\n- crab\n- laksa"),
+                ("# about:\nquiet", "ann > about > # new:", "# about:\nquiet\n- # new:"),
+                ("# about:\nquiet", "ann > about > -----", "# about:\nquiet")):
+            with self.subTest(words, note=note):
+                self.p["biographies"] = [{"value": note}]
+                self.add(words)
+                self.reply("ok")
+                self.assertEqual(self.note(), new)
+
+    def test_the_text_of_a_public_profile_is_never_taken_for_the_notes(self):
+        self.p["biographies"] = [{"value": "# food:\n- profile", "metadata": {"source": {"type": "PROFILE"}}},
+                                 {"value": "# food:\n- crab", "metadata": {"source": {"type": "CONTACT"}}}]
+        self.assertNotIn("profile", self.add("ann > food > laksa"))
+        self.assertIn("Done", self.reply("ok"))
+        self.assertEqual(self.note(), "# food:\n- crab\n- laksa")
+
+    def test_an_unknown_heading_and_two_people_are_asked_about(self):
+        self.person("secondary", "Ann Lim", note="# food:\n- rice")
+        self.assertIn("2. Ann Tan", self.add("ann > snacks > laksa"))
+        self.assertIn("2. food", self.reply("2"))
+        self.assertIn("+ - laksa", self.reply("2"))
+        self.reply("ok")
+        self.assertIn("- abacus seed\n- laksa\n", self.note())
+
+    def test_notes_changed_after_the_preview_are_not_overwritten(self):
+        self.add("ann > food > laksa")
+        self.p.update(etag="new", biographies=[{"value": self.NOTE + "more"}])
+        self.reply("ok")
+        self.assertEqual(self.log, [])
+
+
 class SignIn(ContactsCase):
     def test_the_account_whose_sign_in_expired_is_named(self):
         self.m = load_py("apps/hermes-google.py")
@@ -379,6 +450,57 @@ class ChatCommand(ContactsCase):
                 self.assertIn("Delete from primary", self.run_cmd(*route(words)[1]))
                 self.db["primary"].clear()
                 self.db["secondary"].clear()
+
+    def chat(self, words, answers):
+        """The reply to /gc <words> with the tool run in-process and the owner's answers to its prompt."""
+        ns, asked = self.plugin(), []
+
+        def ask(question, choices):
+            asked.append(question)
+            answer = answers.pop(0)
+            return answer() if callable(answer) else answer
+
+        async def run(args):
+            return self.run_cmd(*args).replace("\x1e", "").strip(), True
+        ns["register"](mock.Mock(ask_choice=ask))
+        ns["_run"] = run
+        return asyncio.run(ns["_contacts"](words)), asked
+
+    def test_a_preview_asks_for_the_ok_itself(self):
+        self.person("secondary", "Ann", note="# food:\n- rice")
+        reply, asked = self.chat("notes ann > food > laksa", ["no"])
+        self.assertEqual((len(asked), self.log), (1, []), reply)
+        reply, _ = self.chat("notes ann > food > laksa", [None])  # no answer, or another message
+        self.assertIn("/gc ok", reply)
+        self.assertEqual(self.log, [])
+        reply, asked = self.chat("notes ann > food > laksa", ["ok"])
+        self.assertIn("+ - laksa", asked[0])
+        self.assertTrue(reply.startswith("Done"), reply)
+        self.assertEqual(len(self.log), 1)
+
+    def test_an_ok_never_reaches_a_preview_from_another_chat(self):
+        self.person("secondary", "Ann", note="# food:\n- rice")
+
+        def other():
+            self.clock.at += 1
+            self.run_cmd("contacts-delete", "--account", "secondary", "--query", "ann")
+            return "ok"
+        reply, _ = self.chat("notes ann > food > laksa", [other])
+        self.assertIn("replaced", reply)
+        self.assertEqual(self.log, [])
+
+    def test_a_preview_answered_with_gc_ok_while_it_asks_is_not_shown_again(self):
+        self.person("secondary", "Ann", note="# food:\n- rice")
+
+        def typed():
+            self.reply("ok")  # /gc ok beside the open prompt, which then runs out
+        reply, _ = self.chat("notes ann > food > laksa", [typed])
+        self.assertIn("answered", reply)
+        self.assertNotIn("Nothing has changed yet", reply)
+        self.assertEqual(len(self.log), 1)
+
+    def test_notes_without_an_item_only_shows_them(self):
+        self.assertEqual(self.plugin()["_route"]("notes ann")[1][0], "contacts-show")
 
     def test_an_ok_that_was_cut_off_does_not_say_try_again(self):
         ns = self.plugin()
