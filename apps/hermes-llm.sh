@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.6"
+SCRIPT_VERSION="2027.01.02.7"
 
 set -euo pipefail
 
@@ -1064,6 +1064,20 @@ llm_vm_cmd() {
         _ "$LLAMA_URL" "$@"
 }
 
+# Where the model of VM $1 is now: free (off the GPU until the next request), loaded, silent (the server is busy
+# loading, or does not answer), stopped, or down (the VM does not answer). /props neither loads it nor counts as use.
+llm_gpu() {
+    local s
+    # shellcheck disable=SC2016
+    s="$(vm_exec "$1" bash -c 'systemctl is-active -q llama || { echo stopped; exit 0; }
+        . /etc/llama/env
+        p=$(printf "header = \"Authorization: Bearer %s\"\n" "$LLAMA_API_KEY" \
+            | curl -fsS --max-time 3 -K - "http://127.0.0.1:${PORT:-8080}/props" 2>/dev/null) \
+            && s=$(jq -r ".is_sleeping // false" <<<"$p" 2>/dev/null) && [ -n "$s" ] || { echo silent; exit 0; }
+        if [ "$s" = true ]; then echo free; else echo loaded; fi')" || true
+    echo "${s:-down}"
+}
+
 local_model_menu() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     ensure_host_deps
@@ -1078,7 +1092,7 @@ local_model_menu() {
         if (( rc )) || ! llm_scan "$id"; then llm_cache_drop; action_local_llm "$id" "$rc" || (( _CANCELLED )) || return 1; return 0; fi
         llm_cache_save
     fi
-    local name mlabel state gb opts=() ROWS=() page=0 pages per
+    local name mlabel state gb opts=() ROWS=() page=0 pages per gpu=""
     while true; do
         banner "Models > Local"
         # a failed read after an action leaves no model to list: the next visit checks the VM afresh
@@ -1096,11 +1110,25 @@ local_model_menu() {
             opts=("--|Models, page $((page + 1)) of ${pages}" "${opts[@]:page*per:per}")
             (( page + 1 == pages )) || opts+=("More")
         else opts=("--|Models" "${opts[@]}"); fi
-        if (( S_ACTIVE )) && [[ "$S_DEMAND" == on ]]; then ok "On demand: ${S_LABEL} on llama.cpp in VM ${id}"
-        elif (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
-        else warn "Stopped: ${S_LABEL} in VM ${id}. Configure llama.cpp > Server starts it"; fi
+        # asked each time the screen shows, as the model leaves the GPU by itself; not for another page of the list
+        if [[ -z "$gpu" ]]; then
+            busy "Checking VM ${id}..."
+            gpu="$(llm_gpu "$id")"
+            busy_done
+            case "$gpu" in down) ;; stopped) S_ACTIVE=0 ;; *) S_ACTIVE=1 ;; esac
+            llm_cache_save
+        fi
+        [[ "$gpu" != silent || "$S_DEMAND" == on ]] || gpu=loaded  # without Load on demand it never leaves the GPU
+        case "$gpu" in
+            free)    ok "GPU free: Local model loads at the next message" ;;
+            loaded)  ok "On the GPU: Local model on llama.cpp in VM ${id}" ;;
+            silent)  info "Not answering yet: Local model on llama.cpp in VM ${id}" ;;
+            stopped) warn "Stopped: ${S_LABEL} in VM ${id}. Configure llama.cpp > Server starts it" ;;
+            *)       warn "VM ${id} is not answering" ;;
+        esac
         ROWS=(); switch_rows
         menu "Download a model" "Remove a model" "${ROWS[@]}" "Configure llama.cpp" "${opts[@]}" "Back"
+        [[ "$CHOICE" == More || "$CHOICE" == Back ]] || gpu=""
         case "$CHOICE" in
             "Download a model")    llm_download "$id" || true ;;
             "Remove a model")      llm_remove "$id" ;;
@@ -1281,8 +1309,8 @@ llm_state_line() {
 switch_rows() {
     if [[ "$S_DEMAND" == on ]]; then ROWS+=("Load on demand|[on]   off GPU after 15 min idle")
     else ROWS+=("Load on demand|[off]  always on the GPU"); fi
-    if [[ "$S_THINK" == on ]]; then ROWS+=("Thinking mode|[on]   smarter, slower")
-    else ROWS+=("Thinking mode|[off]  faster"); fi
+    if [[ "$S_THINK" == on ]]; then ROWS+=("Thinking mode|[on]")
+    else ROWS+=("Thinking mode|[off]"); fi
 }
 
 # Load on demand: setup-llama.sh keeps the choice, restarts the server with it and goes back when that fails.
