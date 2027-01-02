@@ -522,6 +522,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> shortcut
 SHORTCUT_RC="${HOME:-/root}/.bashrc"
 # Started again as root by the root block: the shortcut belongs in the shell of the user who ran it (not under
@@ -560,35 +701,35 @@ fi
 
 # True only if a controlling terminal can actually be opened.
 have_tty(){ [[ -r /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
-ask(){ # ask "prompt" [default] -> answer on stdout
+ask(){ # ask "prompt" [default] -> answer on stdout; 1 when the user went back
   local p="$1" def="${2:-}" in=""
   have_tty || fail "No terminal to ask: $p"
-  if [[ -n "$def" ]]; then read -rp "${_ASK}$p (default: $def): " in </dev/tty; else read -rp "${_ASK}$p: " in </dev/tty; fi
+  if [[ -n "$def" ]]; then p+=" (default: $def)"; fi
+  question in "$p: " || return 1
   printf '%s' "${in:-$def}"
 }
-askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = "
+askv(){ # askv "LABEL" [default] [e.g.] -> prompts "LABEL (default: x) = "; 1 when the user went back
   local l="$1" def="${2:-}" eg="${3:-}" in="" h=""
   have_tty || fail "No terminal to ask: $l"
   [[ -n "$eg" ]] && h="e.g. $eg"
   [[ -n "$def" ]] && h="${h:+$h, }default: $def"
-  read -rp "${_ASK}$l${h:+ ($h)} = " in </dev/tty
+  question in "$l${h:+ ($h)} = " || return 1
   printf '%s' "${in:-$def}"
 }
 ask_secret(){ local in=""; have_tty || fail "No terminal to ask: $1"
-  read -rsp "${_ASK}$1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
-ask_new_secret(){ # asks twice; returns 1 for an empty answer
+  question -s in "$1: " || return 1; printf '%s' "$in"; }
+ask_new_secret(){ # asks twice; 1 when the user went back
   local a b
   while true; do
-    a="$(ask_secret "$1 (Enter cancels)")"; [[ -n "$a" ]] || return 1
-    b="$(ask_secret "Confirm password")"
+    a="$(ask_secret "$1")" && b="$(ask_secret "Confirm password")" || return 1
     [[ "$a" == "$b" ]] || { warn "Passwords do not match." 2>/dev/tty; continue; }
     printf '%s' "$a"; return
   done
 }
-yesno(){ # yesno "prompt" default(y|n); no terminal -> default
-  local in d="${2:-y}"
+yesno(){ # yesno "prompt" default(y|n); no terminal -> default; Back is no, with _BACK=1
+  local in d="${2:-y}"; _BACK=0
   have_tty || { [[ "$d" == y ]]; return; }
-  read -rp "${_ASK}$1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " in </dev/tty
+  question in "$1 [$([[ $d == y ]] && echo Y/n || echo y/N)]: " || return 1
   in="${in:-$d}"; [[ "${in,,}" == y* ]]
 }
 write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
@@ -1282,18 +1423,24 @@ def latest(path):
 
 def newest(s): return datetime.datetime.fromisoformat(s["time"][:19]).timestamp()
 
-def ask_tty(prompt):
-    try: fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
-    except OSError: return False
-    try:
-        os.write(fd, prompt.encode()); ans = b""
-        while not ans.endswith(b"\n"):
-            c = os.read(fd, 1)
-            if not c: break
-            ans += c
-        return ans.decode(errors="ignore").strip().lower().startswith("y")
-    finally:
-        os.close(fd)
+# ---- questions: the script's own, with its Back row (QUESTION is question_code of the question block) ----
+class Back(Exception):
+    """Back, or Esc on the way to the main menu: code is what the engine exits with, for the shell."""
+    def __init__(self, code=20): self.code = code
+def question(text, secret=False):
+    """The answer, None without a terminal; raises Back when the user went back."""
+    p = subprocess.Popen(["bash", "-c", E["QUESTION"] + '\nquestion $2 v "$1" || { r=$?; (( ! _MENU_HOME )) || r=11; exit $((10 + r)); }; printf %s "$v"',
+                          "bash", text, "-s" if secret else ""], stdout=subprocess.PIPE, text=True)
+    old = signal.signal(signal.SIGINT, signal.SIG_IGN)     # Ctrl+C is the question's: it puts the terminal back first
+    try: v = p.communicate()[0]
+    finally: signal.signal(signal.SIGINT, old)
+    if p.returncode == 0: return v
+    if p.returncode in (11, 21): raise Back(p.returncode if p.returncode == 21 else 20)
+    if p.returncode == 12: return None
+    raise KeyboardInterrupt
+def ask_tty(text):
+    try: return (question(text) or "").lower().startswith("y")
+    except Back as b: sys.exit(b.code)                 # as the Back of a menu: nothing was changed yet
 
 def cache_dirs(path):
     out = []
@@ -1570,7 +1717,8 @@ def main():
 
 main()
 PY
-  python3 "$py" "$@" || rc=$?
+  QUESTION="$(question_code)" python3 "$py" "$@" || rc=$?
+  if (( rc == 21 )); then question_home; rc=20; fi   # Esc at a question of its own
   rm -f "$py"
   return "$rc"
 }
@@ -1730,7 +1878,7 @@ setup_onedrive(){
   echo ""
   local tok
   while true; do
-    tok="$(ask 'Token (Enter to cancel)')"
+    tok="$(ask 'Token')" || tok=""
     [[ -n "$tok" ]] || { cancelled "OneDrive unchanged"; return 1; }
     tok="$(TOK="$tok" python3 -c '
 import base64, json, os, sys
@@ -1805,7 +1953,7 @@ prepare_dest(){ # prepare_dest usb|onedrive [restore]: connect, then open its re
     local known="${BACKUP_PASSWORD:-}" pw="${BACKUP_PASSWORD:-}"
     until [[ -n "$pw" ]] && BACKUP_PASSWORD="$pw" engine check-repo "$1" 2>/dev/null; do
       [[ -n "$pw" ]] && warn "Wrong password for the backups on $(label "$1")"
-      pw="$(ask_secret "Backup password (Enter to skip $(label "$1"))")"
+      pw="$(ask_secret "Backup password")" || pw=""
       [[ -n "$pw" ]] || { BACKUP_PASSWORD="$known"; export BACKUP_PASSWORD; cancelled; return 1; }
     done
     if [[ -n "${DESTS:-}" && -n "$known" && "$pw" != "$known" ]]; then
@@ -1833,16 +1981,16 @@ need_password(){ # 1 when cancelled
 }
 
 mail_set(){ [[ -n "${SMTP_HOST:-}" && -n "${SMTP_PASSWORD:-}" && -n "${ALERT_TO:-}" ]]; }
-setup_mail(){
-  local pw
+setup_mail(){ # 1 when the user went back; nothing is saved then
+  local pw h p u a
   echo "Alert email (Enter = default):"
-  SMTP_HOST="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
-  SMTP_PORT="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")"
-  SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
-  SMTP_USERNAME="$(askv 'SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
-  read -rsp "${_ASK}SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
+  h="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")" \
+    && p="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")" \
+    && u="$(askv 'SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)" \
+    && question -s pw "SMTP_PASSWORD${SMTP_PASSWORD:+ (Enter keeps it)} = " \
+    && a="$(askv 'ALERT_TO' "${ALERT_TO:-$u}")" || { cancelled "Alert email unchanged"; return 1; }
+  SMTP_HOST="$h"; SMTP_PORT="$p"; SMTP_SECURITY="${SMTP_SECURITY:-starttls}"; SMTP_USERNAME="$u"; ALERT_TO="$a"
   SMTP_PASSWORD="${pw:-${SMTP_PASSWORD:-}}"
-  ALERT_TO="$(askv 'ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
   export SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USERNAME SMTP_PASSWORD ALERT_TO
   write_env "$MAIL_CONF" "SMTP_HOST=$SMTP_HOST" "SMTP_PORT=$SMTP_PORT" "SMTP_SECURITY=$SMTP_SECURITY" \
     "SMTP_USERNAME=$SMTP_USERNAME" "SMTP_PASSWORD=$SMTP_PASSWORD" "ALERT_TO=$ALERT_TO"
@@ -1977,7 +2125,7 @@ pick_items(){ # pick_items <dest>
           NOTE="Nothing is chosen. Choose at least one." ;;
         "Back") return 0 ;;
         "Add a folder")
-          p="$(ask 'Folder to back up, e.g. /srv/data (Enter cancels)')"; p="${p%/}"
+          p="$(ask 'Folder to back up, e.g. /srv/data')" || p=""; p="${p%/}"
           if [[ -z "$p" ]]; then :
           elif [[ "$p" != /* || ! -d "$p" ]]; then NOTE="Not a folder: $p"
           elif [[ "$p/" == "$APPS_DIR/"* ]]; then NOTE="App folders are in the list already"
@@ -2029,7 +2177,7 @@ github_token(){ # ask for a token, check it, then copy everything once
     Repository access: All repositories
     Permissions → Contents: Read-only
 EOF
-  t="$(ask_secret 'GitHub token (Enter cancels)')"
+  t="$(ask_secret 'GitHub token')" || t=""
   [[ -n "$t" ]] || { cancelled "Cancelled"; return 0; }
   who="$(GITHUB_BACKUP_TOKEN="$t" engine github-check)" || { warn "Nothing changed. Check the token and try again."; return 0; }
   command -v git >/dev/null || { working "Installing git..."; apt-get install -y -qq git >/dev/null || fail "Could not install git"; ok "git installed"; }
@@ -2049,11 +2197,11 @@ sched_text(){ # sched_text off|plugged|daily HH:MM|weekly HH:MM
     *)          printf 'off' ;;
   esac
 }
-ask_time(){ # ask_time <dest>: HH:MM, offering the time in use (this destination's, the other's, or 03:00)
+ask_time(){ # ask_time <dest>: HH:MM (1 when the user went back), offering the time in use (this destination's, the other's, or 03:00)
   local t dt="$TIME_DEFAULT" s d
   for d in "$(other "$1")" "$1"; do s="$(sched_of "$d")"; [[ "$s" == *" "??:?? ]] && dt="${s#* }"; done
   while true; do
-    t="$(ask "Time, 24h server time $(date +%Z)" "$dt")"
+    t="$(ask "Time, 24h server time $(date +%Z)" "$dt")" || return 1
     [[ "$t" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]] && break
     echo "Use HH:MM, e.g. 03:00" >/dev/tty
   done
@@ -2102,22 +2250,22 @@ set_schedule(){ # set_schedule <dest> off|plugged|daily HH:MM|weekly HH:MM
   local d="$1" s="$2" x first=1 mailed=0
   for x in ${DESTS:-}; do [[ "$(sched_of "$x")" == off ]] || first=0; done
   if [[ "$s" != off ]] && (( first )); then
-    mail_set || { setup_mail; mailed=1; }
+    mail_set || { setup_mail || return 0; mailed=1; }
     other_backups
   fi
   dset SCHEDULE "$d" "$s"; save_conf; schedule_apply "$d"
   (( mailed )) || menu_stay   # the status line shows it; only the result of a test email is left to read
 }
 schedule_menu(){ # schedule_menu <dest>
-  local d="$1" opts=()
+  local d="$1" t opts=()
   while true; do
     banner "Recovery > Backup > $(mlabel "$d") > Schedule"
     info "Now: $(sched_text "$(sched_of "$d")")"
     opts=("Every day" "Every week"); [[ "$d" == usb ]] && opts+=("When plugged in")
     menu "${opts[@]}" "Off" "Back"
     case "$CHOICE" in
-      "Every day")       set_schedule "$d" "daily $(ask_time "$d")" ;;
-      "Every week")      set_schedule "$d" "weekly $(ask_time "$d")" ;;
+      "Every day")       if t="$(ask_time "$d")"; then set_schedule "$d" "daily $t"; else cancelled "Schedule unchanged"; fi ;;
+      "Every week")      if t="$(ask_time "$d")"; then set_schedule "$d" "weekly $t"; else cancelled "Schedule unchanged"; fi ;;
       "When plugged in") set_schedule "$d" plugged ;;
       "Off")             set_schedule "$d" off ;;
       "Back")            return 0 ;;
@@ -2137,7 +2285,8 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     new=()
     for i in 0 1 2 3; do
       while true; do
-        read -rp "${_ASK}${kinds[i]^} copies [${cur[i]}]: " v </dev/tty; v="${v:-${cur[i]}}"
+        question v "${kinds[i]^} copies [${cur[i]}]: " || { cancelled "Retention unchanged"; return 0; }
+        v="${v:-${cur[i]}}"
         [[ "$v" =~ ^[0-9]{1,3}$ ]] && break
         warn "Use a whole number from 0 to 999." 2>/dev/tty
       done
@@ -2477,7 +2626,7 @@ browse(){ # browse <dest>: look only
 # restore_to <dest> <what>: the copies in R_NAME/R_PATH/R_SID/R_WHEN, over the original folders (asks first) or as new
 # folders; CHOICE is Back when nothing was restored, so the caller shows its list again
 restore_to(){
-  local d="$1" n=${#R_PATH[@]} dir to t i live=() moved=0 opts=() saved=0
+  local d="$1" n=${#R_PATH[@]} dir to t i live=() moved=0 opts=() saved=0 rc
   for i in "${!R_PATH[@]}"; do               # an app installed elsewhere on this machine than it was backed up from
     t="$(engine live-dir "${R_PATH[i]}" 2>/dev/null || true)"
     if [[ -n "$t" && "$t" != "${R_PATH[i]}" ]]; then live[i]="$t"; moved=1; else live[i]=""; fi
@@ -2493,17 +2642,21 @@ restore_to(){
       else warn "This overwrites $n items where they run; their apps stop meanwhile"; fi
       yesno "Continue?" n || { cancelled "Cancelled"; CHOICE=Back; return 0; }
       for i in "${!R_PATH[@]}"; do
-        RESTORE_TO="${live[i]}" engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true
-      done ;;
+        rc=0; RESTORE_TO="${live[i]}" engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || rc=$?
+        (( rc != 20 )) || break                  # Back at a question of its own; what was restored before stays
+        saved=1
+      done
+      (( saved )) || { cancelled "Nothing restored"; CHOICE=Back; } ;;
     "Original folder"|"Original folders")
       t="This overwrites $(and_text "${R_NAME[@]}"); their apps stop meanwhile"
       if (( n == 1 )); then t="This overwrites ${R_NAME[0]}; its apps stop while it restores"
       elif (( ${#t} > 72 )); then t="This overwrites $n items; their apps stop meanwhile"; fi
       warn "$t"
       yesno "Continue?" n || { cancelled "Cancelled"; CHOICE=Back; return 0; }
-      for i in "${!R_PATH[@]}"; do engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || true; done ;;
+      for i in "${!R_PATH[@]}"; do rc=0; engine_alone restore "${R_PATH[i]}" "$d" "${R_SID[i]}" || rc=$?; (( rc != 20 )) || break; saved=1; done
+      (( saved )) || { cancelled "Nothing restored"; CHOICE=Back; } ;;
     "Another folder")
-      dir="$(ask "Folder" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}")"
+      dir="$(ask "Folder" "${RESTORE_DIR:-$(dirname "$APPS_DIR")/restored}")" || { cancelled "Cancelled"; CHOICE=Back; return 0; }
       while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
       if [[ "$dir" != /* ]]; then warn "Not a full path (it starts with /): $dir"; menu_pause; CHOICE=Back; return 0; fi
       for i in "${!R_PATH[@]}"; do
@@ -2512,7 +2665,7 @@ restore_to(){
       for i in "${!R_PATH[@]}"; do
         t="${R_WHEN[i]//-/}"; t="${t/ /-}"; t="${t/:/}"     # 2026-12-09 05:43 -> 20261209-0543
         to="${dir%/}/${R_PATH[i]##*/}-$t"
-        if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { info "Kept ${to##*/}"; continue; }; fi
+        if [[ -e "$to" ]]; then yesno "Replace ${to##*/}?" n || { (( ! _BACK )) || break; info "Kept ${to##*/}"; continue; }; fi
         saved=1; engine_alone save "$d" "${R_SID[i]}" "${R_PATH[i]}" "$to" || true
       done
       (( saved )) || { cancelled "Nothing restored"; CHOICE=Back; } ;;
@@ -2644,7 +2797,7 @@ menu_settings(){
          for d in $DESTS; do engine key-remove "$d" "${old[$d]}" || warn "Old password still also works on $(label "$d")"; done
          exec 9>&-
          ok "Changed for all backups, old ones included." ;;
-      "Alert email") setup_mail ;;
+      "Alert email") setup_mail || true ;;
       "GitHub repositories") github_toggle ;;
       "GitHub token") github_token ;;
       "Shortcut") shortcut_toggle; menu_stay ;;

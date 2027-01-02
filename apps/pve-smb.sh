@@ -498,6 +498,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -595,11 +736,11 @@ autofix_run() { sh -c "$(_autofix_sh)" >/dev/null 2>&1 || true; }
 [[ $EUID -eq 0 ]] || fail "This script must be run as root (or via sudo)."
 
 # Prompt that still works when piped from wget (reads the real terminal).
-askstr() { # askstr "prompt" [default]
+askstr() { # askstr "prompt" [default]: 1 when the user went back
     local p="$1" def="${2:-}" in=""
     if [[ "${ASSUME_YES:-0}" == "1" ]]; then echo "$def"; return; fi
     if [[ -r /dev/tty ]]; then
-        read -rp "${_ASK}$p" in </dev/tty || in="$def"
+        question in "$p" || { (( ! _BACK )) || return 1; in="$def"; }
     else
         in="$def"
     fi
@@ -667,16 +808,14 @@ SMB_USER="${SMB_USER:-toor}"
 SMB_PASS="${SMB_PASS:-}"   # prompted at install time; never hardcoded
 SMB_CREDS_FILE="/etc/samba/.smbcreds"
 
-# prompt_smb_pass [cancel]: with cancel an empty answer in the menu returns 1, for an action that changed nothing yet.
+# Returns 1 when the user went back. Asked before an action changes anything.
 prompt_smb_pass() {
     [[ -n "$SMB_PASS" ]] && return 0
     [[ -r /dev/tty ]] || fail "No password set. Export SMB_PASS=... for headless runs."
     local p1 p2
     while true; do
-        read -rsp "${_ASK}Set Samba password for '${SMB_USER}': " p1 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
-        [[ -n "$p1" || "${1:-}" != cancel || -z "$_MENU_FROM" ]] || return 1
-        read -rsp "${_ASK}Confirm password: " p2 </dev/tty || fail "No password set. Export SMB_PASS=... for headless runs."; echo ""
-        [[ -z "$p1" ]] && { warn "Password cannot be empty."; continue; }
+        question -s p1 "Set Samba password for '${SMB_USER}': " || { (( ! _BACK )) || return 1; fail "No password set. Export SMB_PASS=... for headless runs."; }
+        question -s p2 "Confirm password: " || { (( ! _BACK )) || return 1; fail "No password set. Export SMB_PASS=... for headless runs."; }
         [[ "$p1" != "$p2" ]] && { warn "Passwords do not match."; continue; }
         SMB_PASS="$p1"
         return 0
@@ -871,6 +1010,7 @@ server_install() {
     for ENTRY in "${SHARES[@]}"; do
         [[ -d "${ENTRY#*:}" ]] || fail "${ENTRY#*:} does not exist. Mount the drive first (Mount a drive)."
     done
+    prompt_smb_pass || { cancelled "Nothing set up"; return 0; }
 
     # Install samba if not present
     if ! pkg_installed samba; then
@@ -883,8 +1023,6 @@ server_install() {
     # Create samba group
     getent group "$SAMBA_GROUP" &>/dev/null || groupadd "$SAMBA_GROUP"
     ok "Group '$SAMBA_GROUP' ready."
-
-    prompt_smb_pass
 
     # Create users and samba credentials.
     # The Samba password is what you type from Windows/Mac; it is set from the
@@ -1058,7 +1196,7 @@ server_passwd() {
 
     # Reuse prompt_smb_pass (prompts twice, honours SMB_PASS for headless runs).
     local SMB_USER="$user" SMB_PASS="$SMB_PASS"
-    prompt_smb_pass cancel || { cancelled "Password unchanged"; return 0; }
+    prompt_smb_pass || { cancelled "Password unchanged"; return 0; }
     (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s "$user"
     ok "Password updated for '$user'."
 }
@@ -1072,14 +1210,14 @@ server_adduser() {
     pkg_installed samba || fail "Samba not installed. Run the server install first."
 
     local newuser="${1:-}"
-    [[ -n "$newuser" ]] || newuser=$(askstr "New username: " "")
+    [[ -n "$newuser" ]] || newuser=$(askstr "New username: " "") || newuser=""
     if [[ -z "$newuser" ]]; then
         [[ -n "$_MENU_FROM" ]] || fail "Username cannot be empty."
         cancelled "No user added"; return 0
     fi
 
     local SMB_USER="$newuser" SMB_PASS="$SMB_PASS"
-    prompt_smb_pass cancel || { cancelled "No user added"; return 0; }
+    prompt_smb_pass || { cancelled "No user added"; return 0; }
     getent group "$SAMBA_GROUP" &>/dev/null || groupadd "$SAMBA_GROUP"
     id "$newuser" &>/dev/null || useradd -m "$newuser"
     (echo "$SMB_PASS"; echo "$SMB_PASS") | smbpasswd -s -a "$newuser"
@@ -1316,6 +1454,7 @@ check_client() {
 
 client_install() {
     local SMB_PASS="$SMB_PASS"
+    prompt_smb_pass || { cancelled "Nothing mounted"; return 0; }
     # Install cifs-utils if not present
     if ! pkg_installed cifs-utils; then
         steps 0 /var/log/pve-smb.log
@@ -1323,8 +1462,6 @@ client_install() {
     else
         ok "cifs-utils already installed."
     fi
-
-    prompt_smb_pass
 
     # Create credentials file
     sudo mkdir -p "$(dirname "$SMB_CREDS_FILE")"
@@ -1565,7 +1702,7 @@ case "${1:-}" in
 esac
 
 # "n" to the set-up question: setup-pve.sh shows its menu again at once
-not_now() { cancelled "Nothing set up"; (( ! _MENU_CHILD )) || menu_leave; exit 0; }
+not_now() { (( _CANCELLED )) || cancelled "Nothing set up"; (( ! _MENU_CHILD )) || menu_leave; exit 0; }
 
 # Interactive mode: the host runs the Samba server, a VM mounts its shares
 if is_pve_host; then
@@ -1594,9 +1731,10 @@ if is_pve_host; then
         done
     else
         info "File sharing is not set up on this host."
-        read -rp "${_ASK}Set it up now? [Y/n]: " choice </dev/tty || choice=n
+        question choice "Set it up now? [Y/n]: " || choice=n
         [[ "$choice" =~ ^[Nn] ]] && not_now
         server_install
+        (( ! _CANCELLED )) || not_now
     fi
 else
     if check_client; then
@@ -1615,8 +1753,9 @@ else
         done
     else
         info "No SMB shares are mounted in this VM."
-        read -rp "${_ASK}Mount them now? [Y/n]: " choice </dev/tty || choice=n
+        question choice "Mount them now? [Y/n]: " || choice=n
         [[ "$choice" =~ ^[Nn] ]] && not_now
         client_install
+        (( ! _CANCELLED )) || not_now
     fi
 fi

@@ -551,6 +551,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-hermes.sh"
 # >>> root
 if [[ $EUID -ne 0 && ! "${1:-}" =~ ^(-h|--help)$ ]]; then
@@ -641,7 +782,7 @@ preflight() {
     # Reinstall: the old container still runs and gives back the same amount.
     if [[ -z "$EXISTING_CTID" ]] && (( free_mb < MEMORY )); then
         warn "Only ${free_mb}MB RAM free; this container requests ${MEMORY}MB."
-        read -p "${_ASK}Continue anyway? [y/N]: " c </dev/tty
+        question c "Continue anyway? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 1; }
     fi
 
@@ -652,7 +793,8 @@ preflight() {
 }
 
 # --- Guided setup ------------------------------------------------------------
-choose_provider() {
+# The steps of Install before anything changes. Back goes one step back: each returns 1 for it.
+choose_provider() {  # 2: the choice is shown again
     banner "Step 1 of 4 - Choose an AI provider"
     echo ""
     echo "  Hermes needs a paid API key from ONE of these providers."
@@ -670,10 +812,10 @@ choose_provider() {
     esac
 
     echo ""
-    read -rsp "${_ASK}Paste the ${PROVIDER_LABEL} API key (typing is hidden): " PROVIDER_KEY </dev/tty
+    question -s PROVIDER_KEY "Paste the ${PROVIDER_LABEL} API key (typing is hidden): " || PROVIDER_KEY=""
     echo ""
     PROVIDER_KEY="${PROVIDER_KEY//[[:space:]]/}"
-    [[ -n "$PROVIDER_KEY" ]] || { cancelled; return 1; }
+    [[ -n "$PROVIDER_KEY" ]] || { menu_back; return 2; }
 
     if [[ "$PROVIDER_ENVVAR" == "ANTHROPIC_API_KEY" ]]; then
         working "Checking the key with Anthropic..."
@@ -708,17 +850,21 @@ choose_provider() {
 tg_api() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$1" "$2" | curl -fsS --max-time "${3:-20}" -K - 2>/dev/null; }
 
 setup_telegram() {
-    banner "Step 2 of 4 - Connect Telegram"
-    echo ""
-    echo "  Hermes answers in Telegram, on any device."
-    tg_steps
     local c
-    read -p "${_ASK}Set up Telegram now? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then
-        warn "Skipped. To add it later, run this again: Connector > Telegram"
-        return
-    fi
-    tg_connect
+    while true; do
+        TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""
+        banner "Step 2 of 4 - Connect Telegram"
+        echo ""
+        echo "  Hermes answers in Telegram, on any device."
+        tg_steps
+        question c "Set up Telegram now? [Y/n]: " || { menu_back; return 1; }
+        if [[ "$c" =~ ^[Nn]$ ]]; then
+            warn "Skipped. To add it later, run this again: Connector > Telegram"
+            return 0
+        fi
+        tg_connect && return 0
+        menu_back
+    done
 }
 
 tg_steps() {
@@ -747,24 +893,20 @@ tg_resume() {
 }
 
 # Asks for the bot token, checks it, then pairs the owner's Telegram account (sets TG_TOKEN, TG_BOTNAME, TG_USERID).
-# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env), and no token cancels.
+# tg_connect [keep]: keep = the saved pairing stays when no message arrives (write_env). Returns 1, without a token, when the user went back.
 tg_connect() {
     local c
     while :; do
         echo ""
-        read -rp "${_ASK}Paste the bot token: " TG_TOKEN </dev/tty
+        question TG_TOKEN "Paste the bot token: " || return 1
         TG_TOKEN="${TG_TOKEN//[[:space:]]/}"
-        if [[ -z "$TG_TOKEN" ]]; then
-            [[ "${1:-}" != keep ]] || return 0
-            warn "Nothing entered."; continue
-        fi
 
         local resp
         resp=$(tg_api "$TG_TOKEN" getMe || echo '')
         if [[ -z "$resp" ]] || [[ "$(echo "$resp" | jq -r '.ok // false' 2>/dev/null)" != "true" ]]; then
             warn "Telegram did not accept that token."
-            read -p "${_ASK}Try again? [Y/n]: " c </dev/tty
-            if [[ "$c" =~ ^[Nn]$ ]]; then TG_TOKEN=""; return; fi
+            question c "Try again? [Y/n]: " || { TG_TOKEN=""; return 1; }
+            if [[ "$c" =~ ^[Nn]$ ]]; then TG_TOKEN=""; return 0; fi
             continue
         fi
         TG_BOTNAME=$(echo "$resp" | jq -r '.result.username')
@@ -796,7 +938,8 @@ tg_connect() {
         if [[ -n "$TG_USERID" ]]; then
             # Anyone can write to a bot, and whoever is paired controls Hermes.
             busy_done
-            read -rp "${_ASK}Pair with ${who} (ID ${TG_USERID})? [Y/n]: " c </dev/tty || c="n"
+            question c "Pair with ${who} (ID ${TG_USERID})? [Y/n]: " || c="n"
+            if (( _BACK )); then tg_resume; TG_TOKEN=""; TG_BOTNAME=""; TG_USERID=""; return 1; fi
             if [[ ! "$c" =~ ^[Nn] ]]; then
                 ok "Paired with ${who} (ID ${TG_USERID}). Only this account can use the bot."
                 break
@@ -827,17 +970,16 @@ setup_dashboard() {
     dash_login
 }
 
-dash_login() {  # dash_login [cancel] [user now]: with cancel, no password returns 1
-    local now="${2:-admin}"
+dash_login() {  # dash_login [user now]: 1 when the user went back
+    local now="${1:-admin}"
     while :; do
-        read -rp "${_ASK}Webapp username [${now}]: " DASH_USER </dev/tty
+        question DASH_USER "Webapp username [${now}]: " || { menu_back; return 1; }
         DASH_USER="${DASH_USER:-$now}"
         [[ "$DASH_USER" =~ ^[A-Za-z0-9._@-]+$ ]] && break
         warn "Use only letters, digits and . _ @ - in the username."
     done
     while :; do
-        IFS= read -rsp "${_ASK}Webapp password (8+ characters, typing is hidden): " DASH_PASS </dev/tty; echo ""
-        [[ -n "$DASH_PASS" || "${1:-}" != cancel ]] || return 1
+        question -sk DASH_PASS "Webapp password (8+ characters, typing is hidden): " || { menu_back; return 1; }
         if (( ${#DASH_PASS} < 8 )); then warn "Too short."
         elif [[ "$DASH_PASS" == *[\'\\]* ]]; then warn "Any character but ' and \\ works; choose another."
         else break; fi
@@ -867,8 +1009,8 @@ confirm_plan() {
     echo "  This takes 5-15 minutes, mostly downloading."
     echo ""
     local c
-    read -p "${_ASK}Proceed? [Y/n]: " c </dev/tty
-    if [[ "$c" =~ ^[Nn]$ ]]; then cancelled; return 1; fi
+    question c "Proceed? [Y/n]: " || { menu_back; return 1; }
+    if [[ "$c" =~ ^[Nn]$ ]]; then cancelled; return 2; fi
 }
 
 # --- Container helpers -------------------------------------------------------
@@ -1159,14 +1301,14 @@ action_install() {
         warn "Hermes is already installed at CTID $EXISTING_CTID."
         need_removable "$EXISTING_CTID"
         run_data reinstall || rc=$?
-        (( rc == 0 || rc == 3 )) || fail "Reinstall stopped. Nothing was deleted."
+        (( rc == 0 || rc == 3 )) || { menu_sub "$rc" && return 0; fail "Reinstall stopped. Nothing was deleted."; }
         if (( rc == 3 )); then
             echo "  Reinstalling DELETES its memory, skills, sessions and scheduled jobs."
             echo "  To keep them, quit now: Settings > Move to host"
         fi
         echo ""
         local c
-        read -p "${_ASK}Type 'reinstall' to continue: " c </dev/tty
+        question c "Type 'reinstall' to continue: " || c=""
         [[ "$c" == "reinstall" ]] || { cancelled; return 0; }
         keep_share="$(share_path "$EXISTING_CTID")"
     fi
@@ -1178,9 +1320,17 @@ action_install() {
         11) KEEP_DATA="" ;;
         *)  menu_sub "$rc" && return 0; fail "Install stopped. Nothing was changed." ;;
     esac
-    [[ -n "$KEEP_DATA" ]] || { choose_provider || return 0; setup_telegram; }
-    setup_dashboard
-    confirm_plan || return 0
+    local at=1; [[ -z "$KEEP_DATA" ]] || at=3
+    while (( at <= 4 )); do
+        rc=0
+        case "$at" in
+            1) choose_provider || rc=$?; if (( rc == 2 )); then continue; fi; (( ! rc )) || return 0 ;;
+            2) setup_telegram || rc=$? ;;
+            3) setup_dashboard || rc=$?; (( ! rc )) || [[ -z "$KEEP_DATA" ]] || { cancelled; return 0; } ;;
+            4) confirm_plan || rc=$?; (( rc != 2 )) || return 0 ;;
+        esac
+        if (( rc )); then at=$((at - 1)); else at=$((at + 1)); fi
+    done
 
     local ctid pw
     pick_template
@@ -1318,7 +1468,7 @@ YAML
         info "Recommended: give Hermes its own sandbox computer for web browsing,"
         echo "       cut off from the home network. Takes 5-10 minutes."
         local c
-        read -rp "${_ASK}Set up the sandbox now? [Y/n]: " c </dev/tty || c="n"
+        question c "Set up the sandbox now? [Y/n]: " || c="n"
         if [[ "$c" =~ ^[Nn] ]]; then
             info "Later: run this again and choose Browser."
         else
@@ -1371,11 +1521,11 @@ action_add_telegram() {  # action_add_telegram [current bot name]
     ensure_host_deps
     local c
     if [[ -n "${1:-}" ]]; then
-        read -rp "${_ASK}Connected to @${1}. Change bot or pair again? [y/N]: " c </dev/tty || c=""
+        question c "Connected to @${1}. Change bot or pair again? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
     tg_steps
-    tg_connect keep
+    tg_connect keep || true
     [[ -z "$TG_TOKEN" ]] && { cancelled; return; }
     PROVIDER_ENVVAR="_UNUSED_"; PROVIDER_KEY=""
     write_env "$EXISTING_CTID"
@@ -1424,7 +1574,8 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
         c=""
         if hx "$id" send --to push "Test alert: your scheduled jobs will report here." </dev/null >/dev/null 2>&1; then
             ok "Test alert sent"
-            read -rp "${_ASK}Did it arrive in the Hermes app on the phone? [y/N]: " c </dev/tty || c=""
+            question c "Did it arrive in the Hermes app on the phone? [y/N]: " || c=""
+            (( ! _BACK )) || { cancelled; return 0; }
         fi
         if [[ ! "$c" =~ ^[Yy] ]]; then
             warn "Nothing changed: alerts do not reach the Hermes app yet"
@@ -1438,7 +1589,7 @@ action_remove_telegram() {  # action_remove_telegram [bot name]
     else
         info "No scheduled job reports to Telegram"
     fi
-    read -rp "${_ASK}Disconnect Telegram from Hermes? [y/N]: " c </dev/tty || c=""
+    question c "Disconnect Telegram from Hermes? [y/N]: " || c=""
     [[ "$c" =~ ^[Yy] ]] || { cancelled; return 0; }
 
     if (( n )); then
@@ -1497,7 +1648,7 @@ report_offline_container() {
 recover_container_network() {
     local ctid="$1" c
     { true </dev/tty; } 2>/dev/null || return 1
-    read -p "${_ASK}Reboot CTID $ctid now to renew its network lease? [Y/n]: " c </dev/tty
+    question c "Reboot CTID $ctid now to renew its network lease? [Y/n]: " || return 1
     [[ "${c:-Y}" =~ ^[Yy]$ ]] || return 1
     working "Rebooting CTID $ctid..."
     pct reboot "$ctid" >/dev/null 2>&1 || { warn "pct reboot failed."; return 1; }
@@ -1726,7 +1877,8 @@ action_uninstall() {
     if [[ -n "$sb" ]]; then
         warn "Hermes has a sandbox VM ($sb). It is useless without Hermes."
         local c=""
-        read -rp "${_ASK}Remove the sandbox first? [Y/n]: " c </dev/tty || c="n"
+        question c "Remove the sandbox first? [Y/n]: " || c="n"
+        (( ! _BACK )) || { cancelled; return 0; }
         [[ "$c" =~ ^[Nn] ]] || run_sandbox uninstall || warn "Sandbox not removed. To remove it later: Browser > Uninstall"
     fi
     if data_on_host "$EXISTING_CTID"; then
@@ -1738,8 +1890,11 @@ action_uninstall() {
     fi
     echo ""
     local c
-    read -p "${_ASK}Type 'yes' to confirm: " c </dev/tty
-    [[ "$c" == "yes" ]] || { cancelled; return 0; }
+    question c "Type 'yes' to confirm: " || c=""
+    if [[ "$c" != "yes" ]]; then
+        if [[ -n "$sb" && -z "$(sandbox_vmid)" ]]; then info "Hermes stays. Its sandbox is removed"; else cancelled; fi
+        return 0
+    fi
 
     local sp; sp="$(share_path "$EXISTING_CTID")"
     [[ -z "$sp" ]] || share_acl "$EXISTING_CTID" "$sp" off || true
@@ -1755,7 +1910,7 @@ action_uninstall() {
         echo "$backups" | sed 's/^/    /'
         echo ""
         echo "  Keep them only to restore Hermes later."
-        read -p "${_ASK}Delete these backups? [y/N]: " c </dev/tty
+        question c "Delete these backups? [y/N]: " || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then
             echo "$backups" | xargs -r rm -f
             ok "Backups deleted."
@@ -1768,7 +1923,7 @@ action_uninstall() {
     logs=$(find /var/log -maxdepth 1 -name 'hermes-install-*.log*' 2>/dev/null || true)
     if [[ -n "$logs" ]]; then
         echo ""
-        read -p "${_ASK}Delete installer log files too? [y/N]: " c </dev/tty
+        question c "Delete installer log files too? [y/N]: " || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then
             # Keep today's log: this script is still writing to it.
             { grep -v -F "$LOG_FILE" <<<"$logs" || true; } | xargs -r rm -f
@@ -1910,18 +2065,18 @@ share_toggle() {
     local id="$1" path c
     path="$(share_path "$id")"
     if [[ -n "$path" ]]; then
-        read -rp "${_ASK}Stop sharing ${path} with Hermes? [y/N]: " c </dev/tty || c=""
+        question c "Stop sharing ${path} with Hermes? [y/N]: " || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
         share_off "$id"
         return 0
     fi
     if [[ -d "$SHARE_HOST" ]]; then
         info "Recommended folder: ${SHARE_HOST}"
-        read -rp "${_ASK}Use this? [Y/n]: " c </dev/tty || c=""
+        question c "Use this? [Y/n]: " || { (( ! _BACK )) || { cancelled; return 0; }; c=""; }
         [[ "$c" =~ ^[Nn] ]] || path="$SHARE_HOST"
     fi
     if [[ -z "$path" ]]; then
-        read -rp "${_ASK}Folder on this host to share: " path </dev/tty || path=""
+        question path "Folder on this host to share: " || path=""
         path="${path%/}"
         [[ -n "$path" ]] || { cancelled; return 0; }
     fi
@@ -1938,7 +2093,7 @@ dash_user() {
 dash_change() {  # dash_change <ctid> [user now]
     local ctid="$1" user="${2:-}" out ip
     [[ -n "$user" ]] || info "The Webapp is off. A login turns it on."
-    dash_login cancel "$user" || { cancelled; return 0; }
+    dash_login "$user" || { cancelled; return 0; }
     write_dashboard_env "$ctid"
     working "Restarting Hermes..."
     out="$(pct exec "$ctid" -- bash -c "cd ${DATA_DIR} && docker compose up -d" 2>&1)" \

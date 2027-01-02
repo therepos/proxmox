@@ -492,6 +492,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -784,7 +925,8 @@ ensure_docker() {
     if ! command -v docker >/dev/null 2>&1; then
         have_tty || fail "Docker is not installed. Run setup-docker.sh first."
         local c src
-        read -rp "${_ASK}Docker is not installed. Install it now? [Y/n]: " c </dev/tty || c=n
+        question c "Docker is not installed. Install it now? [Y/n]: " || c=n
+        (( ! _BACK )) || { cancelled "Nothing installed"; return 1; }
         [[ "$c" =~ ^[Nn] ]] && fail "GitLab needs Docker."
         src=$(wget -qLO- "${DOCKER_SETUP_URL}?$(date +%s)") && [[ -n "$src" ]] || fail "Could not download setup-docker.sh."
         bash <(printf '%s' "$src") || fail "Docker install failed."
@@ -800,7 +942,8 @@ precheck_install() {
     if (( mem < 4 )); then
         warn "This VM has ${mem} GB of memory; GitLab needs 4 GB (8 GB is better)"
         have_tty || fail "Not enough memory."
-        read -rp "${_ASK}Install anyway? [y/N]: " c </dev/tty || c=n
+        question c "Install anyway? [y/N]: " || c=n
+        (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. More memory: on the host, setup-vm.sh > Change VM memory"
     fi
     for p in "$PORT_WEB" "$PORT_SSH" "$PORT_REGISTRY" "$PORT_PAGES"; do
@@ -812,7 +955,8 @@ precheck_install() {
         warn "${share} is not mounted; GitLab's data would go on this VM's own disk"
         echo "       To use the host's drive: run setup-vm.sh and choose Mount VirtIO-FS share."
         have_tty || fail "${share} is not mounted."
-        read -rp "${_ASK}Use this VM's disk anyway? [y/N]: " c </dev/tty || c=n
+        question c "Use this VM's disk anyway? [y/N]: " || c=n
+        (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }
         [[ "$c" =~ ^[Yy] ]] || fail "Stopped. Mount the share, then run this again and choose Install."
     fi
 }
@@ -919,7 +1063,7 @@ use_folder() {
 # --- Actions -----------------------------------------------------------------
 action_install() {
     local host tag web pages c
-    ensure_docker
+    ensure_docker || return 0
     if installed; then
         banner "Repair GitLab"
         info "GitLab is already installed"
@@ -932,6 +1076,7 @@ action_install() {
 
     banner "Install GitLab"
     precheck_install
+    (( ! _CANCELLED )) || return 0
     host=$(gitlab_host)
     use_folder "$DATA_DIR" || fail "Set GITLAB_DATA_DIR to another folder, then Install again."
 
@@ -946,7 +1091,7 @@ action_install() {
     grep -qs "\"${host}:${PORT_REGISTRY}\"" /etc/docker/daemon.json \
         || echo "  Docker restarts once during the install (other apps on this VM restart with it)."
     if have_tty; then
-        read -rp "${_ASK}Use these? [Y/n]: " c </dev/tty || c=y
+        question c "Use these? [Y/n]: " || { (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }; c=y; }
         if [[ "$c" =~ ^[Nn] ]]; then
             # One setting at a time; a wrong entry warns and comes back here.
             while true; do
@@ -958,12 +1103,12 @@ action_install() {
                     Install) break ;;
                     Back)    return 0 ;;
                     Address)
-                        read -rp "${_ASK}Address (IP or name) [${host}]: " c </dev/tty || c=""
+                        question c "Address (IP or name) [${host}]: " || c=""
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" =~ ^[A-Za-z0-9.-]+$ ]]; then host="$c"; menu_back
                         else warn "Use an IP address or a host name, without http:// or a port."; fi ;;
                     "Data folder")
-                        read -rp "${_ASK}Data folder [${DATA_DIR}]: " c </dev/tty || c=""
+                        question c "Data folder [${DATA_DIR}]: " || c=""
                         c="${c%/}"
                         if [[ -z "$c" ]]; then menu_back
                         elif [[ "$c" == /?* ]]; then
@@ -1113,7 +1258,7 @@ action_upgrade() {
         || echo "              GitLab cannot jump straight to the newest version; it goes there in steps."
     echo ""
     if have_tty; then
-        read -rp "${_ASK}Upgrade to ${target%-ce.0}? Offline about 10 minutes. [Y/n]: " c </dev/tty || c=n
+        question c "Upgrade to ${target%-ce.0}? Offline about 10 minutes. [Y/n]: " || c=n
         [[ "$c" =~ ^[Nn] ]] && { cancelled "Cancelled"; return 0; }
     fi
 
@@ -1146,7 +1291,7 @@ admin_menu() {
         menu "Change email" "Reset password" "Back"
         case "$CHOICE" in
             "Change email")
-                read -rp "${_ASK}New email address (Enter cancels): " email </dev/tty || email=""
+                question email "New email address: " || email=""
                 [[ -n "$email" ]] || { cancelled "Email unchanged"; continue; }
                 [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || { warn "That is not an email address."; continue; }
                 working "Saving (about a minute)..."
@@ -1157,7 +1302,7 @@ admin_menu() {
                         user.save!' >/dev/null 2>&1; then saved="$email"; menu_stay
                 else warn "GitLab did not accept that email."; fi ;;
             "Reset password")
-                read -rp "${_ASK}Set a new random password for 'root'? [y/N]: " c </dev/tty || c=n
+                question c "Set a new random password for 'root'? [y/N]: " || c=n
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 pw="$(random_str 20)"
                 working "Saving (about a minute)..."
@@ -1182,7 +1327,7 @@ action_uninstall() {
         docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start it: systemctl start docker"
     fi
     warn "This stops GitLab and removes its containers."
-    read -rp "${_ASK}Uninstall GitLab? [y/N]: " c </dev/tty || c=n
+    question c "Uninstall GitLab? [y/N]: " || c=n
     [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; return 0; }
     working "Stopping GitLab..."
     if command -v docker >/dev/null 2>&1 && ! dc down >/dev/null 2>&1; then
@@ -1194,7 +1339,7 @@ action_uninstall() {
     ok "GitLab removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every repository, user and setting for good."
-    read -rp "${_ASK}To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
+    question c "To delete it too, type DELETE (Enter keeps it): " || c=""
     if [[ "$c" == "DELETE" ]]; then
         working "Deleting the data..."
         # Only what GitLab and this script made: the folder may hold other apps too
@@ -1230,7 +1375,7 @@ apply_address() {  # apply_address [web url] [pages url]; none = home network on
 # ask_name <label> <default>: a valid host name into NAME (the default on Enter); 1 on a wrong entry.
 ask_name() {
     local v
-    read -rp "${_ASK}$1 [$2]: " v </dev/tty || v=""
+    question v "$1 [$2]: " || v=""
     v=$(tr 'A-Z' 'a-z' <<<"${v:-$2}" | sed -E 's|^https?://||; s|/.*$||')
     [[ "$v" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$v' is not a name like gitlab.example.com."; return 1; }
     NAME="$v"
@@ -1257,7 +1402,7 @@ domain_names() {
 set_domain() {
     local d web pages c
     echo "  For a domain managed by Cloudflare, with a Cloudflare Tunnel (cloudflared)."
-    read -rp "${_ASK}Domain, like example.com (Enter cancels): " d </dev/tty || d=""
+    question d "Domain, like example.com: " || d=""
     d=$(tr 'A-Z' 'a-z' <<<"$d" | sed -E 's|^https?://||; s|/.*$||')
     [[ -n "$d" ]] || { cancelled "Domain unchanged"; return 0; }
     [[ "$d" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { warn "'$d' is not a domain like example.com."; return 0; }
@@ -1266,7 +1411,7 @@ set_domain() {
     echo "  GitLab  https://${web}"
     echo "  Pages   https://${pages}"
     echo ""
-    read -rp "${_ASK}Use these? [Y/n]: " c </dev/tty || c=y
+    question c "Use these? [Y/n]: " || { (( ! _BACK )) || { cancelled "Domain unchanged"; return 0; }; c=y; }
     if [[ "$c" =~ ^[Nn] ]]; then
         WEB="$web"; PAGES="$pages"
         domain_names || return 0
@@ -1290,7 +1435,7 @@ domain_menu() {
         case "$CHOICE" in
             "Change domain") set_domain ;;
             "Remove domain")
-                read -rp "${_ASK}Put GitLab back on the home network only? [y/N]: " c </dev/tty || c=n
+                question c "Put GitLab back on the home network only? [y/N]: " || c=n
                 [[ "$c" =~ ^[Yy] ]] || { cancelled "Cancelled"; continue; }
                 apply_address
                 menu_stay   # Settings shows it
@@ -1339,7 +1484,7 @@ while true; do
         Install)         VERS=""; action_install ;;
         Status)          action_status ;;
         Guide)           action_guide ;;
-        Upgrade)         VERS=""; ensure_docker; action_upgrade ;;
+        Upgrade)         VERS=""; if ensure_docker; then action_upgrade; fi ;;
         "Admin account") admin_menu ;;
         Uninstall)       VERS=""; action_uninstall ;;
         Settings)        settings_menu ;;

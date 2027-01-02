@@ -610,6 +610,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 
 SCRIPT_URL="https://github.com/therepos/proxmox/raw/main/apps/setup-claudeubuntu.sh"
 # >>> root
@@ -623,22 +764,22 @@ fi
 need_vm Ubuntu
 [[ -r /dev/tty ]] || fail "No terminal available. Run from the VM console or SSH."
 
-# ask "Prompt" "default" -> echoes the answer (default when empty)
+# ask "Prompt" "default" -> echoes the answer (default when empty); 1 when the user went back
 ask() {
     local p="$1" def="${2:-}" in
     if [[ -n "$def" ]]; then
-        read -rp "${_ASK}$p [$def]: " in </dev/tty || in=""
+        question in "$p [$def]: " || { (( ! _BACK )) || return 1; in=""; }
     else
-        read -rp "${_ASK}$p: " in </dev/tty || in=""
+        question in "$p: " || { (( ! _BACK )) || return 1; in=""; }
     fi
     echo "${in:-$def}"
 }
 
-# confirm "Question" "Y|N" -> 0 for yes
+# confirm "Question" "Y|N" -> 0 for yes; Back is no, with _BACK=1
 confirm() {
     local q="$1" def="${2:-N}" in hint="[y/N]"
     [[ "$def" == "Y" ]] && hint="[Y/n]"
-    read -rp "${_ASK}$q $hint: " in </dev/tty || in=""
+    question in "$q $hint: " || { (( ! _BACK )) || return 1; in=""; }
     in="${in:-$def}"
     [[ "$in" =~ ^[Yy]$ ]]
 }
@@ -680,7 +821,8 @@ as_user() {
 }
 
 # --- Settings ----------------------------------------------------------------
-pick_settings() {
+pick_settings() { # 1 when the user went back; nothing is saved then
+    local u w
     load_conf
     local def_user="${CLAUDE_USER:-${SUDO_USER:-}}"
     [[ -z "$def_user" || "$def_user" == "root" ]] && \
@@ -688,11 +830,12 @@ pick_settings() {
 
     echo ""
     info "Claude runs as a normal user (not root). It works inside one folder."
-    CLAUDE_USER="$(ask "Run as user" "$def_user")"
-    id "$CLAUDE_USER" &>/dev/null || fail "User '$CLAUDE_USER' does not exist."
-    [[ "$CLAUDE_USER" != "root" ]] || fail "Pick a normal user, not root."
+    u="$(ask "Run as user" "$def_user")" || return 1
+    id "$u" &>/dev/null || fail "User '$u' does not exist."
+    [[ "$u" != "root" ]] || fail "Pick a normal user, not root."
 
-    CLAUDE_WORKDIR="$(ask "Working folder" "${CLAUDE_WORKDIR:-$DEFAULT_WORKDIR}")"
+    w="$(ask "Working folder" "${CLAUDE_WORKDIR:-$DEFAULT_WORKDIR}")" || return 1
+    CLAUDE_USER="$u"; CLAUDE_WORKDIR="$w"
     [[ -d "$CLAUDE_WORKDIR" ]] || fail "No folder '$CLAUDE_WORKDIR'. First: setup-vm.sh > Mount VirtIO-FS share"
     as_user "$CLAUDE_USER" test -w "$CLAUDE_WORKDIR" || \
         warn "'$CLAUDE_USER' cannot write to $CLAUDE_WORKDIR: Claude is read-only"
@@ -758,12 +901,13 @@ remove_rc() {
 # then the service.
 do_install() {
     banner "Install"
-    pick_settings
+    pick_settings || { cancelled "Nothing installed"; return 0; }
     steps "$(install_steps)" "$STEPS_FILE"
     install_packages
     install_claude
     install_desktop
     set_kasm_password
+    if (( _BACK )); then warn "Stopped before the browser login. Choose Install to finish"; return 0; fi
     write_desktop || true
     remove_rc
     print_done
@@ -913,11 +1057,11 @@ do_static_ip() {
     echo "  Current    ${cur_cidr}  (gateway ${gw})"
     echo ""
     info "Pick a high address (e.g. .200-.250) the router is unlikely to hand out."
-    new_ip="$(ask "Static IP" "$cur_ip")"
+    new_ip="$(ask "Static IP" "$cur_ip")" || { cancelled "Cancelled"; return 0; }
     [[ "$new_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "Invalid IP address."
-    prefix="$(ask "Prefix length" "$prefix")"
-    gw="$(ask "Gateway" "$gw")"
-    dns="$(ask "DNS servers (comma separated)" "${gw}, 1.1.1.1")"
+    prefix="$(ask "Prefix length" "$prefix")" || { cancelled "Cancelled"; return 0; }
+    gw="$(ask "Gateway" "$gw")" || { cancelled "Cancelled"; return 0; }
+    dns="$(ask "DNS servers (comma separated)" "${gw}, 1.1.1.1")" || { cancelled "Cancelled"; return 0; }
 
     if [[ "$new_ip" != "$cur_ip" ]] && ping -c 2 -W 1 "$new_ip" >/dev/null 2>&1; then
         fail "${new_ip} answers ping: another device uses it. Pick another."
@@ -1039,7 +1183,7 @@ install_kasmvnc() {
 }
 
 # Browser login for both addresses: username = the Linux user, password asked here.
-# Selkies needs it in plain text, so an install from before it is asked once more.
+# Selkies needs it in plain text, so an install from before it is asked once more. _BACK is 1 when the user went back.
 set_kasm_password() {
     local home pw pw2; home="$(user_home "$CLAUDE_USER")"
     if [[ -f "${home}/.kasmpasswd" && -s "$SELKIES_PW_FILE" ]]; then
@@ -1048,8 +1192,8 @@ set_kasm_password() {
         info "Set the browser password again: the new address needs it too."
     fi
     while true; do
-        read -rsp "${_ASK}Browser login password for '${CLAUDE_USER}' (min 6 chars): " pw </dev/tty; echo ""
-        read -rsp "${_ASK}Repeat: " pw2 </dev/tty; echo ""
+        question -s pw "Browser login password for '${CLAUDE_USER}' (min 6 chars): " || { (( _BACK )) || fail "No password given."; return 0; }
+        question -s pw2 "Repeat: " || { (( _BACK )) || fail "No password given."; return 0; }
         [[ "$pw" == "$pw2" && ${#pw} -ge 6 ]] && break
         warn "Passwords differ or are too short. Try again."
     done

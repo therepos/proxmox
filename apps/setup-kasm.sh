@@ -507,6 +507,147 @@ choose_long(){
   done
 }
 # <<< menu
+# >>> question
+_BACK=0; : "${_MENU_HOME:=0}"
+if [[ -n "$_C0" ]]; then
+  _QROWS=$'\033[97;100m'"  <  ${_C0} ${_CD}Back${_C0}"; _QHOME=$'\033[K\r\n\033[97;100m'" Esc ${_C0} ${_CD}Main menu${_C0}"
+else _QROWS="  [<] Back"; _QHOME=$'\033[K\r\n'"  [Esc] Main menu"; fi
+# Is there a main menu to go to: this question came from a menu, here or in the script that started this one
+_q_home() { (( ${_MENU_CHILD:-0} )) || [[ -n "${_MENU_FROM:-}" || -n "${MENU_FROM+x}" ]]; }
+# Esc: every menu with Back, and every question, now goes back until the main menu shows. From inside $( ) the script
+# itself is told.
+question_home() { if [[ "$BASHPID" == "$$" ]]; then _MENU_HOME=1; _MENU_HOPS=0; else kill -USR1 "$$"; fi; }
+trap '_MENU_HOME=1; _MENU_HOPS=0' USR1
+# Does Enter alone answer this question
+_q_enter() { [[ "$1" =~ \[.*\]|default:\ |[\(,]\ ?Enter\ |Press\ Enter\  ]]; }
+# Width of a text on the screen into _QW: letters such as Chinese ones take two columns
+_q_width() { _QW=${#1}; [[ "$1" != *[!\ -~]* ]] || _QW="$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -L 2>/dev/null)" || _QW=${#1}; }
+# The question, what is typed and the rows (_qrows), over what it drew before. _q_draw end: without rows, cursor below
+_q_draw() {
+  local s rows cols typed="$_qb" before="${_qb:0:_qc}" base=$(( 7 + ${#_qt} )) max all pos down _QW out
+  s="$(stty size </dev/tty 2>/dev/null || true)"; rows="${s%% *}"; cols="${s##* }"
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=24
+  [[ "$cols" =~ ^[1-9][0-9]*$ ]] || cols=80
+  [[ "$_qo" != *s* ]] || { typed=""; before=""; }
+  # Longer than the window: the part that ends at the cursor
+  max=$(( cols * (rows > 6 ? rows - 5 : 1) - base )); (( max >= 10 )) || max=10
+  if (( ${#typed} > max )); then
+    if (( ${#before} > max )); then before="${before: -max}"; typed="$before"; else typed="${typed:0:max}"; fi
+  fi
+  _q_width "$typed"; all=$(( base + _QW )); _q_width "$before"; pos=$(( base + _QW ))
+  out=$'\033[?25l\r'; (( _qp < cols )) || out+=$'\033['"$(( _qp / cols ))A"
+  out+="${_ASK}${_qt}${typed}"
+  # A full line: on to the next one, as the cursor waits behind the last letter
+  (( all % cols )) || out+=$'\r\n'
+  out+=$'\033[K'
+  if [[ "${1:-}" == end ]]; then
+    (( all % cols == 0 )) || out+=$'\r\n'
+    printf '%s\033[J\033[?25h' "$out" >/dev/tty; _qp=0; return 0
+  fi
+  down=$(( all / cols - pos / cols ))
+  case "$_qrows" in
+    0) out+=$'\033[J' ;;
+    1) out+=$'\r\n\033[K\r\n'"$_QROWS"$'\033[K\033[J'; down=$(( down + 2 )) ;;
+    2) out+=$'\r\n\033[K\r\n'"$_QROWS$_QHOME"$'\033[K\033[J'; down=$(( down + 3 )) ;;
+  esac
+  (( ! down )) || out+=$'\033['"${down}A"
+  out+=$'\r'; (( pos % cols == 0 )) || out+=$'\033['"$(( pos % cols ))C"
+  printf '%s\033[?25h' "$out" >/dev/tty
+  _qp=$pos
+}
+# The next key into _qk; "" is Enter. Fails when <seconds> pass without one (1) or the terminal is gone (2)
+_q_key() {
+  local rc=0
+  _qk=""; IFS= read -rsn1 -t "$1" -u "$_qf" _qk || rc=$?
+  (( rc == 0 )) || [[ -n "$_qk" ]] || { (( rc > 128 )) || return 2; return 1; }
+}
+_q_add() { _qb="${_qb:0:_qc}$1${_qb:_qc}"; _qc=$(( _qc + ${#1} )); }
+# Esc alone goes to the main menu; the rest of an arrow or another key follows at once
+_q_escape() {
+  local seq
+  _q_key 0.1 || { _qe=esc; return 0; }
+  [[ "$_qk" == "[" || "$_qk" == O ]] || { [[ "$_qk" != $'\033' ]] || _qe=esc; return 0; }
+  seq="$_qk"
+  while _q_key 0.1 && [[ -n "$_qk" ]]; do
+    seq+="$_qk"; [[ "$seq" != O? && ( "$seq" == "[[" || "$_qk" != [@-~] ) ]] || break
+  done
+  case "$seq" in
+    "[D"|OD) (( ! _qc )) || _qc=$(( _qc - 1 )) ;;
+    "[C"|OC) (( _qc >= ${#_qb} )) || _qc=$(( _qc + 1 )) ;;
+    "[H"|OH|"[1~"|"[7~") _qc=0 ;;
+    "[F"|OF|"[4~"|"[8~") _qc=${#_qb} ;;
+    "[3~") _qb="${_qb:0:_qc}${_qb:_qc+1}" ;;
+  esac
+}
+question() {
+  local _qo="" _qv _qt _qb="" _qc=0 _qp=0 _qk="" _qf="" _qs _qi _qstop=0 _qe="" _qn=0 _ql="" _qrc _qrows=1
+  while [[ "$1" == -* ]]; do _qo+="$1"; shift; done
+  _qv="$1"; _qt="$2"; _BACK=0
+  printf -v "$_qv" '%s' ''
+  busy_done
+  if (( _MENU_HOME )); then _BACK=1; return 1; fi   # on the way to the main menu
+  { exec {_qf}<>/dev/tty; } 2>/dev/null || return 2
+  if [[ "$_qt" =~ \[(y/N|Y/n)\] ]]; then _qrows=0; elif _q_home; then _qrows=2; fi
+  _qs="$(stty -g <&"$_qf" 2>/dev/null)" || { exec {_qf}>&-; return 2; }
+  [[ -t 1 && -t 2 ]] || sleep 0.2   # what was printed before may still be on its way through a log
+  # Ctrl+C only sets a flag here, so the terminal is put back before it ends the script
+  _qi="$(trap -p INT)"; trap '_qstop=1' INT
+  stty -icanon -echo min 1 time 0 <&"$_qf" 2>/dev/null || true
+  _q_draw
+  while [[ -z "$_qe" ]]; do
+    if [[ -n "$_ql" ]]; then _qk="$_ql"; _ql=""
+    else
+      # Drawn once every key at hand is in: pasted text comes as many
+      if (( _qn )) && ! read -r -t 0 -u "$_qf"; then _q_draw; _qn=0; fi
+      _qrc=0; _q_key 0.2 || _qrc=$?
+      if (( _qstop )); then _qe=stop; continue; fi
+      if (( _qrc )); then (( _qrc == 1 )) || _qe=gone; continue; fi
+    fi
+    _qn=1
+    case "$_qk" in
+      "")      _qe=enter ;;
+      $'\033') _q_escape ;;
+      $'\004') [[ -n "$_qb" ]] || _qe=back ;;                             # Ctrl+D
+      $'\177'|$'\b') (( ! _qc )) || { _qb="${_qb:0:_qc-1}${_qb:_qc}"; _qc=$(( _qc - 1 )); } ;;
+      $'\025') _qb="${_qb:_qc}"; _qc=0 ;;                                 # Ctrl+U
+      $'\027') [[ "${_qb:0:_qc}" =~ ^(.*[[:space:]])?[^[:space:]]+[[:space:]]*$ ]] || continue   # Ctrl+W
+               _qb="${BASH_REMATCH[1]}${_qb:_qc}"; _qc=${#BASH_REMATCH[1]} ;;
+      $'\001') _qc=0 ;;
+      $'\005') _qc=${#_qb} ;;
+      $'\t')   _q_add " " ;;
+      "<")     # a key of its own, or the start of pasted text
+               if [[ -n "$_qb" ]]; then _q_add "<"
+               elif _q_key 0.05 && [[ -n "$_qk" ]]; then _q_add "<"; _ql="$_qk"
+               else _qe=back; fi ;;
+      [[:cntrl:]]) ;;
+      *)       _q_add "$_qk" ;;
+    esac
+  done
+  [[ "$_qe" == gone ]] || _q_draw end
+  stty "$_qs" <&"$_qf" 2>/dev/null || true
+  exec {_qf}>&-
+  if [[ -n "$_qi" ]]; then eval "$_qi"; else trap - INT; fi
+  if [[ "$_qe" == stop ]]; then kill -INT "$BASHPID"; fi
+  [[ "$_qe" != gone ]] || return 2
+  if [[ "$_qo" != *k* ]]; then _qb="${_qb#"${_qb%%[![:space:]]*}"}"; _qb="${_qb%"${_qb##*[![:space:]]}"}"; fi
+  if [[ "$_qe" == enter && -z "$_qb" ]] && ! _q_enter "$_qt"; then _qe=back; fi
+  if [[ "$_qe" != enter ]]; then
+    _BACK=1
+    if [[ "$_qe" == esc ]] && _q_home; then question_home; fi
+    # An Enter typed after < out of habit is not for the menu that shows next
+    if declare -F _menu_now >/dev/null; then _menu_now _MENU_T; _MENU_T=$(( _MENU_T + 300000 )); fi
+    return 1
+  fi
+  printf -v "$_qv" '%s' "$_qb"
+}
+# The question as text, for a Python part that asks: bash -c "$QUESTION"' question c "$1" ...'
+question_code() {
+  declare -p _ASK _QROWS _QHOME _BACK _MENU_HOME
+  declare -f question question_home _q_escape _q_add _q_key _q_draw _q_width _q_enter
+  if _q_home; then echo '_q_home() { true; }'; else echo '_q_home() { false; }'; fi
+  echo 'busy_done() { :; }'
+}
+# <<< question
 # >>> steps
 STEP_N=0; STEP_TOTAL=0; STEP_LOG=/dev/null; STEP_T0=$SECONDS
 _step_mmss() { printf '%d:%02d' $(( $1 / 60 )) $(( $1 % 60 )); }
@@ -605,16 +746,16 @@ WD_COMPONENTS=(rdp_gateway:kasm_rdp_gateway rdp_https_gateway:kasm_rdp_https_gat
 
 # --- Input helpers -----------------------------------------------------------
 have_tty(){ [[ -r /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
-askv(){ # askv "LABEL" [default] [e.g.] -> prompts "       LABEL (default: x) = "
+askv(){ # askv "LABEL" [default] [e.g.] -> prompts "LABEL (default: x) = "; 1 when the user went back
   local l="$1" def="${2:-}" eg="${3:-}" in="" h=""
   have_tty || fail "No terminal to ask: $l"
   [[ -n "$eg" ]] && h="e.g. $eg"
   [[ -n "$def" ]] && h="${h:+$h, }default: $def"
-  read -rp "${_ASK}$l${h:+ ($h)} = " in </dev/tty
+  question in "$l${h:+ ($h)} = " || return 1
   printf '%s' "${in:-$def}"
 }
 ask_secret(){ local in=""; have_tty || fail "No terminal to ask: $1"
-  read -rsp "${_ASK}$1: " in </dev/tty; echo >/dev/tty; printf '%s' "$in"; }
+  question -s in "$1: " || return 1; printf '%s' "$in"; }
 write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
   local f="$1" kv; shift
   mkdir -p "$(dirname "$f")"; chmod 700 "$(dirname "$f")"
@@ -625,10 +766,11 @@ write_env(){ # write_env file KEY=VALUE ...  (mode 600, values single-quoted)
 # shellcheck disable=SC1090  # env file path is a runtime argument
 load_env(){ [[ -f "$1" ]] && { set -a; . "$1"; set +a; }; return 0; }
 
-askyn(){ # askyn "prompt"  -> exit 0 if yes
+askyn(){ # askyn "prompt"  -> exit 0 if yes; Back is no, with _BACK=1
   local p="$1" in=""
+  _BACK=0
   if [[ -r /dev/tty ]]; then
-    read -rp "${_ASK}$p [y/N]: " in </dev/tty || in=""
+    question in "$p [y/N]: " || in=""
   else
     read -rp "${_ASK}$p [y/N]: " in || in=""
   fi
@@ -741,16 +883,16 @@ with s:
     s.login(E["SMTP_USERNAME"], E["SMTP_PASSWORD"]); s.send_message(m)
 PY
 }
-setup_mail(){
-  local pw
+setup_mail(){ # 1 when the user went back; nothing is saved then
+  local pw h p u a
   echo "Alert email (Enter = default):"
-  SMTP_HOST="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")"
-  SMTP_PORT="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")"
-  SMTP_SECURITY="${SMTP_SECURITY:-starttls}"
-  SMTP_USERNAME="$(askv 'SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)"
-  read -rsp "${_ASK}SMTP_PASSWORD = " pw </dev/tty; echo >/dev/tty
+  h="$(askv 'SMTP_HOST' "${SMTP_HOST:-smtp.zoho.com}")" \
+    && p="$(askv 'SMTP_PORT' "${SMTP_PORT:-587}")" \
+    && u="$(askv 'SMTP_USERNAME' "${SMTP_USERNAME:-}" admin@example.com)" \
+    && question -s pw "SMTP_PASSWORD${SMTP_PASSWORD:+ (Enter keeps it)} = " \
+    && a="$(askv 'ALERT_TO' "${ALERT_TO:-$u}")" || { cancelled "Alert email unchanged"; return 1; }
+  SMTP_HOST="$h"; SMTP_PORT="$p"; SMTP_SECURITY="${SMTP_SECURITY:-starttls}"; SMTP_USERNAME="$u"; ALERT_TO="$a"
   SMTP_PASSWORD="${pw:-${SMTP_PASSWORD:-}}"
-  ALERT_TO="$(askv 'ALERT_TO' "${ALERT_TO:-$SMTP_USERNAME}")"
   export SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USERNAME SMTP_PASSWORD ALERT_TO
   write_env "$MAIL_CONF" "SMTP_HOST=$SMTP_HOST" "SMTP_PORT=$SMTP_PORT" "SMTP_SECURITY=$SMTP_SECURITY" \
     "SMTP_USERNAME=$SMTP_USERNAME" "SMTP_PASSWORD=$SMTP_PASSWORD" "ALERT_TO=$ALERT_TO"
@@ -822,7 +964,7 @@ wd_save_token(){ # wd_save_token [token]; asks when not given; 1 when nothing wa
   if [[ -z "$tok" ]]; then
     info "Kasm Admin > Settings > Global, under Authentication:"
     echo "       Component Registration Token (unmask to copy)"
-    tok="$(ask_secret 'Paste the Component Registration Token')"
+    tok="$(ask_secret 'Paste the Component Registration Token')" || tok=""
   fi
   tok="$(printf '%s' "$tok" | tr -d '[:space:]')"
   if [[ -z "$tok" ]]; then
@@ -871,7 +1013,8 @@ wd_toggle(){ # the token and the email question only the first time: off keeps t
     load_env "$MAIL_CONF"
     if ! mail_ready; then
       info "The watchdog sends an email only when it cannot fix something itself."
-      if askyn "Set up alert email now? (recommended)"; then setup_mail; fi
+      if askyn "Set up alert email now? (recommended)"; then setup_mail || return 0
+      elif (( _BACK )); then cancelled "Watchdog still off"; return 0; fi
     fi
   fi
   wd_enable
@@ -891,9 +1034,11 @@ uninstall_kasm(){
       || { cancelled "Cancelled"; return 0; }
     if [[ "$remove_data" != "true" ]] && { [[ -d /data/kasm-profiles ]] || [[ -d /data/kasm-shared ]]; }; then
       askyn "Also delete user data in /data/kasm-profiles and /data/kasm-shared?" && remove_data=true
+      (( ! _BACK )) || { cancelled "Cancelled"; return 0; }
     fi
     if [[ "$remove_swap" != "true" && -f "/mnt/${KASM_SWAP_GB}GiB.swap" ]]; then
       askyn "Also remove the swap file /mnt/${KASM_SWAP_GB}GiB.swap?" && remove_swap=true
+      (( ! _BACK )) || { cancelled "Cancelled"; return 0; }
     fi
   fi
 
@@ -1105,6 +1250,7 @@ check_half_done(){
   from="$(pend_get PENDING_FROM)"
   warn "The last install or update stopped halfway"
   if askyn "Does logging in to Kasm work, and do the workspaces show?"; then rm -f "$PENDING"; return 0; fi
+  (( ! _BACK )) || { cancelled; return 0; }
   [[ -n "$from" && -d "/opt/kasm/$from" ]] || fail "Kasm is not complete. Choose Uninstall, then Install"
   info "Kasm $from and its data are still there. To go back to it, run:"
   echo "       ln -sfn /opt/kasm/$from /opt/kasm/current"
@@ -1143,7 +1289,9 @@ check_space(){
   [[ -n "$free" ]] || free="$(df --output=avail -B 1G /var/lib | tail -n1 | tr -dc 0-9)"
   (( free < 50 )) || return 0
   warn "Kasm wants 50 GB free for its workspaces; this VM has ${free} GB"
-  if [[ "$FORCE" != "true" ]]; then askyn "Install anyway?" || fail "Stopped. Enlarge the VM's disk: setup-vm.sh > Expand VM disk"; fi
+  if [[ "$FORCE" != "true" ]]; then
+    askyn "Install anyway?" || { (( ! _BACK )) || { cancelled "Nothing installed"; return 0; }; fail "Stopped. Enlarge the VM's disk: setup-vm.sh > Expand VM disk"; }
+  fi
   KASM_ARGS=(--no-check-disk)
 }
 
@@ -1151,6 +1299,7 @@ do_install(){
   local admin_pw="" user_pw="" rc=0 f
   if [[ "$MODE" == "upgrade" ]]; then banner "Kasm Workspaces > Update"; else banner "Kasm Workspaces > Install"; fi
   check_half_done
+  (( ! _CANCELLED )) || return 0
   resolve_target
 
   # Existing install already on the target version -> nothing to do.
@@ -1178,6 +1327,7 @@ do_install(){
   [[ "$MODE" == "install" && "${SKIP_QEMU_AGENT}" != "true" ]] && agent=1
   [[ "$MODE" == "upgrade" ]] || n=$(( 6 + agent ))
   [[ "$MODE" == "upgrade" ]] || check_space
+  (( ! _CANCELLED )) || return 0
   steps "$n" /var/log/setup-kasm.log
   step "Updating the package lists" apt-get update -qq || fail "Check this VM's internet, then try again."
   step "Upgrading the system" apt-get upgrade -y -qq || fail "The system upgrade failed."
@@ -1215,7 +1365,7 @@ do_install(){
       BACKUP_FILE="/opt/kasm/backups/kasm_db_backup_pre_${KASM_VERSION}.tar"
       if ! step "Backing up the database" db_dump "$BACKUP_FILE"; then
           warn "Database backup failed. Consider a VM snapshot as fallback."
-          askyn "Update without this backup?" || fail "Not updated: there is no database backup"
+          askyn "Update without this backup?" || { (( _BACK )) || fail "Not updated: there is no database backup"; info "Kasm not updated"; return 0; }
           BACKUP_FILE=""
       fi
       write_env "$PENDING" "PENDING_FROM=$EXISTING_VERSION" "PENDING_TO=$KASM_VERSION"
@@ -1301,8 +1451,8 @@ wd_menu(){
     case "$CHOICE" in
       "Check now")          wd_check; ok "Gateways checked" ;;
       "Change token")       if wd_save_token; then menu_stay; fi ;;
-      "Change alert email") setup_mail; menu_stay ;;
-      "Test email")         if mail_ready; then mail_test; else setup_mail; menu_stay; fi ;;
+      "Change alert email") setup_mail || true; menu_stay ;;
+      "Test email")         if mail_ready; then mail_test; else setup_mail || true; menu_stay; fi ;;
       "Back")               return 0 ;;
     esac
   done
