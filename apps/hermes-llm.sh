@@ -16,7 +16,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.01.7"
+SCRIPT_VERSION="2027.01.02.1"
 
 set -euo pipefail
 
@@ -610,7 +610,7 @@ provider_name() {
     case "${1,,}" in
         anthropic) echo "Anthropic" ;; openrouter) echo "OpenRouter" ;; openai|openai-api) echo "OpenAI" ;;
         nous) echo "Nous" ;; gemini|google) echo "Google" ;; xai) echo "xAI" ;;
-        venice) echo "Venice" ;; *) echo "$1" ;;
+        venice) echo "Venice" ;; local) echo "Local" ;; *) echo "$1" ;;
     esac
 }
 
@@ -1524,11 +1524,12 @@ llm_download() {
 
 # Asks, then runs setup-llama.sh switch in the VM and points Hermes at the new model.
 llm_switch_to() {
-    local id="$1" args="$2" label="$3" fb c
+    local id="$1" args="$2" label="$3" fb c main
     echo ""
     info "${label}"
-    fb="$(backup_model_get "$EXISTING_CTID")"
-    if [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
+    fb="$(backup_model_get "$EXISTING_CTID")"; main="$(cfg_model "$EXISTING_CTID")"; main="$(provider_name "${main%%|*}")"
+    if [[ "$main" =~ ^[A-Zx] && "$main" != Local ]]; then info "It takes a few minutes; ${main} keeps answering meanwhile"  # a cloud main model
+    elif [[ -n "$fb" ]]; then echo "       Replies use your fallback model (${fb% (*}) for a few minutes while it switches."
     else warn "No fallback: Hermes cannot reply for a few minutes while it switches"; fi
     read -rp "${_ASK}Switch to this model? [Y/n]: " c </dev/tty || c="y"
     [[ "$c" =~ ^[Nn] ]] && { cancelled; return 0; }
@@ -1914,11 +1915,19 @@ role_apply() {
     hermes_restart "$ctid"
     smoke_test "$ctid" || true
     ok "Main: ${m} via ${label}"
-    [[ "$R_MAIN_P" == local ]] && echo "       The local model stays one command away: /model local"
     return 0
 }
 
-# One provider for Main or Fallback ($1): Set as main or the Fallback switch, Model, API key and Remove key.
+# Status line of a screen under Main: which model is main now, green when it is one of provider $1.
+main_now() {
+    local t="Main now: ${R_MAIN_M:-no model set}${R_MAIN_P:+ ($(provider_name "$R_MAIN_P"))}"
+    if [[ -z "$R_MAIN_P$R_MAIN_M" ]]; then warn "No main model: Hermes cannot reply"
+    elif [[ "$R_MAIN_P" == "$1" ]]; then ok "$t"
+    else info "$t"; fi
+}
+
+# One provider for Main or Fallback ($1): Model, API key and Remove key, and for Fallback its switch. Under Main
+# a model becomes the main one when it is chosen.
 provider_screen() {
     local role="$1" p="$2" label="$3" var="$4" where="$5" Role key m cp cm c rc=0 checked=0 opts=()
     Role="Main"; [[ "$role" == fallback ]] && Role="Fallback"
@@ -1929,7 +1938,8 @@ provider_screen() {
         if [[ "$role" == main ]]; then cp="$R_MAIN_P"; cm="$R_MAIN_M"; else cp="$R_FB_P"; cm="$R_FB_M"; fi
         m="${PICK[$role:$p]:-}"
         [[ -n "$m" || "$cp" != "$p" ]] || m="$cm"
-        [[ -n "$m" ]] || m="$(fallback_models "$p" "$role" | awk '{print $1}')"
+        if [[ -z "$m" && "$role" == main ]]; then m="choose to switch"
+        elif [[ -z "$m" ]]; then m="$(fallback_models "$p" "$role" | awk '{print $1}')"; fi
         if [[ -z "$key" ]]; then info "No key: get one at ${where%% >*}"
         else
             if (( ! checked )); then
@@ -1942,7 +1952,7 @@ provider_screen() {
                 *) warn "Key ends ${key: -4}, not checked: ${label} unreachable" ;;
             esac
         fi
-        if [[ "$role" == main ]]; then opts=("Set as main")
+        if [[ "$role" == main ]]; then main_now "$p"; opts=()
         elif [[ "$cp" == "$p" ]]; then opts=("Fallback|[on]")
         else opts=("Fallback|[off]"); fi
         if [[ -n "$key" ]]; then opts+=("Model|${m}" "API key|ends ${key: -4}"); else opts+=("Model|${m}" "API key|none"); fi
@@ -1951,9 +1961,6 @@ provider_screen() {
         [[ "$CHOICE" == Back ]] || CFG_FRESH=1
         case "$CHOICE" in
             Back) return 0 ;;
-            "Set as main")
-                if [[ "$cp" == "$p" && "$cm" == "$m" ]]; then info "${m} is already the main model"; continue; fi
-                ;;&
             Fallback)
                 if [[ "$cp" == "$p" ]]; then
                     read -rp "${_ASK}Turn off the fallback model? [y/N]: " c </dev/tty || c="n"
@@ -1966,12 +1973,16 @@ provider_screen() {
                 ;;&
             Model)
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; checked=1; fi
+                if [[ "$role" == main ]] && (( PK_RC == 1 )); then
+                    warn "${label} rejected the key. Choose API key to replace it"; menu_pause; continue
+                fi
                 (( PK_RC == 2 )) && info "${label} unreachable: showing the recommended models"
                 pick_fallback_model "$p" "$PK_LIST" "${cm} (${cp})" "$Role" || continue
-                PICK[$role:$p]="$FB_MODEL"
-                # While this provider is the fallback, a new model takes effect at once.
-                [[ "$role" == fallback && "$cp" == "$p" && "$FB_MODEL" != "$cm" ]] || continue
-                m="$FB_MODEL"
+                [[ "$role" == main ]] || PICK[$role:$p]="$FB_MODEL"
+                if [[ "$cp" == "$p" && "$FB_MODEL" == "$cm" ]]; then menu_back; continue; fi  # in use already
+                # A main model takes effect at once; a fallback one too while this provider is the fallback.
+                [[ "$role" == main || "$cp" == "$p" ]] || continue
+                m="$FB_MODEL"; key="${KEYS[$var]}"  # a key entered just now
                 ;;&
             "API key")
                 key_enter "$p" "$label" "$var" "$where" && checked=1
@@ -1984,7 +1995,7 @@ provider_screen() {
                     checked=0; PK_LIST=""
                     menu_stay
                 else cancelled; fi ;;
-            *)  # Set as main, Fallback on, or a new fallback model
+            *)  # a new main model, Fallback on, or a new fallback model
                 if [[ -z "$key" ]]; then key_enter "$p" "$label" "$var" "$where" || { menu_pause; continue; }; key="${KEYS[$var]}"; checked=1; fi
                 (( PK_RC == 1 )) && { warn "${label} rejected the key. Choose API key to replace it"; menu_pause; continue; }
                 if [[ "$p" == openrouter ]]; then
@@ -1993,29 +2004,50 @@ provider_screen() {
                     (( rc == 2 )) && warn "Setting it anyway; Hermes tests it on first use."
                 fi
                 role_apply "$role" "$p" "$m" "$label"
-                # the Fallback row shows the result; OpenRouter's spending note and warnings stay on screen
-                if [[ "$role" == fallback && "$p" != openrouter ]] && (( ! _WARNED )); then menu_stay; else menu_pause; fi ;;
+                # the screen shows the result; the Fallback spending note of OpenRouter and warnings stay on screen
+                if [[ "$role:$p" != fallback:openrouter ]] && (( ! _WARNED )); then menu_stay; else menu_pause; fi ;;
         esac
     done
 }
 
-# Models > Main > Local: the local model's state, then Set as main (nothing changes before that).
+# Models > Main > Local: a downloaded model chosen under Model becomes the main one; one not running is loaded first.
 local_main_screen() {
+    local m name mlabel state gb rc opts=()
     while true; do
         banner "Main model > Local"
         llm_summary; cfg_load
         if [[ -n "$S_VM" ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
         elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Server llama.cpp starts it"
         else warn "GPU VM not answering"; fi
-        menu "Set as main" "Back"
+        main_now local
+        m="choose to switch"; [[ "$R_MAIN_P" == local ]] && m="$R_MAIN_M"
+        menu "Model|${m}" "Back"
         case "$CHOICE" in
-            Back) return 0 ;;
-            "Set as main")
-                if [[ "$R_MAIN_P" == local ]]; then info "The local model is already the main model"; continue; fi
-                CFG_FRESH=1
-                if LLM_MAIN=1 action_local_llm; then menu_pause; return 0; fi  # Main shows Local [on]
-                menu_pause ;;
+            Back)  return 0 ;;
+            Model) ;;  # below
         esac
+        opts=(); state=running
+        if [[ -n "$S_VM" ]]; then
+            while IFS='|' read -r name mlabel state gb; do
+                [[ -n "$name" ]] || continue
+                if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB")
+                else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); fi
+            done <<<"$S_LIST"
+            state=running
+        fi
+        if (( ${#opts[@]} )); then
+            m=Running; (( S_ACTIVE )) || m=Stopped
+            choose_long "${m}: ${S_LABEL}" "${opts[@]}"
+            [[ "$CHOICE" != Back ]] || continue
+            while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$S_LIST"
+        fi
+        if [[ "$state" == running && "$R_MAIN_P" == local ]]; then menu_back; continue; fi  # in use already
+        CFG_FRESH=1; rc=0
+        if [[ "$state" == running ]]; then LLM_MAIN=1 action_local_llm || rc=1
+        elif llm_name_taken "$S_LIST" "$mlabel"; then rc=1
+        else LLM_MAIN=1 llm_switch_to "$S_VM" "switch ${name}" "$mlabel" || rc=1; fi
+        # the status line shows the result; a problem stays on screen
+        if (( rc || _WARNED )); then menu_pause; else menu_stay; fi
     done
 }
 

@@ -12,8 +12,8 @@ Hermes Agent
 ├── Models
 │   ├── Main
 │   │   ├── Local
+│   │   │   └── Model
 │   │   └── <each cloud provider>
-│   │       ├── Set as main
 │   │       ├── Model
 │   │       ├── API key
 │   │       └── Remove key
@@ -64,7 +64,7 @@ Hermes Agent
 - **Status** - one line per check, then `To fix:` steps.
 - **Update** - the newest Hermes, its tools and chat commands. Sign-ins, memories and skills stay.
 - **Models** - which AI answers.
-  - **Main** - the AI model Hermes uses, `[on]` beside the one in use.
+  - **Main** - the AI model Hermes uses. Choosing another under Model switches to it at once.
   - **Local** - models on your own GPU VM. Choosing one switches to it.
     - **Download a model** - a built-in one, or any from Hugging Face that fits the GPU.
     - **Remove model** - deletes one or all of them, except the running one.

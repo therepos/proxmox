@@ -207,6 +207,99 @@ provider_screen fallback anthropic Anthropic ANTHROPIC_API_KEY "x > y"; echo "le
         self.assertNotIn("apply", self.screen("Model", "m1", "Back").out)
 
 
+class MainScreen(LlmCase):
+    """Models > Main > a provider: the model chosen is the main one at once."""
+    CODE = MENUS + '''
+CFG_FRESH=1; LISTRC="${LISTRC:-0}"
+fb_list_models() { [[ "$LISTRC" == 0 ]] || return "$LISTRC"; echo "m1|M1"; echo "m2|M2"; }
+fallback_models() { echo m1; }
+openrouter_check() { echo "check $2"; return "${ORRC:-0}"; }
+role_apply() { echo "apply $1 $2 $3"; printf 'model:\\n  provider: %s\\n  default: %s\\n' "$2" "$3" > "$CFG"; }
+IFS='|' read -r p label var <<<"$WHO"
+provider_screen main "$p" "$label" "$var" "x > y"; echo "left"'''
+    LOCAL = "model:\n  provider: local\n  default: qwen\n"
+    IN_USE = "model:\n  provider: anthropic\n  default: m1\n"
+
+    def screen(self, *picks, config=LOCAL, who="anthropic|Anthropic|ANTHROPIC_API_KEY", key="k123", **kw):
+        return self.sh(self.CODE, config=config, dotenv=f"{who.split('|')[2]}={key}\n" if key else "", strict=True,
+                       env={"PICKS": "\n".join(picks), "CFG": str(self.cfg), "WHO": who, **kw.pop("env", {})}, **kw)
+
+    def test_the_chosen_model_becomes_main_at_once(self):
+        r = self.screen("Model", "m2", "Back")
+        self.assertEqual(r.out.count("apply main anthropic m2\n"), 1, r)
+        before, after = r.out.split("apply main anthropic m2\n")
+        self.assertIn("[INFO] Main now: qwen (Local)\nrow: Model|choose to switch\n", before)
+        self.assertIn("[ OK ] Main now: m2 (Anthropic)\nrow: Model|m2\n", after)
+        self.assertNotIn("Set as main", r.out)
+
+    def test_back_or_the_model_in_use_changes_nothing(self):
+        for pick, config in (("Back", self.LOCAL), ("Back", self.IN_USE), ("m1", self.IN_USE)):
+            with self.subTest(pick, config=config):
+                r = self.screen("Model", pick, "Back", config=config)
+                self.assertTrue(r.out.endswith("left\n"), r)
+                self.assertNotIn("apply", r.out)
+                self.assertEqual(self.cfg.read_text(), config)
+
+    def test_a_rejected_key_switches_nothing(self):
+        r = self.screen("Model", "m1", "Back", env={"LISTRC": "1"})
+        self.assertIn("rejected the key", r.err, r)
+        self.assertNotIn("row: m1", r.out)
+        self.assertNotIn("apply", r.out)
+
+    def test_an_unreachable_provider_still_offers_the_recommended_model(self):
+        r = self.screen("Model", "m1", "Back", env={"LISTRC": "2"})
+        self.assertIn("apply main anthropic m1\n", r.out, r)
+
+    def test_openrouter_is_tried_first(self):
+        for rc, applied in (("0", True), ("1", False), ("2", True)):
+            with self.subTest(rc):
+                r = self.screen("Model", "m2", "Back", who="openrouter|OpenRouter|OPENROUTER_API_KEY", env={"ORRC": rc})
+                self.assertIn("check m2\n", r.out, r)
+                self.assertEqual("apply main openrouter m2" in r.out, applied, r)
+
+    def test_without_a_key_it_is_asked_for_once(self):
+        r = self.screen("Model", "m2", "Back", key="", answer="k999")
+        self.assertIn("row: API key|none\n", r.out, r)
+        self.assertEqual(r.out.count("Key accepted"), 1, r)
+        self.assertIn("apply main anthropic m2\n", r.out)
+
+
+class MainLocalScreen(LlmCase):
+    """Models > Main > Local: a downloaded model chosen under Model becomes main."""
+    LIST = "q|Qwen|running|20\ng|Gemma|downloaded|9"
+    CLOUD = "model:\n  provider: anthropic\n  default: c\n"
+    LOCAL = "model:\n  provider: local\n  default: q\n"
+
+    def screen(self, *picks, config=CLOUD, vm="5", list_=LIST):
+        return self.sh(MENUS + f'''llm_summary() {{ S_VM="{vm}"; S_LABEL=Qwen; S_ACTIVE=1; S_LIST="$LIST"; }}; CFG_FRESH=1
+action_local_llm() {{ echo "point main=$LLM_MAIN"; printf 'model:\\n  provider: local\\n  default: q\\n' > "$CFG"; }}
+llm_switch_to() {{ echo "$1 $2 main=$LLM_MAIN"; }}
+local_main_screen; echo left''', config=config, env={"PICKS": "\n".join(picks), "CFG": str(self.cfg), "LIST": list_})
+
+    def test_the_running_model_becomes_main_without_a_switch(self):
+        r = self.screen("Model", "Qwen", "Back")
+        self.assertIn("[INFO] Main now: c (Anthropic)\nrow: Model|choose to switch\n", r.out, r)
+        self.assertEqual(r.out.count("point main=1\n"), 1)
+        self.assertNotIn("switch q", r.out)
+        self.assertIn("[ OK ] Main now: q (Local)\nrow: Model|q\n", r.out)
+
+    def test_another_model_is_switched_to_first(self):
+        r = self.screen("Model", "Gemma", "Back")
+        self.assertIn("5 switch g main=1\n", r.out, r)
+        self.assertNotIn("point", r.out)
+
+    def test_back_or_the_model_in_use_changes_nothing(self):
+        for picks, config in ((("Model", "Back", "Back"), self.CLOUD), (("Model", "Qwen", "Back"), self.LOCAL)):
+            with self.subTest(picks):
+                r = self.screen(*picks, config=config)
+                self.assertTrue(r.out.endswith("left\n"), r)
+                self.assertNotRegex(r.out, "point|switch g")
+
+    def test_without_a_list_the_local_model_is_looked_for(self):
+        r = self.screen("Model", "Back", vm="", list_="")
+        self.assertIn("point main=1\n", r.out, r)
+
+
 class ModelChoice(LlmCase):
     # setup-llama.sh presets as it behaves on the host: the models folder adds its own names
     PRESETS = '''echo 'Good|Good (official)|'; echo 'Small|Small one|'
@@ -263,6 +356,11 @@ vm_exec() {{ return {launch}; }}
 llm_follow() {{ echo followed; LLM_RC={rc}; }}
 llm_wait_agent() {{ :; }}; sleep() {{ :; }}
 rc=0; llm_run 5 "switch A" || rc=$?; echo "rc=$rc"''', stubs={"qm": ""})
+
+    def test_a_cloud_main_model_keeps_answering_during_a_switch(self):
+        for provider, want in (("anthropic", "Anthropic keeps answering"), ("local", "Hermes cannot reply")):
+            r = self.sh('llm_switch_to 5 "switch A" A', answer="n", config=f"model:\n  provider: {provider}\n")
+            self.assertIn(want, r.out + r.err, r)
 
     def test_busy_is_no_success(self):
         r = self.run_job(3)
