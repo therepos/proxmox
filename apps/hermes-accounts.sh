@@ -611,7 +611,7 @@ google_status() {  # one line: AUTHENTICATED... / NOT_AUTHENTICATED... / unavail
     grep -m1 -E '^(NOT_)?AUTHENTICATED' <<<"$o" || head -n 1 <<<"$o"
 }
 
-# Other people's Gmail (e.g. mum): apps/hermes-google.py in the container, one sign-in per name, same Google app.
+# Other people's Gmail (e.g. personal): apps/hermes-google.py in the container, one sign-in per name, same Google app.
 # hermes-time (plain phrase -> exact times), hermes-tasks (Google Tasks, the /gt command) and hermes-help (the
 # one help layout both commands build theirs with) come with it.
 GO_HELPER="/opt/data/bin/hermes-google"
@@ -655,9 +655,8 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
     cont "  3. Download the JSON and copy it to this Proxmox host"
     cont "In the same project, enable these APIs (open each, press Enable):"
     cont "  https://console.cloud.google.com/apis/library/gmail.googleapis.com"
-    cont --whole "  https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
-    cont --whole "  https://console.cloud.google.com/apis/library/people.googleapis.com"
-    cont "  (contacts)"
+    cont "  https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
+    cont "  https://console.cloud.google.com/apis/library/people.googleapis.com"
     echo ""
     read -r -p "${_ASK}Path to the JSON on this host (Enter to cancel): " path </dev/tty || path=""
     [[ -n "$path" ]] || { cancelled; return 1; }
@@ -693,88 +692,111 @@ google_app_upload() {  # google_app_upload <ctid> first|replace; 0 when a new ap
 google_app_check() { hgo "$1" app-check 2>/dev/null || true; }
 
 # Connect: New account first, then every account (yours is "you"), each with its state.
-google_connect() {
-    local id="$EXISTING_CTID" line name st label checks
+# Each account's state for this visit, from one read: CONNECTED, EXPIRED, APP_DEAD, NOT_CONNECTED, ERROR ...
+# The owner's own sign-in is stored as "you" and shown as "owner", which is always in the list.
+OWN="you"
+G_NAMES=(); declare -A G_STATE=()
+google_label() { case "$1" in "$OWN") echo owner ;; owner) echo "owner (other)" ;; *) echo "$1" ;; esac; }
+google_name() { case "$1" in owner) echo "$OWN" ;; "owner (other)") echo owner ;; *) echo "$1" ;; esac; }
+
+google_read() {  # google_read <ctid>; the owner's state from the skill, which Calendar, Tasks and Drive use too
+    local own name st
+    G_NAMES=("$OWN"); G_STATE=()
+    own="${G_ST:-$(google_status "$1")}"; G_ST=""
+    while read -r name st; do
+        [[ -n "$name" ]] || continue
+        G_STATE[$name]="$st"
+        [[ "$name" == "$OWN" ]] || G_NAMES+=("$name")
+    done < <(google_app_check "$1")
+    if (( ${#G_NAMES[@]} == 1 )); then  # the check did not run: the names at least
+        for name in $(google_others "$1"); do G_NAMES+=("$name"); G_STATE[$name]=CONNECTED; done
+    fi
+    if [[ "$own" == AUTHENTICATED* ]]; then : "${G_STATE[$OWN]:=CONNECTED}"
+    elif [[ -z "${G_STATE[$OWN]:-}" ]]; then G_STATE[$OWN]=NOT_CONNECTED
+    elif [[ "${G_STATE[$OWN]}" == CONNECTED* ]]; then G_STATE[$OWN]=EXPIRED; fi
+}
+
+# The list's rows into G_ROWS: the name, and beside it only what needs the user
+google_rows() {
+    local name note
+    G_ROWS=()
+    for name in "${G_NAMES[@]}"; do
+        case "${G_STATE[$name]}" in
+            CONNECTED*)     note="" ;;
+            EXPIRED*)       note="sign-in expired" ;;
+            APP_DEAD*)      note="sign-in needed" ;;
+            NOT_CONNECTED*) note="not connected" ;;
+            *)              note="not checked" ;;
+        esac
+        G_ROWS+=("$(google_label "$name")${note:+|$note}")
+    done
+}
+
+# Before a sign-in: the latest tools, and a Google app that works. 1 when there is none.
+google_prepare() {
+    local id="$EXISTING_CTID"
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $id is not running. Start it with: pct start $id"
     (( GO_FRESH )) || google_update_tools "$id" quiet || true
     if ! pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json"; then
-        google_app_upload "$id" first || return 0
-    else
-        checks="$(google_app_check "$id")"
-        if grep -q ' APP_DEAD' <<<"$checks"; then
-            google_app_upload "$id" replace || return 0
-        fi
-    fi
-    checks="$(google_app_check "$id")"
-    local -a opts=("New account" "--|Accounts") names=()
-    local good=0
-    while read -r name st; do
-        [[ -n "$name" ]] || continue
-        case "$st" in
-            CONNECTED*)    label="connected" ;;
-            EXPIRED*)      label="sign-in expired, pick to sign in again" ;;
-            APP_DEAD*)     label="needs sign-in (Google app changed)" ;;
-            NOT_CONNECTED*) label="not connected" ;;
-            *)             label="problem: ${st#ERROR }" ;;
-        esac
-        opts+=("${name}|${label}"); names+=("$name")
-        [[ "$st" == CONNECTED* ]] && good=$((good + 1))
-    done <<<"$checks"
-    local hint="a short name (e.g. mum)" status="No Google account connected yet"
-    [[ " ${names[*]} " == *" you "* ]] || hint="Enter for the owner's account, or ${hint}"
-    (( ! ${#names[@]} )) || status="${good} of ${#names[@]} Google accounts connected"
+        google_app_upload "$id" first || return 1
+    elif [[ "${G_STATE[*]}" == *APP_DEAD* ]]; then
+        google_app_upload "$id" replace || return 1
+    else return 0; fi
+    busy "Checking Google..."; google_read "$id"; busy_done
+}
+
+google_sign_in() { if [[ "$1" == "$OWN" ]]; then action_google; else action_google_other "$1"; fi; }  # google_sign_in <name>
+
+google_connect() {  # adds an account
+    local name label
+    google_prepare || return 0
     while true; do
-        choose_long "$status" "${opts[@]}"
-        case "$CHOICE" in
-            Back) return 0 ;;
-            "New account")
-                while true; do
-                    read -r -p "${_ASK}Name: ${hint}: " name </dev/tty || name=""
-                    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-                    [[ -n "$name" || " ${names[*]} " == *" you "* ]] || name="you"
-                    [[ -n "$name" ]] || { cancelled; continue 2; }
-                    [[ ! "$name" =~ ^[a-z0-9_-]{1,32}$ ]] || break
-                    warn "Use lowercase letters, digits, - or _ (e.g. mum)."
-                done
-                if [[ " ${names[*]} " == *" ${name} "* ]]; then
-                    warn "${name} already exists; pick it from the list."; menu_pause; continue
-                fi
-                if [[ "$name" == you || "$name" == me ]]; then action_google; else action_google_other "$name"; fi ;;
-            you) action_google ;;
-            *)   action_google_other "$CHOICE" ;;
-        esac
-        (( _CANCELLED )) || return 0  # a cancelled sign-in shows the list again
+        read -r -p "${_ASK}Account name (e.g. personal): " name </dev/tty || name=""
+        name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+        [[ -n "$name" ]] || { cancelled; return 0; }
+        case "$name" in owner|"$OWN"|me) name="$OWN" ;; esac
+        label="$(google_label "$name")"
+        if [[ ! "$name" =~ ^[a-z0-9_-]{1,32}$ ]]; then warn "Use lowercase letters, digits, - or _ (e.g. personal)."
+        elif [[ "${G_STATE[$name]:-}" == CONNECTED* ]]; then warn "${label} is already connected"
+        else break; fi
     done
+    google_sign_in "$name"
+}
+
+google_again() {  # google_again <name>: signs in an account of the list
+    local name="$1" label was="${G_STATE[$1]}" c
+    label="$(google_label "$name")"
+    if [[ "$was" == CONNECTED* ]]; then
+        read -r -p "${_ASK}${label} is connected. Sign in again? [y/N]: " c </dev/tty || c=""
+        [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
+    fi
+    google_prepare || return 0
+    if [[ "$was" != CONNECTED* && "${G_STATE[$name]:-}" == CONNECTED* ]]; then ok "Connected ${label}"  # a new app file was enough
+    else google_sign_in "$name"; fi
 }
 
 # Connect for someone else: same steps as the owner's sign-in, saved under their name.
 action_google_other() {  # action_google_other <name>
-    local id="$EXISTING_CTID" name="$1" st url code out c
+    local id="$EXISTING_CTID" name="$1" url code out c
     [[ "$(pct status "$id" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $id is not running. Start it with: pct start $id"
     pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json" \
         || google_app_upload "$id" first || return 0
-    google_helper_ready "$id"
-    if st="$(hgo "$id" status --account "$name")"; then  # exit 0 only when connected
-        read -rp "${_ASK}${name} is connected (${st#CONNECTED }). Sign in again? [y/N]: " c </dev/tty || c=""
-        [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
-    fi
+    (( GO_FRESH )) || google_helper_ready "$id"
     read -rp "${_ASK}Also let Hermes manage ${name}'s contacts? [y/N]: " c </dev/tty || c=""
     local -a extra=(); [[ "$c" =~ ^[Yy]$ ]] && extra=(--contacts)
     url="$(hgo "$id" auth-url --account "$name" "${extra[@]}" 2>/dev/null | grep -oE 'https://accounts\.google\.com/[^ "]+' | head -n 1 || true)"
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
     echo ""
-    cont "1. ${name} opens this link and signs in with their own Google account:"
+    cont "1. Open this link and sign in with the Google account for ${name}:"
     echo ""
     cont --whole "$url"
     echo ""
-    cont "2. If Google warns the app is unverified:"
-    cont "   Advanced -> Go to ... (unsafe)."
+    cont "2. If Google warns the app is unverified: Advanced -> Go to ... (unsafe)."
     cont "3. Tick every box and Continue."
-    cont "4. The browser ends on a 'site can't be reached' page at"
-    cont "   http://localhost:1/... That is expected."
-    cont "   Copy the WHOLE address from the address bar."
+    cont "4. The browser ends on a 'site can't be reached' page at http://localhost:1"
+    cont "   That is expected. Copy the WHOLE address from the address bar."
     echo ""
     read -r -p "${_ASK}Paste the address here: " code </dev/tty
     code="${code//[[:space:]]/}"
@@ -783,7 +805,7 @@ action_google_other() {  # action_google_other <name>
     G_FRESH=1
     if [[ "$out" == CONNECTED* ]]; then
         ok "Connected ${name} (${out#CONNECTED })."
-        cont "Ask Hermes on Telegram, e.g. \"show who fills ${name}'s inbox\"; it asks before changing any mail."
+        cont "Ask Hermes, e.g. \"show who fills ${name}'s inbox\"."
         if (( ${#extra[@]} )); then  # contacts need the People API switched on in the Google project
             if out="$(hgo "$id" contacts --account "$name" --max 1 2>&1)"; then ok "Contacts for ${name} work."
             else warn "Contacts for ${name} don't work yet:"; cont "${out#ERROR }"; fi
@@ -817,19 +839,13 @@ action_google() {
     [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
     [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
         || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-    local id="$EXISTING_CTID" c st path url code uid was out rc=0
+    local id="$EXISTING_CTID" st url code uid was out rc=0
     uid="$(hermes_uid "$id")"
     pct exec "$id" -- docker exec hermes test -f "$GSETUP" \
         || fail "The google-workspace skill is missing. Choose Update, then try again."
     google_deps "$id" || fail "Gmail and Calendar cannot work without them."
 
-    st="$(google_status "$id")"; was="$st"
-    info "Google: $st"
-    echo ""
-    if [[ "$st" == AUTHENTICATED* ]]; then
-        read -p "${_ASK}Already connected. Reconnect anyway? [y/N]: " c </dev/tty
-        [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
-    fi
+    was="$(google_status "$id")"
 
     if ! pct exec "$id" -- test -f "${DATA_DIR}/data/google_client_secret.json"; then
         google_app_upload "$id" first || return 0
@@ -839,16 +855,14 @@ action_google() {
     [[ -n "$url" ]] || fail "Could not get a sign-in link from Hermes."
 
     echo ""
-    banner "1. Open this link and sign in with the Google account Hermes should use:"
+    cont "1. Open this link and sign in with the owner's Google account:"
     echo ""
     cont --whole "$url"
     echo ""
-    cont "2. If Google warns the app is unverified:"
-    cont "   Advanced -> Go to ... (unsafe)."
+    cont "2. If Google warns the app is unverified: Advanced -> Go to ... (unsafe)."
     cont "3. Tick every box and Continue."
-    cont "4. The browser ends on a 'site can't be reached' page at"
-    cont "   http://localhost:1/... That is expected."
-    cont "   Copy the WHOLE address from the address bar."
+    cont "4. The browser ends on a 'site can't be reached' page at http://localhost:1"
+    cont "   That is expected. Copy the WHOLE address from the address bar."
     echo ""
     read -r -p "${_ASK}Paste the address here: " code </dev/tty
     code="${code//[[:space:]]/}"
@@ -887,10 +901,18 @@ oauth() {  # oauth <ctid> <outlook_auth.py args...>
 
 outlook_ready() { pct exec "$1" -- docker exec hermes test -f "$OUTLOOK_PY" 2>/dev/null; }
 
-outlook_accounts() { oauth "$1" accounts 2>/dev/null || true; }
+# Account names, one a line; a status such as NO_APP or ERROR is not a name
+outlook_accounts() { oauth "$1" accounts 2>/dev/null | awk '{gsub(",", " "); print $1}' | grep -xE '[a-z0-9_-]{1,32}' | sort -u || true; }
 
 outlook_status() {  # outlook_status <ctid> <account>: CONNECTED... / NOT_CONNECTED... / NO_APP... / ERROR...
     oauth "$1" status --account "$2" 2>&1 | head -n 1 || true
+}
+
+outlook_check() {  # outlook_check <ctid>; 1 (and says why) when Hermes cannot sign anyone in
+    if [[ "$(pct status "$1" 2>/dev/null)" != "status: running" ]]; then
+        warn "Container $1 is stopped. Start it: pct start $1"; return 1
+    fi
+    outlook_ready "$1" || { warn "No Outlook in this Hermes yet. Ask Hermes to set it up"; return 1; }
 }
 
 outlook_app() {  # saves the Azure app's client ID once; every account shares it
@@ -903,60 +925,175 @@ outlook_app() {  # saves the Azure app's client ID once; every account shares it
     cont "If the portal says the account is not in a tenant, sign up for a free"
     cont "Azure account with the same address first."
     echo ""
-    read -r -p "${_ASK}Application (client) ID from the app's Overview page: " cid </dev/tty
+    read -r -p "${_ASK}Application (client) ID from the app's Overview page: " cid </dev/tty || cid=""
     cid="${cid//[[:space:]]/}"
     [[ -n "$cid" ]] || { cancelled; return 1; }
     oauth "$id" setup "$cid" >/dev/null 2>&1 \
-        || fail "Hermes rejected that ID. Copy the Application (client) ID from Overview."
+        || { warn "Hermes rejected that ID. Copy the Application (client) ID from Overview"; return 1; }
     ok "Microsoft app saved."
 }
 
-# shellcheck disable=SC2120  # [account] is optional
-action_outlook() {  # action_outlook [account]
-    [[ -z "$EXISTING_CTID" ]] && fail "Hermes is not installed yet."
-    [[ "$(pct status "$EXISTING_CTID" 2>/dev/null)" == "status: running" ]] \
-        || fail "Container $EXISTING_CTID is stopped. Start it: pct start $EXISTING_CTID"
-    local id="$EXISTING_CTID" acct="${1:-}" c st line
-    outlook_ready "$id" || fail "No Outlook in this Hermes yet. Ask Hermes on Telegram to set it up."
+outlook_say() { cont "${1//$'\r'/}"; }  # the script's own words, never too wide
 
-    if [[ -z "$acct" ]]; then
-        local known; known="$(outlook_accounts "$id" | paste -sd, - | sed 's/,/, /g' || true)"
-        [[ -n "$known" ]] && cont "Connected: ${known}. Enter one of these to reconnect it, or a new name to add someone."
-        read -r -p "${_ASK}Short name for this person (e.g. mum): " acct </dev/tty
-        acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-    fi
-    [[ -n "$acct" ]] || { cancelled; return 0; }
-    [[ "$acct" =~ ^[a-z0-9_-]{1,32}$ ]] || fail "Use lowercase letters, digits, - or _ (e.g. mum)."
+# Hermes' script prints the link and code in words of its own. With both found they show as steps; otherwise its
+# lines show as they are, under the steps that go with them.
+outlook_login() {  # outlook_login <ctid> <account>; the script's exit code
+    local acct="$2" fd pid rc line all="" url code shown=0
+    busy "Getting a sign-in code..."
+    exec {fd}< <(oauth "$1" login --account "$acct" 2>&1)
+    pid=$!
+    while true; do
+        rc=0; IFS= read -r -t 3 -u "$fd" line || rc=$?   # over 128: nothing new for 3 seconds; 1: the script ended
+        if (( shown )); then
+            if [[ -n "${line//[[:space:]]/}" && "${line,,}" != *waiting* ]]; then busy_done; outlook_say "$line"; fi
+        else
+            all+="$line"; (( rc )) || all+=$'\n'
+            url="$(grep -oE 'https://([a-z0-9-]+\.)*microsoft(online)?\.com/[A-Za-z0-9/_-]+' <<<"$all" | head -n 1 || true)"
+            code=""; [[ ! "$all" =~ [Cc][Oo][Dd][Ee][^A-Za-z0-9]+([A-Z0-9]{8,9})([^A-Za-z0-9]) ]] || code="${BASH_REMATCH[1]}"
+            if [[ -n "$url" && -n "$code" ]]; then
+                busy_done; shown=1
+                echo ""
+                cont "1. Open ${url} on any device."
+                cont "2. Enter the code ${code}."
+                cont "3. Sign in with the Outlook account for ${acct}, and accept."
+                echo ""
+            elif (( rc )) && [[ -n "${all//[[:space:]]/}" ]]; then
+                busy_done; shown=1
+                echo ""
+                if (( rc > 128 )); then
+                    cont "1. On any device, open the link below and enter the code."
+                    cont "2. Sign in with the Outlook account for ${acct}, and accept."
+                    echo ""
+                fi
+                outlook_say "${all%$'\n'}"
+                echo ""
+            fi
+        fi
+        (( rc == 0 || rc > 128 )) || break
+        (( ! shown )) || [[ -n "$BUSY_PID" ]] || working "Waiting for the sign-in, up to 15 minutes..."
+    done
+    exec {fd}<&-
+    busy_done
+    rc=0; wait "$pid" || rc=$?
+    return "$rc"
+}
 
+outlook_sign_in() {  # outlook_sign_in <account>: a new one, or one in the list again
+    local id="$EXISTING_CTID" acct="$1" c st
+    busy "Checking ${acct}..."
     st="$(outlook_status "$id" "$acct")"
+    busy_done
     if [[ "$st" == NO_APP* ]]; then
         outlook_app "$id" || return 0
-        st="$(outlook_status "$id" "$acct")"
-    fi
-    if [[ "$st" == CONNECTED* ]]; then
-        ok "${st#CONNECTED: }"
-        read -r -p "${_ASK}Already connected. Reconnect anyway? [y/N]: " c </dev/tty
+    elif [[ "$st" == CONNECTED* ]]; then
+        read -r -p "${_ASK}${acct} is connected. Sign in again? [y/N]: " c </dev/tty || c=""
         [[ "$c" =~ ^[Yy]$ ]] || { cancelled; return 0; }
     fi
-
-    echo ""
-    banner "Sign in to Outlook for '${acct}'"
-    echo ""
-    cont "1. On any phone or computer, open the link below and enter the code."
-    cont "2. Sign in with the Outlook account for '${acct}' and accept."
-    cont "3. Leave this screen open; it continues by itself"
-    cont "   (the code lasts 15 minutes)."
-    echo ""
-    # Line by line, so the link and the code show at once
-    oauth "$id" login --account "$acct" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do cont --whole "$line"; done \
-        || fail "Sign-in did not finish. Run this option again for a new code."
-
-    st="$(outlook_status "$id" "$acct")"
-    if [[ "$st" == CONNECTED* ]]; then
-        ok "Outlook connected: ${st#CONNECTED: }"
-    else
-        fail "Outlook did not connect: $st"
+    O_FRESH=1
+    if ! outlook_login "$id" "$acct"; then
+        warn "Sign-in for ${acct} did not finish. Try again for a new code"
+        return 0
     fi
+    st="$(outlook_status "$id" "$acct")"
+    if [[ "$st" == CONNECTED* ]]; then ok "Connected ${acct}"; menu_back  # the list shows it
+    else warn "Outlook did not connect ${acct}: ${st:-no answer}"; fi
+}
+
+outlook_connect() {  # outlook_connect <account in the list>...: adds one
+    local id="$EXISTING_CTID" acct st
+    if (( ! $# )); then  # the Microsoft app comes before the first account
+        busy "Checking Outlook..."
+        st="$(outlook_status "$id" personal)"
+        busy_done
+        [[ "$st" != NO_APP* ]] || outlook_app "$id" || return 0
+    fi
+    while true; do
+        read -r -p "${_ASK}Account name (e.g. personal): " acct </dev/tty || acct=""
+        acct="$(printf '%s' "$acct" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+        [[ -n "$acct" ]] || { cancelled; return 0; }
+        if [[ ! "$acct" =~ ^[a-z0-9_-]{1,32}$ ]]; then warn "Use lowercase letters, digits, - or _ (e.g. personal)."
+        elif [[ " $* " == *" ${acct} "* ]]; then warn "${acct} is already connected"
+        else break; fi
+    done
+    outlook_sign_in "$acct"
+}
+
+# Hermes wrote the script, and it has no command to remove an account. So the account's own sign-in file is looked
+# for (Outlook in its path, no other word than the name, a sign-in inside), set aside, and deleted only when the
+# script then lists every other account and not this one. Anything else puts it back.
+outlook_remove() {  # outlook_remove <ctid> <account>: REMOVED, or KEPT with nothing changed
+    pct exec "$1" -- docker exec -i -u "$(hermes_uid "$1")" hermes python - /opt/data "$OUTLOOK_PY" "$2" <<'PY_OUTLOOK'
+import os, re, shutil, subprocess, sys, tempfile
+
+root, script, name = sys.argv[1:4]
+OUTLOOK = {"outlook", "microsoft", "msal", "ms", "graph", "hotmail", "m365"}
+PLAIN = OUTLOOK | {"account", "accounts", "auth", "cache", "data", "oauth", "scripts", "secrets", "state", "token", "tokens"}
+
+def run(*args):
+    return subprocess.run([sys.executable, script, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=60).stdout
+
+def accounts():
+    first = [line.replace(",", " ").split()[:1] for line in run("accounts").splitlines()]
+    return {w[0] for w in first if w and re.fullmatch(r"[a-z0-9_-]{1,32}", w[0])}
+
+def words(text):
+    return [w for w in re.split(r"[^a-z0-9]+", text.lower()) if w]
+
+def sign_ins():
+    want = [w for w in words(name) if w not in PLAIN]
+    for folder, dirs, files in os.walk(root):
+        rel = os.path.relpath(folder, root)
+        if rel.count(os.sep) >= 3:
+            dirs[:] = []
+        for f in files:
+            path, stem = os.path.join(folder, f), f.lstrip(".").split(".")[0]
+            found = words(f"{rel} {stem}")
+            if not want or not OUTLOOK & set(found) or [w for w in found if w not in PLAIN] != want \
+                    or f.endswith((".py", ".sh", ".md")) or os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as h:
+                    if re.search(rb"refresh_?token", h.read(1 << 20), re.I):
+                        yield path
+            except OSError:
+                pass
+
+before, files, gone = accounts(), list(sign_ins()), False
+if name in before and files:
+    aside, moved = tempfile.mkdtemp(prefix=".outlook-", dir=root), []
+    try:
+        for n, path in enumerate(files):
+            os.rename(path, os.path.join(aside, str(n)))
+            moved.append((os.path.join(aside, str(n)), path))
+        gone = accounts() == before - {name} and run("status", "--account", name).startswith("NOT_CONNECTED")
+    finally:
+        if not gone:
+            for kept, path in moved:
+                os.replace(kept, path)
+        shutil.rmtree(aside)
+print("REMOVED" if gone else "KEPT")
+PY_OUTLOOK
+}
+
+outlook_disconnect() {  # outlook_disconnect <account>...
+    local acct c out
+    (( $# )) || { info "No account to disconnect"; return 0; }
+    while true; do
+        _MENU_TITLE="Outlook > Disconnect"
+        choose_long "$(plural $# account)" "$@"
+        [[ "$CHOICE" != Back ]] || return 0
+        acct="$CHOICE"
+        read -rp "${_ASK}Disconnect ${acct} from Hermes? [y/N]: " c </dev/tty || c=""
+        [[ ! "$c" =~ ^[Yy]$ ]] || break
+        cancelled  # the list again
+    done
+    O_FRESH=1
+    busy "Disconnecting ${acct}..."
+    out="$(outlook_remove "$EXISTING_CTID" "$acct" 2>>"$LOG_FILE" || true)"
+    busy_done
+    if [[ "$out" == REMOVED ]]; then ok "Disconnected ${acct}"; menu_back  # the list shows it
+    else warn "Still connected: ${acct}. Ask Hermes to remove this Outlook account"; menu_pause; fi
 }
 
 # --- GitHub (Hermes as a GitHub App) -----------------------------------------
@@ -1281,7 +1418,7 @@ EOSH
     echo "       Terms           https://${host}/terms.html"
     echo "       Authorised domain: the root domain of ${host}"
     echo ""
-    echo "  4. Audience -> Publish app, then reconnect Google (Connector > Google > Connect)."
+    echo "  4. Audience -> Publish app, then sign in again (Connector > Google > the account)."
     echo ""
     echo "  Note: the container uses DHCP, so if its IP changes,"
     echo "  update the Cloudflare route."
@@ -1290,43 +1427,47 @@ EOSH
 }
 
 # --- Menus -------------------------------------------------------------------
-google_remove() {  # google_remove <names...>; "you" (the owner's own sign-in) comes last
-    local c out
+google_disconnect() {
+    local name label c out
+    local -a in=()
+    for name in "${G_NAMES[@]}"; do [[ "${G_STATE[$name]}" == NOT_CONNECTED* ]] || in+=("$(google_label "$name")"); done
+    (( ${#in[@]} )) || { info "No account to disconnect"; return 0; }
     while true; do
-        choose_long "$# accounts" "$@"
-        case "$CHOICE" in
-            Back) return 0 ;;
-            you) google_remove_own ;;
-            *)  read -rp "${_ASK}Remove ${CHOICE}'s Google sign-in from Hermes? [y/N]: " c </dev/tty || c=""
-                if [[ ! "$c" =~ ^[Yy]$ ]]; then cancelled
-                elif out="$(hgo "$EXISTING_CTID" remove --account "$CHOICE" --yes 2>&1)"; then
-                    G_FRESH=1
-                    ok "Removed ${CHOICE}. Their mail is untouched."
-                    cont "${CHOICE} can also remove Hermes at myaccount.google.com/permissions."
-                else
-                    G_FRESH=1
-                    warn "Could not remove ${CHOICE}. The sign-in may still be there."
-                    out="$(tail -n 1 <<<"$out")"; [[ -z "$out" ]] || cont "${out#ERROR }"
-                    menu_pause
-                fi ;;
-        esac
-        (( _CANCELLED )) || return 0  # a cancelled removal shows the list again
+        _MENU_TITLE="Google > Disconnect"
+        choose_long "$(plural "${#in[@]}" account)" "${in[@]}"
+        [[ "$CHOICE" != Back ]] || return 0
+        label="$CHOICE"; name="$(google_name "$label")"
+        if [[ "$name" == "$OWN" ]]; then google_disconnect_own
+        else
+            read -rp "${_ASK}Disconnect ${label} from Hermes? [y/N]: " c </dev/tty || c=""
+            if [[ ! "$c" =~ ^[Yy]$ ]]; then cancelled
+            elif out="$(hgo "$EXISTING_CTID" remove --account "$name" --yes 2>&1)"; then
+                G_FRESH=1
+                ok "Disconnected ${label}. Their mail is untouched."
+                cont "${label} can also remove Hermes at myaccount.google.com/permissions."
+            else
+                G_FRESH=1
+                warn "Could not disconnect ${label}. The sign-in may still be there."
+                out="$(tail -n 1 <<<"$out")"; [[ -z "$out" ]] || cont "${out#ERROR }"
+            fi
+        fi
+        (( _CANCELLED )) || { menu_pause; return 0; }  # a cancelled one shows the list again
     done
 }
 
 # The owner's own sign-in (google-workspace skill): revoked at Google when it answers, then the token deleted.
-# The Google app and the sorting rules stay, so Connect brings everything back.
-google_remove_own() {
+# The Google app and the sorting rules stay, so signing in again brings everything back.
+google_disconnect_own() {
     local id="$EXISTING_CTID" c
     warn "Hermes loses the owner's Gmail sorting, Calendar, Tasks and Drive"
-    read -rp "${_ASK}Remove the owner's Google sign-in? Type yes: " c </dev/tty || c=""
+    read -rp "${_ASK}Disconnect owner? Type yes: " c </dev/tty || c=""
     [[ "${c,,}" == yes ]] || { cancelled; return 0; }
     G_FRESH=1
     gsetup "$id" --revoke >/dev/null 2>&1 || true
     pct exec "$id" -- rm -f "${DATA_DIR}/data/google_token.json" 2>>"$LOG_FILE" \
         || fail "Could not delete google_token.json."
     if [[ "$(google_status "$id")" == AUTHENTICATED* ]]; then warn "Still signed in. Check Connector > Google > Status."
-    else ok "Owner's sign-in removed. Mail and sorting rules are untouched."; fi
+    else ok "Disconnected owner. Mail and sorting rules are untouched."; fi
     cont "Also remove Hermes at myaccount.google.com/permissions."
 }
 
@@ -1384,7 +1525,7 @@ google_update_tools() {  # google_update_tools <ctid> [quiet]; quiet: no line wh
         rm -f "$GO_RESTART"
         [[ -n "$job" ]] || ok "Hermes restarted"
     else
-        warn "Hermes did not restart: Connector > Google > Update tools"
+        warn "Hermes did not restart. Update tries again"
     fi
 }
 
@@ -1401,35 +1542,58 @@ google_open() {  # google_open <ctid>
     [[ "$G_ST" == *AUTHENTICATED* ]] || { google_deps "$id" >/dev/null 2>&1 || true; G_ST=""; }
 }
 
-# Each account's address or state, into a file: "<name> <email>" or "<name> EXPIRED".
-google_accounts_read() {  # google_accounts_read <ctid> <file> <name>...
-    local id="$1" out="$2" name line; shift 2
-    : >"$out"
+# Status: a check for the commands, the skills and the accounts, each with its items under it.
+google_status_screen() {  # google_status_screen <name>...
+    local id="$EXISTING_CTID" items name line kind title want bad w=0 i=1 pass=0 failed=0
+    local -a rows=() fix=()
+    busy "Checking Google..."
+    items="$(google_installed "$id")"
     for name in "$@"; do
         line="$(hgo "$id" status --account "$name" 2>/dev/null | head -n 1 || true)"
-        echo "$name ${line#CONNECTED }" >>"$out"
+        # the skill that Calendar, Tasks and Drive use has the last word on the owner's sign-in
+        [[ "$name" != "$OWN" || "$line" != CONNECTED* || "${G_STATE[$OWN]}" == CONNECTED* ]] || line="${G_STATE[$OWN]}"
+        name="$(google_label "$name")"; (( ${#name} <= w )) || w=${#name}
+        rows+=("${name}|${line}")
     done
-}
-
-# Status: what Google added to Hermes and which accounts are signed in.
-google_status_screen() {  # google_status_screen <name>...
-    local id="$EXISTING_CTID" tmp items line
-    tmp="$(mktemp)"
-    steps 0 "$LOG_FILE.steps"
-    step "Reading Google accounts" google_accounts_read "$id" "$tmp" "$@" >/dev/null || true
-    items="$(google_installed "$id")"
-    cont "Commands"
-    grep '^cmd ' <<<"$items" | awk '{print "  " $2}' | cont || cont "  none"
-    cont "Skills"
-    grep '^skill ' <<<"$items" | awk '{print "  " $2}' | cont || cont "  none"
-    cont "Accounts"
-    if [[ -s "$tmp" ]]; then
-        while read -r line; do cont "  $(printf '%-10s %s' "${line%% *}" "${line#* }")"; done <"$tmp"
+    busy_done
+    if [[ -z "$items" ]] && (( ! $# )); then info "Google is not set up. Connect does that"; return 0; fi
+    for kind in cmd skill; do
+        if [[ "$kind" == cmd ]]; then title="Commands"; want="$(printf '/%s ' $GO_CMDS)"; else title="Skills"; want="$GO_SKILLS"; fi
+        bad=0
+        for name in $want; do grep -q "^$kind $name " <<<"$items" || bad=1; done
+        if (( bad )); then google_check FAIL "${title}:"; failed=$((failed + 1)); fix+=("${title}: choose Update on the main menu.")
+        else google_check OK "${title}:"; pass=$((pass + 1)); fi
+        for name in $want; do
+            if grep -q "^$kind $name " <<<"$items"; then cont "  ${name}"; else cont "  $(printf '%-16s  missing' "$name")"; fi
+        done
+    done
+    if (( ! $# )); then info "Accounts: none connected"
     else
-        cont "  none"
+        bad=0
+        for line in "${rows[@]}"; do [[ "${line#*|}" == CONNECTED* ]] || bad=1; done
+        if (( bad )); then google_check FAIL "Accounts:"; failed=$((failed + 1))
+        else google_check OK "Accounts:"; pass=$((pass + 1)); fi
+        for line in "${rows[@]}"; do
+            name="${line%%|*}"; line="${line#*|}"
+            case "$line" in
+                CONNECTED*) line="${line#CONNECTED}"; line="${line# }" ;;
+                *"could not reach Google"*) line="could not reach Google"; fix+=("${name}: try Status again later.") ;;
+                EXPIRED*) line="sign-in expired"; fix+=("${name}: choose it on the Google screen to sign in again.") ;;
+                APP_DEAD*) line="sign-in needed"; fix+=("${name}: choose it on the Google screen; the Google app changed.") ;;
+                *) line="${line#ERROR }"; line="${line:-no answer}"; fix+=("${name}: choose it on the Google screen to sign in again.") ;;
+            esac
+            cont "  $(printf '%-*s  %s' "$w" "$name" "$line")"
+        done
     fi
-    rm -f "$tmp"
+    line=""; (( ! pass )) || line="${pass} passed"
+    (( ! failed )) || line+="${line:+, }${failed} failed"
+    echo ""; cont "$line"
+    (( ${#fix[@]} )) || return 0
+    echo ""; cont "To fix:"
+    for line in "${fix[@]}"; do cont "  $i. $line"; i=$((i + 1)); done
 }
+# A check's line, on the same side of the output as its items (warn and fail go to the other one)
+google_check() { if [[ "$1" == OK ]]; then ok "$2"; else _put "$_CE" FAIL "$2"; fi; }
 
 hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
     pct exec "$1" -- docker restart hermes >/dev/null && sleep 15 \
@@ -1439,70 +1603,88 @@ hermes_restart() {  # hermes_restart <ctid>; 0 once Hermes is up again
 # The screen reads Hermes and Google once per visit; only an action that changes them reads again (sets G_FRESH).
 G_ST=""; G_FRESH=1
 google_menu() {
-    local first=1 items="" nc=0 ns=0 st="" dead=0
-    local -a who=() others=()
+    local first=1 items="" nc=0 ns=0 name n=0
+    local -a saved=()
+    A_PAGE=0
     while true; do
         banner "Google"
         if (( first )); then first=0; google_open "$EXISTING_CTID"; fi
         if (( G_FRESH )); then
-            G_FRESH=0; who=(); others=(); dead=0
+            G_FRESH=0; saved=(); n=0
             busy "Checking Google..."
             items="$(google_installed "$EXISTING_CTID")"
             nc="$(grep -c '^cmd ' <<<"$items" || true)"; ns="$(grep -c '^skill ' <<<"$items" || true)"
-            st="${G_ST:-$(google_status "$EXISTING_CTID")}"; G_ST=""
-            [[ "$st" == AUTHENTICATED* ]] && who+=("you")
-            mapfile -t others < <(google_others "$EXISTING_CTID")
-            who+=("${others[@]}")
-            if pct exec "$EXISTING_CTID" -- test -f "${DATA_DIR}/data/google_client_secret.json" 2>/dev/null \
-                    && grep -q ' APP_DEAD' <<<"$(google_app_check "$EXISTING_CTID")"; then dead=1; fi
+            google_read "$EXISTING_CTID"
+            for name in "${G_NAMES[@]}"; do
+                [[ "${G_STATE[$name]}" == NOT_CONNECTED* ]] || saved+=("$name")
+                [[ "${G_STATE[$name]}" != CONNECTED* ]] || n=$((n + 1))
+            done
             busy_done
         fi
         if (( nc + ns )); then ok "Commands: ${nc}"; ok "Google skills: ${ns}"; fi
-        if (( dead )); then
-            warn "Google app was deleted or its secret changed: choose Connect"
-        elif (( ${#who[@]} )); then
-            ok "Connected: $(plural "${#who[@]}" account)"
-        elif [[ "$st" == NOT_AUTHENTICATED* || -z "$st" ]]; then
-            info "Not connected. For the owner's Gmail and Calendar, and others' Gmail"
-        else
-            info "Google: ${st}"
-        fi
-        if (( ${#who[@]} )); then menu "Status" "Connect" "Remove account" "Consent pages" "Update tools" "Back"
-        else menu "Status" "Connect" "Consent pages" "Update tools" "Back"; fi
+        if [[ "${G_STATE[*]}" == *APP_DEAD* ]]; then
+            warn "Google app was deleted or its secret changed: choose an account"
+        elif (( n )); then ok "Connected: $(plural "$n" account)"
+        elif (( ${#saved[@]} )); then warn "No account is signed in"
+        else info "Not connected. For the owner's Gmail and Calendar, and others' Gmail"; fi
+        google_rows
+        account_rows 6 "${G_ROWS[@]}"  # 4 options, and 2 lines more above them than other screens
+        menu "Connect" "Disconnect" "Status" "Consent pages" "--|${A_HEAD}" "${A_ROWS[@]}" "Back"
         case "$CHOICE" in
-            Status)            google_status_screen "${who[@]}" ;;
-            Connect)           google_connect ;;
-            "Remove account")  google_remove "${others[@]}" "${who[@]:0:${#who[@]}-${#others[@]}}" ;;
-            "Consent pages")   action_consent_pages ;;
-            "Update tools")    google_update_tools "$EXISTING_CTID" || true ;;
-            Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
+            Connect)         google_connect ;;
+            Disconnect)      google_disconnect ;;
+            Status)          google_status_screen "${saved[@]}" ;;
+            "Consent pages") action_consent_pages ;;
+            More)            A_PAGE=$((A_PAGE + 1)); menu_back ;;
+            Back)            account_back ;;
+            *)               google_again "$(google_name "$CHOICE")" ;;
         esac
     done
 }
 
+# The accounts under a screen's fixed options, as letters: a page at a time when the window is too low for all.
+A_ROWS=(); A_HEAD=""; A_PAGE=0
+account_rows() {  # account_rows <number of fixed options> <row>...; fills A_HEAD and A_ROWS
+    local per pages
+    per=$(menu_per $(( $1 + 6 ))); shift  # More, Back and the heading take 6
+    pages=$(( ($# + per - 1) / per )); (( A_PAGE < pages )) || A_PAGE=$(( pages ? pages - 1 : 0 ))
+    if (( pages > 1 )); then
+        A_HEAD="Accounts, page $((A_PAGE + 1)) of ${pages}"; A_ROWS=("${@:A_PAGE*per+1:per}")
+        (( A_PAGE + 1 == pages )) || A_ROWS+=("More")
+    else A_HEAD="Accounts"; A_ROWS=("$@"); fi
+}
+account_back() {  # the page before, or setup-hermes.sh's menu
+    (( A_PAGE && ! _MENU_HOME )) || menu_leave
+    A_PAGE=$((A_PAGE - 1))
+}
+
+# The screen reads the accounts once per visit, and again only after an action that can change them (O_FRESH).
+O_FRESH=1
 outlook_menu() {
-    local fresh=1 ready=0
+    local ready=0
     local -a accts=()
+    A_PAGE=0
     while true; do
         banner "Outlook"
-        if (( fresh )); then
-            fresh=0; ready=0; accts=()
+        if (( O_FRESH )); then
+            O_FRESH=0; ready=0; accts=()
             busy "Checking Outlook..."
             if outlook_ready "$EXISTING_CTID"; then ready=1; mapfile -t accts < <(outlook_accounts "$EXISTING_CTID"); fi
             busy_done
         fi
-        if (( ready )); then
-            case "${#accts[@]}" in
-                0) info "Not connected. Hermes can read and send Outlook mail for anyone added" ;;
-                *) ok "Connected: $(plural "${#accts[@]}" account)" ;;
-            esac
-        else
-            info "Not set up in this Hermes"
-        fi
-        menu "Connect" "Back"
+        if (( ! ready )); then info "Not set up in this Hermes"
+        elif (( ${#accts[@]} )); then ok "Connected: $(plural "${#accts[@]}" account)"
+        else info "Not connected. Hermes can read and send Outlook mail for anyone added"; fi
+        account_rows 2 "${accts[@]}"
+        menu "Connect" "Disconnect" "--|${A_HEAD}" "${A_ROWS[@]}" "Back"
         case "$CHOICE" in
-            Connect)           action_outlook; (( _CANCELLED )) || fresh=1 ;;
-            Back)              menu_leave ;;  # setup-hermes.sh shows its menu again
+            Connect)
+                if (( ! ready )); then outlook_check "$EXISTING_CTID" || { O_FRESH=1; continue; }; fi
+                outlook_connect "${accts[@]}" ;;
+            Disconnect) outlook_disconnect "${accts[@]}" ;;
+            More)       A_PAGE=$((A_PAGE + 1)); menu_back ;;
+            Back)       account_back ;;
+            *)          outlook_sign_in "$CHOICE" ;;
         esac
     done
 }
