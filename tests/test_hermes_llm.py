@@ -510,6 +510,24 @@ main_menu''', config="model:\n  provider: local\n  default: q\n", env={"PICKS": 
         self.assertIn("Qwen running in VM 5", r.out)
 
 
+class Server(LlmCase):
+    """Models > Local > Configure llama.cpp: the switch of the llama.cpp server."""
+
+    def server(self, active, answer):
+        return self.sh(MENUS + f"""roles_read() {{ R_MAIN_P=anthropic; R_FB_P=""; }}; S_SERVER="b1 in VM 5"; S_ACTIVE={active}
+vm_exec() {{ echo "vm: $*" >&2; }}; llm_server 5""", env={"PICKS": "Server\nBack"}, answer=answer)
+
+    def test_off_asks_and_on_does_not(self):
+        r = self.server(1, "y")
+        self.assertIn("vm: 5 systemctl stop llama\n", r.err, r)
+        self.assertRegex(r.out, r"(?s)row: Server\|\[on\]\n.*row: Server\|\[off\]\n")
+        r = self.server(1, "n")
+        self.assertNotIn("stop llama", r.err, r)
+        r = self.server(0, "")
+        self.assertIn("vm: 5 systemctl start llama\n", r.err, r)
+        self.assertRegex(r.out, r"(?s)row: Server\|\[off\]\n.*row: Server\|\[on\]\n")
+
+
 class Switches(LlmCase):
     """Load on demand and Thinking mode, in Models > Local and Models > Main > Local."""
 
