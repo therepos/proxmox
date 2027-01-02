@@ -136,7 +136,7 @@ class GoogleAccounts(Accounts):
         r = self.status(ok.replace("cmd /gt 1\\n", ""), ("you", "CONNECTED a@example.com"), ("secondary", "EXPIRED"))
         self.assertIn("[FAIL] Commands:", r.out)
         self.assertRegex(r.out, r"/gt +missing")
-        self.assertIn("         secondary  sign-in expired\n\n  1 passed, 2 failed\n\n  To fix:\n    1. Commands: ", r.out)
+        self.assertIn("         secondary  sign-in expired\n\n       1 passed, 2 failed\n\n       To fix:\n         1. Commands: ", r.out)
         self.assertIn("    2. secondary: ", r.out)
 
 
