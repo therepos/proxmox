@@ -288,6 +288,43 @@ class BackMoreEsc(MenuCase):
         self.assertEqual(self.term(SUBMENU).ready().press("2").ready("Choose 0 [<]").press("0").exit(), 0)
 
 
+class Heading(MenuCase):
+    """"--|Title" among the options: numbers before it, letters after it."""
+    OPTIONS = '"Add" "Load|[off]  always" "--|Models" "Qwen|[on]   22 GB" "Gemma|[off]  5 GB" "More" "Back"'
+
+    def test_screen_and_keys(self):
+        t = self.loop(self.OPTIONS).ready()
+        shown = [line.rstrip() for line in t.screen.split("\n")]
+        at = shown.index("  Models")
+        self.assertEqual(shown[at - 1], "")
+        self.assertEqual(shown[at + 1], "-" * 79)
+        self.assertEqual([s.split()[0] for s in shown[at + 2:at + 4]], ["a", "b"])
+        self.assertEqual(shown[at + 4], "")
+        self.assertIn("More", shown[at + 5])
+        self.assertIn("Choose 0-2 or a-b:", t.screen)
+        self.assertEqual(shown[at - 2].index("always"), shown[at + 2].index("22 GB"))
+        t.press("1").picked("Add key").ready().press("a").picked("Add key", "Qwen key")
+        t.ready().press("B").picked("Add key", "Qwen key", "Gemma key")
+        t.ready().press("3", "c", ENTER).picked("Add key", "Qwen key", "Gemma key", "Gemma enter")
+
+    def test_arrows_pass_the_heading_and_redraw_in_place(self):
+        t = self.loop(self.OPTIONS, env={"FORCE_COLOR": "1"}).ready()
+        before = t.screen
+        t.press(DOWN, DOWN, DOWN).until(lambda: t.highlighted() == ["Qwen [on] 22 GB"], "Qwen highlighted")
+        t.ready()
+        self.assertEqual(t.screen.replace(" [a]:", ":"), before)
+        t.press(SPACE).picked("Qwen space")
+
+    def test_one_or_no_row_under_it(self):
+        self.loop('"Add" "--|Models" "Qwen" "Back"').ready("Choose 0-1 or a:")
+        t = self.loop('"Add" "--|Models" "Back"').ready("Choose 0-1:")
+        self.assertNotIn("Models", t.screen)
+
+    def test_the_next_menu_has_no_heading(self):
+        t = self.term(f'menu {self.OPTIONS}\npick\nbanner "Next"\nmenu "One" "Two" "Back"\npick').ready()
+        t.press("b").picked("Gemma key").ready("Choose 0-2:").press("2").picked("Gemma key", "Two key")
+
+
 class Checklist(MenuCase):
     OPTIONS = '"One|[on]" "Two|[off]" "Three|[off]" "All" "Done"'
 

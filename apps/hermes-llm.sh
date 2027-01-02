@@ -15,7 +15,7 @@
 # Note:
 #   Needs HERMES_CTID (the Hermes container) from setup-hermes.sh. Exits 20 on Back.
 # =============================================================================
-SCRIPT_VERSION="2027.01.02.4"
+SCRIPT_VERSION="2027.01.02.5"
 
 set -euo pipefail
 
@@ -250,7 +250,8 @@ _menu_read() {
 }
 # Key shown for row <i> (set by menu in _MENU_GL): < for Back and > for More (also picked by Left and Right); the
 # other rows are keyed 1, 2, 3 ... skipping them
-_MENU_GL=(); _MENU_HASBACK=0
+# _MENU_HD: the first row under a heading ("--|Models"), 0 without one; those rows are keyed a, b, c ...
+_MENU_GL=(); _MENU_HASBACK=0; _MENU_HD=0; _MENU_HT=""
 _menu_glyph() { printf '%s' "${_MENU_GL[$1]}"; }
 # Drop an Enter typed out of habit so it does not reach the next prompt
 # Rows that lead straight to another menu do not wait: that menu ignores an Enter until _MENU_T instead
@@ -318,7 +319,7 @@ _menu_enter() {
 # <keys> <eol> <option>... (rows count from 1, 0 = none); the rows from anchor to highlight are highlighted.
 # _MENU_LINES = screen lines of the options, so an arrow redraws them in place.
 _menu_draw() {
-  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi
+  local cur="$1" anc="$2" p="$3" w="$4" range="$5" eol="$6" i=0 o name desc lead kc nc pk="" cols v lo hi gap=$_MENU_HD
   shift 6
   lo=$(( anc && anc < cur ? anc : cur )); hi=$(( anc > cur ? anc : cur ))
   (( p )) && pk=" [$(_menu_glyph "$p")]"
@@ -326,6 +327,12 @@ _menu_draw() {
   _MENU_LINES=0
   for o in "$@"; do
     i=$((i + 1)); name="${o%%|*}"; desc=""; [[ "$o" == *"|"* ]] && desc="${o#*|}"
+    if (( _MENU_HD && i == _MENU_HD )); then   # the heading of the lettered rows, with a line under it
+      printf '%s\n  %s%s%s%s\n%s%s%s%s\n' "$eol" "$_CT" "$_MENU_HT" "$_C0" "$eol" "$_CD" "${_RULE//=/-}" "$_C0" "$eol"
+      _MENU_LINES=$((_MENU_LINES + 3))
+    elif (( gap )) && [[ "$name" == Back || "$name" == More ]]; then   # a space, so they are not part of that list
+      printf '%s\n' "$eol"; _MENU_LINES=$((_MENU_LINES + 1)); gap=0
+    fi
     lead="$_ML"; kc="$_MX"; nc="$_CH"; [[ "$name" == Back || "$name" == More ]] && nc="$_CD"
     if (( cur && i >= lo && i <= hi )); then if [[ -n "$_MK" ]]; then kc="$_MK"; else lead="> "; fi; fi
     printf '%s%s %s' "$lead" "$(_menu_key "$(_menu_glyph "$i")" "$kc")" "$nc"
@@ -352,7 +359,10 @@ menu() {
   local o i=0 w=0 n m=0 k cur=0 anc=0 dflt=0 pick=0 rng=0 range multi="${MENU_MULTI:-}" quick="${MENU_QUICK:-}${MENU_MULTI:-}${MENU_DEFAULT:-}" t _mr=() _mm=() _mb=()
   busy_done
   # More and Back always come last, More above Back, whatever order the caller gives
-  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;; *) _mr+=("$o") ;; esac; done
+  _MENU_HD=0
+  for o in "$@"; do case "${o%%|*}" in More) _mm+=("$o") ;; Back) _mb+=("$o") ;;
+    --) _MENU_HT="${o#*|}"; _MENU_HD=$((${#_mr[@]} + 1)) ;; *) _mr+=("$o") ;; esac; done
+  (( _MENU_HD <= ${#_mr[@]} )) || _MENU_HD=0   # a heading with nothing under it
   set -- ${_mr[@]+"${_mr[@]}"} ${_mm[@]+"${_mm[@]}"} ${_mb[@]+"${_mb[@]}"}
   n=$#; _MENU_HASBACK=${#_mb[@]}
   (( _MENU_HASBACK )) || [[ -z "$_MENU_TITLE" ]] || _MENU_MAIN="$_MENU_TITLE"
@@ -367,10 +377,11 @@ menu() {
   local title="$_MENU_TITLE" keys="$_MENU_KEYS" key="${_MENU_TITLE:-.}" last alast
   last="${_MENU_LAST[$key]:-}"; alast="${_MENU_ANCHOR[$key]:-}"
   { true </dev/tty; } 2>/dev/null || { warn "No terminal for the menu."; exit 0; }
-  (( n <= ${#keys} )) || { warn "Too many options for one-key choice."; exit 1; }
+  (( n <= ${#keys} && _MENU_HD <= 10 && (! _MENU_HD || ${#_mr[@]} - _MENU_HD < 26) )) || { warn "Too many options for one-key choice."; exit 1; }
   _MENU_PENDING=0; _MENU_BACK=0
   for o in "$@"; do
     i=$((i + 1)); o="${o%%|*}"; (( ${#o} > w )) && w=${#o}
+    (( i != _MENU_HD )) || m=9   # letters from here
     case "$o" in Back) _MENU_GL[i]='<' ;; More) _MENU_GL[i]='>' ;; *) m=$((m + 1)); _MENU_GL[i]="${keys:m-1:1}" ;; esac
     [[ -n "$last" && "$o" == "$last" ]] && cur=$i
     [[ -n "$alast" && "$o" == "$alast" ]] && anc=$i
@@ -382,7 +393,10 @@ menu() {
   # A checklist starts on row 1, so Space works at once; Enter there is MENU_DEFAULT, never the highlight
   (( cur || ! dflt )) || cur=1
   # The range leaves out Back and More (shown as < and >)
-  if (( m == 0 )); then range="0"
+  if (( _MENU_HD )); then
+    range="0"; (( _MENU_HD == 1 )) || range="0-$((_MENU_HD - 1))"
+    range+=" or a"; (( m == 10 )) || range+="-${keys:m-1:1}"
+  elif (( m == 0 )); then range="0"
   elif (( m <= 9 )); then range="0-$m"
   elif (( m == 10 )); then range="0-9, a"
   else range="0-9, a-${keys:m-1:1}"; fi
@@ -1064,32 +1078,39 @@ local_model_menu() {
         if (( rc )) || ! llm_scan "$id"; then llm_cache_drop; action_local_llm "$id" "$rc" || (( _CANCELLED )) || return 1; return 0; fi
         llm_cache_save
     fi
-    local name mlabel state gb spare opts=() ROWS=()
+    local name mlabel state gb opts=() ROWS=() page=0 pages per
     while true; do
         banner "Models > Local"
         # a failed read after an action leaves no model to list: the next visit checks the VM afresh
         [[ -n "$S_VM" ]] || { llm_cache_drop; warn "VM ${id} is not answering"; return 0; }  # the caller stops for it
-        opts=(); spare=0
+        opts=()
         while IFS='|' read -r name mlabel state gb; do
             [[ -n "$name" ]] || continue
-            if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   $(printf '%4s' "$gb") GB")
-            else opts+=("${mlabel}|[off]  $(printf '%4s' "$gb") GB"); spare=1; fi
+            if [[ "$state" == running ]]; then opts+=("${mlabel}|[on]   ${gb} GB")
+            else opts+=("${mlabel}|[off]  ${gb} GB"); fi
         done <<<"$S_LIST"
+        # The models come under the fixed options as letters, a page at a time when the window is too low for all
+        per=$(menu_per 11); (( per <= 26 )) || per=26
+        pages=$(( (${#opts[@]} + per - 1) / per )); (( page < pages )) || page=$(( pages ? pages - 1 : 0 ))
+        if (( pages > 1 )); then
+            opts=("--|Models, page $((page + 1)) of ${pages}" "${opts[@]:page*per:per}")
+            (( page + 1 == pages )) || opts+=("More")
+        else opts=("--|Models" "${opts[@]}"); fi
         if (( S_ACTIVE )) && [[ "$S_DEMAND" == on ]]; then ok "On demand: ${S_LABEL} on llama.cpp in VM ${id}"
         elif (( S_ACTIVE )); then ok "Running: ${S_LABEL} on llama.cpp in VM ${id}"
-        else warn "Stopped: ${S_LABEL} in VM ${id}. Server llama.cpp > Running starts it"; fi
-        info "Load on demand and Thinking apply to all local models, not cloud models"
-        ROWS=(); switch_rows; opts+=("${ROWS[@]}")
-        opts+=("Download a model")
-        (( spare )) && opts+=("Remove model")
-        menu "${opts[@]}" "Server llama.cpp" "Back"
+        else warn "Stopped: ${S_LABEL} in VM ${id}. Configure llama.cpp > Running starts it"; fi
+        ROWS=(); switch_rows
+        menu "Download a model" "Remove a model" "${ROWS[@]}" "Configure llama.cpp" "${opts[@]}" "Back"
         case "$CHOICE" in
-            "Load on demand")  llm_demand_toggle "$id"; menu_stay ;;
-            Thinking)          llm_thinking "$id"; menu_stay ;;
-            "Download a model") llm_download "$id" || true ;;
-            "Remove model")    llm_remove "$id" ;;
-            "Server llama.cpp") llm_server "$id" ;;
-            Back)               menu_leave ;;  # setup-hermes.sh shows Models again
+            "Download a model")    llm_download "$id" || true ;;
+            "Remove a model")      llm_remove "$id" ;;
+            "Load on demand")      llm_demand_toggle "$id"; menu_stay ;;
+            "Thinking mode")       llm_thinking "$id"; menu_stay ;;
+            "Configure llama.cpp") llm_server "$id" ;;
+            More)                  page=$((page + 1)); menu_back ;;
+            Back)
+                (( page && ! _MENU_HOME )) || menu_leave  # setup-hermes.sh shows Models again
+                page=$((page - 1)) ;;
             *)
                 while IFS='|' read -r name mlabel state gb; do [[ "$mlabel" == "$CHOICE" ]] && break; done <<<"$S_LIST"
                 if [[ "$state" == running ]]; then menu_back; continue; fi  # already on
@@ -1101,7 +1122,7 @@ local_model_menu() {
 
 # The GPU VM is read once per setup-hermes run (HERMES_LLM_CACHE, removed when it exits). No screen reads it again:
 # an action updates what it changed (llm_refresh after a switch, the one value after a toggle or a removal).
-# S_SERVER (Server llama.cpp's line) and S_PRESETS (Download's list) are read the first time their screen shows.
+# S_SERVER (Configure llama.cpp's line) and S_PRESETS (Download's list) are read the first time their screen shows.
 LLM_CACHE="${HERMES_LLM_CACHE:-}"
 S_VM=""; S_LABEL=""; S_N=0; S_LIST=""; S_ACTIVE=0; S_SERVER=""; S_PRESETS=""; S_THINK=off; S_DEMAND=off
 llm_cache_drop() { S_VM=""; [[ -z "$LLM_CACHE" ]] || rm -f "$LLM_CACHE"; }
@@ -1157,7 +1178,7 @@ llm_summary() {
     llm_cache_save
 }
 
-# Remove model: the downloaded models that are not running; a key removes one, Remove all every one, each after a [y/N].
+# Remove a model: the downloaded models that are not running; a key removes one, Remove all every one, each after a [y/N].
 llm_remove() {
     local id="$1" list="$S_LIST" name mlabel state gb c n total opts=() pick=() fail=0 l
     local -A gone=()
@@ -1168,8 +1189,11 @@ llm_remove() {
             if [[ "$state" == running ]]; then opts+=("${mlabel}|$(printf '%4s' "$gb") GB  running"); continue; fi
             opts+=("${mlabel}|$(printf '%4s' "$gb") GB"); total=$((total + gb)); n=$((n + 1))
         done <<<"$list"
-        (( n )) || return 0  # all gone: Models > Local lists what is left
-        banner "Models > Local > Remove model"
+        if (( ! n )); then  # all gone: Models > Local lists what is left
+            (( ${#gone[@]} )) || info "Nothing to remove: the running model stays"
+            return 0
+        fi
+        banner "Models > Local > Remove a model"
         c="models"; (( n == 1 )) && c="model"
         info "${n} ${c} can be removed, ${total} GB"
         (( n > 1 )) && opts+=("Remove all")
@@ -1257,8 +1281,8 @@ llm_state_line() {
 switch_rows() {
     if [[ "$S_DEMAND" == on ]]; then ROWS+=("Load on demand|[on]   off GPU after 15 min idle")
     else ROWS+=("Load on demand|[off]  always on the GPU"); fi
-    if [[ "$S_THINK" == on ]]; then ROWS+=("Thinking|[on]   smarter, slower")
-    else ROWS+=("Thinking|[off]  faster"); fi
+    if [[ "$S_THINK" == on ]]; then ROWS+=("Thinking mode|[on]   smarter, slower")
+    else ROWS+=("Thinking mode|[off]  faster"); fi
 }
 
 # Load on demand: setup-llama.sh keeps the choice, restarts the server with it and goes back when that fails.
@@ -1403,11 +1427,11 @@ llm_tools() {
     esac
 }
 
-# Server llama.cpp: build, port and speed, with Repair and Update.
+# Configure llama.cpp: build, port and speed, with Repair and Update.
 llm_server() {
     local id="$1" st on
     while true; do
-        banner "Models > Local > Server llama.cpp"
+        banner "Models > Local > Configure llama.cpp"
         if [[ -z "$S_SERVER" ]]; then  # read once; Repair and Update read it again
             busy "Checking VM ${id}..."
             # shellcheck disable=SC2016
@@ -1431,7 +1455,7 @@ llm_server() {
     done
 }
 
-# Server llama.cpp > Running: stops the server (frees the GPU; the model stays the loaded one) or starts it.
+# Configure llama.cpp > Running: stops the server (frees the GPU; the model stays the loaded one) or starts it.
 llm_server_toggle() {
     local id="$1" c
     if [[ "$2" == on ]]; then
@@ -2017,7 +2041,7 @@ local_main_screen() {
         llm_summary; cfg_load
         if [[ -n "$S_VM" && "$S_DEMAND" == on ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} on demand in VM ${S_VM}"
         elif [[ -n "$S_VM" ]] && (( S_ACTIVE )); then ok "${S_LABEL:-Local model} running in VM ${S_VM}"
-        elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Server llama.cpp starts it"
+        elif [[ -n "$S_VM" ]]; then warn "Stopped in VM ${S_VM}. Models > Local > Configure llama.cpp starts it"
         else warn "GPU VM not answering"; fi
         main_now local
         m="choose to switch"; [[ "$R_MAIN_P" == local ]] && m="$R_MAIN_M"
@@ -2026,7 +2050,7 @@ local_main_screen() {
         case "$CHOICE" in
             Back)  return 0 ;;
             "Load on demand") llm_demand_toggle "$S_VM"; menu_stay; continue ;;
-            Thinking) llm_thinking "$S_VM"; menu_stay; continue ;;
+            "Thinking mode") llm_thinking "$S_VM"; menu_stay; continue ;;
             Model) ;;  # below
         esac
         opts=(); state=running

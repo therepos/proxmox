@@ -14,22 +14,22 @@ Hermes Agent
 │   │   ├── Local
 │   │   │   ├── Model
 │   │   │   ├── Load on demand
-│   │   │   └── Thinking
+│   │   │   └── Thinking mode
 │   │   └── <each cloud provider>
 │   │       ├── Model
 │   │       ├── API key
 │   │       └── Remove key
 │   ├── Local
-│   │   ├── <each downloaded model>
-│   │   ├── Load on demand
-│   │   ├── Thinking
 │   │   ├── Download a model
 │   │   │   ├── <each built-in model>
 │   │   │   └── Other model
-│   │   ├── Remove model
-│   │   └── Server llama.cpp
-│   │       ├── Repair
-│   │       └── Update
+│   │   ├── Remove a model
+│   │   ├── Load on demand
+│   │   ├── Thinking mode
+│   │   ├── Configure llama.cpp
+│   │   │   ├── Repair
+│   │   │   └── Update
+│   │   └── <each downloaded model>
 │   └── Fallback
 │       ├── <each cloud provider>
 │       │   ├── Set as fallback
@@ -67,11 +67,11 @@ Hermes Agent
 - **Models** - which AI answers.
   - **Main** - the AI model Hermes uses. Choosing another under Model switches to it at once.
   - **Local** - models on your own GPU VM. Choosing one switches to it.
-    - **Load on demand** - on frees the GPU after 15 idle minutes; the next message loads the model again, so that reply is slow.
-    - **Thinking** - local models think before they answer: smarter, slower. Cloud models are not affected.
     - **Download a model** - a built-in one, or any from Hugging Face that fits the GPU.
-    - **Remove model** - deletes one or all of them, except the running one.
-    - **Server llama.cpp** - build, port and speed, and stops or starts the server.
+    - **Remove a model** - deletes one or all of them, except the running one.
+    - **Load on demand** - on frees the GPU after 15 idle minutes; the next message loads the model again, so that reply is slow.
+    - **Thinking mode** - local models think before they answer: smarter, slower. Cloud models are not affected.
+    - **Configure llama.cpp** - build, port and speed, and stops or starts the server.
   - **Fallback** - the model that answers when the main one fails.
 - **Connector** - the apps and accounts Hermes can use.
   - **Telegram** - connects the bot you chat with.

@@ -15,7 +15,7 @@ Local LLM
 │   └── Delete a model
 ├── Settings
 │   ├── Load on demand
-│   ├── Thinking
+│   ├── Thinking mode
 │   ├── GPU/RAM split
 │   └── New API key
 ├── Update
@@ -32,7 +32,7 @@ Local LLM
   - **Delete a model** - any but the running one.
 - **Settings** - how the model runs and the key other apps use.
   - **Load on demand** - on frees the GPU after 15 idle minutes and loads the model again when it is used. Off by default.
-  - **Thinking** - on is smarter, slower. Off by default.
+  - **Thinking mode** - on is smarter, slower. Off by default.
   - **GPU/RAM split** - a number pins the layers kept on the CPU (more is slower but uses less GPU memory), `a` is automatic.
   - **New API key** - the old one stops at once. Prints the commands that give Hermes the new one.
 - **Update** - the newest llama.cpp. Model and settings stay.

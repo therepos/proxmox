@@ -511,7 +511,7 @@ main_menu''', config="model:\n  provider: local\n  default: q\n", env={"PICKS": 
 
 
 class Switches(LlmCase):
-    """Load on demand and Thinking, in Models > Local and Models > Main > Local."""
+    """Load on demand and Thinking mode, in Models > Local and Models > Main > Local."""
 
     def menu(self, menu, *picks, demand="off", think="on", rc=0, answer=None):
         return self.sh(MENUS + f'''ensure_host_deps() {{ :; }}; llm_summary() {{ :; }}; cfg_load() {{ :; }}; main_now() {{ :; }}
@@ -546,13 +546,35 @@ vm_exec() {{ echo "LAN_IP=x"; }}
         self.assertNotRegex(r.out, r"refreshed|Load on demand\|\[on\]")
 
     def test_thinking(self):
-        r = self.menu("local_model_menu", "Thinking", "Back", answer="y")
-        self.assertIn("not cloud models", r.out, r)
-        self.assertIn("ran: thinking off\n", r.out)
+        r = self.menu("local_model_menu", "Thinking mode", "Back", answer="y")
+        self.assertIn("ran: thinking off\n", r.out, r)
         self.assertIn("effort: off\n", r.out)
-        self.assertIn("row: Thinking|[off]  faster\n", r.out)
-        r = self.menu("local_model_menu", "Thinking", "Back", answer="n")
+        self.assertIn("row: Thinking mode|[off]  faster\n", r.out)
+        r = self.menu("local_model_menu", "Thinking mode", "Back", answer="n")
         self.assertNotIn("ran:", r.out, r)
+
+    def test_fixed_options_come_before_the_models(self):
+        r = self.menu("local_model_menu", "Remove a model", "Back")
+        self.assertEqual(r.out.split("row: Back")[0], """row: Download a model
+row: Remove a model
+row: Load on demand|[off]  always on the GPU
+row: Thinking mode|[on]   smarter, slower
+row: Configure llama.cpp
+row: --|Models
+row: Qwen|[on]   20 GB
+""", r)
+        self.assertIn("Nothing to remove", r.out)          # only the running model is there
+
+    def test_many_models_use_pages(self):
+        code = MENUS + """ensure_host_deps() { :; }; llm_summary() { :; }; llm_switch_to() { echo "switch: $2"; }
+S_VM=5; S_LABEL=m1; S_ACTIVE=1; S_LIST="$(for i in {1..30}; do echo "n$i|m$i|$( ((i > 1)) && echo downloaded || echo running)|$i"; done)"
+menu_per() { echo 30; }; local_model_menu"""
+        r = self.sh(code, env={"PICKS": "More\nm30\nBack\nBack"})
+        self.assertEqual(r.rc, 20, r)                      # Back on page 2 shows page 1, there it leaves
+        self.assertEqual(r.out.count("row: --|Models, page 1 of 2\n"), 2, r)
+        self.assertEqual(r.out.count("row: --|Models, page 2 of 2\n"), 2)
+        self.assertIn("switch: switch n30\n", r.out)
+        self.assertEqual(r.out.count("row: More\n"), 2)
 
     def test_the_vm_says_how_they_are(self):
         r = self.sh('''vm_exec() { [[ "$*" != *MODEL_LABEL* ]] || echo "Qwen (official)|on|on"; }; llm_vm_cmd() { :; }
