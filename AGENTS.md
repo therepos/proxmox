@@ -376,7 +376,7 @@ Each destination is its own backup job, opened from Backup (`USB  <last backup>`
 `OneDrive  <last backup>` or `not set up`, always both, then `All` to back up to every destination) with Browse, Source,
 Schedule, Retention, Backup (OneDrive also Reconnect) and Remove
 destination, stored per destination as `SKIP_APPS_<d>`/`FOLDERS_<d>`, `SCHEDULE_<d>` and `RETAIN_<d>`. Not set up,
-the main menu offers Backup, Restore and Guide; Restore there asks `Where are your backups?` (USB, OneDrive),
+the main menu offers Backup, Restore and Guide; Restore there asks `Where are the backups?` (USB, OneDrive),
 connects that one (its password; one without backups is refused, never created: `prepare_dest <d> restore`) with
 nothing chosen or scheduled, and goes straight to the Restore list. Choosing a destination that is not set up connects it
 (from Backup; password; a drive with backups asks for theirs) and opens its screen, whose first status line says what happened:

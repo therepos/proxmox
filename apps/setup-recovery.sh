@@ -1706,7 +1706,7 @@ setup_onedrive(){
   fi
   echo ""
   info "OneDrive needs a one-time sign-in from a computer with a browser."
-  echo "       On your Windows PC, open PowerShell and paste this line:"
+  echo "       On a Windows PC, open PowerShell and paste this line:"
   echo ""
   # shellcheck disable=SC2016  # PowerShell text, shown to the user
   echo '       winget install -e --id Rclone.Rclone; $env:Path=[Environment]::GetEnvironmentVariable("Path","User")+";"+$env:Path; rclone authorize "onedrive"'
@@ -2008,10 +2008,10 @@ github_toggle(){
 github_token(){ # ask for a token, check it, then copy everything once
   local t who
   cat <<EOF
-  Each backup first copies every repository you own to
+  Each backup first copies every repository the GitHub account owns to
   $MIRROR_DIR. That needs a read-only GitHub token:
     github.com → Settings → Developer settings → Fine-grained tokens
-    → Generate new token. Resource owner: the account with your repos
+    → Generate new token. Resource owner: the account with the repos
     Repository access: All repositories
     Permissions → Contents: Read-only
 EOF
@@ -2145,7 +2145,7 @@ retention_set(){ # retention_set <dest>: how many copies it keeps; deleting more
     elif (( n )); then
       v=copies; if (( n == 1 )); then v=copy; fi
       warn "The next backup deletes $n $v on $(the_label "$d"), for good."
-      [[ -z "$oc" || "$oc" == "$on" ]] || echo "       Oldest copy you can go back to: $on (now $oc)"
+      [[ -z "$oc" || "$oc" == "$on" ]] || echo "       Oldest copy left: $on (now $oc)"
       yesno "Continue?" n || { cancelled; return 0; }
     fi
   fi
@@ -2224,7 +2224,7 @@ restore_app(){ # restore_app <app>: run by an installer; the newest copy is offe
 
 restore_connect(){ # Restore before anything is set up: connect where the backups are; 1 on Back or failure
   local d
-  info "Where are your backups?"
+  info "Where are the backups?"
   menu "USB" "OneDrive" "Back"
   case "$CHOICE" in
     "Back")     return 1 ;;
@@ -2646,11 +2646,11 @@ guide(){
              Encrypted: unreadable without the password.
   Each       USB drive and OneDrive have their own settings under
              Backup. Choosing one connects it; nothing is backed up until
-             you choose its Source.
+             its Source is chosen.
   History    Every backup, newest last; choose one to see its items.
   Browse     Look inside a destination's copies; it changes nothing.
   Source     App folders in $APPS_DIR (new ones too) and folders
-             you choose in $MEDIA_DIR. Open a folder to choose;
+             chosen in $MEDIA_DIR. Open a folder to choose;
              Shift+Up/Down marks rows; Space turns them on or off.
   Schedule   Off until set: daily or Sunday at a set time, or (USB drive)
              when plugged in. Plugging the drive in also makes up for a
@@ -2660,9 +2660,9 @@ guide(){
   Apps       Paused while copied; stopped if they use a database.
              A Proxmox host also saves its settings as the app "proxmox".
              Skipped: models, caches.
-  GitHub     Settings → GitHub repositories copies your repositories to
-             $MIRROR_DIR before each backup; one gone from
-             GitHub stays in deleted/. To use a copy:
+  GitHub     Settings → GitHub repositories copies the account's own
+             repositories to $MIRROR_DIR before each backup;
+             one gone from GitHub stays in deleted/. To use a copy:
              git clone $MIRROR_DIR/<owner>/<name>.git
   Check      History, or the weekly "App data backups OK" email.
   Restore    Restore latest or historical: into the folder the app

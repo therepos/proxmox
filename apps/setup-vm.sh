@@ -917,12 +917,12 @@ print_access_block() {
     echo ""
     if dpkg -l webmin &>/dev/null 2>&1; then
         echo "  Webmin       https://${ip}:${webmin_port}"
-        echo "               login: your system root credentials"
+        echo "               login: the system root credentials"
         echo ""
     fi
     if [[ -d /opt/kasm/current ]]; then
         echo "  Kasm         https://${ip}:${kasm_port}"
-        echo "               user: admin@kasm.local   (password: as you set it)"
+        echo "               user: admin@kasm.local   (password: the one set for Kasm)"
         echo ""
     fi
     echo "  VirtIO-FS    $(mountpoint -q /mnt/sec 2>/dev/null && echo '/mnt/sec (mounted)' || echo '/mnt/sec (not mounted)')"

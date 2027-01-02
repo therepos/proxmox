@@ -1845,7 +1845,7 @@ action_uninstall() {
     if [[ -n "${MODEL_PATH:-}" && -f "$MODEL_PATH" ]]; then
         echo ""
         echo "  The model file is still on disk ($(du -h "$MODEL_PATH" | cut -f1)): ${MODEL_PATH}"
-        echo "  Keep it if you may reinstall later (saves the 22 GB download)."
+        echo "  Keep it for a possible reinstall later (saves the 22 GB download)."
         if ask_yn "Delete the model file too?" n; then
             local FREED=0; delete_files "$(dirname "$MODEL_PATH")" "$MODEL_PATH"; ok "Model deleted."
         fi
@@ -1859,8 +1859,8 @@ action_uninstall() {
 # one until the printed command is run on the Proxmox host, so it is shown here.
 action_new_key() {
     load_env || fail "Not installed yet."
-    echo "  The old key stops working immediately. Hermes will be offline until you"
-    echo "  run the two commands printed below on the Proxmox host."
+    echo "  The old key stops working immediately. Hermes will be offline until the"
+    echo "  two commands printed below are run on the Proxmox host."
     ask_yn "Generate a new API key?" n || { cancelled "Cancelled"; return; }
     local key; key="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-40)"
     set_env LLAMA_API_KEY "$key"

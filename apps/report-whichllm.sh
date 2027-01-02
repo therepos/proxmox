@@ -703,7 +703,7 @@ uninstall_menu() {
     read -rp "${_ASK}Remove whichllm from this machine? [y/N]: " c </dev/tty || c=""
     [[ "$c" =~ ^[Yy]$ ]] || { cancelled "Nothing removed"; return 0; }
     if command -v uv &>/dev/null; then
-        read -rp "${_ASK}Also remove uv (skip if you use uv for anything else)? [y/N]: " c </dev/tty || c=""
+        read -rp "${_ASK}Also remove uv (skip if uv is used for anything else)? [y/N]: " c </dev/tty || c=""
         if [[ "$c" =~ ^[Yy]$ ]]; then cmd_uninstall --all; return 0; fi
     fi
     cmd_uninstall

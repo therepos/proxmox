@@ -1076,7 +1076,7 @@ setup_account() {  # setup_account <email> <password> <made: 1 when the password
     fi
     if [[ -z "$1" ]]; then
         info "Open $(web_url) and register. The first account is the owner."
-        [[ -z "$(photos)" ]] || info "Then choose Settings > Photo folder to add your photos."
+        [[ -z "$(photos)" ]] || info "Then choose Settings > Photo folder to add photos."
         return 0
     fi
     make_account "$1" "$2" || { warn "Could not make the account. Register at $(web_url) instead."; return 0; }
@@ -1200,9 +1200,9 @@ action_install() {
     fi
     if ! has_db && [[ -z "$dump" ]] && have_tty; then
         echo ""
-        info "Immich signs in with an email. This makes your owner account."
+        info "Immich signs in with an email. This makes the owner account."
         while true; do
-            read -rp "${_ASK}Your email: " email </dev/tty || fail "No email given."
+            read -rp "${_ASK}Email: " email </dev/tty || fail "No email given."
             [[ "$email" == *@*.* && "$email" != *" "* ]] && break
             warn "That is not an email address."
         done
@@ -1371,7 +1371,7 @@ action_guide() {
     echo "  Watch it    $(status_url)"
     echo "  Test        Search for a word like beach once the first scan is done."
     echo ""
-    echo "  Data        ${DATA_DIR} (in your app backups"
+    echo "  Data        ${DATA_DIR} (in the app backups"
     echo "              when it sits under /mnt/sec/apps)."
     echo "  Undo        Run this again and choose Uninstall."
     echo ""
@@ -1391,7 +1391,7 @@ action_uninstall() {
     ok "Immich removed. Its data is still in ${DATA_DIR}."
     echo ""
     warn "Deleting the data removes every account, upload and album."
-    info "Your photo folder is never deleted."
+    info "The photo folder is never deleted."
     read -rp "${_ASK}To delete it too, type DELETE (Enter keeps it): " c </dev/tty || c=""
     if [[ "$c" == "DELETE" ]]; then
         # Only what Immich made: the folder may hold other files too.

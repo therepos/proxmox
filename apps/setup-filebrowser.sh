@@ -205,7 +205,7 @@ if command -v filebrowser &> /dev/null && { systemctl cat filebrowser &> /dev/nu
     echo "FileBrowser is already installed."
     uninstall_response=""
     if { : </dev/tty; } 2>/dev/null; then
-        read -rp "${_ASK}Do you want to uninstall it? [y/N]: " uninstall_response </dev/tty || true
+        read -rp "${_ASK}Uninstall it? [y/N]: " uninstall_response </dev/tty || true
     fi
     if [[ "$uninstall_response" =~ ^[Yy]$ ]]; then
         uninstall_filebrowser
